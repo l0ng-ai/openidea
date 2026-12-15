@@ -825,7 +825,7 @@ impl Default for McpServerSettings {
 /// public GitHub proxies speak. Only `github.com` downloads are affected — those proxies
 /// hard-code that host, so Eclipse JDT LS and Open VSX keep their official addresses. Empty by
 /// default, so every download stays on its official host until the user opts in.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolDownloadSettings {
     /// Proxy prefixes prepended to `https://github.com/…` archive addresses only, separated by
@@ -840,6 +840,24 @@ pub struct ToolDownloadSettings {
     pub configured_registries_only: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
+    /// System Settings › Updates: look for newer versions of the language servers and debuggers
+    /// the IDE installed, once a day.
+    pub auto_check_updates: bool,
+    /// System Settings › Updates: download the updates found, to install them the next time the
+    /// IDE starts. Off by default, like IntelliJ's automatic plugin updates.
+    pub auto_download_updates: bool,
+}
+
+impl Default for ToolDownloadSettings {
+    fn default() -> Self {
+        Self {
+            github_mirror: String::new(),
+            configured_registries_only: false,
+            vue_language_server_version: String::new(),
+            auto_check_updates: true,
+            auto_download_updates: false,
+        }
+    }
 }
 
 /// Tools › Mobile Pairing: how phones pair with this machine (`[mobile]`).

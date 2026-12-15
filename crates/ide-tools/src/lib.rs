@@ -22,6 +22,7 @@ pub mod formatter;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;
+mod pending;
 pub mod platform;
 #[cfg(any(windows, test))]
 pub mod portable_update;
@@ -1131,9 +1132,11 @@ impl Tools {
             slot.broadcast(e);
         };
         let emit = &fan as Emit;
+        let method = self.install_method(spec);
+        // An update downloaded ahead (Settings › Updates) is installed from what was downloaded.
+        let downloaded = self.downloaded_update(spec, method);
         let result = (|| {
             std::fs::create_dir_all(&self.root)?;
-            let method = self.install_method(spec);
             emit(InstallEvent::Line {
                 text: format!("Installing {} via {}…", spec.display, self.method_label(method)),
             });
@@ -1152,7 +1155,12 @@ impl Tools {
                     run_streamed(c, cancel, emit)?;
                 }
                 Method::Npm { packages } => {
-                    if let Some(release) = &self.vue_version {
+                    if let Some(update) = &downloaded {
+                        let primary = format!("{}@{}", packages[0], update.version);
+                        let mut packages = packages.to_vec();
+                        packages[0] = &primary;
+                        self.install_npm_into(&self.root, &packages, true, cancel, emit)?;
+                    } else if let Some(release) = &self.vue_version {
                         let primary = format!("{}@{release}", vue::PACKAGE);
                         let mut packages = packages.to_vec();
                         packages[0] = &primary;
@@ -1171,9 +1179,10 @@ impl Tools {
                 Method::PipVenv { package } => self.install_venv(spec, package, cancel, emit)?,
                 Method::PipUser { package, .. } => self.install_pip_user(package, cancel, emit)?,
                 Method::PipTarget { package, .. } => self.install_pip_target(spec, package, cancel, emit)?,
-                Method::Release { source, assets, locate } => {
-                    self.install_release(spec, source, assets, locate, cancel, emit)?
-                }
+                Method::Release { source, assets, locate } => match &downloaded {
+                    Some(update) => self.install_downloaded_release(spec, update, locate, cancel, emit)?,
+                    None => self.install_release(spec, source, assets, locate, cancel, emit)?,
+                },
             }
             let info = self.info(name, langs)?;
             if info.status == ToolStatus::Missing {
@@ -1188,6 +1197,12 @@ impl Tools {
             });
             Ok(info)
         })();
+        // Installed now, or failed from it: a failing download is not tried again at every start.
+        // Cancelling keeps it for the next start.
+        let failed = result.as_ref().is_err_and(|e| e.kind != ErrorKind::Cancelled);
+        if result.is_ok() || (failed && downloaded.is_some()) {
+            self.drop_downloaded_update(name);
+        }
         release_install_slot(&install_key, &slot);
         slot.finish(result.clone());
         result
@@ -1204,8 +1219,8 @@ impl Tools {
         }
     }
 
-    fn ensure_package_json(&self) -> IdeResult<()> {
-        let pj = self.root.join("package.json");
+    fn ensure_package_json(&self, prefix: &Path) -> IdeResult<()> {
+        let pj = prefix.join("package.json");
         if !pj.exists() {
             std::fs::write(pj, "{\n  \"name\": \"openidea-tools\",\n  \"private\": true\n}\n")?;
         }
@@ -1213,22 +1228,36 @@ impl Tools {
     }
 
     fn install_npm(&self, packages: &[&str], cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
+        self.install_npm_into(&self.root, packages, false, cancel, emit)
+    }
+
+    /// Installs `packages` into `prefix`; `offline` prefers what the package manager's cache
+    /// already has (an update downloaded ahead filled it).
+    fn install_npm_into(
+        &self,
+        prefix: &Path,
+        packages: &[&str],
+        offline: bool,
+        cancel: &CancellationToken,
+        emit: Emit,
+    ) -> IdeResult<()> {
         let (manager, pnpm) = self.npm_manager()?;
-        self.ensure_package_json()?;
+        std::fs::create_dir_all(prefix)?;
+        self.ensure_package_json(prefix)?;
         let specs: Vec<String> =
             packages.iter().map(|p| if npm_name(p) == *p { format!("{p}@latest") } else { (*p).to_string() }).collect();
         run_npm_with_public_fallback(
             |extra| {
                 let mut c = self.command(&manager);
                 if pnpm {
-                    c.arg("add").arg("--dir").arg(&self.root).args(extra).args(&specs);
+                    c.arg("add").arg("--dir").arg(prefix);
                 } else {
-                    c.args(["install", "--no-fund", "--no-audit", "--loglevel=http", "--prefix"])
-                        .arg(&self.root)
-                        .args(extra)
-                        .args(&specs);
+                    c.args(["install", "--no-fund", "--no-audit", "--loglevel=http", "--prefix"]).arg(prefix);
                 }
-                c.current_dir(&self.root);
+                if offline {
+                    c.arg("--prefer-offline");
+                }
+                c.args(extra).args(&specs).current_dir(prefix);
                 c
             },
             &specs,
@@ -1760,6 +1789,21 @@ impl Tools {
         emit: Emit,
     ) -> IdeResult<()> {
         let archive = fetch_verified(&self.downloads, http, dl, staging, cancel, emit)?;
+        self.unpack_release(spec, dl, &archive, locate, staging, cancel, emit)
+    }
+
+    /// Puts the release `archive` (downloaded into `staging`) in place of the installed tool.
+    #[allow(clippy::too_many_arguments)]
+    fn unpack_release(
+        &self,
+        spec: &ToolSpec,
+        dl: &sources::Download,
+        archive: &Path,
+        locate: &[&str],
+        staging: &Path,
+        cancel: &CancellationToken,
+        emit: Emit,
+    ) -> IdeResult<()> {
         emit(InstallEvent::Line { text: "Extracting…".into() });
         let pkg = staging.join("pkg");
         let kind = archive::ArchiveKind::from_name(&dl.name);
@@ -1769,9 +1813,9 @@ impl Tools {
         let exe_name = if phar { format!("{main}.phar") } else { self.platform.exe(main) };
         match kind {
             archive::ArchiveKind::Gz | archive::ArchiveKind::Raw => {
-                archive::extract(&archive, kind, &pkg.join("bin"), &exe_name, cancel)?
+                archive::extract(archive, kind, &pkg.join("bin"), &exe_name, cancel)?
             }
-            _ => archive::extract(&archive, kind, &pkg, &exe_name, cancel)?,
+            _ => archive::extract(archive, kind, &pkg, &exe_name, cancel)?,
         }
         let names: Vec<String> = locate
             .iter()

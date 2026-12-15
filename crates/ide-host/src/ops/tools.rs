@@ -12,6 +12,7 @@ use ide_tools::{InstallEvent, ToolInfo, ToolUpdate, Tools};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The installer, reporting the executables chosen in the window's settings.
 fn tools(host: &Host, window: &str) -> IdeResult<Tools> {
@@ -92,6 +93,24 @@ pub async fn tools_install(
     request: RequestId,
     on_event: Channel<InstallEvent>,
 ) -> IdeResult<ToolInfo> {
+    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+        tools.install(&name, langs, cancel, &|e| {
+            let _ = on_event.send(e);
+        })
+    })
+    .await
+}
+
+/// Runs `install` with the installer of `window`, stopping the language servers that use a tool
+/// folder before it is replaced and starting them again afterwards.
+async fn install_restarting_servers<T: Send + 'static>(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    install: impl FnOnce(&Tools, &[ide_language::LanguageConfig], &ide_core::CancellationToken) -> IdeResult<T>
+    + Send
+    + 'static,
+) -> IdeResult<T> {
     // The servers running from the tool (or loading its files) stop just before it is replaced
     // and start again on the new version: Windows keeps a running program's files locked, and
     // elsewhere the old install is deleted under the server.
@@ -110,12 +129,7 @@ pub async fn tools_install(
     });
     let langs = languages(host, window);
     let cancel = host.begin_request(request);
-    let result = blocking(move || {
-        tools.install(&name, &langs, &cancel, &|e| {
-            let _ = on_event.send(e);
-        })
-    })
-    .await;
+    let result = blocking(move || install(&tools, &langs, &cancel)).await;
     host.end_request(request);
     // Language servers whose launch depends on installed tools (jdtls loads the
     // java-debug bundle) pick the change up.
@@ -139,6 +153,71 @@ pub async fn tools_updates(host: &Host, window: &str, request: RequestId) -> Ide
     let result = blocking(move || tools.updates(&cancel)).await;
     host.end_request(request);
     result
+}
+
+/// Downloads the newer version of the tool `name`, without installing it: it is installed the
+/// next time the IDE starts ([`tools_install_downloaded_updates`]), or by the next install.
+/// `None` when it is up to date. Cancel with `cancel_request(request)`.
+#[command(trust = outside_restricted)]
+pub async fn tools_download_update(
+    host: &Host,
+    window: &str,
+    name: String,
+    request: RequestId,
+    on_event: Channel<InstallEvent>,
+) -> IdeResult<Option<ToolUpdate>> {
+    let tools = tools(host, window)?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        tools.download_update(&name, &cancel, &|e| {
+            let _ = on_event.send(e);
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// The updates downloaded ahead and waiting for the IDE to start again.
+#[command(trust = outside_restricted)]
+pub async fn tools_downloaded_updates(host: &Host, window: &str) -> IdeResult<Vec<ToolUpdate>> {
+    let tools = tools(host, window)?;
+    blocking_value(move || tools.downloaded_updates()).await
+}
+
+/// Whether this process installed the downloaded updates already: they are installed once, at startup.
+static DOWNLOADED_UPDATES_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Installs the updates downloaded ahead, once per start of the IDE (the first window to ask;
+/// later calls install nothing). Returns the updates installed; one that fails is reported
+/// through `on_event` and left out. Cancel with `cancel_request(request)`.
+#[command(trust = outside_restricted)]
+pub async fn tools_install_downloaded_updates(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    on_event: Channel<InstallEvent>,
+) -> IdeResult<Vec<ToolUpdate>> {
+    if DOWNLOADED_UPDATES_INSTALLED.swap(true, Ordering::SeqCst) {
+        return Ok(Vec::new());
+    }
+    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+        let emit = |e| {
+            let _ = on_event.send(e);
+        };
+        let mut installed = Vec::new();
+        for update in tools.downloaded_updates() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            match tools.install(&update.name, langs, cancel, &emit) {
+                Ok(_) => installed.push(update),
+                Err(e) => emit(InstallEvent::Line { text: format!("{}: {}", update.name, e.message) }),
+            }
+        }
+        Ok(installed)
+    })
+    .await
 }
 
 /// Removes a tool the IDE installed.
@@ -234,7 +313,10 @@ ide_command::domain!(
     jdk_download_releases,
     jdk_download_vendors,
     jdtls_required_java,
+    tools_download_update,
+    tools_downloaded_updates,
     tools_install,
+    tools_install_downloaded_updates,
     tools_list,
     tools_uninstall,
     tools_updates,

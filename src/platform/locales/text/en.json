@@ -7547,5 +7547,17 @@
   "Surface opacity": "Surface opacity",
   "Popup opacity": "Popup opacity",
   "Blur": "Blur",
-  "Saturation": "Saturation"
+  "Saturation": "Saturation",
+  "Check for language server updates": "Check for language server updates",
+  "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
+  "Download updates automatically": "Download updates automatically",
+  "Downloaded updates are installed the next time OpenIDEA starts.": "Downloaded updates are installed the next time OpenIDEA starts.",
+  "Language server updates are ready to install": "Language server updates are ready to install",
+  "Install All": "Install All",
+  "Downloading the {display} update": "Downloading the {display} update",
+  "Installing language server updates": "Installing language server updates",
+  "Language servers updated": "Language servers updated",
+  "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. They are installed the next time OpenIDEA starts.",
+  "Download All Updates": "Download All Updates",
+  "No updates to download": "No updates to download"
 }
