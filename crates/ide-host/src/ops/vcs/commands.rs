@@ -667,13 +667,13 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
     }
 }
 
-/// Looks for the project's repositories again (the unavailable-repositories banner's Retry): a
-/// worktree removed while its events were missed leaves the set, one that came back joins it.
+/// Retry for unavailable repositories: looks for the project's repositories again. A worktree Git
+/// unregistered while its events were missed leaves the set; one that is only unreachable stays.
 #[command(trust = always)]
 pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || {
-        project.refresh_repositories();
+        project.retry_repositories();
         project.refresh_detected_roots();
         Ok(())
     })

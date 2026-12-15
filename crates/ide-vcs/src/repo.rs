@@ -251,6 +251,17 @@ impl Repo {
         Err(self.stale_error())
     }
 
+    /// A linked worktree removed with Git (`git worktree remove`): its folder and its gitdir in the
+    /// main repository's `worktrees` folder are gone while that repository is still there. A
+    /// worktree on a drive that went away keeps its gitdir or loses the main repository with it.
+    pub fn is_unregistered_worktree(&self) -> bool {
+        let Some(worktrees) = self.git_dir.parent() else { return false };
+        !self.root.exists()
+            && !self.git_dir.exists()
+            && worktrees.file_name().is_some_and(|name| name == "worktrees")
+            && worktrees.parent().is_some_and(|common| common.join("HEAD").is_file())
+    }
+
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
     /// gitoxide's packed-ref snapshot only reloads for a newer mtime, which a replacement may preserve.
     /// A volume lost after this returns can still raise SIGBUS in the caller: gitoxide can't read

@@ -264,6 +264,18 @@ impl Repos {
         Self { repos, primary }
     }
 
+    /// This set plus `kept`, repositories a scan no longer found that are kept anyway.
+    pub fn with_kept(mut self, kept: Vec<Arc<Repo>>, project_root: &Path) -> Self {
+        if kept.is_empty() {
+            return self;
+        }
+        self.repos.extend(kept);
+        self.repos.sort_by(|a, b| a.root().cmp(b.root()));
+        let roots: Vec<&Path> = self.repos.iter().map(|r| r.root()).collect();
+        self.primary = innermost(&roots, project_root, false).or(Some(0));
+        self
+    }
+
     /// Worktree roots, sorted.
     pub fn roots(&self) -> Vec<PathBuf> {
         self.repos.iter().map(|r| r.root().to_path_buf()).collect()

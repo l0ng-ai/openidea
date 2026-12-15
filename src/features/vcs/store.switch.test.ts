@@ -91,19 +91,41 @@ afterEach(() => {
   useVcs.setState(useVcs.getInitialState(), true);
 });
 
-it("reads the status for Retry only once the repositories were looked for again", async () => {
-  useProject.setState({ project: git });
-  await refreshNow();
-  const rescan = deferred<Ok<null>>();
-  const refresh = vi.spyOn(commands, "vcsRefreshRoots").mockReturnValue(rescan.promise);
-  vi.mocked(commands.vcsRoots).mockClear();
-  const retried = rescanRepositories();
-  await Promise.resolve();
-  expect(refresh).toHaveBeenCalledOnce();
-  expect(commands.vcsRoots).not.toHaveBeenCalled();
-  rescan.resolve(ok(null));
-  await retried;
-  expect(commands.vcsRoots).toHaveBeenCalled();
+describe("Retry for unavailable repositories", () => {
+  it("reads the status only once the repositories were looked for again, sharing one rescan", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const rescan = deferred<Ok<null>>();
+    const refresh = vi.spyOn(commands, "vcsRefreshRoots").mockReturnValue(rescan.promise);
+    vi.mocked(commands.vcsRoots).mockClear();
+    vi.mocked(commands.vcsStatus).mockClear();
+    const retried = rescanRepositories();
+    expect(rescanRepositories()).toBe(retried);
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(commands.vcsRoots).not.toHaveBeenCalled();
+    expect(commands.vcsStatus).not.toHaveBeenCalled();
+    rescan.resolve(ok(null));
+    await retried;
+    expect(commands.vcsRoots).toHaveBeenCalled();
+    expect(commands.vcsStatus).toHaveBeenCalled();
+  });
+
+  it("reads nothing for a rescan that returns after the project changed", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    const rescan = deferred<Ok<null>>();
+    vi.spyOn(commands, "vcsRefreshRoots").mockReturnValue(rescan.promise);
+    const retried = rescanRepositories();
+    useProject.setState({ project: { ...git, root: "/c", name: "c" } });
+    await refreshNow();
+    const version = useVcs.getState().version;
+    vi.mocked(commands.vcsStatus).mockClear();
+    rescan.resolve(ok(null));
+    await retried;
+    expect(commands.vcsStatus).not.toHaveBeenCalled();
+    expect(useVcs.getState().version).toBe(version);
+  });
 });
 
 it("updates the notification as conflicts are resolved and reopened", () => {

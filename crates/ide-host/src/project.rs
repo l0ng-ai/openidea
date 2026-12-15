@@ -1977,8 +1977,44 @@ fn scan_repositories(
     build_cache: &Path,
     trusted: bool,
 ) {
+    scan_repositories_with(root, repos, git_metadata, settings, sink, build_cache, trusted, false);
+}
+
+/// [`scan_repositories`]; with `keep_unreachable`, a known repository the scan no longer finds
+/// stays (reported unavailable) unless it is confirmed gone, as a worktree Git unregistered is:
+/// one on a drive that went away comes back with the drive.
+#[allow(clippy::too_many_arguments)]
+fn scan_repositories_with(
+    root: &Path,
+    repos: &RwLock<Repos>,
+    git_metadata: Option<&ide_vcs::MetadataWatch>,
+    settings: &SettingsStore,
+    sink: &SharedSink,
+    build_cache: &Path,
+    trusted: bool,
+    keep_unreachable: bool,
+) {
     match discover_repositories(root, settings, build_cache, trusted) {
         Ok(found) => {
+            let effective = settings.effective();
+            let found = if keep_unreachable && effective.vcs.git.enabled {
+                let roots = found.roots();
+                let kept = repos
+                    .read()
+                    .all()
+                    .iter()
+                    .filter(|r| {
+                        !roots.iter().any(|f| f == r.root())
+                            && r.check_valid().is_err()
+                            && !r.is_unregistered_worktree()
+                            && !repository_excluded(root, r.root(), &effective.vcs.mappings)
+                    })
+                    .cloned()
+                    .collect();
+                found.with_kept(kept, root)
+            } else {
+                found
+            };
             if found.roots() != repos.read().roots() {
                 if let Some(watch) = git_metadata {
                     // Restricted Mode decides which mailmaps the watch follows.
@@ -2195,6 +2231,22 @@ impl Project {
             &self.sink,
             &self.build_cache_dir(),
             self.is_trusted(),
+        );
+        self.refresh_backends();
+    }
+
+    /// Retry for unavailable repositories: looks for them again, dropping only those confirmed
+    /// gone (see [`scan_repositories_with`]).
+    pub fn retry_repositories(&self) {
+        scan_repositories_with(
+            &self.root,
+            &self.repos,
+            self.git_metadata.as_deref(),
+            &self.settings,
+            &self.sink,
+            &self.build_cache_dir(),
+            self.is_trusted(),
+            true,
         );
         self.refresh_backends();
     }

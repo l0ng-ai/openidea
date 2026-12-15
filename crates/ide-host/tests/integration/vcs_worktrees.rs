@@ -283,21 +283,38 @@ async fn watcher_picks_up_a_worktree_added_below_the_project() {
     assert!(roots.contains(&linked), "watcher did not discover the worktree added below the project: {roots:?}");
 }
 
-/// A worktree removed while the watcher missed it (here one mapped from outside the project,
-/// which the watcher doesn't cover) stays in `vcs_roots` as unavailable until Retry looks for
-/// the repositories again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refreshing_roots_drops_a_worktree_removed_unseen() {
+/// A repository outside the project, so the project's watcher sees none of its changes.
+fn external_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-b", "main"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("file.txt"), "hello\n").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-m", "initial"]);
+}
+
+/// Maps `worktree` into the project, as Directory Mappings › Add does.
+fn map(f: &Fixture, worktree: &std::path::Path) {
     use ide_workspace::settings::SettingsScope;
-    let f = Fixture::new().await;
-    let linked = f.root.with_file_name("feature-x");
-    git(&f.root, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
-    f.project.settings.set(SettingsScope::Project, "vcs.mappings.added", serde_json::json!([linked])).unwrap();
+    f.project.settings.set(SettingsScope::Project, "vcs.mappings.added", serde_json::json!([worktree])).unwrap();
     f.project.refresh_repositories();
-    assert!(f.project.repos().roots().contains(&linked));
-    // Let the watcher handle the settings write before the worktree goes.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    git(&f.root, &["worktree", "remove", linked.to_str().unwrap()]);
+    assert!(f.project.repos().roots().contains(&worktree.to_path_buf()));
+}
+
+/// A worktree removed while the project's watcher couldn't see it stays in `vcs_roots` as
+/// unavailable until Retry looks for the repositories again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_drops_a_worktree_removed_unseen() {
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let main = base.join("external-main");
+    let linked = base.join("feature-x");
+    external_repo(&main);
+    git(&main, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    map(&f, &linked);
+    git(&main, &["worktree", "remove", linked.to_str().unwrap()]);
     let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
     assert!(roots.iter().any(|r| r.root.0 == linked && r.unavailable));
 
@@ -305,6 +322,30 @@ async fn refreshing_roots_drops_a_worktree_removed_unseen() {
     let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
     let roots: Vec<_> = roots.iter().map(|r| r.root.0.as_path()).collect();
     assert_eq!(roots, [f.root.as_path()]);
+}
+
+/// A mapped worktree on a drive that went away is unreachable, not removed: Retry keeps it, and
+/// it is available again once the drive is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_keeps_a_worktree_whose_drive_went_away() {
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let drive = base.join("drive");
+    let main = drive.join("main");
+    let linked = drive.join("feature-x");
+    external_repo(&main);
+    git(&main, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    map(&f, &linked);
+    let unplugged = base.join("unplugged");
+    std::fs::rename(&drive, &unplugged).unwrap();
+
+    vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert!(roots.iter().any(|r| r.root.0 == linked && r.unavailable));
+
+    std::fs::rename(&unplugged, &drive).unwrap();
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert!(roots.iter().any(|r| r.root.0 == linked && !r.unavailable));
 }
 
 /// `git worktree add` writes the worktree's gitfile before its gitdir's `commondir` and `HEAD`; a

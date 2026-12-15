@@ -294,6 +294,8 @@ const PATH_BATCH_LIMIT = 200;
 let inflight: Promise<void> | null = null;
 /** The refresh queued behind `inflight` (it may have started before the caller's change). */
 let followUp: Promise<void> | null = null;
+/** The repository rescan Retry started, until it returns. */
+let rescan: Promise<void> | null = null;
 let conflictListener: ((files: FileStatus[]) => void) | null = null;
 let conflictsClearedListener: ((files: FileStatus[]) => void) | null = null;
 
@@ -444,21 +446,29 @@ async function runScheduled(): Promise<void> {
 }
 
 /**
+ * Retry for unreachable repositories: looks for the project's repositories again, then reads the
+ * status. A worktree removed while its watcher events were missed only leaves the cached set
+ * through a rescan. Calls during a rescan share it; one that ends after a project switch reads
+ * nothing.
+ */
+export function rescanRepositories(): Promise<void> {
+  if (rescan) return rescan;
+  const generation = projectGeneration;
+  const current: Promise<void> = call(commands.vcsRefreshRoots())
+    .catch(() => undefined)
+    .then(() => {
+      if (rescan === current) rescan = null;
+      if (generation === projectGeneration) return refreshNow();
+    });
+  rescan = current;
+  return current;
+}
+
+/**
  * Refreshes status + branch info now. Concurrent calls coalesce; the returned
  * promise always settles after a refresh that started after this call, so callers
  * that await it read the state their operation produced.
  */
-/**
- * Retry for unreachable repositories: looks for the project's repositories again, then reads the
- * status. A worktree removed while its watcher events were missed only leaves the cached set
- * through a rescan.
- */
-export function rescanRepositories(): Promise<void> {
-  return call(commands.vcsRefreshRoots())
-    .catch(() => undefined)
-    .then(() => refreshNow());
-}
-
 export function refreshNow(): Promise<void> {
   // A file confirmation can request status immediately after an operation queued a refresh.
   // Consume that timer and its watcher paths in the same full read.
@@ -957,6 +967,7 @@ export function installVcsStore(): () => void {
     const root = project?.root ?? null;
     if (useVcs.getState().root === root && useVcs.getState().available === available) return;
     projectGeneration++;
+    rescan = null;
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);

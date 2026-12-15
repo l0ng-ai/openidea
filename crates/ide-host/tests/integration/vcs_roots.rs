@@ -619,6 +619,10 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     assert_eq!(wt_root.branch_root.0, wt);
     assert!(!healthy_root.unavailable);
     assert_eq!(healthy_root.head.as_deref(), Some("main"));
+    // Retry keeps it: its folder is still there, so it may come back.
+    vcs::vcs_refresh_roots(&host, "main").await.unwrap();
+    let retried = vcs::vcs_roots(&host, "main").await.unwrap();
+    assert!(retried.iter().any(|r| r.root.0 == wt && r.unavailable));
 
     std::fs::rename(&parked_git_dir, &wt_git_dir).unwrap();
     let restored = vcs::vcs_roots(&host, "main").await.unwrap();
