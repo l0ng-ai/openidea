@@ -292,6 +292,8 @@ for (const placement of ["editor", "toolWindow"] as const) {
       expect(Math.abs((await stream.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(1);
       const jump = page.getByRole("button", { name: "Jump to Latest" });
       await expect(jump).toBeVisible();
+      const rowRight = await stream.evaluate((el) => el.lastElementChild!.getBoundingClientRect().right);
+      expect(await jump.evaluate((el) => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(rowRight);
       await jump.click();
       await expect
         .poll(() => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
