@@ -2816,7 +2816,10 @@ export const commands = {
 	 *  frontend's IDE-level `storage` (live / file templates, macros) to `path`.
 	 */
 	settingsExport: (path: string, storage: { [key in string]: string }) => typedError<null, IdeError>(__TAURI_INVOKE("settings_export", { path, storage })),
-	/**  Effective settings for the window's project, or global settings without one. */
+	/**
+	 *  Effective settings for the window's project, or global settings without one. What plugins
+	 *  contribute (`project-structure.set`) is left out: the Settings dialog writes from these.
+	 */
 	settingsGet: () => __TAURI_INVOKE<Settings_Serialize>("settings_get"),
 	/**
 	 *  Defaults plus the global layer, without any project's values: what new

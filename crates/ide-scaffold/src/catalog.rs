@@ -391,7 +391,7 @@ pub(crate) fn info(def: &Def) -> GeneratorInfo {
 pub fn catalog() -> Vec<GeneratorInfo> {
     let builtins = defs();
     let mut seen: BTreeSet<String> = builtins.iter().map(|d| d.id.clone()).collect();
-    let mut all: Vec<Arc<Def>> = builtins.iter().cloned().collect();
+    let mut all: Vec<Arc<Def>> = builtins.to_vec();
 
     if let Ok(plugins) = plugin_entries().read() {
         for entry in plugins.iter() {
