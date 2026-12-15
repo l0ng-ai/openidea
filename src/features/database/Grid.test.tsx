@@ -614,19 +614,18 @@ describe("JSON value editor (#2333)", () => {
   });
 
   it("moves the Value panel below the grid and back, and remembers where", () => {
-    const { container, unmount } = render(
+    const { unmount } = render(
       <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
     );
-    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    const divider = () => screen.getByRole("separator", { name: "Resize value panel" });
     fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
-    expect(panel().className).toMatch(/sidePanelBottom/);
-    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
     unmount();
     render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
-    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
-    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("vertical");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
   });
 

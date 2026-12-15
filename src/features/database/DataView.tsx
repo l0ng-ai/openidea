@@ -6,18 +6,35 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
-  type PointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import clsx from "clsx";
+import type { GroupImperativeHandle } from "react-resizable-panels";
 import { create } from "zustand";
-import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
+import {
+  Button,
+  Checkbox,
+  Icon,
+  IconButton,
+  Input,
+  Popup,
+  SearchField,
+  Select,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  Tabs,
+  T,
+  type MenuItem,
+} from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
@@ -167,24 +184,13 @@ function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[
 
 type PanelPosition = "right" | "bottom";
 const PANEL_POSITION_KEY = "openidea.database.panelPosition.v1";
-const PANEL_SIZE_KEY = "openidea.database.panelSize.v1";
-/** The stylesheet's clamp minimums; the max stays with the CSS (`max-width: 50%` / `max-height: 60%`). */
-const PANEL_MIN_RIGHT = 160;
-const PANEL_MIN_BOTTOM = 120;
 
 /** Where the Record / Value / Aggregates panel sits beside the grid, the same in every data view. */
-const usePanelPosition = create<{ position: PanelPosition; size: number | null }>(() => {
-  let size: number | null = null;
+const usePanelPosition = create<{ position: PanelPosition }>(() => {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(PANEL_SIZE_KEY) ?? "null");
-    size = typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right" };
   } catch {
-    size = null;
-  }
-  try {
-    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right", size };
-  } catch {
-    return { position: "right", size };
+    return { position: "right" };
   }
 });
 
@@ -192,17 +198,6 @@ function setPanelPosition(position: PanelPosition): void {
   usePanelPosition.setState({ position });
   try {
     localStorage.setItem(PANEL_POSITION_KEY, position);
-  } catch {
-    // Still applies until the IDE restarts.
-  }
-}
-
-/** `null`: the size comes back from the stylesheet's clamp. */
-function setPanelSize(size: number | null): void {
-  usePanelPosition.setState({ size });
-  try {
-    if (size == null) localStorage.removeItem(PANEL_SIZE_KEY);
-    else localStorage.setItem(PANEL_SIZE_KEY, String(size));
   } catch {
     // Still applies until the IDE restarts.
   }
@@ -396,9 +391,49 @@ export function DataView(props: DataViewProps) {
     : props.sort;
 
   const panelAtBottom = usePanelPosition((s) => s.position === "bottom");
+  const split = useRef<GroupImperativeHandle>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const storageKey = panel ? `openidea.database.panelSize.v1.${panelAtBottom ? "bottom" : "right"}` : undefined;
+  // Until the first resize keep the original 38% default capped at 300px (360px below).
+  const reset = useCallback(() => {
+    const element = host.current;
+    if (!element) return;
+    const extent = panelAtBottom ? element.clientHeight : element.clientWidth;
+    const value = Math.min(38, ((panelAtBottom ? 360 : 300) * 100) / extent);
+    split.current?.setLayout({ grid: 100 - value, value });
+  }, [panelAtBottom]);
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (!storageKey || !element) return;
+    const update = () => {
+      try {
+        if (localStorage.getItem(storageKey)) return;
+      } catch {
+        // The splitter also works with storage disabled.
+      }
+      reset();
+    };
+    // Let SplitGroup recalculate its pixel minimums for the new container size first.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [storageKey, reset]);
   return (
-    <div className={clsx(styles.dataView, panelAtBottom && styles.dataViewStacked)}>
-      <div className={styles.dataMain}>
+    <SplitGroup
+      className={styles.dataView}
+      orientation={panelAtBottom ? "vertical" : "horizontal"}
+      storageKey={storageKey}
+      groupRef={split}
+      elementRef={host}
+    >
+      <SplitPanel id="grid" title="Grid" className={styles.dataMain}>
         {searchOpen && (
           <GridSearchBar
             inputRef={searchInput}
@@ -462,7 +497,7 @@ export function DataView(props: DataViewProps) {
           )}
         </div>
         {props.pager && <div className={styles.pagerDock}>{props.pager}</div>}
-      </div>
+      </SplitPanel>
       {filterAt && (
         <FilterPopup
           anchor={filterAt.anchor}
@@ -482,21 +517,40 @@ export function DataView(props: DataViewProps) {
         />
       )}
       {panel && (
-        <SidePanel
-          panel={panel}
-          onPanelChange={onPanelChange}
-          columns={columns}
-          range={range}
-          value={(r, c) => value(at(r), c)}
-          truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
-          loadFull={
-            props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
-          }
-          editable={!!props.editable && !!props.onEdit && !!range && props.rowState?.(at(range.lead.row)) !== "deleted"}
-          onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
-        />
+        <>
+          <SplitHandle
+            aria-label={tx("Resize value panel")}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              reset();
+            }}
+          />
+          <SplitPanel
+            id="value"
+            title="Value panel"
+            defaultSize="38%"
+            minSize={panelAtBottom ? "120px" : "160px"}
+            maxSize={panelAtBottom ? "60%" : "50%"}
+          >
+            <SidePanel
+              panel={panel}
+              onPanelChange={onPanelChange}
+              columns={columns}
+              range={range}
+              value={(r, c) => value(at(r), c)}
+              truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
+              loadFull={
+                props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
+              }
+              editable={
+                !!props.editable && !!props.onEdit && !!range && props.rowState?.(at(range.lead.row)) !== "deleted"
+              }
+              onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
+            />
+          </SplitPanel>
+        </>
       )}
-    </div>
+    </SplitGroup>
   );
 }
 
@@ -675,42 +729,8 @@ function SidePanel(props: {
 }) {
   const { range, value, columns } = props;
   const bottom = usePanelPosition((s) => s.position === "bottom");
-  const size = usePanelPosition((s) => s.size);
-  const aside = useRef<HTMLElement | null>(null);
-  const drag = useRef<{ x: number; y: number; size: number } | null>(null);
-  const startDrag = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const rect = aside.current?.getBoundingClientRect();
-    if (rect) drag.current = { x: e.clientX, y: e.clientY, size: bottom ? rect.height : rect.width };
-  };
-  const moveDrag = (e: PointerEvent<HTMLDivElement>) => {
-    const start = drag.current;
-    if (!start) return;
-    const delta = bottom ? start.y - e.clientY : start.x - e.clientX;
-    setPanelSize(Math.max(bottom ? PANEL_MIN_BOTTOM : PANEL_MIN_RIGHT, Math.round(start.size + delta)));
-  };
   return (
-    <aside
-      ref={aside}
-      className={clsx(styles.sidePanel, bottom && styles.sidePanelBottom)}
-      style={size != null ? (bottom ? { height: size } : { width: size }) : undefined}
-      aria-label={tx("Value panel")}
-    >
-      <div
-        className={bottom ? styles.panelResizerBottom : styles.panelResizer}
-        role="separator"
-        aria-orientation={bottom ? "horizontal" : "vertical"}
-        aria-label={tx("Resize value panel")}
-        onPointerDown={startDrag}
-        onPointerMove={moveDrag}
-        onPointerUp={() => (drag.current = null)}
-        onDoubleClick={() => {
-          drag.current = null;
-          setPanelSize(null);
-        }}
-      />
+    <aside className={styles.sidePanel} aria-label={tx("Value panel")}>
       <div className={styles.sidePanelHead}>
         <Tabs
           variant="compact"

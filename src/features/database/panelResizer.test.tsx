@@ -1,67 +1,33 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { DataView } from "./DataView";
-import type { GridColumn } from "./Grid";
 
-const columns: GridColumn[] = [{ name: "id", type: "int4" }];
-
-const DataViewPanel = () => (
-  <DataView columns={columns} rowCount={1} value={() => "x"} panel="record" onPanelChange={() => {}} />
+const columns = [{ name: "body", type: "text" }];
+const view = (panel: "record" | "value" | "aggregates" | null) => (
+  <DataView columns={columns} rowCount={1} value={() => "first\nsecond"} panel={panel} onPanelChange={() => {}} />
 );
+const divider = () => screen.getByRole("separator", { name: "Resize value panel" });
+const key = "openidea.database.panelSize.v1.right";
 
-const panel = () => screen.getByRole("complementary", { name: "Value panel" });
-const separator = () => screen.getByRole("separator", { name: "Resize value panel" });
-
-/** jsdom has no layout: present the panel at the stylesheet default's midpoint, 230px. */
-const atDefaultWidth = () => {
-  panel().getBoundingClientRect = () =>
-    ({ x: 0, y: 0, width: 230, height: 300, top: 0, left: 0, right: 230, bottom: 300, toJSON: () => ({}) }) as DOMRect;
-};
-
-const drag = (el: Element, dx: number, dy: number) => {
-  fireEvent.pointerDown(el, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
-  fireEvent.pointerMove(el, { buttons: 1, clientX: 100 + dx, clientY: 100 + dy, pointerId: 1 });
-  fireEvent.pointerUp(el, { clientX: 100 + dx, clientY: 100 + dy, pointerId: 1 });
-};
-
-beforeEach(() => {
+afterEach(() => {
+  cleanup();
   localStorage.clear();
-  Element.prototype.setPointerCapture ??= () => {};
 });
 
-afterEach(cleanup);
+it("uses one focusable separator across panel tabs and removes it with the panel", () => {
+  const { rerender } = render(view(null));
+  expect(screen.queryByRole("separator", { name: "Resize value panel" })).toBeNull();
+  for (const tab of ["record", "value", "aggregates"] as const) {
+    rerender(view(tab));
+    expect(divider().tabIndex).toBe(0);
+    expect(divider().getAttribute("aria-orientation")).toBe("vertical");
+  }
+});
 
-describe("DataView panel resizer", () => {
-  it("resizes the panel by dragging the separator and remembers the size", () => {
-    render(<DataViewPanel />);
-    atDefaultWidth();
-    drag(separator(), -40, 0);
-    expect(panel().style.width).toBe("270px");
-    expect(localStorage.getItem("openidea.database.panelSize.v1")).toBe("270");
-  });
-
-  it("never shrinks below the stylesheet's minimum", () => {
-    render(<DataViewPanel />);
-    atDefaultWidth();
-    drag(separator(), 400, 0);
-    expect(panel().style.width).toBe("160px");
-  });
-
-  it("a double-click returns the panel to the stylesheet size", () => {
-    render(<DataViewPanel />);
-    atDefaultWidth();
-    drag(separator(), -40, 0);
-    fireEvent.dblClick(separator());
-    expect(panel().style.width).toBe("");
-    expect(localStorage.getItem("openidea.database.panelSize.v1")).toBeNull();
-  });
-
-  it("with the panel at the bottom, dragging up grows its height", () => {
-    render(<DataViewPanel />);
-    atDefaultWidth();
-    fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
-    drag(separator(), 0, -50);
-    expect(panel().style.height).toBe("350px");
-    expect(localStorage.getItem("openidea.database.panelSize.v1")).toBe("350");
-  });
+it("restores a saved split and persists the shared splitter reset", () => {
+  localStorage.setItem(key, JSON.stringify({ grid: 70, value: 30 }));
+  render(view("value"));
+  expect(divider().getAttribute("aria-valuenow")).toBe("70");
+  fireEvent.doubleClick(divider());
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ grid: 62, value: 38 });
 });
