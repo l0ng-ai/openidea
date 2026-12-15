@@ -4152,7 +4152,11 @@ WASI, plus the host functions above. Every call into the plugin is bounded:
   providers (syntax, completion, code actions, navigation, line markers) get
   50 ms — a later result is dropped, but the instance keeps running — and are
   interrupted at 500 ms;
-- **memory:** 256 MiB of linear memory.
+- **memory:** 256 MiB total across all of the plugin's linear memories;
+- **table elements:** 1,048,576 total across all of the plugin's tables.
+
+Typical Rust components are unaffected. If growing a table would exceed
+the total element limit, the plugin traps.
 
 Each active plugin runs on its own thread; calls are queued, never run
 concurrently in one instance. A panic, trap, permission violation or exceeded
