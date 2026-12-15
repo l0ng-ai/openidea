@@ -49,6 +49,11 @@ describe("clipboard formats", () => {
     expect(parseGridPaste(toTsv(null, [['"hello"']]), 1)).toEqual([['"hello"']]);
   });
 
+  it("pastes a trailing newline as the final empty record the copy produced", () => {
+    expect(parseGridPaste(toTsv(null, [["Alice"], [""]]), 1)).toEqual([["Alice"], [""]]);
+    expect(parseGridPaste("Alice\nBob", 1)).toEqual([["Alice"], ["Bob"]]);
+  });
+
   it("copies RFC 4180 CSV", () => {
     expect(
       toCsv(
