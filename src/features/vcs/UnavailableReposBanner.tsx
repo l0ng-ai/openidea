@@ -1,7 +1,8 @@
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
+import { call, commands } from "@/platform/ipc";
 import { Icon, T } from "@/ui";
-import { repoName, rescanRepositories, useVcs } from "./store";
+import { refreshNow, repoName, useVcs } from "./store";
 import styles from "./common.module.css";
 
 /** Banner shown in Commit and Git Log views while one or more mapped repositories are unreachable. */
@@ -24,7 +25,9 @@ export function UnavailableReposBanner() {
         className={styles.linkButton}
         disabled={loading}
         onClick={() => {
-          void rescanRepositories();
+          void refreshNow();
+          // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+          void call(commands.vcsRefreshRoots()).catch(() => undefined);
           void executeAction("project.refresh");
         }}
       >

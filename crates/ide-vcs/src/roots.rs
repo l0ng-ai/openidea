@@ -265,8 +265,10 @@ impl Repos {
     }
 
     /// This set without the linked worktrees Git removed ([`Repo::is_unregistered_worktree`]),
-    /// keeping the others and the primary one; `None` when there are none.
-    pub fn without_unregistered_worktrees(&self, project_root: &Path) -> Option<Self> {
+    /// keeping the others and the primary one; `None` when there are none. A removed primary is
+    /// replaced as a scan would: the repository of `mapped_root` with Directory Mappings
+    /// ([`Self::mapped`]), otherwise the first one ([`Self::discover_roots`]).
+    pub fn without_unregistered_worktrees(&self, mapped_root: Option<&Path>) -> Option<Self> {
         let repos: Vec<Arc<Repo>> = self.repos.iter().filter(|r| !r.is_unregistered_worktree()).cloned().collect();
         if repos.len() == self.repos.len() {
             return None;
@@ -274,8 +276,9 @@ impl Repos {
         let kept_primary =
             self.primary.and_then(|i| self.repos.get(i)).and_then(|p| repos.iter().position(|r| Arc::ptr_eq(r, p)));
         let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
-        let primary =
-            kept_primary.or_else(|| innermost(&roots, project_root, false)).or((!repos.is_empty()).then_some(0));
+        let primary = kept_primary
+            .or_else(|| mapped_root.and_then(|root| innermost(&roots, root, false)))
+            .or((!repos.is_empty()).then_some(0));
         Some(Self { repos, primary })
     }
 
@@ -1009,14 +1012,42 @@ mod tests {
         }
         let repos = Repos::discover(&root, &|_| false).unwrap();
         assert_eq!(repos.all().len(), 3);
-        assert!(repos.without_unregistered_worktrees(&root).is_none());
+        assert!(repos.without_unregistered_worktrees(None).is_none());
 
         git(&root, &["worktree", "remove", removed.to_str().unwrap()]);
         // Deleted without Git: still registered (prunable), like a worktree whose drive went away.
         std::fs::remove_dir_all(&deleted).unwrap();
-        let retried = repos.without_unregistered_worktrees(&root).unwrap();
+        let retried = repos.without_unregistered_worktrees(None).unwrap();
         assert_eq!(retried.roots(), [root.clone(), deleted.clone()]);
         assert_eq!(retried.primary().unwrap().root(), root);
+    }
+
+    #[test]
+    fn retry_replaces_a_removed_primary_as_a_workspace_scan_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let init = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            git_init(dir);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        };
+        let (z, b, main) = (base.join("z"), base.join("b"), base.join("main"));
+        for dir in [&z, &b, &main] {
+            init(dir);
+        }
+        std::fs::create_dir(z.join("module")).unwrap();
+        let wt = base.join("a-wt");
+        git(&main, &["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()]);
+        // A workspace opened at /z/module with /a-wt and /b attached, no Directory Mappings.
+        let repos = Repos::discover_roots(&[z.join("module"), wt.clone(), b.clone()], &|_| false).unwrap();
+        assert_eq!(repos.primary().unwrap().root(), wt);
+
+        git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+        let retried = repos.without_unregistered_worktrees(None).unwrap();
+        let scanned = Repos::discover_roots(&[z.join("module"), b.clone()], &|_| false).unwrap();
+        assert_eq!(retried.roots(), scanned.roots());
+        assert_eq!(retried.primary().unwrap().root(), scanned.primary().unwrap().root());
+        assert_eq!(retried.primary().unwrap().root(), b);
     }
 
     #[test]

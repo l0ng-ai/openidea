@@ -4,8 +4,14 @@ import { provideNotificationService } from "@/workbench/contributions";
 
 const mocks = vi.hoisted(() => ({
   executeAction: vi.fn(),
-  rescanRepositories: vi.fn(() => Promise.resolve()),
+  refreshNow: vi.fn(() => Promise.resolve()),
+  refreshRoots: vi.fn(() => Promise.resolve({ status: "ok" as const, data: null })),
 }));
+
+vi.mock("@/platform/ipc", async (original) => {
+  const real = await original<typeof import("@/platform/ipc")>();
+  return { ...real, commands: { ...real.commands, vcsRefreshRoots: mocks.refreshRoots } };
+});
 
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
@@ -14,7 +20,7 @@ vi.mock("@/platform/actions", async (original) => ({
 
 vi.mock("../store", async (original) => ({
   ...(await original<typeof import("../store")>()),
-  rescanRepositories: mocks.rescanRepositories,
+  refreshNow: mocks.refreshNow,
 }));
 
 import { installUnavailableReposNotice } from "../index";
@@ -25,7 +31,8 @@ const initial = useVcs.getState();
 
 beforeEach(() => {
   mocks.executeAction.mockReset();
-  mocks.rescanRepositories.mockReset().mockResolvedValue(undefined);
+  mocks.refreshNow.mockReset().mockResolvedValue(undefined);
+  mocks.refreshRoots.mockClear();
 });
 
 afterEach(() => {
@@ -47,7 +54,8 @@ describe("UnavailableReposBanner", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Repository external is unavailable");
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(mocks.rescanRepositories).toHaveBeenCalledOnce();
+    expect(mocks.refreshNow).toHaveBeenCalledOnce();
+    expect(mocks.refreshRoots).toHaveBeenCalledOnce();
     expect(mocks.executeAction).toHaveBeenCalledWith("project.refresh");
 
     fireEvent.click(screen.getByRole("button", { name: "Directory Mappings…" }));
@@ -81,7 +89,8 @@ describe("installUnavailableReposNotice", () => {
         title: "Repository a is unavailable",
       });
       notify.mock.calls[0]![0].actions![0]!.run();
-      expect(mocks.rescanRepositories).toHaveBeenCalledOnce();
+      expect(mocks.refreshNow).toHaveBeenCalledOnce();
+      expect(mocks.refreshRoots).toHaveBeenCalledOnce();
       expect(mocks.executeAction).toHaveBeenCalledWith("project.refresh");
 
       act(() => {

@@ -2215,7 +2215,11 @@ impl Project {
     /// couldn't see it, and keeps every other known repository (one that is only unreachable comes
     /// back by itself). Whether anything was dropped.
     pub fn retry_repositories(&self) -> bool {
-        let Some(kept) = self.repos.read().without_unregistered_worktrees(&self.root) else { return false };
+        // As in `discover_repositories`: a set with Directory Mappings went through `Repos::mapped`.
+        let mapped = !self.settings.effective().vcs.mappings.is_empty();
+        let Some(kept) = self.repos.read().without_unregistered_worktrees(mapped.then_some(self.root.as_path())) else {
+            return false;
+        };
         // The metadata watches stay: a kept repository that is away now can't list its git
         // directories, and nothing would watch them again once it is back.
         publish_repositories(&self.root, &self.repos, None, &self.sink, self.is_trusted(), kept);

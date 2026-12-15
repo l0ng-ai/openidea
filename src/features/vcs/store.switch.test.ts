@@ -14,7 +14,6 @@ import {
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
-  rescanRepositories,
   scheduleRefresh,
   selectRepo,
   useVcs,
@@ -89,61 +88,6 @@ afterEach(() => {
   vi.mocked(isTauri).mockReset();
   useProject.setState(useProject.getInitialState(), true);
   useVcs.setState(useVcs.getInitialState(), true);
-});
-
-describe("Retry for unavailable repositories", () => {
-  it("reads the status only once the repositories were looked for again", async () => {
-    useProject.setState({ project: git });
-    await refreshNow();
-    const rescan = deferred<Ok<null>>();
-    const refresh = vi.spyOn(commands, "vcsRefreshRoots").mockReturnValue(rescan.promise);
-    vi.mocked(commands.vcsRoots).mockClear();
-    vi.mocked(commands.vcsStatus).mockClear();
-    const retried = rescanRepositories();
-    await Promise.resolve();
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(commands.vcsRoots).not.toHaveBeenCalled();
-    expect(commands.vcsStatus).not.toHaveBeenCalled();
-    rescan.resolve(ok(null));
-    await retried;
-    expect(commands.vcsRoots).toHaveBeenCalled();
-    expect(commands.vcsStatus).toHaveBeenCalled();
-  });
-
-  it("looks again once after a rescan for the Retries pressed during it", async () => {
-    useProject.setState({ project: git });
-    await refreshNow();
-    const first = deferred<Ok<null>>();
-    const refresh = vi
-      .spyOn(commands, "vcsRefreshRoots")
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValue(ok(null));
-    const retried = rescanRepositories();
-    const again = rescanRepositories();
-    expect(rescanRepositories()).toBe(again);
-    await Promise.resolve();
-    expect(refresh).toHaveBeenCalledOnce();
-    first.resolve(ok(null));
-    await retried;
-    await again;
-    expect(refresh).toHaveBeenCalledTimes(2);
-  });
-
-  it("reads nothing for a rescan that returns after the project changed", async () => {
-    useProject.setState({ project: git });
-    await refreshNow();
-    const rescan = deferred<Ok<null>>();
-    vi.spyOn(commands, "vcsRefreshRoots").mockReturnValue(rescan.promise);
-    const retried = rescanRepositories();
-    useProject.setState({ project: { ...git, root: "/c", name: "c" } });
-    await refreshNow();
-    const version = useVcs.getState().version;
-    vi.mocked(commands.vcsStatus).mockClear();
-    rescan.resolve(ok(null));
-    await retried;
-    expect(commands.vcsStatus).not.toHaveBeenCalled();
-    expect(useVcs.getState().version).toBe(version);
-  });
 });
 
 it("updates the notification as conflicts are resolved and reopened", () => {
