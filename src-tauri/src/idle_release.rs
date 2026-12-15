@@ -29,10 +29,10 @@ struct Entry {
 pub struct Released(Mutex<HashMap<String, Entry>>);
 
 /// Navigates this project window to a blank page; `false` when it must stay loaded.
+/// `docs`: the documents the page holds open, released with it (the loaded page opens them again).
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-/// `docs`: the documents the page holds open, released with it (the loaded page opens them again).
 pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<DocId>) -> IdeResult<bool> {
     let label = window.label();
     let project = app.state::<AppState>().project(label).ok().filter(|p| !p.light);
@@ -177,6 +177,11 @@ fn restore(app: &AppHandle, label: &str, close: bool) {
         if entry.restoring.is_some_and(|at| at.elapsed() < RESTORE_TIMEOUT) {
             return;
         }
+        // A slow or silent page that did load is the app again: loading it once more would reset it.
+        if entry.restoring.is_some() && !window_is_blank(app, label) {
+            entries.remove(label);
+            return;
+        }
         entry.restoring = Some(Instant::now());
         entry.url.clone()
     };
@@ -229,6 +234,11 @@ pub fn close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) -> 
         return false;
     };
     if restoring.is_some_and(|at| at.elapsed() >= RESTORE_TIMEOUT) {
+        if !window_is_blank(app, label) {
+            // The page loaded after all: its own close flow handles this close.
+            app.state::<Released>().0.lock().remove(label);
+            return false;
+        }
         // The old page's close listener still holds the close back; nothing in this window needs it.
         tracing::warn!(window = label, "released window page did not come back: closing it");
         let _ = window.destroy();
@@ -257,7 +267,10 @@ fn close_if_not_back(app: AppHandle, label: String) {
                 return;
             }
         }
-        if let Some(window) = app.get_webview_window(&label) {
+        // A page that loaded keeps the close for its own flow (unsaved changes) once it reports back.
+        if window_is_blank(&app, &label)
+            && let Some(window) = app.get_webview_window(&label)
+        {
             tracing::warn!(window = label, "released window page did not come back: closing it");
             let _ = window.destroy();
         }
