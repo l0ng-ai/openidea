@@ -250,7 +250,8 @@ its component with `plugins/build.sh crates/ide-plugin/tests/fixtures/file-templ
 
 ### Background associations
 
-`[[contributes.documentIndexers]]` declares file `extensions` and requires the optional
+`[[contributes.documentIndexers]]` declares file `extensions`, and since API 1.24 file
+`filenames` (exact or with `*` / `?`, e.g. `BUILD`, `.bazelrc`), and requires the optional
 `document-indexer` export. It publishes cross-file associations (definitions, references,
 aliases and gutter markers) in background batches, not on the editing path. See
 [Background document indexers](indexing.md).
@@ -450,6 +451,14 @@ Call `host::refresh_run_configurations(project)` (`run.refresh-configurations`,
 requiring `[[contributes.runConfigurations]]` and no extra capability) to ask the
 IDE to asynchronously re-list this plugin's dynamic run configurations after a
 background sync or out-of-band state update without needing `ide.commands`.
+
+- **Document indexers by file name.** `[[contributes.documentIndexers]]` takes
+  `filenames` next to `extensions`: exact names or `*` / `?` patterns, matched as a
+  language's `filenames` (`["BUILD", "WORKSPACE", ".bazelrc", "*.bzl.template"]`). A file is
+  indexed when its extension or its name matches; extensionless build files and dotfiles
+  can now be indexed, and Go to Declaration, Find Usages and Rename through the graph
+  reach them. Entries are names, not paths (no `/`); at most 32. Either list may be empty,
+  not both.
 
 ### API 1.23
 
