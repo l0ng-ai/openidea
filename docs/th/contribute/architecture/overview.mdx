@@ -1,0 +1,102 @@
+---
+title: "ภาพรวมสถาปัตยกรรม"
+description: "โปรเซสและเลเยอร์ต่าง ๆ ของ OpenIDEA: Tauri shell, webview frontend, Rust host ที่ไม่มี UI, feature crate, เซิร์ฟเวอร์ภายนอก, ปลั๊กอิน และ remote server"
+---
+
+OpenIDEA เป็นแอปเดสก์ท็อปที่สร้างด้วย Tauri 2 ส่วนของ UI เป็นฟรอนต์เอนด์ React + CodeMirror 6 ที่ทำงานใน webview ของระบบ ส่วนทุกอย่างที่ยุ่งเกี่ยวกับดิสก์ โปรเซส หรือเครือข่ายจะทำงานใน Rust ฝั่ง Rust ถูกออกแบบให้แบ็กเอนด์ชุดเดียวกันนี้สามารถรันทั้งภายในแอปเดสก์ท็อป และรันบนเครื่องอื่นในฐานะ `openidea-server` สำหรับการพัฒนาระยะไกลได้
+
+## ภาพรวมระบบ
+
+```mermaid
+flowchart TB
+  subgraph Desktop["แอปเดสก์ท็อป (หนึ่งโปรเซส)"]
+    direction TB
+    subgraph Webview["Webview: src/"]
+      WB["workbench + features<br/>actions, keymaps, contributions"]
+      ED["editor: CodeMirror 6"]
+      PL["platform/ipc<br/>call, onIdeEvent, Channel"]
+      WB --> PL
+      ED --> PL
+    end
+    subgraph Shell["src-tauri: glue"]
+      CMD["commands/*.rs<br/>typed IPC adapters"]
+      EV["events.rs: TauriSink<br/>ide://event"]
+      RD["remote_dev.rs<br/>remote_invoke"]
+    end
+    subgraph Host["ide-host: Host (ไม่มี UI toolkit)"]
+      OPS["ops/: shared command implementations"]
+      PRJ["Project ต่อหน้าต่าง<br/>documents, LSP, index, VCS"]
+      PH["plugins: PluginHost"]
+    end
+    CRATES["feature crates<br/>ide-lsp, ide-dap, ide-index, ide-vcs,<br/>ide-search, ide-run, ide-terminal..."]
+    CORE["ide-core: shared types"]
+    PL -- "invoke (JSON)" --> CMD
+    EV -- "IdeEvent" --> PL
+    CMD --> OPS
+    OPS --> PRJ
+    PRJ --> CRATES
+    PH --> WASM["ide-plugin: wasmtime<br/>หนึ่ง actor thread ต่อปลั๊กอิน"]
+    CRATES --> CORE
+  end
+  LS["language servers"]
+  DA["debug adapters"]
+  TOOLS["git, build tools, PTYs, ACP agents"]
+  MCP["AI agents ภายนอก"]
+  CRATES -- "LSP / JSON-RPC over stdio" --> LS
+  CRATES -- "DAP" --> DA
+  CRATES --> TOOLS
+  MCP -- "MCP over HTTP 127.0.0.1" --> Host
+  subgraph Remote["เครื่องระยะไกล"]
+    SRV["openidea-server --stdio<br/>ide-host: Host + rpc"]
+  end
+  RD -- "JSON-RPC ผ่าน SSH / wsl.exe / docker exec" --> SRV
+```
+
+## เลเยอร์ต่าง ๆ
+
+| เลเยอร์            | ตำแหน่ง           | บทบาท                                                                                                                                                                                                                    |
+| ------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Frontend           | `src/`            | การเรนเดอร์ การโต้ตอบ และสถานะของเอดิเตอร์ ฟีเจอร์ต่าง ๆ จะลงทะเบียน action, tool window และส่วนขยายของเอดิเตอร์ โดยติดต่อแบ็กเอนด์ผ่าน binding ที่สร้างขึ้นเท่านั้น ดู [Frontend](/th/contribute/architecture/frontend) |
+| Generated bindings | `src/bindings.ts` | TypeScript ที่มีชนิดข้อมูลครบถ้วนสำหรับทุก command และ IPC type สร้างโดย tauri-specta ห้ามแก้ไขด้วยมือ ดู [IPC](/th/contribute/architecture/ipc)                                                                         |
+| Desktop shell      | `src-tauri/`      | ทำหน้าที่เชื่อมเท่านั้น: `AppState`, `commands/<domain>.rs` หนึ่งไฟล์ต่อโดเมน, event sink, หน้าต่าง, เมนู และไคลเอนต์สำหรับการพัฒนาระยะไกล ไม่มี domain logic อยู่ข้างใน                                                 |
+| Host               | `crates/ide-host` | แบ็กเอนด์ของ IDE ที่ไม่ผูกกับ UI toolkit: โปรเจกต์ต่อหน้าต่าง, การตั้งค่า, เทอร์มินัล, โปรเซส, ระดับความน่าเชื่อถือ, ปลั๊กอิน, MCP และ `ops/` ซึ่งเป็นส่วนทำงานที่ทั้งคำสั่งเดสก์ท็อปและ `openidea-server` เรียกใช้      |
+| Feature crates     | `crates/ide-*`    | แยกหนึ่งโดเมนต่อหนึ่ง crate (LSP, DAP, index, git, search, run, database…) พึ่งพา `ide-core` และไม่ยุ่งเกี่ยวกับโค้ดภายในของ crate อื่น ดู [Crates](/th/contribute/architecture/crates)                                  |
+| Shared vocabulary  | `crates/ide-core` | Id, พิกัดข้อความ, `IdeError`, `IdeEvent`, ชนิดข้อมูลของการตั้งค่า — ทุกอย่างที่ส่งข้ามระหว่าง crate หรือข้ามขอบเขต IPC                                                                                                   |
+
+## โปรเซสต่าง ๆ
+
+- **โปรเซสของแอป** เป็นโฮสต์ของทั้ง webview และ Rust backend ทั้งหมด (Tokio runtime รวมถึง blocking pool) มีแบ็กเอนด์เพียงชุดเดียวสำหรับทุกหน้าต่าง โดยหน้าต่างโปรเจกต์แต่ละบานจะเป็นเจ้าของ `Project` หนึ่งตัวใน host
+- **Language server และ debug adapter** เป็นโปรเซสลูก (child process) ที่เริ่มทำงานแบบ lazy ตามภาษาและ workspace root จาก `languages/<id>.toml` แบ็กเอนด์สื่อสารด้วย LSP / DAP (`ide-lsp`, `ide-dap` ผ่าน `ide-jsonrpc`) ดู[ระบบช่วยเขียนโค้ดอัจฉริยะ (Code intelligence)](/th/contribute/architecture/code-intelligence)
+- **เครื่องมือภายนอก** จะถูกรันผ่าน CLI ของเครื่องมือนั้น ๆ เมื่อต้องการให้พฤติกรรมเหมือนกับบรรทัดคำสั่งทุกประการ: `git` สำหรับคำสั่งเขียน (การอ่านใช้ gitoxide ภายในโปรเซส), `docker`, `adb`, `gh`, Maven/Gradle และ coding agent ผ่าน ACP
+- **ปลั๊กอิน** รันภายในโปรเซสในรูปแบบ WebAssembly component โดยแต่ละตัวมีเธรดและ sandboxed store เป็นของตัวเอง ดู [Plugin host](/th/contribute/architecture/plugin-host)
+- **`openidea-server`** คือ `Host` ตัวเดียวกันแต่เปลี่ยนส่วนหน้าเป็น JSON-RPC แทน Tauri ตัวแอปเดสก์ท็อปจะเปิดใช้งานผ่าน SSH, WSL หรือ `docker exec` แล้วส่งต่อคำสั่งของหน้าต่างระยะไกลไปที่นั่น ดู[การพัฒนาระยะไกล](/th/contribute/architecture/remote)
+- **เซิร์ฟเวอร์ในเครื่อง** สำหรับไคลเอนต์ภายนอก: MCP server สำหรับ AI agent (`ide-mcp`) และ static web server ในตัว (`ide-web`) ทั้งคู่เปิดบน `127.0.0.1`
+
+## การไหลของคำขอ
+
+ลองดูตัวอย่างการทำงานของ Find in Files:
+
+1. ฟีเจอร์ค้นหาจอง `RequestId`, สร้าง `Channel` และเรียก `commands.searchStart(request, query, channel)` จาก `src/bindings.ts`
+2. Tauri ส่งต่อคำขอไปยัง `search_start` ใน `src-tauri/src/commands/search.rs` หลังจาก invoke handler ตรวจสอบความน่าเชื่อถือของโปรเจกต์แล้ว
+3. command ส่งต่อไปยัง `ide_host::ops::search::start` ซึ่งลงทะเบียน `CancellationToken` สำหรับคำขอนั้นและรันเอนจิน `ide-search` บน blocking thread
+4. ผลลัพธ์ที่พบในแต่ละไฟล์จะถูกส่งผ่าน channel ทันทีที่เจอ และ command จะ resolve หลังจากส่ง `Done`
+5. หากผู้ใช้กดยกเลิก UI จะเรียก `cancel_request(request)` เพื่อให้ token หยุดการค้นหา
+
+`ops::search::start` ตัวเดียวกันนี้ยังรองรับหน้าต่างระยะไกลด้วย: การเรียก `invoke` จากฟรอนต์เอนด์จะถูกส่งต่อไปยัง `remote_invoke`, เซิร์ฟเวอร์จะรันฟังก์ชันเดียวกันทุกประการ และค่าจาก channel จะถูกส่งกลับมาพร้อม channel id กำกับ
+
+## อ่านต่อ
+
+<CardGroup cols={2}>
+  <Card title="Rust หรือ UI?" href="/th/contribute/architecture/boundaries">
+    ฟีเจอร์ควรอยู่ฝั่งไหน พร้อมตัวอย่างประกอบ
+  </Card>
+  <Card title="IPC" href="/th/contribute/architecture/ipc">
+    Commands, ข้อผิดพลาด, การสตรีม, การยกเลิก และ events
+  </Card>
+  <Card title="Crates" href="/th/contribute/architecture/crates">
+    crate ทั้งหมดในแบ็กเอนด์และหน้าที่ของแต่ละตัว
+  </Card>
+  <Card title="Frontend" href="/th/contribute/architecture/frontend">
+    Actions, keymaps, context keys และ contributions
+  </Card>
+</CardGroup>

@@ -1,0 +1,119 @@
+---
+title: "Plugin host"
+description: "โครงสร้างภายในของระบบปลั๊กอิน: extension kernel, wasmtime component runtime ที่ใช้หนึ่ง actor ต่อปลั๊กอิน, sandbox และขีดจำกัด รวมถึงวิธีที่ส่วนขยายของปลั๊กอินส่งไปถึง UI"
+---
+
+หน้านี้กล่าวถึงฝั่ง host สำหรับผู้ร่วมพัฒนาที่ต้องการแก้ไขส่วนนี้ สำหรับผู้เขียนปลั๊กอินควรเริ่มต้นที่[เอกสารปลั๊กอิน](/th/plugins/index) และเอกสารอ้างอิงหลักสำหรับ API อยู่ที่ [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md)
+
+## สาม crate หลัก
+
+| Crate               | บทบาท                                                                                                                                                                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ide-extension`     | เคอร์เนลที่ไม่ผูกกับ Wasm runtime: manifest `plugin.toml`, `Capability` และ `Risk`, trait `ExtensionPoint` และ `ExtensionRegistry`, ส่วนขยาย UI (`UiStore`, `UiPoint`), บัญชีการอนุญาตสิทธิ์ (grant ledger), แพ็กเกจ, ลายเซ็น และดัชนีตลาดปลั๊กอิน |
+| `ide-plugin`        | WebAssembly runtime: wasmtime พร้อม component model และ WASI preview 2, หนึ่ง `Store` ต่อปลั๊กอิน, เธรด `Actor` ที่ดูแล Store นั้น, ขีดจำกัดการทำงาน และฝั่ง host ของ WIT interface                                                                |
+| `ide-host::plugins` | `PluginHost` ที่ประกอบทุกส่วนเข้าด้วยกัน: แหล่งที่มา, วงจรชีวิต, การขออนุญาต, extension point ที่ host เป็นเจ้าของ, editor provider, view และปลั๊กอินระยะไกล                                                                                       |
+
+ทิศทางการพึ่งพากัน (dependency direction): `ide-core` ← `ide-extension` ← feature crates (extension point ของตัวเอง) และ `ide-plugin` ← `ide-host` (ส่วนประกอบรวม) ส่วน `src-tauri` เพียงแค่นำ `PluginHost` มาปรับต่อเข้ากับ Tauri command `plugin_*` เท่านั้น
+
+Plugin host จะรัน**ในที่เดียวกับที่โปรเจกต์อยู่**: รันในแอปเดสก์ท็อปสำหรับโปรเจกต์ในเครื่อง และรันใน `openidea-server` สำหรับโปรเจกต์ระยะไกล
+
+## อินเทอร์เฟซ (The interface)
+
+[นิยาม WIT](https://github.com/l0ng-ai/openidea/blob/main/wit/plugin.wit) ประกาศเวอร์ชันปัจจุบันของแพ็กเกจ `openidea:plugin` และ component world ต่าง ๆ โดย world พื้นฐานคือ `plugin` ส่วน world อื่น ๆ จะเพิ่ม export สำหรับฟีเจอร์เฉพาะทาง เช่น `plugin-syntax` สำหรับการไฮไลต์ไวยากรณ์ และ `plugin-search` สำหรับผู้ให้บริการค้นหา (search provider) ตัว guest SDK `sdk/rust/openidea-plugin` ห่อหุ้มสิ่งเหล่านี้เป็น Rust API ที่มีชนิดข้อมูลชัดเจนและเก็บสำเนาของ `wit/` ไว้ด้วย โดย `crates/ide-plugin/tests/api_compat.rs` จะตรวจสอบว่าสำเนาทั้งสองตรงกัน
+
+API เวอร์ชันที่ปล่อยออกไปแล้วจะถูกตรึงไว้ไม่ให้เปลี่ยน โครงสร้าง wasmtime จะ resolve ชื่ออินเทอร์เฟซด้วย semver แต่ชนิดข้อมูลของฟังก์ชันต้องตรงกันทุกประการ ดังนั้นเวอร์ชัน 1.x ที่ปล่อยแล้วจะทำได้เพียงเพิ่มเท่านั้น: เพิ่มอินเทอร์เฟซใหม่และ optional export ใหม่ ห้ามแก้ไข record หรือ variant เดิม ดูหัวข้อ _Evolving the plugin API_ ใน `plugins/README.md` ก่อนแก้ไข `wit/`
+
+## วงจรชีวิตของแพ็กเกจ (Package lifecycle)
+
+แหล่งที่มาของแพ็กเกจประกอบด้วย: ปลั๊กอินที่ติดตั้งไว้ (`<plugins_dir>/<id>/`), ปลั๊กอินของโปรเจกต์ (`<project>/.openidea/plugins/*/`, โหลดเฉพาะโปรเจกต์ที่เชื่อถือเท่านั้น) และโฟลเดอร์ที่ลิงก์ด้วย `openidea-plugin link` (`links.json`)
+
+<Steps>
+  <Step title="เตรียมการ (Prepare)">
+    อ่านและแยกวิเคราะห์ manifest จากนั้นให้ extension point ที่เป็นเจ้าของตรวจสอบการประกาศทุกอย่าง
+    (`ExtensionRegistry::prepare`) ขั้นตอนนี้ไม่มีผลข้างเคียงใด ๆ
+  </Step>
+  <Step title="ขอความยินยอม (Consent)">
+    Grant ledger จะตัดสินใจว่าแพ็กเกจสามารถโหลดได้หรือไม่ ปลั๊กอินใหม่และปลั๊กอินของโปรเจกต์ต้องรอความยินยอมจากผู้ใช้
+    และการอัปเดตที่ขอ capability ใหม่จะต้องได้รับการยืนยันอีกครั้ง
+  </Step>
+  <Step title="ยืนยันผล (Commit)">
+    ส่วนขยายทั้งหมดจะมีผลพร้อมกันแบบทั้งหมดหรือไม่เลย (`ExtensionRegistry::commit`) และสามารถถอดถอนออกเป็นรายปลั๊กอินได้
+  </Step>
+  <Step title="เปิดใช้งาน (Activate)">
+    โค้ดจะถูกสร้าง instance ก็ต่อเมื่อเกิดเหตุการณ์กระตุ้นอย่างใดอย่างหนึ่ง: `on-command`, `on-language`, `on-file`,
+    `on-view`, `on-schedule`, `on-event` หรือ `on-startup-finished`
+  </Step>
+</Steps>
+
+ส่วนขยายแบบประกาศ (declarative contributions เช่น เมนู คีย์ลัด รายการบนแถบสถานะ การตั้งค่า ธีม ภาษา…) จะพร้อมใช้งานทันทีหลัง commit ก่อนที่โค้ดของปลั๊กอินจะเริ่มรันเสียอีก
+
+### Extension points
+
+Extension point ถูก implement โดย crate ที่เป็นเจ้าของฟีเจอร์นั้น ๆ เพื่อไม่ให้เคอร์เนลใหญ่โตขึ้นตามจำนวนชนิดของส่วนขยาย ตัวอย่างเช่น `ide-language` เป็นผู้ implement point สำหรับภาษา (`plugin_point.rs`) และ `ide-host::plugins` เป็นผู้ implement provider, run detector, ธีม และ navigation indexer ส่วน UI point (`ui.rs` ใน `ide-extension`, `ui_points.rs` ใน host) จะตรวจสอบเมนู, คีย์แมป, รายการบนแถบสถานะ, การตั้งค่า, view และ custom editor ทั้งหมดภายใน Rust
+
+## Runtime
+
+### หนึ่ง Actor ต่อหนึ่งปลั๊กอิน
+
+Runtime ของปลั๊กอินที่เปิดใช้งานอยู่แต่ละตัวจะรันบนเธรด `Actor` ของตัวเอง (`crates/ide-plugin/src/actor.rs`) ผู้เรียกใช้งานจะส่งงานเข้าคิวและรอผลผ่าน reply channel แทนการถือ lock ข้ามการเรียกใช้ ซึ่งให้คุณสมบัติ 3 ประการ:
+
+- instance จะถูกเรียกใช้งานทีละหนึ่งงานเท่านั้น ไม่มีการรันพร้อมกัน (concurrent)
+- ผู้เรียกในเส้นทางการแก้ไขไฟล์ (เช่น completion, line markers) สามารถหยุดรอเมื่อถึง soft deadline ในขณะที่งานเบื้องหลังยังรันต่อ และจะถูกขัดจังหวะเมื่อถึง hard deadline
+- เธรดใด ๆ ก็สามารถยกเลิกการเรียกใช้งานได้
+
+เธรดที่จอดรอ (parked thread) หนึ่งเธรดต่อปลั๊กอินที่ใช้พลังงานน้อยมาก และปลั๊กอินที่ไม่มีการใช้งานจะถูกเรียกคืนทรัพยากร (ค่าเริ่มต้นคือ 300 วินาที) พร้อมยุติเธรดนั้น
+
+### Sandbox
+
+แต่ละปลั๊กอินจะได้ wasmtime `Store` ของตัวเอง: ไม่มีไดเรกทอรีที่เปิดไว้ล่วงหน้า ไม่มี environment variables ไม่มีเครือข่าย ไม่มีการสืบทอด stdio — มีเพียงนาฬิกาและค่าสุ่มจาก WASI พร้อมด้วย host function เท่านั้น ทุก host function ที่เข้าถึงไฟล์ โปรเซส เครือข่าย หรือการเขียน VCS จะตรวจสอบ capability ที่ผู้ใช้อนุญาต หากไม่มีสิทธิ์จะคืนค่า `denied` และปลั๊กอินยังคงทำงานต่อได้ การอนุญาต path จะถูก resolve เป็นพาธจริงก่อนเปรียบเทียบ และการอนุญาต `process:` จะตรึงพาธสัมบูรณ์และแฮชของโปรแกรมไว้ด้วย
+
+### ขีดจำกัด (Limits)
+
+ค่าเริ่มต้นจาก `Limits` ใน `crates/ide-plugin/src/types.rs`:
+
+| ขีดจำกัด                                     | ค่าเริ่มต้น                                                              |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| Fuel ต่อการเรียก                             | 5·10⁹ (≈ คำสั่ง wasm)                                                    |
+| คำสั่ง (commands), events, การเปิด/ปิดใช้งาน | 5 วินาที (wall clock)                                                    |
+| การเรียกที่เริ่มต้น task (`tasks.begin`)     | 60 วินาที                                                                |
+| Editor providers                             | 50 ms soft (ผลลัพธ์ที่มาช้ากว่านี้จะถูกทิ้ง), 500 ms hard (ถูกขัดจังหวะ) |
+| Linear memory                                | 256 MiB                                                                  |
+| การหน่วงเวลาก่อนรีสตาร์ท (Restart backoff)   | 1 วินาที และเพิ่มเป็นสองเท่าทุกครั้งที่แครชติดต่อกัน                     |
+| จำนวนครั้งที่แครชก่อนขึ้นสถานะ _Failed_      | 3 ครั้งติดต่อกัน                                                         |
+| เรียกคืนเมื่อไม่ได้ใช้งาน (Idle reclaim)     | 300 วินาที                                                               |
+
+Deadline และการยกเลิกถูกบังคับใช้ผ่าน wasmtime epoch interruption: epoch callback ของ store จะตรวจสอบ deadline ต่อการเรียกและแฟล็กการยกเลิก หากเกิด trap (panic, fuel หรือหน่วยความจำหมด, หมดเวลา, ละเมิดสิทธิ์ หรือถูกยกเลิก) instance จะถูกทำเครื่องหมายว่าเสียหาย (poisoned) จากนั้น actor จะทิ้ง instance นั้น และ supervisor ของ host จะสร้าง instance ใหม่ในครั้งถัดไปที่ต้องใช้งาน การเรียกที่คืนค่าตามปกติจะรีเซ็ตตัวนับการแครช หน้า Settings › Plugins จะแสดงจำนวนการเปิดใช้งาน, ค่าความหน่วง p95, จำนวนครั้งที่แครช, ผลลัพธ์จากเอดิเตอร์ที่มาช้า และจำนวนการเรียกคืนทรัพยากร
+
+## วิธีที่ส่วนขยายส่งไปถึง UI
+
+```mermaid
+flowchart LR
+  M["plugin.toml"] --> P["extension points<br/>ตรวจสอบใน Rust"]
+  P --> S["UiStore<br/>JSON snapshot + assets"]
+  S -- "plugin_list / plugin_subscribe" --> B["features/plugins/bridge.ts"]
+  B --> J["projection.ts<br/>defineUiPoint"]
+  J --> R["registerAction, registerToolWindow,<br/>registerStatusItem, menus..."]
+  C["โค้ดปลั๊กอิน"] -- "set-status-item, notify, tasks" --> E["PluginEvent channel"]
+  E --> B
+```
+
+- **Declarative UI** จะถูกตรวจสอบทั้งหมดใน Rust และบันทึกลงใน `UiStore` เป็น JSON ไคลเอนต์จะรับ snapshot ของ store และนำแต่ละรายการไปแมปเข้ากับฟังก์ชัน `register*` ที่มีอยู่ของ workbench (`src/features/plugins/projection.ts`) การ projection ต้องไม่ล้มเหลว หากเกิด error รายการนั้นจะถูกบันทึก log แล้วข้ามไป โดยไม่มีอะไรถูกลงทะเบียนครึ่ง ๆ กลาง ๆ ข้อมูลขนาดใหญ่อย่างไอคอน SVG จะเก็บไว้ในส่วน assets ของ store และดึงมาเฉพาะเมื่อต้องการใช้
+- **Runtime UI** ที่มาจากโค้ดที่กำลังทำงาน (ข้อความบนแถบสถานะ, การแจ้งเตือน, task, การรับฟัง event) จะส่งมาในรูปแบบ `PluginEvent` ผ่าน channel `plugin_subscribe` และถูกจัดการโดย `runtimeUi.tsx` กับ `bridge.ts`
+- **Views และ custom editors** ที่เนื้อหาถูกเรนเดอร์โดยโค้ดปลั๊กอิน จะให้บริการผ่านคำสั่ง `plugin_view_render` / `plugin_view_event`
+- **Web views** คือหน้าเว็บที่แนบมากับแพ็กเกจ ไคลเอนต์จะโหลดหน้าเหล่านี้ใน frame ที่ถูก sandbox (เป็น opaque origin ที่ไม่มีเครือข่ายและไม่มี IDE API) ผ่าน URL scheme `openidea-plugin` (`src-tauri/src/plugin_web.rs`) พร้อม CSP ของตัวเอง ตัวหน้าเว็บจะสื่อสารกับ IDE ผ่าน frame bridge เท่านั้น
+
+การเพิ่มชนิดของส่วนขยาย UI ใหม่ทำได้โดยเพิ่ม Rust extension point หนึ่งจุดร่วมกับ `defineUiPoint` หนึ่งตัวในไคลเอนต์ โดยไม่ต้องแตะส่วนเคอร์เนล (projection, store, bridge)
+
+## โปรเจกต์ระยะไกล (Remote projects)
+
+เมื่อหน้าต่างเปิดโปรเจกต์ระยะไกล แอปเดสก์ท็อปจะส่งปลั๊กอินแบบโค้ดที่เปิดใช้งานอยู่พร้อมสิทธิ์ที่อนุญาตไปยัง `openidea-server` ซึ่งจะรันปลั๊กอินเหล่านั้นอยู่ข้างไฟล์โปรเจกต์: การอ่านไฟล์ การเริ่มโปรเซส การดึงข้อมูลเครือข่าย และ diagnostics จะทำงานบนเครื่องระยะไกล และโปรแกรมใน `process:` จะถูก resolve และตรึงไว้ที่เครื่องนั้น การเปลี่ยนแปลงบนเดสก์ท็อป (การติดตั้ง การปิดใช้งาน การให้สิทธิ์) จะตามไปอัปเดตภายในไม่กี่วินาที ส่วนความลับ (secrets) จะยังคงอยู่ใน keychain ของเดสก์ท็อป โดยเซิร์ฟเวอร์จะขอใช้ผ่านคำขอ `plugin_secret` ทั้งนี้ปลั๊กอินระดับโปรเจกต์ (project plugins) ยังไม่รองรับการรันในโปรเจกต์ระยะไกล
+
+## การทดสอบ host
+
+```sh
+plugins/build.sh                         # rebuild the checked-in components
+plugins/build.sh --check                 # what CI runs: nothing stale, everything builds
+cargo test -p ide-host --test plugins
+```
+
+ชุดทดสอบ integration ของ host (`crates/ide-host/tests/plugins.rs` และไฟล์ `plugin_*.rs` อื่น ๆ) จะโหลด component ที่คอมมิตไว้จาก fixture ใน `crates/ide-plugin/tests/fixtures/` อย่าลืม build ใหม่ทุกครั้งหลังแก้ไข fixture, SDK หรือ `wit/` นอกจากนี้ `pnpm perf:rust` ยังมี benchmark ของ plugin runtime รวมอยู่ด้วย (`plugins/load_50`, `plugins/cold_activation`, `plugins/syntax_highlights_2k_lines`)

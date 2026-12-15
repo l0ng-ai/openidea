@@ -1,0 +1,164 @@
+---
+title: "GitHub"
+description: "รีวิว สร้าง เช็กเอาต์ และผสาน pull request บน GitHub รวมถึงโคลนรีโพซิทอรีของคุณผ่าน GitHub CLI"
+---
+
+OpenIDEA ทำงานร่วมกับ GitHub ผ่าน [GitHub CLI](https://cli.github.com) (`gh`) โดยใช้การเข้าสู่ระบบของ `gh` และเรียกใช้ GitHub API ผ่าน `gh api` ตัว IDE ไม่มีตัวจัดการบัญชีหรือช่องใส่โทเค็นของตัวเอง และจะไม่จัดเก็บข้อมูลรับรองของคุณไว้
+
+## การตั้งค่า
+
+<Steps>
+  <Step title="ติดตั้ง gh">
+    ติดตั้ง GitHub CLI โดยใช้ปุ่ม **Install GitHub CLI** ของ OpenIDEA (ในหน้าต่างเครื่องมือ **Pull Requests**,
+    **Clone Repository › GitHub**, **Settings › Agents › GitHub Copilot** หรือ **Settings › Languages & Frameworks ›
+    Language Servers › Other Tools**) หรือติดตั้งด้วยตนเอง OpenIDEA จะค้นหาจาก `OPENIDEA_GH` (พาธเต็ม) จากนั้นบน `PATH`
+    (รวมถึงเครื่องมือที่ IDE จัดการ) จากนั้นใน `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin` (macOS/Linux)
+    หรือ `C:\Program Files\GitHub CLI\gh.exe` (Windows)
+  </Step>
+  <Step title="เข้าสู่ระบบ">
+    รัน `gh auth login` ในเทอร์มินัล หากคุณเปิดหน้าต่างเครื่องมือ **Pull Requests** ขณะที่ยังไม่ได้เข้าสู่ระบบ ระบบจะแสดง **Not
+    logged in to GitHub** พร้อมปุ่ม **Run gh auth login** ที่จะรันคำสั่งนี้ในเทอร์มินัลในตัวให้ คลิก
+    **Retry** เมื่อดำเนินการเสร็จแล้ว
+  </Step>
+  <Step title="เปิดโปรเจกต์ที่มีรีโมต GitHub">
+    โปรเจกต์ต้องมี Git remote บน `github.com` หรือบนโฮสต์ GitHub Enterprise Server หากมีรีโมต GitHub เพียงอันเดียว OpenIDEA จะเชื่อมต่อให้อัตโนมัติ หากมี
+    หลายอัน หน้าต่างเครื่องมือจะให้คุณเลือก **Repository** และจดจำการเลือกนั้นไว้ต่อโปรเจกต์ หากต้องการสลับภายหลัง
+    ให้ใช้ **Change Repository or Account…** ในเมนู `⋮` ของหน้าต่างเครื่องมือ
+
+    เมื่อมีบัญชี `github.com` หลายบัญชีลงชื่อเข้าใช้ไว้ใน `gh` ตัวเลือก **Automatic** จะใช้บัญชีที่กำลังใช้งานอยู่ของ `gh` เองโดยไม่
+    กำหนด `GH_TOKEN` ใน **Settings › Version Control › GitHub** และในส่วนหัวของ **Pull Requests** ทาง OpenIDEA สามารถ
+    แนะนำบัญชีที่ตรงกับรีโพซิทอรี (**Use `<login>` for this project**) หรือให้คุณเลือกบัญชีหนึ่ง
+    โดยตรง (บันทึกไว้ใน `.openidea/settings.toml`) การเลือกบัญชีจะส่ง `GH_TOKEN` ของบัญชีนั้นไปยังโพรเซสที่เริ่มทำงานใน
+    โปรเจกต์นั้น (เทอร์มินัล เอเจนต์ Git, Pull Requests และ run configurations) โดยไม่เปลี่ยนค่า
+    `gh auth switch` ระดับโกลบอลของคุณ
+
+  </Step>
+</Steps>
+
+### GitHub Enterprise Server
+
+ลงชื่อเข้าใช้เซิร์ฟเวอร์ด้วย `gh auth login --hostname ghe.example.com` เมื่อ `gh` ระบุรีโพซิทอรีของโปรเจกต์บนโฮสต์นั้นได้ รีโมตบนโฮสต์ดังกล่าวจะนับเป็นรีโมต GitHub และการเรียก API ทั้งหมดจะส่งไปยังโฮสต์นั้นด้วยบัญชีที่ใช้งานอยู่ของ `gh` สำหรับโฮสต์นั้น การเลือกบัญชีประจำโปรเจกต์ (ด้านบน) ใช้ได้กับ `github.com` เท่านั้น หากต้องการสลับบัญชี Enterprise ให้ใช้ `gh auth switch --hostname ghe.example.com` ทั้งนี้ OpenIDEA ไม่ได้จัดการใบรับรองของเซิร์ฟเวอร์เอง: `gh` จะตรวจสอบกับ trust store ของระบบ ดังนั้นเซิร์ฟเวอร์ที่ใช้ใบรับรองแบบ self-signed หรือ internal CA จึงต้องทำให้ระบบเชื่อถือใบรับรองนั้นก่อน
+
+<Note>สำหรับ GitLab รองรับผ่านปลั๊กอินชุมชน `aritti.gitlab` ส่วน Bitbucket ยังไม่รองรับ</Note>
+
+## เมนูและคีย์ลัด
+
+เมนู **Git › GitHub** (และในเมนูคลิกขวาของเอดิเตอร์ภายใต้ **Git**) ประกอบด้วย:
+
+- **View Pull Requests**: เปิดหน้าต่างเครื่องมือ Pull Requests
+- **Create Pull Request…**
+- **Checkout Pull Request…**: เช็กเอาต์ pull request ที่เลือก หรือถามหาหมายเลข PR
+- **Open on GitHub**: เปิด pull request ที่เลือก หรือรีโพซิทอรี ในเบราว์เซอร์
+
+| คำสั่ง                                                    | macOS | Windows/Linux  |
+| --------------------------------------------------------- | ----- | -------------- |
+| Create Pull Request… (ในหน้าต่างเครื่องมือ Pull Requests) | `⌘N`  | `Alt+Insert`   |
+| รีเฟรชรายการ pull request หรือไทม์ไลน์                    | `⌘R`  | `Ctrl+F5`      |
+| สลับสถานะ viewed/not viewed                               | `⌘⇧S` | `Ctrl+Shift+S` |
+
+## เรียกดู pull requests
+
+หน้าต่างเครื่องมือ **Pull Requests** จะเปิดขึ้นทางด้านซ้าย แท็บแรกจะแสดงรายการ pull requests ของรีโพซิทอรี และทุก pull request ที่คุณเปิดจะได้รับแท็บ `#N` ของตัวเอง
+
+- **Search**: พิมพ์ข้อความหรือ GitHub search qualifiers แล้วกด `Enter` ปุ่มประวัติ (หรือ `⌥↓` / `Alt+Down`) แสดงการค้นหา 10 ครั้งล่าสุดของคุณ
+- **Quick Filters** (ปุ่มรูปกรวย): **Open**, **Your pull requests**, **Assigned to you**, **Review requests**
+- **Filter chips**: **State**, **Author**, **Label**, **Assignee**, **Review** และ **Sort** กด `Delete` หรือ `Backspace` บนชิปเพื่อรีเซ็ต
+- แต่ละแถวแสดงเครื่องหมายยังไม่ได้อ่าน ป้ายกำกับ สถานะ merge conflicts รูปโปรไฟล์ของผู้รับผิดชอบและผู้รีวิว และจำนวนคอมเมนต์ที่ยังไม่ได้แก้ไข
+
+คลิกขวาที่ pull request เพื่อใช้ **View Pull Request**, **Checkout Branch**, **Open in Worktree**, **View Pull Request in Browser**, **Copy Pull Request URL** และ **Refresh List**
+
+## รายละเอียด Pull request
+
+ดับเบิลคลิกที่ pull request (หรือกด `Enter`) เพื่อเปิดแท็บรายละเอียด:
+
+- ชื่อเรื่อง สถานะ และลิงก์ **View Timeline**
+- ตัวเลือกคอมมิต: รีวิวทุกคอมมิตรวมกัน หรือทีละคอมมิต
+- source branch พร้อมคำสั่ง **Checkout**, **Open in Worktree**, **Show in Git Log** และ **Copy Branch Name**
+- ไฟล์ที่เปลี่ยนแปลง ดับเบิลคลิกที่ไฟล์เพื่อเปิด diff ทำเครื่องหมายไฟล์ด้วย **Mark as Viewed** / **Mark as Not Viewed** (หรือช่องทำเครื่องหมายในมุมมอง all-commits)
+- สถานะ: check runs (พร้อมรายการ **Details…** ที่เปิดแต่ละงานบน GitHub), merge conflicts (พร้อมลิงก์ **Resolve** ที่เช็กเอาต์แบรนช์และผสาน base เข้ามาในเครื่อง), การรีวิวที่จำเป็น และสถานะของผู้รีวิว
+
+ปุ่มด้านล่างจะเปลี่ยนไปตามบทบาทของคุณและสถานะของ pull request:
+
+| คุณคือ                       | ปุ่ม                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------- |
+| ผู้สร้าง (author)            | **Request Review…**, ปุ่มผสานเมื่อได้รับอนุมัติ, **Close Pull Request** (ภายใต้ More Actions) |
+| ผู้รีวิว (reviewer)          | **Submit Review…**, และปุ่มผสานเมื่อได้รับอนุมัติ                                             |
+| บุคคลอื่น                    | **Set Myself as Reviewer**                                                                    |
+| ทุกคน บน draft               | **Post Pull Request** (ทำเครื่องหมายว่าพร้อมรีวิว)                                            |
+| ทุกคน บน closed pull request | **Reopen Pull Request**                                                                       |
+
+ปุ่มผสานจะมีวิธีที่รีโพซิทอรีอนุญาตให้เลือก: **Merge…**, **Squash and Merge…** (ทั้งสองแบบให้คุณแก้ไขข้อความคอมมิตได้) และ **Rebase**
+
+## รีวิวโค้ด
+
+### คอมเมนต์ใน diff
+
+Diff ของ pull request จะเปรียบเทียบระหว่าง merge base กับ head โดย OpenIDEA จะ fetch ref ของ pull request และ base branch มาก่อนหากยังไม่มีในเครื่อง
+
+- ชี้เมาส์บนบรรทัดแล้วคลิก **+** ที่ gutter เพื่อคอมเมนต์ หรือลากเพื่อเลือกหลายบรรทัด
+- เลือก **Start Review** (คอมเมนต์จะยังค้างไว้จนกว่าคุณจะส่งรีวิว) หรือ **Add Single Comment** โดย OpenIDEA จะจำตัวเลือกที่คุณใช้ล่าสุดไว้
+- เธรดที่มีอยู่แล้วจะแสดงแทรกอยู่ใต้บรรทัดนั้นๆ ตั้งค่าว่าจะแสดงเธรดใดได้ใต้ **Show Review Threads** ในการตั้งค่า diff: **All**, **Unresolved Only** (ค่าเริ่มต้น) หรือ **Do Not Show**
+- แถบเครื่องมือของ diff มี **Refresh Review Data**, **Submit Review…**, **Previous Comment** และ **Next Comment** เมื่อเลยจุดเปลี่ยนแปลงสุดท้ายแล้ว กด `F7` เพื่อไปยังไฟล์ถัดไปของ pull request
+
+หากต้องการทำเครื่องหมายทุกไฟล์ว่าอ่านแล้วทันทีที่เปิด ให้เปิดใช้งาน **Automatically mark opened files as viewed** ใน **Settings › Version Control › GitHub**
+
+### ส่งรีวิว
+
+**Submit Review…** เปิดป๊อปอัปขนาดเล็ก เขียนสรุป (ไม่บังคับ) แล้วเลือก **Approve**, **Request Changes** หรือ **Comment** ปุ่มรูปถังขยะจะทิ้งคอมเมนต์ที่ค้างไว้ทั้งหมด ทั้งนี้ผู้สร้างไม่สามารถอนุมัติหรือขอให้แก้ไขบน pull request ของตัวเองได้
+
+### ไทม์ไลน์
+
+**View Timeline** เปิดบทสนทนาของ pull request ในแท็บเอดิเตอร์: คำอธิบาย คอมมิต รีวิว เธรดรีวิว และเหตุการณ์ต่างๆ โดยอันล่าสุดอยู่ด้านล่าง คุณสามารถ:
+
+- เพิ่มคอมเมนต์ (`⌘Enter` / `Ctrl+Enter` เพื่อส่ง) พร้อมการเติมคำกล่าวถึง `@`
+- แก้ไขหรือลบคอมเมนต์ของคุณ และเพิ่ม reactions
+- ตอบกลับเธรดรีวิว รวมถึง **Resolve** หรือยกเลิกการ resolve
+- นำการแก้ไขที่แนะนำมาใช้ด้วย **Apply Locally** หรือนำมาใช้และคอมมิตในคราวเดียวด้วย **Commit…** คำแนะนำจะใช้ได้เฉพาะขณะที่เช็กเอาต์แบรนช์ของ pull request นั้นอยู่เท่านั้น
+- ลบ head branch จากแบนเนอร์หลังจาก pull request ถูกผสานแล้ว
+
+### โหมดรีวิว (Review mode)
+
+เมื่อแบรนช์ที่เช็กเอาต์อยู่เป็น head ของ pull request ที่เปิดอยู่ วิดเจ็ตแบรนช์จะแสดง `#N on branch` และโหมดรีวิวจะเปิดใช้งาน:
+
+- เธรดรีวิวจะแสดงแทรกในเอดิเตอร์ปกติ พร้อมปุ่ม **+** ที่ gutter สำหรับเพิ่มคอมเมนต์และเครื่องหมายแสดงการเปลี่ยนแปลงเทียบกับ base ของ pull request
+- แถบเครื่องมือมุมขวาบนของเอดิเตอร์มี **Previous Comment**, **Next Comment** และเมนู **Review Mode** (**Disable Review Mode**, **Show Unresolved Comments Only**, **Show All Comments**)
+- เมนูคลิกขวาของเอดิเตอร์เพิ่มคำสั่ง **Show Review Diff**
+- หากแบรนช์ในเครื่องของคุณล้าหลังรีโมต วิดเจ็ตแบรนช์จะมีตัวเลือก **Update to Enable Review Mode…**
+
+โหมดรีวิวเปิดเป็นค่าเริ่มต้นและถูกจดจำไว้แยกตามโปรเจกต์
+
+## สร้าง pull request
+
+**Create Pull Request…** เปิดแท็บชื่อ "New Pull Request at owner/repo":
+
+1. เลือก **Base branch** และ **Head branch** (ในเครื่องหรือรีโมต รวมถึงรีโพซิทอรีเมื่อคุณมี forks)
+2. ตรวจสอบคอมมิตและไฟล์ที่เปลี่ยนแปลง
+3. กรอกชื่อเรื่องและคำอธิบาย โดยชื่อเรื่องจะใช้หัวข้อของคอมมิตเดียวหรือชื่อแบรนช์เป็นค่าเริ่มต้น และคำอธิบายจะถูกเติมล่วงหน้าจากเทมเพลต pull request ของรีโพซิทอรี
+4. กำหนด **Reviewers:**, **Assignees:** และ **Labels:** ได้ตามต้องการ
+5. คลิก **Create Pull Request** หรือใช้ลูกศรเพื่อเลือก **Create Draft Pull Request**
+
+หาก head branch มีอยู่แค่ในเครื่อง OpenIDEA จะถามหาชื่อแบรนช์รีโมตแล้ว push ขึ้นไปให้ก่อน และหากมี pull request สำหรับแบรนช์เหล่านี้อยู่แล้ว ระบบจะเสนอให้เปิด PR นั้นแทน
+
+## เช็กเอาต์ pull request
+
+- **Checkout Branch** (หรือ **Checkout Pull Request…**) รัน `gh pr checkout` ซึ่งใช้ได้กับ pull request จาก forks ด้วยเช่นกัน
+- **Open in Worktree** สร้าง Git worktree ไว้ข้างๆ รีโพซิทอรี (ตั้งชื่อว่า `<repo>_PR_<n>`) บน head ของ pull request แล้วเปิดในหน้าต่างใหม่
+
+## โคลนจาก GitHub
+
+**Git › Clone…** เปิดหน้าต่าง **Clone Repository** เลือก **GitHub** ในแถบด้านข้างเพื่อดูรายการรีโพซิทอรีที่คุณเป็นเจ้าของ ร่วมพัฒนา หรือเข้าถึงได้ผ่านองค์กร เรียงตามการ push ล่าสุดก่อน ค้นหาด้วย **Search repositories** แล้วดับเบิลคลิกที่รีโพซิทอรี (หรือกด `Enter`) เพื่อโคลน URL จะใช้ HTTPS หรือ SSH เมื่อ `git_protocol` ของ `gh` สำหรับ github.com ตั้งค่าเป็น `ssh`
+
+## ตรวจสอบสถานะคอมมิตใน Git log
+
+Git log สามารถแสดงสถานะ GitHub check ของแต่ละคอมมิตได้ เปิดคอลัมน์ **GitHub Commit Checks** ใน **View Options › Columns** ของ log หรือใน **Settings › Version Control › Log** คลิกที่ไอคอนของคอมมิตเพื่อดูรายการ check runs แล้วคลิกที่รายการเพื่อเปิดดูบน GitHub
+
+## เปิดไฟล์บน GitHub
+
+ในเอดิเตอร์หรือมุมมอง Project คำสั่ง **Open In › GitHub** จะเปิดไฟล์ (ตรงบรรทัดที่เลือกไว้) หรือไดเรกทอรีในเบราว์เซอร์ และ **Copy Path/Reference… › GitHub Link** จะคัดลอกที่อยู่ URL ของไฟล์นั้น ลิงก์จะชี้ไปยัง upstream ของแบรนช์ปัจจุบัน หรือชี้ไปยัง HEAD commit เมื่อแบรนช์ไม่มี upstream สำหรับรีโมต GitLab และ Bitbucket ก็มีสองคำสั่งนี้เช่นกัน
+
+## สิ่งที่ยังไม่รองรับ
+
+- Bitbucket ส่วน GitLab ดูได้ที่ปลั๊กอินชุมชน `aritti.gitlab`
+- การโคลนจาก GitHub Enterprise Server และคอลัมน์ commit checks สำหรับ GitHub Enterprise Server
+- Issues, gists, การแจ้งเตือน และการสร้างหรือแชร์รีโพซิทอรี
+- การจัดการ GitHub Actions (การรัน job ใหม่, การอ่าน log)

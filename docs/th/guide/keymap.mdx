@@ -1,0 +1,91 @@
+---
+title: "ผังปุ่มลัด (Keymaps)"
+description: "เลือก keymap เปลี่ยน เพิ่ม และลบปุ่มลัด สร้าง keymap ของคุณเอง และแก้ไขการผูกปุ่มใน settings.toml"
+---
+
+Keymap ทำหน้าที่จับคู่ action กับปุ่มลัดคีย์บอร์ดและเมาส์ ทุกคำสั่งใน OpenIDEA เป็น action ที่มี id คงที่ ดังนั้นจึงสามารถกำหนดปุ่มลัดให้กับคำสั่งใดก็ได้
+
+## Keymap ที่มีมาให้
+
+| Keymap                | Id                 | หมายเหตุ                                                                                 |
+| --------------------- | ------------------ | ---------------------------------------------------------------------------------------- |
+| **macOS**             | `intellij-macos`   | Keymap สำหรับ macOS ของ IntelliJ IDEA เป็นค่าเริ่มต้นบน macOS                            |
+| **Windows**           | `intellij-windows` | Keymap สำหรับ Windows ของ IntelliJ IDEA เป็นค่าเริ่มต้นบน Windows และ Linux              |
+| **VS Code (macOS)**   | `vscode-macos`     | ปุ่มลัดเริ่มต้นของ Visual Studio Code                                                    |
+| **VS Code (Windows)** | `vscode-windows`   | Keymap ของ VS Code บน macOS โดยเปลี่ยน `⌘` เป็น `Ctrl` พร้อมปรับส่วนที่ต่างกันบน Windows |
+| **Eclipse (macOS)**   | `eclipse-macos`    | Keymap สำหรับ Eclipse บน macOS ของ IntelliJ IDEA                                         |
+| **Eclipse**           | `eclipse-windows`  | Keymap สำหรับ Eclipse ของ IntelliJ IDEA                                                  |
+
+ดูรายการปุ่มลัดเริ่มต้นทั้งหมดได้ที่[ข้อมูลอ้างอิงปุ่มลัด](/th/reference/shortcuts) และภายใน IDE สามารถเปิด **Help › Keymap Reference** เพื่อดูรายการ action ที่ผูกปุ่มไว้ทั้งหมดของ keymap ที่ใช้งานอยู่ พร้อมกรองตามชื่อ action, id ของ action หรือปุ่มลัดได้
+
+## การสลับ Keymap
+
+เปิด **Settings › Keymap** แล้วเลือกจาก **Keymap:** นอกจากนี้ยังสามารถสลับได้จากหน้าจอ Welcome (**Customize** › **Keymap**) หรือใช้คำสั่ง **View › Quick Switch Scheme…** › **Keymap**
+
+หากคุณมีการแก้ไขปุ่มลัดบน keymap ที่มีมาให้ การสลับไปใช้ keymap ที่มีมาให้อีกตัวหนึ่งจะยังคงนำการเปลี่ยนแปลงของคุณติดไปด้วย
+
+## การเปลี่ยนปุ่มลัด
+
+ใน **Settings › Keymap** ให้ค้นหา action ที่ต้องการ:
+
+- พิมพ์ใน **Search actions** เพื่อกรองตามชื่อ หรือ
+- คลิก **Find Actions by Shortcut** แล้วกดปุ่มลัดเพื่อดูว่ามี action ใดใช้งานอยู่บ้าง
+
+Action จะถูกจัดกลุ่มเป็น **Main Menu** (ตั้งแต่ File ถึง Help), **Editor Actions**, **Tool Windows**, **Other** และ **Plugins**
+
+คลิกขวาที่ action หรือเลือกแล้วกด Enter หรือดับเบิลคลิกเพื่อเปิดเมนูของ action นั้น:
+
+- **Add Keyboard Shortcut**: กดปุ่มในกล่องโต้ตอบ ติ๊กถูก **Second stroke:** หากต้องการใช้ปุ่มลัดแบบสองจังหวะ (chord) เช่น `⌘K ⌘C` กล่องโต้ตอบจะแสดงรายการปุ่มลัดที่ชนกัน เมื่อยืนยัน ให้เลือก **Remove** เพื่อถอดปุ่มลัดออกจาก action อื่น หรือ **Leave** เพื่อคงไว้ทั้งคู่
+- **Add Mouse Shortcut**: คลิกเมาส์พร้อมกด Ctrl, Alt หรือ Command ค้างไว้ หรือกดปุ่มด้านข้างของเมาส์
+- **Remove**: ลบปุ่มลัดหนึ่งรายการของ action นั้น
+- **Reset Shortcuts**: คืนค่าปุ่มลัดของ action นั้นกลับเป็นค่าเริ่มต้นของ keymap
+
+บันทึกการเปลี่ยนแปลงด้วยปุ่ม **Apply** หรือ **OK**
+
+<Tip>
+  วิธีที่เร็วกว่า: เปิด **Find Action** (`⇧⌘A` / `Ctrl+Shift+A`) เลือก action ที่ต้องการ แล้วกด `⌥↵` / `Alt+Enter`
+  เพื่อกำหนดปุ่มลัดให้ action นั้นโดยตรง
+</Tip>
+
+## Keymap ของคุณเอง
+
+ปุ่มรูปเฟืองถัดจาก **Keymap:** มีคำสั่งดังนี้:
+
+- **Duplicate…**: คัดลอก keymap ที่เลือกไว้ภายใต้ชื่อใหม่ Keymap ของคุณจะยังคงอ้างอิงตัวต้นแบบเป็น parent และเก็บเฉพาะส่วนที่แก้ไขแตกต่างออกไป
+- **Rename…** และ **Delete**: สำหรับเปลี่ยนชื่อและลบ keymap ที่คุณสร้างขึ้นเอง
+- **Restore Defaults**: ยกเลิกการแก้ไขทั้งหมดของคุณใน keymap ที่เลือก
+
+## Keymap ใน settings.toml
+
+การตั้งค่า keymap เป็นการตั้งค่าแบบ global และจัดเก็บอยู่ใน `settings.toml` (ดูเพิ่มเติมที่ [ข้อมูลอ้างอิงการตั้งค่า](/th/reference/settings)):
+
+```toml
+keymap = "intellij-macos"
+
+[keymapOverrides]
+"navigate.gotoFile" = ["Meta+P"]
+"code.reformat" = ["Meta+Alt+L", "Meta+Shift+F"]
+"vcs.push" = []
+```
+
+- `keymap` คือ id ของ keymap ที่มีมาให้ หรือ id ของ keymap ที่คุณสร้างขึ้นเอง
+- `keymapOverrides` จับคู่ action id กับปุ่มลัดของมันเพื่อทับค่าของ keymap ที่มีมาให้ การกำหนดเป็นลิสต์ว่าง (`[]`) จะเป็นการยกเลิกการผูกปุ่มของ action นั้น
+- `customKeymaps.<id>` เก็บ keymap ที่คุณสร้างขึ้น โดยประกอบด้วย `name`, `parent` (id ของ keymap ที่มีมาให้) และ `overrides` ของตัวเอง
+
+รูปแบบไวยากรณ์ของปุ่มลัด:
+
+| ไวยากรณ์                 | ความหมาย                                                                                            |
+| ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `Meta+Shift+O`           | ปุ่มเสริม `Meta`, `Ctrl`, `Alt`, `Shift` เชื่อมด้วย `+` ตามด้วยชื่อปุ่ม โดย `Meta` คือ `⌘` บน macOS |
+| `Meta+K Meta+C`          | ปุ่มลัดแบบ chord: แยกแต่ละจังหวะด้วยเว้นวรรค                                                        |
+| `Shift Shift`            | กดปุ่มเสริมเดิมซ้ำสองครั้ง                                                                          |
+| `Alt Alt+Up`             | กดปุ่มเสริมเดิมสองครั้งแล้วกดค้างไว้ จากนั้นกดปุ่มอื่น                                              |
+| `Button4`, `Alt+Button1` | ปุ่มเมาส์ นับแบบเริ่มจาก 1: `Button1` คือปุ่มซ้าย, `Button4` และ `Button5` คือปุ่มด้านข้าง          |
+
+การจับคู่ปุ่มจะอ้างอิงจากตำแหน่งจริงบนคีย์บอร์ด (physical position) ดังนั้นชุดปุ่ม `⌥` จึงทำงานได้แม้บนเลย์เอาต์ macOS ที่ใช้ปุ่ม Option เพื่อพิมพ์สัญลักษณ์ หากต้องการหา id ของ action ให้เปิดดูได้จากไฟล์ keymap ที่มีมาให้ เช่น [`intellij-macos.ts`](https://github.com/l0ng-ai/openidea/blob/main/src/platform/keymaps/intellij-macos.ts)
+
+## ปุ่มลัดที่กดแล้วไม่ถึง IDE
+
+บางปุ่มอาจถูกระบบปฏิบัติการหรือแอปอื่นดักจับไปก่อนที่จะมาถึง OpenIDEA เช่น `⌃⌘D` ของ macOS (Look Up in Dictionary) หรือคีย์ลัดของ GPU overlay บน Windows ให้เปลี่ยนปุ่มลัดของระบบหรือแอปที่ชนกัน หรือกำหนดปุ่มลัดอื่นใน OpenIDEA แทน
+
+โหมด Vim สามารถดักจับปุ่มในเอดิเตอร์ได้เช่นกัน ดูรายละเอียดที่ [โหมด Vim](/th/guide/vim)

@@ -1,0 +1,84 @@
+---
+title: "Godot"
+description: "แก้ไข GDScript ด้วย Language server ของ Godot editor, รันและดีบัก Scene รวมถึงเปิดสคริปต์จาก Godot มายัง OpenIDEA"
+---
+
+OpenIDEA ทำงานร่วมกับโปรเจกต์ Godot 4 (โฟลเดอร์ที่มีไฟล์ `project.godot`) โดย Code intelligence และการดีบักของ GDScript มาจากตัว Godot editor เอง: Language server และ Debug adapter ของมันรันอยู่ภายใน Editor และ OpenIDEA จะเชื่อมต่อไปยังตัวจัดการเหล่านั้น จึงไม่ต้องติดตั้งอะไรเพิ่มเติมนอกเหนือจาก Godot
+
+## ไฟล์ที่รองรับ
+
+| ไฟล์                                                                                              | ภาษา           | สิ่งที่คุณได้รับ                                                                                                           |
+| ------------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `.gd`                                                                                             | GDScript       | การไฮไลต์, Outline และ Folding (tree-sitter), Code intelligence จาก Godot, Breakpoint และเยื้องบรรทัดด้วย Tab เหมือน Godot |
+| `.gdshader`, `.gdshaderinc`                                                                       | Godot Shader   | การไฮไลต์ (แบบภาษา C) และคอมเมนต์ ไม่มี Language server                                                                    |
+| `.tscn`, `.tres`, `.godot`, `.import`, `export_presets.cfg`, `override.cfg`, `extension_list.cfg` | Godot Resource | การไฮไลต์แบบไฟล์ INI โดยไฟล์ Scene (`.tscn`) สามารถสั่งรันได้โดยตรง                                                        |
+
+สคริปต์ C# ในโปรเจกต์ Godot .NET จะได้รับการจัดการเหมือนโค้ด C# ทั่วไป ดูได้ที่ [C# และ .NET](/th/languages/csharp)
+
+## การค้นหาไฟล์ Executable ของ Godot
+
+OpenIDEA จะค้นหา Godot ตามลำดับต่อไปนี้:
+
+1. ไฟล์ Executable ที่เลือกไว้ใน **Settings › Languages & Frameworks › Language Servers** รายการ **godot** (บันทึกเป็น `tools.godot` ในการตั้งค่า)
+2. ใน Search path ภายใต้ชื่อ `godot`, `godot4`, `godot-4`, `Godot`, `godot-mono` และ `godot4-mono`
+3. ตำแหน่งติดตั้งมาตรฐาน:
+   - macOS: `Godot.app`, `Godot_mono.app` หรือ `Godot 4.app` ใน `/Applications` หรือ `~/Applications` และ Steam
+   - Windows: Scoop, WinGet, `%LOCALAPPDATA%\Programs\Godot`, `Program Files\Godot` และ Steam
+   - Linux: Flatpak (`org.godotengine.Godot`), Snap (`godot-4`, `godot`) และ Steam
+
+หากติดตั้ง Godot ไว้ที่อื่น ให้กำหนดไฟล์ Executable ในหน้าตั้งค่าดังกล่าว หากค้นหาไม่พบ การรัน Godot configuration จะแจ้งว่า "Godot was not found"
+
+## Code intelligence
+
+Language server ของ GDScript อยู่ใน Godot editor และสื่อสารผ่าน LSP บน TCP เมื่อคุณเปิดไฟล์ `.gd` OpenIDEA จะดำเนินการดังนี้:
+
+1. เชื่อมต่อไปยัง `127.0.0.1:6005` ซึ่งเป็นพอร์ต Language server ค่าเริ่มต้นของ Godot หากมี Editor เปิดรอรับการเชื่อมต่ออยู่ มิฉะนั้น
+2. เปิด Headless editor สำหรับโปรเจกต์ (`godot --headless --editor --path <project> --lsp-port <free port>`) แล้วเชื่อมต่อเมื่อพร้อมใช้งาน การเปิดครั้งแรกจะทำการ Import โปรเจกต์ซึ่งอาจใช้เวลาสักครู่ โดย OpenIDEA จะรอสูงสุด 2 นาที
+
+OpenIDEA จะไม่ปิด Godot editor ที่คุณเปิดขึ้นมาเอง หากต้องการให้ Godot editor และ IDE คุยกับ Server ตัวเดียวกัน ให้เปิดโปรเจกต์ใน Godot ก่อนที่จะเปิดใน OpenIDEA ทั้งนี้หากคุณเปลี่ยนพอร์ตของ Language server ใน Godot (**Editor Settings › Network › Language Server**) IDE จะหา Editor ที่รันอยู่ไม่พบและจะเปิด Headless editor ของตัวเองขึ้นมาแทน
+
+ฟีเจอร์ที่ได้ขึ้นอยู่กับสิ่งที่ Server ของ Godot มีให้ เช่น Completion, Hover, Go to Definition, Symbols และ Diagnostics เป็นต้น ฟีเจอร์ที่ Server ไม่มี เช่น Inlay hints จะไม่ปรากฏขึ้น
+
+## การรัน
+
+สำหรับทุกไฟล์ `project.godot` ที่ Root ของโปรเจกต์หรือในโฟลเดอร์ย่อย OpenIDEA จะสร้าง Run configuration แบบ **Godot Project** (ตั้งชื่อว่า `Godot Project (<folder>)` สำหรับโฟลเดอร์ย่อย) ซึ่งรันคำสั่ง `godot --path .` ในโฟลเดอร์นั้นเพื่อเปิด Main scene ของโปรเจกต์
+
+หากต้องการรันเฉพาะ Scene เดียว ให้คลิกขวาที่ไฟล์ `.tscn` แล้วสั่งรัน หรือเปิดไฟล์ไว้แล้วใช้ **Run › Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) คำสั่งนี้จะรัน `godot --path . res://<scene>`
+
+คุณยังสามารถเพิ่ม Configuration แบบ **Godot** ใน **Run › Edit Configurations…** โดยมีฟิลด์ดังนี้:
+
+| ฟิลด์                 | ความหมาย                                                                |
+| --------------------- | ----------------------------------------------------------------------- |
+| **Project directory** | โฟลเดอร์ที่มี `project.godot`                                           |
+| **Scene**             | ระบุ Scene เช่น `res://levels/level_1.tscn` หากเว้นว่างจะรัน Main scene |
+| **Arguments**         | ตัวเลือก Command-line เพิ่มเติมของ Godot เช่น `--debug-collisions`      |
+
+## การดีบัก
+
+การดีบัก GDScript ทำงานผ่าน Debug adapter ของ Godot editor (DAP บน TCP)
+
+- **ดีบัก Godot configuration**: OpenIDEA จะเชื่อมต่อไปยัง Editor ที่รอรับพอร์ต `127.0.0.1:6006` ซึ่งเป็นพอร์ต Debug adapter ค่าเริ่มต้นของ Godot หากไม่มี Editor เปิดอยู่ ระบบจะสตาร์ต Headless editor สำหรับโปรเจกต์บนพอร์ตที่ว่างอยู่ จากนั้น Editor จะเล่น Scene ด้วยการตั้งค่าการรันของตัวเอง และ Headless editor ที่เปิดด้วยวิธีนี้จะปิดตัวลงเมื่อจบเซสชันดีบัก
+- **Attach to Godot**: Configuration ประเภทนี้ (ดีบักเท่านั้น ค่าเริ่มต้นคือ `localhost` พอร์ต `6006`) ใช้ดีบักเกมที่ Godot editor กำลังรันอยู่แล้ว ให้เปิดโปรเจกต์ใน Godot editor, กดเล่น Scene (F5 / F6) แล้วจึงเริ่ม Configuration นี้ สามารถตั้งค่าพอร์ตได้ใน Godot ที่ **Editor Settings › Network › Debug Adapter**
+
+Breakpoint, Call stack, ตัวแปร และการ Step ทำงานเหมือนกับภาษาอื่น ๆ ดูได้ที่ [Debugging](/th/guide/debugging)
+
+<Note>
+  Godot จับคู่สคริปต์ด้วย Path จริง OpenIDEA จะ Resolve symlink ใน Path ของโปรเจกต์ก่อนส่ง Breakpoint
+  ดังนั้นโปรเจกต์ที่เปิดผ่านโฟลเดอร์ที่ทำ Symlink ไว้ (เช่น `/tmp` บน macOS) จึงยังคงหยุดที่ Breakpoint ได้ตามปกติ
+</Note>
+
+## เปิดสคริปต์จาก Godot
+
+หากต้องการให้ Godot เปิดสคริปต์ใน OpenIDEA ให้ตั้งค่า External editor ของ Godot (**Editor Settings › Text Editor › External**): เปิดใช้งาน **Use External Editor**, ตั้ง **Exec Path** เป็นไฟล์ Executable ของ OpenIDEA (บน macOS คือไฟล์ Executable ภายใน `OpenIDEA.app/Contents/MacOS/`) และตั้ง **Exec Flags** เป็น:
+
+```text
+{project} --file {file} --line {line} --column {col}
+```
+
+OpenIDEA จะเปิดโปรเจกต์และวางเคอร์เซอร์ไปยังตำแหน่งที่ระบุให้ทันที อาร์กิวเมนต์เหล่านี้เหมือนกับของ Unity ดูรายละเอียดการทำงานได้ที่ [Unity](/th/languages/unity)
+
+## ข้อจำกัด
+
+- GDScript code intelligence จำเป็นต้องมี Godot 4 editor ไม่ว่าจะเปิดอยู่แล้วหรือสามารถสตาร์ตแบบ Headless ได้ ไม่มีระบบวิเคราะห์ GDScript ในตัวหากปราศจาก Godot
+- ไฟล์ Godot Shader และ Resource รองรับเฉพาะการไฮไลต์ไวยากรณ์เท่านั้น
+- การดีบักทำงานผ่าน Adapter ของ Editor เท่านั้น ยังไม่สามารถดีบักไฟล์ Build ที่ Export ออกมาแล้วได้

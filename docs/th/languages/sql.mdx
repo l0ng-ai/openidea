@@ -1,0 +1,52 @@
+---
+title: "SQL"
+description: "ไฟล์ SQL, language server อย่าง sqls และการรัน SQL กับ data source พร้อมการเติมโค้ดอัตโนมัติที่เข้าใจ schema"
+---
+
+ไฟล์ SQL (`.sql`, `.ddl`, `.dml`, `.psql`, `.pgsql`, `.mysql`) มีการไฮไลต์ไวยากรณ์ให้ทันทีโดยไม่ต้องตั้งค่า ความสามารถหลักของ SQL รวมถึงการรันคำสั่งและการเติมชื่อตารางและคอลัมน์ มาจาก[หน้าต่างเครื่องมือ Database](/th/guide/database) โดยไฟล์ SQL ที่แก้ไขได้ทุกไฟล์สามารถผูกเข้ากับ data source และใช้งานได้เหมือน query console สำหรับภาษาอื่น ๆ ดูได้ที่[ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+## Language server
+
+คำนิยามภาษา SQL ระบุให้ใช้ [sqls](https://github.com/sqls-server/sqls) หากยังไม่ได้ติดตั้ง เมื่อเปิดไฟล์ SQL จะมีการแจ้งเตือน "sqls is not installed" พร้อมปุ่ม **Install** ซึ่งจะรัน `go install github.com/sqls-server/sqls@latest` ลงในโฟลเดอร์เครื่องมือของ IDE โดยต้องมี Go อยู่บน `PATH` หากมี `sqls` อยู่บน `PATH` แล้ว ระบบจะใช้งานตัวนั้นทันที
+
+IDE ไม่ได้ส่งข้อมูล data source ของคุณไปยัง sqls ดังนั้นหากไม่มีไฟล์ตั้งค่าของตัวเอง sqls จะไม่รู้จัก schema ใด ๆ คุณจึงสามารถละเว้นการแจ้งเตือนนี้ได้หากใช้งานเฉพาะฟีเจอร์ฐานข้อมูลด้านล่าง หากต้องการปิด server นี้ ให้เลือก sqls ใน **Settings › Languages & Frameworks › Language Servers** แล้วนำเครื่องหมายถูกออกจาก **Use sqls for SQL files**
+
+## ไฟล์ SQL และ data source
+
+กำหนดค่า data source ในหน้าต่างเครื่องมือ **Database** ก่อน (ดู [ฐานข้อมูล](/th/guide/database)) ฐานข้อมูลที่รองรับได้แก่ SQLite, PostgreSQL, MySQL และ MariaDB, Microsoft SQL Server, ClickHouse, Oracle และ Snowflake รวมถึงผลิตภัณฑ์ที่เข้ากันได้ เช่น Amazon Aurora, Redshift, CockroachDB, TiDB และ Supabase
+
+ไฟล์ SQL ที่แก้ไขได้ทุกไฟล์จะมีแถบเครื่องมืออยู่เหนือตัวแก้ไขโค้ด รายการ **Data source** ในแถบนั้นใช้ผูกไฟล์เข้ากับ data source หนึ่งตัว หากกำหนดค่า data source ไว้เพียงตัวเดียว ไฟล์จะใช้ตัวนั้นโดยอัตโนมัติ ส่วนคำสั่ง **Query Console** (`⌘⇧L` / `Ctrl+Shift+Q`) จะเปิด query console ของ data source ที่เลือกอยู่ในหน้าต่างเครื่องมือ Database (หรือตัวเดียวที่มีอยู่)
+
+บนแถบเครื่องมือประกอบด้วย:
+
+- **Execute**: รันคำสั่งที่ตำแหน่งเคอร์เซอร์ หรือทุกคำสั่งที่เลือกไว้ นอกจากนี้ยังใช้คำสั่ง **Execute SQL Statement** (`⌘↩` / `Ctrl+Enter`) ได้ด้วย
+- **Explain Plan**: แสดง query plan ของคำสั่งที่ตำแหน่งเคอร์เซอร์
+- **Cancel Running Statement** และ **Browse Query History**
+- สวิตช์โหมด transaction (**Tx: Auto** / **Tx: Manual**) พร้อมปุ่ม **Commit** และ **Roll Back** ในโหมด manual (ไม่รองรับสำหรับ ClickHouse)
+- รายการ schema (หรือ database สำหรับ SQL Server) ที่กำหนดขอบเขตการค้นหาชื่อที่ไม่ได้ระบุ schema นำหน้า
+
+ผลลัพธ์จะเปิดในแท็บผลลัพธ์ คำสั่งจะถูกแยกที่เครื่องหมาย `;` โดยเคารพสตริง, quoted identifier, คอมเมนต์, dollar quoting ของ PostgreSQL และบล็อก PL/SQL ของ Oracle
+
+### พารามิเตอร์
+
+คำสั่งสามารถมีพารามิเตอร์ได้ในรูปแบบ `:name`, `?`, `?1`, `@name` และ `$1` ก่อนรัน IDE จะถามค่าของพารามิเตอร์และแทรกค่าลงไปเป็นข้อความ SQL โดยตรง ดังนั้นค่าที่เป็นสตริงต้องใส่เครื่องหมายคำพูดด้วย พารามิเตอร์ที่มีชื่อเดียวกันจะใช้ค่าเดียวกัน ส่วน `?` เปล่าแต่ละตัวจะถูกถามค่าแยกกัน
+
+## การช่วยเหลือระหว่างแก้ไขโค้ด
+
+IDE เองมีความสามารถต่อไปนี้โดยอาศัย dialect และ schema ที่ดึงมาจาก data source ที่ผูกไว้:
+
+- เติมคำสำคัญ, schema, ตาราง, view, คอลัมน์, ฟังก์ชัน, alias และเงื่อนไข join อัตโนมัติ หากไม่มี data source จะเติมเฉพาะคำสำคัญและฟังก์ชันในตัวเท่านั้น
+- แสดงข้อมูลพารามิเตอร์สำหรับคอลัมน์เป้าหมายภายใน `INSERT … VALUES (…)`
+- ตรวจสอบข้อผิดพลาด (inspection) สำหรับตาราง คอลัมน์ และ alias ที่หาไม่พบ
+- **Go to Declaration or Usages** สำหรับ alias และ CTE ในไฟล์ รวมถึงสำหรับตารางและคอลัมน์ (โดยเปิดแสดงในหน้าต่างเครื่องมือ Database)
+- **Quick Documentation** สำหรับตารางและคอลัมน์
+- **Reformat Code** ด้วยตัวจัดรูปแบบ SQL ในตัว
+- Live template สำหรับบริบทของ SQL (ตำแหน่ง statement, query และ code)
+
+ความสามารถทั้งหมดนี้ไม่จำเป็นต้องใช้ sqls
+
+## ข้อจำกัด
+
+- หากไม่ได้ผูก data source ไว้จะไม่มีข้อมูล schema ทำให้การเติมโค้ดเสนอเฉพาะคำสำคัญและฟังก์ชัน และไม่สามารถรันคำสั่งได้
+- Dialect จะยึดตาม data source ที่ผูกไว้ ไฟล์ที่ไม่ได้ผูกจะถูกวิเคราะห์แบบ SQLite และยังไม่มีการตั้งค่า dialect แยกตามรายไฟล์
+- IDE ไม่ได้ตั้งค่า sqls ให้โดยอัตโนมัติ

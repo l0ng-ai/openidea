@@ -1,0 +1,162 @@
+---
+title: "ฐานข้อมูล"
+description: "สร้างและจัดการ data source ที่ปลั๊กอินเป็นเจ้าของในหน้าต่างเครื่องมือ Database จัดเก็บรหัสผ่านอย่างปลอดภัย และเชื่อมต่อ"
+---
+
+ปลั๊กอินที่เริ่มต้นหรือรู้จักฐานข้อมูล (เช่น local dev stack, เครื่องมือบนคลาวด์ หรือ container runner) สามารถเพิ่ม data source ลงในหน้าต่างเครื่องมือ **Database** ของโปรเจกต์ได้ เพื่อไม่ให้ผู้ใช้ต้องพิมพ์การตั้งค่าการเชื่อมต่อเอง ปลั๊กอินจะจัดการเฉพาะ source ที่ตนเองสร้างผ่าน `database.sources` เท่านั้น และจะไม่สามารถอ่านรหัสผ่านที่จัดเก็บไว้ได้ API 1.20 ได้เพิ่มสิทธิ์ `database.schema` แยกต่างหากสำหรับการอ่าน metadata ของตารางจาก data source ของโปรเจกต์ที่เชื่อมต่ออยู่ รวมถึง source ที่ผู้ใช้สร้างเองด้วย เมื่อมี source อยู่แล้ว ผู้ใช้จะใช้งานผ่าน [เครื่องมือ Database](/th/guide/database) ได้ตามปกติ
+
+นี่คืออินเทอร์เฟซโฮสต์ `database` (`database.wit`, API 1.4)
+
+## Manifest
+
+```toml
+engines.openidea = "^1.4"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["database.sources"]   # ความเสี่ยงระดับกลาง
+```
+
+ทุกการเรียกใช้งานจำเป็นต้องมี `database.sources` และต้องมีโปรเจกต์ที่เปิดอยู่และเชื่อถือได้ (trusted)
+
+## สร้าง source และเชื่อมต่อ
+
+```rust
+use openidea_plugin::{Error, Invocation, PluginDataSource};
+
+fn run_command(&mut self, _id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+    let project = ctx.project().ok_or("Open a project first")?;
+    project.upsert_data_source(&PluginDataSource {
+        id: "local".into(),
+        name: "Local service".into(),
+        driver: "postgres".into(),
+        host: Some("127.0.0.1".into()),
+        port: Some(5432),
+        database: Some("app".into()),
+        user: Some("app".into()),
+        ..Default::default()
+    })?;
+    // หากปลั๊กอินทราบรหัสผ่าน: project.set_data_source_credential("local", &password)?;
+    project.connect_data_source("local")?;
+    Ok(None)
+}
+```
+
+| Rust SDK (`Project`)                       | WIT                                              | ผลลัพธ์                                                       |
+| ------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------- |
+| `upsert_data_source(&PluginDataSource)`    | `database.upsert-source(project, source)`        | สร้างหรือแทนที่หนึ่งใน source ของปลั๊กอิน                     |
+| `remove_data_source(id)`                   | `database.remove-source(project, id)`            | ลบ source และข้อมูลประจำตัว (credentials) ของมัน              |
+| `data_sources()`                           | `database.sources(project)`                      | คืนเฉพาะ id ของปลั๊กอินเอง ไม่รวมการตั้งค่าหรือข้อมูลประจำตัว |
+| `set_data_source_credential(id, password)` | `database.set-credential(project, id, password)` | บันทึกรหัสผ่านลงในพื้นที่จัดเก็บที่ปลอดภัยของ Database        |
+| `connect_data_source(id)`                  | `database.connect(project, id)`                  | ขอให้หน้าต่างของโปรเจกต์นี้เชื่อมต่อและทำ introspection       |
+
+## ข้อมูล record ของ data source
+
+`PluginDataSource` (WIT `database.data-source`) เก็บเฉพาะการตั้งค่าที่ไม่เป็นความลับเท่านั้น:
+
+| ฟิลด์                              | หมายเหตุ                                                                                                               |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `id`                               | ใช้ภายในปลั๊กอินเท่านั้น ความยาว 1–128 ไบต์ โดยโฮสต์จะกำหนด connection id จริงให้                                      |
+| `name`                             | แสดงในต้นไม้ Database ความยาวสูงสุด 256 ไบต์                                                                           |
+| `driver`                           | `sqlite`, `postgres`, `mysql` (รวมถึง MariaDB), `sqlServer`, `clickhouse`, `oracle`                                    |
+| `host`, `port`, `database`, `user` | ไม่บังคับ สำหรับ SQLite ฟิลด์ `database` คือพาธของไฟล์ (แบบสัมบูรณ์หรือสัมพัทธ์กับโปรเจกต์)                            |
+| `url`                              | ไม่บังคับ ใช้เลือกการตั้งค่าการเชื่อมต่อแบบ URL เท่านั้น โดย driver ต้องสอดคล้องกัน URL แบบ `sqlite:` ใช้ได้กับ SQLite |
+| `options`                          | คู่ `(name, value)` สูงสุด 128 คู่ เป็นคุณสมบัติของ driver ที่ไม่เป็นความลับในแท็บ Advanced ของ Database               |
+
+ห้ามใส่ข้อมูลประจำตัว (credentials) ลงในฟิลด์การตั้งค่าโดยเด็ดขาด URL ที่มีรหัสผ่านหรือพารามิเตอร์ query ที่เป็นข้อมูลประจำตัว รวมถึงตัวเลือก password, token หรือ secret จะถูกปฏิเสธ ให้ใช้ `set_data_source_credential` แทน ไม่มีฟังก์ชันสำหรับอ่านข้อมูลประจำตัวกลับคืน แม้แต่ข้อมูลที่ปลั๊กอินเพิ่งเขียนลงไปก็ตาม
+
+## ตำแหน่งที่จัดเก็บ
+
+- source ที่ปลั๊กอินเป็นเจ้าของจะถูกเขียนลงใน `.openidea/data-sources.toml` ของโปรเจกต์ พร้อมด้วย `pluginOwner` และ `pluginSourceId` การอัปเดตจะยังคงรายการที่ไม่เกี่ยวข้อง คอมเมนต์ และการจัดรูปแบบเดิมไว้ ไฟล์ต้องใช้รูปแบบตาราง `[[data-source]]` ปกติ และไม่อนุญาตให้ใช้ inline table array ทั้งนี้จะไม่มีการเขียนรหัสผ่านลงในไฟล์นี้
+- ต้นไม้ Database จะรีเฟรชเมื่อมีการเปลี่ยนแปลง source และติดป้ายกำกับ source ที่มีเจ้าของด้วย id ของปลั๊กอิน การทำซ้ำ (duplicate) จะสร้างสำเนาที่ผู้ใช้เป็นเจ้าของ
+- การปิดใช้งานปลั๊กอินจะยังคงเก็บ source ของปลั๊กอินไว้ ส่วนการถอนการติดตั้งจะลบ source เหล่านั้นพร้อมข้อมูลประจำตัวออก รวมถึงในโปรเจกต์ที่ปิดอยู่ซึ่งโฮสต์จดจำไว้ด้วย
+
+## การเชื่อมต่อ
+
+`connect_data_source` ใช้ได้เฉพาะจากคำสั่งหรืออีเวนต์ของหน้าต่างโปรเจกต์นั้นเท่านั้น โดยจะใช้ขั้นตอนการเชื่อมต่อ Database หน้าต่างถามรหัสผ่าน และ introspection ตามปกติ การรอหน้าต่างตอบกลับจะไม่ถูกนับรวมใน call budget ของปลั๊กอิน หน้าต่างต้องตอบกลับภายใน 180 วินาที และสามารถยกเลิกการเรียกได้
+
+## ขีดจำกัดและข้อผิดพลาด
+
+- สูงสุด 64 source ต่อปลั๊กอินและต่อโปรเจกต์ ค่าหรือฟิลด์เสริมแต่ละรายการสูงสุด 16 KiB และข้อมูลประจำตัวสูงสุด 64 KiB
+- id ที่ไม่รู้จัก หรือที่เป็นของผู้อื่น จะคืนค่า `not-found` โดยไม่เปิดเผยว่ามี source ของเจ้าของรายอื่นอยู่หรือไม่
+- ในโปรเจกต์ระยะไกล (remote project) ทั้ง source และข้อมูลประจำตัวจะถูกจัดเก็บบน project server ซึ่งเป็นที่ที่ระบบย่อย Database ทำงานอยู่ โฮสต์ที่ไม่มีระบบย่อยดังกล่าวจะคืนค่า `invalid("Database subsystem is unavailable on this host")`
+
+[fixture `data-tools`](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/data-tools) เรียกใช้งานทุกฟังก์ชันจากคำสั่งต่าง ๆ
+
+## เมนูตารางและการตรวจสอบสคีมา (API 1.20)
+
+ตัวสร้างโค้ดสามารถเพิ่มคำสั่งลงใน `database.table.context` ได้ เมนูนี้จะพร้อมใช้งานบนโหนด table, view และ materialized-view นิพจน์ `when` (ถ้ามี) ต้องตรงกับทุกตารางที่เลือก การเลือกแบบผสมที่มีโฟลเดอร์หรือคอลัมน์รวมอยู่ด้วยจะไม่แสดงคำสั่งเหล่านี้ การคลิกขวานอกส่วนที่เลือกจะเจาะจงไปที่ตารางนั้นเพียงตารางเดียว
+
+```toml
+engines.openidea = "^1.20"
+
+[capabilities]
+required = ["project.read"]
+optional = ["database.schema", "project.write"]
+
+[[contributes.commands]]
+id = "generate"
+title = "Generate mapper"
+
+[[contributes.menus]]
+menu = "database.table.context"
+command = "generate"
+when = "databaseObjectKind == table"
+```
+
+อาร์กิวเมนต์ของคำสั่งเป็นสตริง JSON ที่มี `tables` เรียงตามลำดับการเลือก:
+
+```json
+{
+  "tables": [
+    {
+      "sourceId": "pg:inventory",
+      "catalog": null,
+      "schema": "public",
+      "table": "users",
+      "kind": "table",
+      "driver": "postgres"
+    }
+  ]
+}
+```
+
+`sourceId` เป็นตัวระบุแบบทึบ (opaque identifier) ของโฮสต์ ให้ส่งกลับไปเหมือนเดิมโดยไม่แก้ไข `catalog` จะปรากฏสำหรับตารางที่รองรับ catalog (เช่น ฐานข้อมูล DuckDB ที่แนบไว้) เมนูจะส่งค่า `databaseDriver`, `databaseObjectKind` (`table`, `view`, `materializedView`), `databaseSchema`, `databaseTable` และ `databaseSelectionCount` ให้กับ `when` โดยคีย์เหล่านี้ใช้ได้เฉพาะภายในเมนูนี้เท่านั้น
+
+อ่านแต่ละตารางที่เลือกด้วย Rust SDK:
+
+```rust
+use openidea_plugin::{DatabaseTableRef, Error, Invocation};
+
+fn inspect(ctx: &Invocation, argument: &str) -> Result<(), Error> {
+    let project = ctx.project().ok_or("Open a project first")?;
+    let value: serde_json::Value = serde_json::from_str(argument)
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let tables: Vec<DatabaseTableRef> = serde_json::from_value(value["tables"].clone())
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    for table in tables {
+        let schema = project.database_table_schema(&table)?;
+        // สร้างไฟล์จาก schema.columns, schema.indexes และ schema.foreign_keys
+        // การเขียนไฟล์โปรเจกต์ต้องใช้สิทธิ์ project.write แยกต่างหาก
+        let _ = schema;
+    }
+    Ok(())
+}
+```
+
+`Project::database_table_schema` ตรงกับ WIT `database.describe-table(project, table)` โดยจะคืนค่าคอมเมนต์ของตาราง คอลัมน์พร้อมชนิดข้อมูล ค่า nullability ค่าเริ่มต้น สถานะ primary-key และคอมเมนต์ ดัชนี (index) พร้อมความเป็นเอกลักษณ์และชื่อคอลัมน์ รวมถึงการอ้างอิง foreign-key ทั้งนี้ความพร้อมใช้งานและรายละเอียดขึ้นอยู่กับ database driver
+
+ทุกการเรียกต้องใช้ `database.schema` และโปรเจกต์ที่เปิดอยู่และเชื่อถือได้ สิทธิ์นี้ไม่ได้ให้สิทธิ์ `database.sources` และไม่จำเป็นต้องเป็นเจ้าของ source โดย source ต้องเชื่อมต่อผ่านหน้าต่างเครื่องมือ Database อยู่ก่อนแล้ว การตรวจสอบจะไม่ทำการเชื่อมต่อหรือขอข้อมูลประจำตัวให้ ไม่มีการเปิดเผยการรัน SQL การตั้งค่าการเชื่อมต่อ รหัสผ่าน หรือข้อมูลแถว คำขอจะเคารพการยกเลิกและกำหนดเวลา I/O ของโฮสต์ ตารางที่ไม่มีอยู่หรือมองไม่เห็นจะล้มเหลว และคอลเลกชัน metadata แต่ละรายการจำกัดไว้ที่ 4096 รายการ สำหรับโปรเจกต์ระยะไกลจะใช้ระบบย่อย Database ที่มีอยู่ของโปรเจกต์
+
+## การค้นหาบนการเชื่อมต่อและรัน SQL (API 1.21)
+
+เมื่อใช้ `engines.openidea = "^1.21"` ปลั๊กอินสามารถค้นหาสคีมา/ตารางได้โดยไม่ต้องรอการคลิกเมนูบริบทของตาราง และสามารถรัน SQL บน source ที่เชื่อมต่ออยู่แล้วได้:
+
+- ภายใต้ `database.schema` (ความเสี่ยงระดับกลาง):
+  - `project.connected_data_sources()` (`database.connected-sources`): แสดงรายการข้อมูลระบุตัวตนที่ไม่เป็นความลับ (`source_id`, `name`, `driver`, `database`) ของ source ที่เชื่อมต่ออยู่แล้วในหน้าต่างที่เรียกใช้งาน
+  - `project.database_schemas(source_id)` (`database.list-schemas`): แสดงรายการสคีมาของ source ที่เชื่อมต่ออยู่แล้ว
+  - `project.database_tables(source_id, schema)` (`database.list-tables`): แสดงรายการตารางและวิว (`name`, `kind`, `comment`) ในสคีมา
+- ภายใต้ความสามารถ `database.query` ที่แยกต่างหากและมีความเสี่ยงสูง:
+  - `project.database_execute_query(source_id, sql, max_rows)` (`database.execute-query`): รันคำสั่ง SQL กับ source ที่เชื่อมต่ออยู่แล้ว (`max_rows` มีค่าเริ่มต้นเป็น `100` และถูกจำกัดให้อยู่ในช่วง `1..=1000` แต่ละเซลล์จำกัดสูงสุด `8192` UTF-16 code unit และเคารพ source แบบ `read_only` การยกเลิก รวมถึง I/O timeout)
+
+ทั้งสองอย่างต้องใช้โปรเจกต์ที่เปิดอยู่และเชื่อถือได้ รวมถึง source ที่เชื่อมต่ออยู่แล้วในหน้าต่างที่เรียกใช้งาน ทั้งสองอย่างจะไม่เชื่อมต่อ source โดยอัตโนมัติและไม่เปิดเผยข้อมูลประจำตัว

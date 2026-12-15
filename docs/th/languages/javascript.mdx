@@ -1,0 +1,147 @@
+---
+title: "JavaScript และ TypeScript"
+description: "Language server, การตรวจจับ Node.js, สคริปต์ npm, การทดสอบ, การดีบัก และการรองรับเฟรมเวิร์กสำหรับ JavaScript, TypeScript, Vue, Svelte, Astro และ Angular"
+---
+
+OpenIDEA แก้ไขไฟล์ JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`) และ TypeScript (`.ts`, `.mts`, `.cts`, `.tsx`) พร้อมการเน้นสีไวยากรณ์และโครงสร้างไฟล์ที่ใช้งานได้ทันทีโดยไม่ต้องตั้งค่า และใช้ TypeScript language server เพื่อการเติมโค้ด การนำทาง การ refactoring และการแจ้งเตือนข้อผิดพลาด โปรเจกต์ Vue, Svelte, Astro และ Angular จะมีเซิร์ฟเวอร์เฉพาะของเฟรมเวิร์กทำงานเสริมเพิ่มเติม ดู [ตารางสรุปภาษาที่รองรับ](/th/languages/index) เพื่อดูภาพรวมทุกภาษา
+
+## Language servers
+
+| ไฟล์                             | เซิร์ฟเวอร์                                  | หมายเหตุ                                                                                                                                              |
+| -------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| JS, JSX, TS, TSX                 | `vtsls`                                      | เซิร์ฟเวอร์ TypeScript ค่าเริ่มต้น                                                                                                                    |
+| JS, JSX, TS, TSX                 | `typescript-language-server`                 | ตัวสำรอง: ใช้เฉพาะเมื่อยังไม่ได้ติดตั้ง `vtsls`                                                                                                       |
+| `.vue`                           | `vue-language-server` + `vtsls`              | โหมด hybrid ของ Vue: TypeScript ภายในไฟล์ `.vue` มาจาก `vtsls` ร่วมกับ `@vue/typescript-plugin`                                                       |
+| `.svelte`                        | `svelte-language-server`                     |                                                                                                                                                       |
+| `.astro`                         | `astro-ls`                                   | ต้องมี Node.js และไลบรารี TypeScript                                                                                                                  |
+| TS และ HTML ในโปรเจกต์ Angular   | `angular-language-server` (`ngserver`)       | เฉพาะภายใต้ `angular.json` หรือ `node_modules/@angular/core`                                                                                          |
+| ไฟล์ทั้งหมดข้างต้น               | `oxlint`                                     | เฉพาะภายใต้ `.oxlintrc.json`, `.oxlintrc.jsonc`, `oxlint.config.ts` หรือ `oxlint.config.mts`                                                          |
+| ไฟล์ทั้งหมดข้างต้น               | `vscode-eslint-language-server` (ESLint)     | เฉพาะภายใต้การตั้งค่า ESLint (`eslint.config.*`, `.eslintrc*` หรือ `eslintConfig` ใน `package.json`); รัน `eslint` ของโปรเจกต์เอง                     |
+| JS, JSX, TS, TSX, JSON, CSS      | `biome lsp-proxy` (Biome)                    | เฉพาะภายใต้ `biome.json` / `biome.jsonc` หรือ `@biomejs/biome` ที่ติดตั้งไว้; รัน `biome` ของโปรเจกต์เอง                                              |
+| ไฟล์ทั้งหมดข้างต้น, HTML และ CSS | `tailwindcss-language-server` (Tailwind CSS) | เฉพาะภายใต้ `tailwind.config.*` หรือ `package.json` ที่พึ่งพา `tailwindcss`: เติมคลาส, แสดง CSS ที่สร้างขึ้นเมื่อ hover และแจ้งเตือนข้อผิดพลาดของคลาส |
+
+เซิร์ฟเวอร์ TypeScript จะเริ่มทำงานสำหรับ workspace ที่มี `tsconfig.json`, `jsconfig.json` หรือ `package.json` ส่วนไฟล์ที่อยู่นอก `tsconfig.json` / `jsconfig.json` ใด ๆ ก็ยังถูกลงทะเบียนกับ tsserver เพื่อให้สคริปต์เดี่ยวได้รับการวิเคราะห์โค้ดด้วยเช่นกัน
+
+Path alias จาก `vite.config.*` (`resolve.alias`), `rollup.config.*` (`@rollup/plugin-alias` `entries`) และ `esbuild.config.*` (`alias`) จะถูกเพิ่มเข้าไปใน `paths` ของ tsserver; ใน monorepo แต่ละแพ็กเกจ (`apps/web`, …) จะได้รับ alias จากการตั้งค่าของตัวเอง ทำให้ import อย่าง `@/components/Button` สามารถ resolve, นำทาง และเติมคำอัตโนมัติได้ ระบบอ่านการตั้งค่าโดยไม่รันโค้ด: รองรับรูปแบบ object และ `[{ find, replacement }]` ที่มีปลายทางเป็น string, `path.resolve(__dirname, …)` หรือ `fileURLToPath(new URL(…, import.meta.url))`; ส่วน alias ที่คำนวณด้วยวิธีอื่นจะถูกข้ามไป `paths` ใน `tsconfig.json` / `jsconfig.json` ยังคงมีลำดับความสำคัญเหนือกว่า ระบบจะอ่าน alias เมื่อ language server เริ่มทำงาน
+
+พฤติกรรมสองอย่างที่ต่างจากค่าเริ่มต้นของเซิร์ฟเวอร์คือ: การเปลี่ยนชื่อสัญลักษณ์จะไม่สร้าง alias แบบ `import { a as b }` และเมื่อย้ายไฟล์ เซิร์ฟเวอร์จะไม่แก้ไข import เองโดยพลการ แต่ IDE จะถามยืนยันการอัปเดต import ก่อนและแสดงเป็นตัวอย่างที่สามารถกดเลิกทำได้
+
+Inlay hints จะแสดงชื่อพารามิเตอร์ที่อาร์กิวเมนต์แบบ literal, ประเภทตัวแปรที่อนุมานได้ และค่าสมาชิก enum; สามารถปิดแต่ละประเภทได้ที่ **Settings › Editor › Inlay Hints**
+
+### ข้อผิดพลาดด้านชนิดข้อมูลทั้งโปรเจกต์
+
+โดยปกติ language server จะตรวจสอบเฉพาะไฟล์ที่เปิดอยู่ หากต้องการให้แสดงข้อผิดพลาดด้าน type ของทั้งโปรเจกต์ในหน้าต่างเครื่องมือ Problems ให้เปิด **TypeScript Project Errors (tsc --watch)** ในเมนู ⋮ ของหน้าต่าง Problems (ปิดเป็นค่าเริ่มต้น และบันทึกในตั้งค่าโปรเจกต์) IDE จะรัน `node_modules/.bin/tsc --noEmit --watch` ของโปรเจกต์เองสำหรับแต่ละ `tsconfig.json` ที่ไม่มีไฟล์อื่นอ้างอิงถึง (`tsc -b --watch` สำหรับโซลูชันที่ใช้ project references) และแทนที่รายการข้อผิดพลาดหลังคอมไพล์เสร็จทุกครั้ง โดยจะไม่เขียนไฟล์ใด ๆ ลงในโปรเจกต์: เอาต์พุตและไฟล์ `.tsbuildinfo` จะถูกเก็บในโฟลเดอร์ชั่วคราว การตั้งค่าในโฟลเดอร์ที่ถูก ignore (`.gitignore`), excluded, ซ่อนอยู่ หรือชื่อ `fixtures`, `examples`, `testdata` จะถูกข้าม ไฟล์ที่เปิดอยู่ในตัวแก้ไขโค้ดจะแสดงข้อผิดพลาดจาก language server แทน และข้อผิดพลาดที่ Build รายงานด้วยจะแสดงเพียงครั้งเดียว ระบบนี้จะไม่ทำงานหากไม่มี `typescript` ในโปรเจกต์หรืออยู่ใน Restricted Mode
+
+### เวอร์ชัน TypeScript
+
+**Settings › Languages & Frameworks › TypeScript** ใช้เลือก TypeScript ที่ `vtsls` และ `typescript-language-server` จะโหลด:
+
+- **Bundled** (ค่าเริ่มต้น): TypeScript ที่มากับตัว language server เอง
+- `node_modules/typescript` ของโปรเจกต์ เมื่อติดตั้งไว้
+- ไดเรกทอรี `lib` ของ TypeScript ใดก็ได้ โดยเลือกผ่านปุ่มโฟลเดอร์
+
+เซิร์ฟเวอร์ Vue, Astro และ Angular ก็ใช้เวอร์ชันที่เลือกนี้เช่นกัน TypeScript 7 (พอร์ตแบบเนทีฟ) ไม่มี language-service API ดังนั้น IDE จึงติดตั้ง `typescript-language-server`, เซิร์ฟเวอร์ Vue, Svelte และ Astro ร่วมกับ `typescript@6`
+
+เซิร์ฟเวอร์ TypeScript 7 แบบเนทีฟและเซิร์ฟเวอร์ที่ใช้ tsserver ใช้รายการชุดสี **JavaScript and TypeScript** เดียวกัน ฟังก์ชันระดับโมดูลใช้ **Global function**; การเรียกฟังก์ชันเฉพาะที่ (local call) ใช้ **Function call** ส่วน **Predefined function** จะใช้เมื่อเซิร์ฟเวอร์ทำเครื่องหมายสัญลักษณ์ว่าเป็นสมาชิกของไลบรารีมาตรฐาน TypeScript 7.0.2 อาจละเว้นเครื่องหมายนั้นบนระบบไฟล์ที่ไม่แยกตัวพิมพ์เล็กใหญ่ ([การแก้ไขใน TypeScript](https://github.com/microsoft/typescript-go/pull/4654))
+
+## การตั้งค่า
+
+### การติดตั้งเซิร์ฟเวอร์
+
+เมื่อคุณเปิดไฟล์ที่ยังไม่มีเซิร์ฟเวอร์ การแจ้งเตือนจะระบุชื่อเซิร์ฟเวอร์ (เช่น "vtsls (TypeScript) is not installed") พร้อมปุ่ม **Install** และ **Language Servers…** ปุ่ม **Install** จะรัน npm (หรือ pnpm) เพื่อติดตั้งแพ็กเกจลงในโฟลเดอร์ tools ของ IDE เอง จึงไม่มีการติดตั้งแบบ global และไม่ต้องใช้ `sudo` ทั้งนี้ต้องมี `npm` หรือ `pnpm` บน `PATH`
+
+เซิร์ฟเวอร์, debugger และตัวจัดรูปแบบโค้ดทั้งหมดอยู่ใน **Settings › Languages & Frameworks › Language Servers** ซึ่งคุณสามารถติดตั้ง ติดตั้งใหม่ ชี้เซิร์ฟเวอร์ไปยังไฟล์ปฏิบัติการของคุณเอง หรือเปลี่ยน arguments, environment และ initialization options ได้ เซิร์ฟเวอร์ที่มีอยู่บน `PATH` แล้วก็จะถูกใช้งานเช่นกัน
+
+| เครื่องมือ                                                                             | ติดตั้งด้วย                                                                   |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `vtsls`, `typescript-language-server`                                                  | npm (`@vtsls/language-server`; `typescript-language-server` + `typescript@6`) |
+| `vue-language-server`, `svelte-language-server`, `astro-ls`, `angular-language-server` | npm                                                                           |
+| `oxlint`                                                                               | npm                                                                           |
+| `tailwindcss-language-server`                                                          | npm (`@tailwindcss/language-server`)                                          |
+| Prettier, oxfmt, Biome, dprint                                                         | npm                                                                           |
+| JavaScript Debugger (vscode-js-debug)                                                  | GitHub release (`microsoft/vscode-js-debug`)                                  |
+
+เซิร์ฟเวอร์ Astro และ Angular สามารถรันจาก `node_modules/.bin` ของโปรเจกต์เองได้ด้วยเมื่อมีติดตั้งไว้
+
+### JavaScript runtime
+
+**Settings › Languages & Frameworks › JavaScript Runtime** ประกอบด้วย:
+
+- **Preferred runtime**: runtime ที่ใช้รันไฟล์ JavaScript และ TypeScript จาก gutter และคำสั่ง **Run** ในตัวแก้ไขโค้ด: Node.js, Bun หรือ Deno ค่า **Auto** จะค้นหา `deno.json` / `deno.jsonc` (Deno) หรือ `bun.lock` / `bun.lockb` (Bun) ที่ใกล้ที่สุดขึ้นไปจนถึง root ของโปรเจกต์ มิฉะนั้นจะใช้ Node.js
+- **Node interpreter**: `node` ที่ใช้รันสคริปต์ npm, ไฟล์ Node และ language server ที่รันบน Node ค่า **Default** ใช้ `node` บน `PATH` รายการจะแสดง Node.js ทุกตัวที่พบใน `PATH` รวมถึงที่ติดตั้งโดย nvm, Volta, fnm, mise และ asdf
+- **Run in target**: รันคำสั่ง Node และ package manager บนเครื่องหรือใน run target จาก **Settings › Build, Execution, Deployment › Run Targets**
+- **Package manager**: `npm`, `pnpm`, `yarn` หรือ `bun` สำหรับการตั้งค่าสคริปต์ที่ตรวจจับได้ ค่า **Auto** จะอ่าน `packageManager` ใน `package.json` จากนั้นดูไฟล์ lock (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock` / `bun.lockb`, `package-lock.json`) และหากไม่มีจะใช้ npm
+
+## การจัดรูปแบบโค้ด
+
+**Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) จะใช้ language server เว้นแต่จะตั้งค่าให้ตัวจัดรูปแบบภายนอกทำงานแทน:
+
+- **Prettier** (**Settings › Languages & Frameworks › Prettier**) จัดรูปแบบ JavaScript, JSX, TypeScript, TSX, JSON, Vue, HTML, CSS, SCSS, Less, GraphQL, YAML และ Markdown เป็นค่าเริ่มต้น โดยจะค้นหาไฟล์ปฏิบัติการใน `node_modules` ของโปรเจกต์ ก่อนการติดตั้งที่ IDE จัดการ แล้วจึงดู `PATH` เว้นแต่คุณจะกำหนด **Prettier path**
+- **oxfmt** (**Settings › Languages & Frameworks › oxfmt**) ใช้แทน Prettier สำหรับภาษาที่เปิดใช้งานในไฟล์ที่อยู่ภายใต้การตั้งค่า oxfmt (`.oxfmtrc.json`, `oxfmt.config.ts`) หรือเมื่อเลือกเป็น provider
+- **Biome** (**Settings › Languages & Frameworks › Biome**) ใช้แทน Prettier และ oxfmt สำหรับ JavaScript, JSX, TypeScript, TSX, JSON, CSS และ GraphQL ในไฟล์ที่อยู่ภายใต้ `biome.json` / `biome.jsonc` หรือ `@biomejs/biome` ที่ติดตั้งไว้ (เว้นแต่การตั้งค่าจะกำหนด `formatter.enabled` เป็น `false`) หรือเมื่อเลือกเป็น provider โดยจะจัดรูปแบบทั้งไฟล์และอ่านการตั้งค่าของตัวเอง
+- **dprint** (**Settings › Languages & Frameworks › dprint**) จัดรูปแบบทุกไฟล์ที่ปลั๊กอินในการตั้งค่าของมันรองรับ (`dprint editor-info`) ไม่ว่าจะเป็นภาษาใดก็ตาม สำหรับไฟล์ที่อยู่ภายใต้ `dprint.json` / `.dprint.json` / `dprint.jsonc` หรือ `dprint` ที่ติดตั้งไว้ หรือเมื่อเลือกเป็น provider โดยจะรัน `dprint fmt --stdin` ของโปรเจกต์เองและจัดรูปแบบทั้งไฟล์ ไฟล์ที่ปลั๊กอินไม่ครอบคลุมจะยังคงใช้ตัวจัดรูปแบบปกติ เช่นเดียวกับทุกไฟล์เมื่อ dprint ไม่สามารถทำงานได้ (ไม่ได้ติดตั้ง หรือดาวน์โหลดปลั๊กอินไม่ได้) ซึ่ง **Reformat with dprint** จะรายงานสาเหตุให้ทราบ เมื่อเปิด **Format on save** การบันทึกไฟล์จะรัน dprint ด้วย
+
+ในหน้าตั้งค่าเหล่านี้ **Formatting provider** ใช้เลือกระหว่าง **Automatic (language server first)** กับตัวเครื่องมือเอง, **Run on save** จะจัดรูปแบบเมื่อบันทึก และ **Enabled languages** ใช้จำกัดภาษาที่เครื่องมือจะจัดการ
+
+เมื่อตั้งค่าเป็น **Automatic** ไฟล์ JavaScript หรือ TypeScript ที่อยู่ภายใต้การตั้งค่าของเครื่องมือนั้น (ไฟล์ตั้งค่า Prettier หรือคีย์ `prettier` ใน `package.json`, การตั้งค่า oxfmt หรือของ Biome) จะถูกจัดรูปแบบด้วยเครื่องมือนั้นแทน language server เมื่อติดตั้งเครื่องมือแล้ว (ก่อนรัน `npm install` ตัว language server จะเป็นผู้จัดรูปแบบ) จากนั้น **Settings › Editor › General › Reformat code on save** จะรันเครื่องมือนั้นด้วยเช่นกัน
+
+### รูปแบบโค้ด (Code style)
+
+**Settings › Editor › Code Style › JavaScript** และ **TypeScript** มีตัวเลือก **Spaces** (หลังเครื่องหมายจุลภาค รอบตัวดำเนินการ ภายในวงเล็บปีกกา ฯลฯ) และ **Punctuation** (อัฒภาค/semicolon: คงไว้, ใช้ หรือไม่ใช้; เครื่องหมายคำพูด: ตามในไฟล์, single quote หรือ double quote) ค่าเหล่านี้จะบันทึกแยกตามโปรเจกต์ร่วมกับการตั้งค่ารูปแบบโค้ดอื่น ๆ และส่งไปยังเซิร์ฟเวอร์ TypeScript เพื่อนำไปใช้กับ **Reformat Code** และโค้ดที่เซิร์ฟเวอร์สร้างเพิ่ม: quick fixes, auto-imports, refactorings และ **Optimize Imports** ไฟล์ JSX จะใช้ตามการตั้งค่า JavaScript และไฟล์ TSX ใช้ตาม TypeScript เมื่อเปิดใช้งานการรองรับ EditorConfig ไฟล์ `.editorconfig` ของโปรเจกต์จะมาก่อนหากมีการตั้งค่า `quote_type` หรือคุณสมบัติของ IntelliJ เช่น `ij_typescript_use_semicolon_after_statement`, `ij_typescript_use_double_quotes`, `ij_typescript_space_after_comma`, `ij_typescript_spaces_within_object_literal_braces` และรายการคล้ายกัน (`ij_javascript_*` สำหรับ JavaScript) เนื่องจาก tsserver ไม่มีตัวเลือก trailing comma ดังนั้น trailing comma จึงคงไว้ตามที่เขียน
+
+แท็บ **Imports** กำหนดวิธีที่เซิร์ฟเวอร์ TypeScript เขียน import ที่เพิ่มเข้ามา (auto-import, quick fixes, การย้ายไฟล์): **Import paths** (สั้นที่สุด, แบบ relative, แบบ non-relative ผ่าน `paths` / `baseUrl`, หรือแบบ relative ภายในโปรเจกต์), **Import path ending** (อัตโนมัติ, `./components`, `./components/index` หรือ `./components/index.js`), **Do not auto-import from** (glob เช่น `**/index.ts` เพื่อไม่ให้ auto-import จาก barrel file) และ **Do not auto-import specifiers matching** (regular expression สำหรับ import path เช่น `^node:`) เช่นเดียวกับแท็บอื่น ๆ ค่าเหล่านี้บันทึกแยกตามโปรเจกต์และแยกกันระหว่าง JavaScript กับ TypeScript และมีผลกับเซิร์ฟเวอร์ที่กำลังทำงานทันทีโดยไม่ต้องรีสตาร์ท
+
+### Rearrange Code
+
+**Rearrange Code** (ใน Find Action หรือเมนู Code) จัดเรียงเมธอดของทุกคลาสในไฟล์ JavaScript, TypeScript, JSX หรือ TSX ตามลำดับ: constructor, static methods แล้วตามด้วย instance methods โดยแต่ละส่วนเรียงเป็น public, protected แล้วตามด้วย private (`private` หรือ `#name`) และภายในแต่ละกลุ่มยังคงลำดับเดิมไว้ ฟิลด์และ static block ที่อยู่ก่อนเมธอดแรกจะอยู่กับที่เนื่องจากลำดับการกำหนดค่าเริ่มต้นมีความสำคัญ เมธอดจะย้ายไปพร้อมกับ decorator และคอมเมนต์ที่อยู่เหนือมันโดยตรง และ overload signatures รวมถึงคู่ getter/setter จะย้ายไปด้วยกัน คลาสจะไม่ถูกจัดเรียงหากการย้ายอาจเปลี่ยนการทำงานของโปรแกรม เช่น มีฟิลด์, static block หรือ index signature แทรกอยู่ระหว่างเมธอด, มีชื่อเมธอดแบบ computed, มี decorator ที่อ้างถึงชื่อเมธอดอื่นในคลาส หรือมีเครื่องหมาย `// #region` ไฟล์ที่มี syntax error จะไม่ถูกจัดเรียง การรันซ้ำจะไม่เปลี่ยนแปลงอะไรเพิ่มเติม และ **Undo** สามารถย้อนกลับได้ในขั้นตอนเดียว
+
+### Biome lint
+
+ในโปรเจกต์ Biome การแจ้งเตือนจาก Biome จะแสดงในตัวแก้ไขโค้ดและหน้าต่างเครื่องมือ Problems และ `⌥⏎` / `Alt+Enter` จะเสนอ quick fixes และคำสั่งระงับการเตือน (suppressions) การแก้ไขแบบปลอดภัยของ Biome (`source.fixAll.biome`) จะรันพร้อมกับ **Code › Code Cleanup** และเมื่อเปิด **Settings › Tools › Actions on Save › Run code cleanup** ก็จะทำงานเมื่อบันทึกไฟล์ด้วย เมื่อเปิดใช้งานตัวจัดรูปแบบของ Biome การแก้ไขทั้งหมด (fix-all) จะจัดรูปแบบไฟล์ให้ด้วย
+
+## การรันและทดสอบ
+
+OpenIDEA ตรวจจับ run configuration เมื่อเปิดโปรเจกต์:
+
+- หนึ่งการตั้งค่าต่อหนึ่งสคริปต์ใน `package.json` (`npm run build`, `pnpm run dev`, …) สำหรับแพ็กเกจหลัก แพ็กเกจย่อย และสมาชิกใน workspace สคริปต์ชื่อ `test`, `jest`, `vitest` หรือ `test:*` และสคริปต์ที่รัน `playwright test`, `node --test`, `mocha` หรือ `jasmine` จะเป็นการตั้งค่าทดสอบ (test configuration)
+- `playwright test` (ผ่าน `npx`) สำหรับแพ็กเกจที่มี `playwright.config.*` โดยไม่มีสคริปต์ใดรันอยู่
+- `cypress run` (ผ่าน `npx`) สำหรับแพ็กเกจที่พึ่งพา `cypress` หรือมี `cypress.config.*` เมื่อไม่มีสคริปต์ใดรัน `cypress run` (สคริปต์ที่รันจะถือเป็นการตั้งค่าทดสอบ) การตั้งค่า **Cypress** ของมันสามารถเลือกรูปแบบการทดสอบ (end-to-end หรือ component), เบราว์เซอร์, specs และตัวเลือกเพิ่มเติมได้
+- หนึ่งการตั้งค่าต่อหนึ่ง task ใน `deno.json` / `deno.jsonc` (`deno task <name>`)
+
+ใน `package.json` ที่ gutter จะแสดงไอคอนรันบนแต่ละรายการใน `scripts` เพื่อรันหรือดีบักสคริปต์นั้น
+
+**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) บนไฟล์ซอร์สโค้ด:
+
+- ไฟล์เทสต์ (`*.test.*`, `*.spec.*` หรือไฟล์ใด ๆ ใต้ `__tests__/`) จะรันผ่านสคริปต์เทสต์ที่ใกล้ที่สุดโดยแนบไฟล์นั้นไปด้วย ไอคอนที่ gutter บนบล็อก `test`, `it` และ `describe` จะรันเทสต์หรือ suite เดียวโดยเพิ่ม `-t <name>`
+- ไฟล์ `.js` อื่น ๆ จะรันด้วย `node` (หรือ `deno run` / `bun run` ในโปรเจกต์ที่มี `deno.json` หรือ `bun.lock`)
+- ไฟล์ `.ts` จะรันด้วย Node.js โดยตรงบนเวอร์ชัน 22.18+ / 23.6+, ใช้ `--experimental-strip-types` บน 22.6–22.17 และ 23.0–23.5 มิฉะนั้นจะรันผ่าน `tsx` หรือ `ts-node`
+
+ผลลัพธ์ของ Jest, Vitest, Playwright Test, `node --test`, Mocha และ Jasmine จะถูกแปลงเป็นแผนผังการทดสอบ พร้อม **Rerun Failed Tests** การรัน Playwright จะรายงานผ่าน reporter `list` เว้นแต่การตั้งค่าจะระบุตัวอื่นไว้ เทสต์ที่รันจาก gutter จะรันตามหมายเลขบรรทัด (`file:line`) และการรันที่มีหลายโปรเจกต์จะแสดงแต่ละโปรเจกต์ใต้ไฟล์ของมัน การรัน `node --test` จะรายงานผ่าน reporter ของ IDE ควบคู่กับ `spec` โดยเพิ่มเข้าใน `NODE_OPTIONS` (สคริปต์ที่กำหนด `--test-reporter` เองจะรันโดยไม่มีแผนผัง); การรันเทสต์เดี่ยวและการรันซ้ำจะเลือกตามชื่อเต็ม (`--test-name-pattern`) การรัน Mocha จะคง reporter เดิมไว้และโหลด hook ของ IDE ผ่าน `NODE_OPTIONS` เพื่อรายงานแต่ละเทสต์พร้อมหมายเลขบรรทัด; การรันเทสต์เดี่ยวและการรันซ้ำใช้ `--grep` และในโปรเจกต์ที่ทดสอบด้วย Mocha หรือ `node --test` เทสต์ใน `test/` จะได้ไอคอนที่ gutter ไม่ว่าจะตั้งชื่อไฟล์อย่างไร การรัน Jasmine ทำงานในลักษณะเดียวกัน โดยใช้ `--filter=` แทน `--grep`; `fdescribe`, `fit` และ `xit` จะได้ไอคอนที่ gutter ด้วย และในโปรเจกต์ที่ใช้ Jasmine ไฟล์ใน `spec/` (`cartSpec.js`) ก็จะได้เช่นกัน **Run with Coverage** ใช้ได้กับสคริปต์ที่รัน `vitest` หรือ `jest` (Vitest ต้องมี coverage provider เช่น `@vitest/coverage-v8` โดย IDE จะเสนอให้เพิ่มให้) และใช้ได้กับการรัน `node` / `tsx` / `ts-node` ผ่าน `c8` ดู [การทดสอบ](/th/guide/testing) และ [Coverage](/th/guide/coverage)
+
+การรัน Cypress จะรายงานผ่าน reporter `teamcity` ที่มีในตัวของ Cypress เว้นแต่การตั้งค่าจะระบุตัวอื่น และแสดง suite และเทสต์ของแต่ละ spec ในแผนผังการทดสอบ เมื่อเลือกเทสต์จะเปิดไปยังจุดประกาศของมัน ไฟล์ `*.cy.*` จะได้ไอคอนที่ gutter และรันบนการตั้งค่า Cypress ของโปรเจกต์ (เทสต์อื่นยังคงใช้ตัวรันเดิม); spec จะรันด้วย `--spec` และ spec ที่ mount คอมโพเนนต์ (`cy.mount`) หรืออยู่ใน `cypress/component/` จะรันด้วย `--component` เนื่องจาก `cypress run` ไม่สามารถเลือกเทสต์ตามชื่อได้โดยตรง การรันเทสต์เดี่ยว, suite และ **Rerun Failed Tests** จึงส่งชื่อเต็มไปยังปลั๊กอิน [`@cypress/grep`](https://github.com/cypress-io/cypress/tree/develop/npm/grep): เป็น `--expose grep=…` บน Cypress 15.10 ขึ้นไป (`@cypress/grep` 7) และผ่านตัวแปรสภาพแวดล้อม `CYPRESS_grep` ในเวอร์ชันก่อนหน้า หากไม่มีปลั๊กอิน grep ใน dependency (`@cypress/grep`, `cypress-grep`) ระบบจะรันทั้งไฟล์ spec พร้อมการแจ้งเตือนบอกไว้ และแผนผังจะแสดงเทสต์ทั้งหมดที่รันไป
+
+## การดีบัก
+
+การดีบักใช้ JavaScript Debugger (vscode-js-debug) หากยังไม่ได้ติดตั้ง การดีบักครั้งแรกจะเสนอให้ติดตั้งให้
+
+- **Debug** ใช้ได้กับสคริปต์ npm, ไฟล์ Node.js และ `deno run` / `deno test` โดยจะแนบกับโปรเซสลูก (child process) ให้อัตโนมัติ
+- การตั้งค่า Node.js หรือไฟล์ `.js` / `.ts` ที่รันบน SSH, Docker หรือ Compose run target สามารถดีบักบน target นั้นได้: Node จะเริ่มทำงานด้วย `--inspect-brk` บนพอร์ตที่ว่าง (เปิดพอร์ตจากคอนเทนเนอร์มายัง loopback interface ของเครื่องนี้ หรือส่งต่อผ่านการเชื่อมต่อ SSH) และ debugger จะแนบเข้าไปเช่นเดียวกับ **Attach to Node.js** โดยจับคู่โฟลเดอร์โปรเจกต์กับโฟลเดอร์บน target Interpreter ต้องเป็น `node` และคงตัวเลือก Node ของการตั้งค่าไว้ สำหรับ TypeScript ให้เพิ่ม `--experimental-strip-types` ในตัวเลือก Node: ปัจจุบันยังไม่สามารถดีบัก tsx (`tsx`, `npx tsx`, `node --import tsx`) บน run target ได้ เนื่องจากโปรแกรมไม่เริ่มทำงานหลัง debugger แนบ ส่วนการตั้งค่าสคริปต์ npm ทำได้เฉพาะการรันบน target เท่านั้น
+- **Attach to Node.js** เป็นรูปแบบ run configuration สำหรับโปรเซสที่เริ่มด้วย `--inspect` บนเครื่องนี้หรือเครื่องอื่น (พอร์ตเริ่มต้น 9229) พร้อมการจับคู่ root ระหว่างเครื่องและปลายทาง เมื่อเปิด **Reconnect automatically** เซสชันจะรอขณะที่โปรเซสรีสตาร์ท (nodemon, `node --watch`, `tsx watch`) และแนบกลับเข้าไปใหม่พร้อม breakpoint เดิม
+- **Attach to Process…** ในเมนู Run จะแสดงรายการโปรเซส Node.js ที่กำลังทำงานอยู่
+- **JavaScript Debug** เป็นรูปแบบ run configuration ที่เปิด URL ใน Chrome หรือ Edge และดีบัก JavaScript และ TypeScript ของหน้านั้นผ่าน source maps ให้เริ่มเซิร์ฟเวอร์ของหน้าเว็บก่อน (เช่น ด้วยสคริปต์ npm `dev`); **Web root** คือโฟลเดอร์ที่ URL นั้นให้บริการ ซึ่งค่าเริ่มต้นคือ root ของโปรเจกต์
+
+เมื่อเปิด **Do not step into library scripts** (**Settings › Build, Execution, Deployment › Debugger › Stepping**, เปิดเป็นค่าเริ่มต้น) การ step โค้ดจะข้ามโค้ดภายในของ Node.js และ `node_modules` ดูเพิ่มเติมที่ [การดีบัก](/th/guide/debugging)
+
+## การรองรับเฟรมเวิร์ก
+
+- **React**: JSX และ TSX มีโหมดเน้นสีไวยากรณ์ของตัวเองและรองรับ TypeScript server เต็มรูปแบบ การพิมพ์ `>` จะปิดแท็กให้อัตโนมัติ การเปลี่ยนชื่อแท็กเปิดหรือปิดจะเปลี่ยนชื่อแท็กคู่กันให้ด้วย และการเติมชื่อ prop หรือพิมพ์ `=` หลังชื่อ prop จะแทรก `""` สำหรับ prop แบบ string หรือ `{}` สำหรับประเภทอื่น (ตามชนิดข้อมูลของ prop) กด `⇥` / `Tab` เพื่อขยายตัวย่อ Emmet ภายในอิลิเมนต์ลูกหรือหลัง `return` / `=>`: เช่น `.card` จะกลายเป็น `<div className="card"></div>`
+- **Vue**: ไฟล์ `.vue` จะถูกเน้นสีแยกตามบล็อกและให้บริการโดย Vue Language Server ในโหมด hybrid ในโปรเจกต์ Vue CLI ที่ไม่มี `tsconfig.json` ระบบจะอ่านรายการ `resolve.alias` ของ webpack (เช่น `@/`) เพื่อให้ import ทำงานได้ Prettier รองรับการจัดรูปแบบไฟล์ `.vue` และ Emmet ใช้งานได้ในเทมเพลต
+- **Svelte**: ใช้ Svelte Language Server; การเน้นสีใช้โหมด HTML (script เป็น TypeScript, style เป็น CSS) และ Emmet ใช้งานได้ใน markup
+- **Astro**: ใช้ Astro Language Server พร้อมโหมดเน้นสีเฉพาะตัว ต้องมี Node.js; หากหาไม่พบให้เลือกใน **Settings › Languages & Frameworks › JavaScript Runtime**
+- **Angular**: ในโปรเจกต์ที่มี `angular.json` หรือติดตั้ง `@angular/core` ไว้ เทมเพลตในไฟล์ HTML และสตริงแบบ inline `template:` จะได้รับการเน้นสีแบบ Angular และ Angular Language Server จะเพิ่มการเติมโค้ด การนำทาง และการเปลี่ยนชื่อในเทมเพลต โดยเซิร์ฟเวอร์จะถูกตั้งค่าให้ตรงกับเวอร์ชัน Angular ของโปรเจกต์
+
+## ข้อจำกัด
+
+- การดีบัก Bun ต้องใช้ `bun-dap` ซึ่งยังไม่มี release: ต้องคอมไพล์จาก `morf-bls/bun-dap` แล้ววางบน `PATH` (IDE จะแสดงขั้นตอนเมื่อหาไม่พบ) เนื่องจาก vscode-js-debug ไม่สามารถแนบกับ WebKit-protocol inspector ของ Bun ได้
+- Deno รองรับการรันและการดีบัก แต่ยังไม่มี Deno language server; ไฟล์ Deno จะใช้เซิร์ฟเวอร์ TypeScript แทน
+- ยังไม่รองรับ Coverage สำหรับ Deno tasks

@@ -1,0 +1,78 @@
+---
+title: "ธีมและฟอนต์"
+description: "เลือกธีม UI และชุดสีของตัวแก้ไขโค้ด นำเข้าธีมและชุดสีของ IntelliJ และตั้งค่าฟอนต์สำหรับตัวแก้ไขโค้ด UI และเทอร์มินัล"
+---
+
+## เลือกธีม
+
+เปิด **Settings › Appearance & Behavior › Appearance** แล้วเลือก **Theme** ธีมในตัวที่มีให้คือ:
+
+| สว่าง (Light)               | มืด (Dark)     |
+| --------------------------- | -------------- |
+| Islands Light (ค่าเริ่มต้น) | Islands Dark   |
+| Solarized Light             | Solarized Dark |
+|                             | High Contrast  |
+
+ธีมจากปลั๊กอินที่ติดตั้งไว้จะปรากฏในรายการเดียวกัน ภายใต้ชื่อของปลั๊กอินนั้น
+
+- **Sync with OS** จะปรับธีมตามโหมดสว่างหรือมืดของระบบ เมื่อเปิดใช้อยู่ รายการ **Theme** จะถูกปิดใช้งาน คุณสามารถเลือกธีมสำหรับแต่ละโหมดได้ที่ **Preferred theme for light OS mode** และ **Preferred theme for dark OS mode** ในตัวเลือกข้างๆ กัน
+- **View › Appearance › Toggle Light/Dark Theme** ใช้สลับระหว่าง Islands Light และ Islands Dark
+- **View › Quick Switch Scheme…** (`` ⌃` `` / `` Ctrl+` ``) › **Theme** จะแสดงตัวอย่างธีมขณะที่คุณเลื่อนดูรายการ
+- หน้า **Customize** บนหน้าจอ Welcome ก็มีตัวเลือกธีมและสีเน้นแบบเดียวกัน
+
+หน้าเดียวกันนี้ยังมีตัวเลือกต่อไปนี้:
+
+- **Accent color**: สีเน้นหลักของ UI
+- **Different tool window background**: แยกสีพื้นหลังของหน้าต่างเครื่องมือให้ออกจากตัวแก้ไขโค้ด
+- **Background Image**: ภาพพื้นหลังที่แสดงทะลุหน้าต่างโปรเจกต์ พร้อมการตั้งค่า **Opacity**, **Fill** (ปรับขนาด ขนาดเดิม หรือปูกระเบื้อง) และ **Anchor**
+- **Accessibility**: **Use contrast scrollbars** และ **Adjust colors for red-green vision deficiency** (สำหรับตาบอดสีแดง-เขียวแบบ protanopia และ deuteranopia)
+- **Compact mode** ภายใต้ **UI Options** และใน **View › Appearance** เช่นเดียวกับใน IntelliJ IDEA โหมดนี้จะลดความสูงแถวในโครงสร้างต้นไม้และรายการ ใช้แถบเครื่องมือหลัก แถบหน้าต่างเครื่องมือ และแถบสถานะที่เล็กลง ใช้ไอคอนแถบเครื่องมือและแถบด้านข้างขนาด 16px และลดขนาดตัวอักษรลง 1px ในแถบเครื่องมือ แถบสถานะ แท็บตัวแก้ไขโค้ด และส่วนหัวของหน้าต่างเครื่องมือ
+
+## ชุดสีของตัวแก้ไขโค้ด
+
+สีไวยากรณ์ (syntax colours) ของตัวแก้ไขโค้ดมาจากชุดสี (color scheme) ใน **Settings › Appearance & Behavior › Appearance** ค่า **Editor color scheme** จะเป็น **Theme default** เว้นแต่คุณจะเปลี่ยนเอง ซึ่งก็คือชุดสีของธีมปัจจุบัน คุณสามารถเลือกชุดสีในตัวอื่น ชุดสีที่นำเข้า หรือชุดสีตัวแก้ไขโค้ดของปลั๊กอินธีม (แสดงอยู่ใต้ชื่อปลั๊กอิน) เพื่อให้ใช้สีตัวแก้ไขโค้ดเดิมได้ภายใต้ธีมใดก็ตาม
+
+**Settings › Editor › Color Scheme** ใช้แก้ไขชุดสี:
+
+- เลือกองค์ประกอบในโครงสร้างต้นไม้แล้วเปลี่ยนสีตัวอักษร สีพื้นหลัง ตัวหนา ตัวเอียง และเอฟเฟกต์ต่างๆ การเปลี่ยนแปลงจะถูกบันทึกแยกตามชุดสี และปุ่ม **Restore Defaults** จะยกเลิกการแก้ไขเหล่านั้น
+- **Language Defaults** มี **Semantic highlighting** (ตัวแปรท้องถิ่นและพารามิเตอร์จะได้สีที่คำนวณจากชื่อของมัน) และ **Rainbow brackets** (วงเล็บมีสีตามระดับความลึก) ด้านล่างลงมาสามารถเลือกได้ว่าจะให้ลงสีวงเล็บชนิดใดบ้าง และหมุนเวียนกี่สี (2–5 สี) ตามระดับความลึก ชนิดที่ปิดไว้จะยังคงถูกนับรวมในความลึกของวงเล็บอื่น **Angle brackets and tags** จะลงสีรายการ type argument, parameter และแท็ก HTML, XML และ JSX เฉพาะจุดที่ syntax tree ระบุว่าเป็นแท็กหรือวงเล็บเหล่านั้น ไม่รวมเครื่องหมายเปรียบเทียบ โดยนับรวมในระดับความลึกของสิ่งที่อยู่ข้างใน แท็กเปิดและปิดขององค์ประกอบจะอยู่ระดับเดียวกัน และเนื้อหาข้างในจะอยู่ระดับถัดไป
+- **Import Scheme** อ่านไฟล์ชุดสี IntelliJ (`.icls`) ที่ส่งออกจาก JetBrains IDE หากมีชุดสีชื่อเดียวกันอยู่แล้ว ให้เลือก **Overwrite** หรือ **Keep Both** ส่วน **Export Scheme** จะบันทึกชุดสีที่เลือกเป็นไฟล์ `.icls`
+
+## ธีม IntelliJ
+
+ธีม UI ของ IntelliJ สามารถแปลงเป็นธีมของ OpenIDEA ได้ เมื่อเปิดโปรเจกต์อยู่ ให้ไปที่ **Settings › Plugins** เปิดเมนูรูปเฟืองแล้วเลือก:
+
+- **Import Theme from JetBrains IDE…** เพื่อเลือกปลั๊กอินธีมที่ติดตั้งไว้ใน JetBrains IDE ของคุณ หรือ
+- **Import IntelliJ Theme from File…** สำหรับไฟล์ `.jar` ของปลั๊กอินธีม ไฟล์ `.zip` จาก Marketplace โฟลเดอร์ปลั๊กอิน หรือไฟล์ `.theme.json`
+
+OpenIDEA จะแปลงธีม (และชุดสีตัวแก้ไขโค้ดที่แนบมาด้วย หากมี) ให้เป็นปลั๊กอินธีมแล้วติดตั้งให้ ธีมที่ใช้อยู่ปัจจุบันจะยังไม่เปลี่ยน คุณสามารถเลือกธีมใหม่ได้ภายใต้ **Theme**
+
+## ปลั๊กอินธีมและไอคอน
+
+**Settings › Plugins** ยังมีปลั๊กอินธีมและปลั๊กอินธีมไอคอนไฟล์จาก marketplace ให้ติดตั้ง เมื่อติดตั้งธีมไอคอนไฟล์แล้ว ตัวเลือก **File icon theme** จะปรากฏขึ้นในหน้า Appearance ธีมไอคอนที่มีตัวเลือกปรับแต่งจะมีหน้าตั้งค่าของตัวเอง
+
+หากต้องการสร้างธีมหรือธีมไอคอน ดู [ธีม](/th/plugins/guides/themes) และ [ธีมไอคอน](/th/plugins/guides/icon-themes) ในคู่มือปลั๊กอิน
+
+## ฟอนต์
+
+### ฟอนต์ตัวแก้ไขโค้ด
+
+**Settings › Editor › Font**:
+
+- **Font**: ตระกูลฟอนต์ของตัวแก้ไขโค้ด **Show only monospaced fonts** จะกรองให้เหลือเฉพาะฟอนต์ความกว้างคงที่ ค่าเริ่มต้นคือ JetBrains Mono ซึ่งติดตั้งมาพร้อมกับ OpenIDEA
+- **Size** และ **Line height**
+- **Enable ligatures** สำหรับฟอนต์ที่รองรับ programming ligatures
+- **Typography Settings**: **Main font weight**, **Bold font weight** และ **Fallback font** สำหรับอักขระที่ฟอนต์หลักไม่มี
+
+หากต้องการเปลี่ยนขนาดชั่วคราว ให้ใช้ **Increase Font Size in All Editors** (`⌃⇧.` / `Alt+Shift+.`) และ **Decrease Font Size in All Editors** (`⌃⇧,` / `Alt+Shift+,`) หรือใช้ **Increase Font Size** / **Decrease Font Size** จาก Find Action สำหรับเฉพาะตัวแก้ไขโค้ดที่กำลังใช้งานอยู่ และใช้ **View › Reset Font Size** (หรือ **View › Reset Font Size in All Editors**) เพื่อกลับเป็นค่าเดิม ใน **Settings › Editor › General** ตัวเลือก **Change font size with Ctrl/Command+Mouse Wheel** จะเปิดการซูมด้วยล้อเมาส์สำหรับ **Active editor** (ค่าเริ่มต้น) หรือ **All editors**
+
+### ฟอนต์ UI และการซูม
+
+ในหน้า Appearance ภายใต้ **Accessibility**:
+
+- **Use custom font:** กำหนด **UI font**, **UI fallback font** และขนาดสำหรับเมนู หน้าต่างเครื่องมือ และกล่องโต้ตอบ ฟอนต์ UI เริ่มต้นคือ Inter
+- **Zoom** ปรับขนาดทั้ง IDE สามารถใช้คำสั่ง **View › Appearance › Zoom In IDE**, **Zoom Out IDE** และ **Reset IDE Zoom** จากเมนูได้เช่นกัน (`⌃⌥=`, `⌃⌥-`, `⌃⌥0` บน macOS; `Alt+Shift+=`, `Alt+Shift+-`, `Alt+Shift+0` บน Windows และ Linux)
+
+### ฟอนต์เทอร์มินัล
+
+เทอร์มินัลใช้ฟอนต์ของตัวแก้ไขโค้ดเป็นค่าเริ่มต้น หากต้องการกำหนดฟอนต์แยกต่างหาก ให้ปิด **Use editor font** ใน **Settings › Tools › Terminal**

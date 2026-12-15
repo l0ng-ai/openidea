@@ -1,0 +1,102 @@
+---
+title: "การติดตั้ง"
+description: "ดาวน์โหลดและติดตั้ง OpenIDEA บน macOS, Windows หรือ Linux และอัปเดตให้เป็นเวอร์ชันล่าสุดอยู่เสมอ"
+---
+
+ทุกเวอร์ชันที่เผยแพร่บน[หน้า GitHub releases](https://github.com/l0ng-ai/openidea/releases/latest) มีบิลด์สำหรับ macOS, Windows และ Linux โดยรองรับทั้งสถาปัตยกรรม x64 และ arm64 นอกจากนี้ยังมีการมิเรอร์ไฟล์ไปยัง [CNB](https://cnb.cool/l0ng-ai/openidea/-/releases) ซึ่งมักจะดาวน์โหลดได้เร็วกว่าจากจีนแผ่นดินใหญ่
+
+ในชื่อไฟล์ด้านล่าง `<version>` คือหมายเลขเวอร์ชันของรีลีส เช่น `0.1.40`
+
+## macOS
+
+รองรับ macOS 12 Monterey ขึ้นไป สำหรับ macOS 11 Big Sur ก็สามารถใช้งานได้เช่นกัน โดยให้ติดตั้งอัปเดต Safari ล่าสุดใน Software Update ก่อน แล้ว OpenIDEA จะโหลด WebKit เวอร์ชันใหม่กว่าที่ Apple จัดเตรียมไว้ควบคู่กันไป (เนื่องจากเอนจินของระบบเก่ากว่า Safari 15.4) สำหรับบน macOS 12 ให้ติดตั้งอัปเดตดังกล่าวด้วยหาก WebKit ของระบบเก่ากว่า Safari 15.4 มิฉะนั้นจะใช้เอนจินในตัวระบบตามเดิม
+
+| Mac           | ไฟล์                             |
+| ------------- | -------------------------------- |
+| Apple silicon | `OpenIDEA_<version>_aarch64.dmg` |
+| Intel         | `OpenIDEA_<version>_x64.dmg`     |
+
+<Steps>
+  <Step title="เปิดดิสก์อิมเมจ">ดับเบิลคลิกไฟล์ `.dmg`</Step>
+  <Step title="คัดลอกแอป">ลาก **OpenIDEA** ไปยัง **Applications**</Step>
+  <Step title="เริ่มใช้งาน OpenIDEA">
+    เปิดแอปจาก Applications หรือ Launchpad รุ่นรีลีสมีการลงนาม (signed) และรับรอง (notarized) เรียบร้อยแล้ว ดังนั้น
+    macOS จึงเปิดใช้งานได้โดยไม่ต้องทำขั้นตอนเพิ่มเติม
+  </Step>
+</Steps>
+
+<Tip>
+  ย้าย OpenIDEA ไปยัง Applications ก่อนติดตั้งคำสั่งเชลล์ `openidea` เนื่องจากคำสั่งจะลิงก์เข้าไปยัง app bundle
+  จึงต้องให้แอปอยู่ที่เดิม ดูเพิ่มเติมที่ [Command line](/th/reference/cli)
+</Tip>
+
+## Windows
+
+มีแพ็กเกจให้เลือก 3 แบบสำหรับแต่ละสถาปัตยกรรม (`x64` หรือ `arm64`):
+
+| แพ็กเกจ            | ไฟล์                                          | หมายเหตุ                                                                            |
+| ------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------- |
+| ตัวติดตั้ง (Setup) | `OpenIDEA_<version>_x64-setup.exe`            | ติดตั้งสำหรับผู้ใช้ปัจจุบันหรือผู้ใช้ทุกคน                                          |
+| MSI                | `OpenIDEA_<version>_x64_en-US.msi`            | สำหรับการติดตั้งแบบมีการจัดการหรือติดตั้งผ่านสคริปต์                                |
+| Portable zip       | `OpenIDEA_<version>_windows_x64_portable.zip` | ไม่ต้องติดตั้ง: แตกไฟล์แล้วรัน `openidea.exe` โดยมีไฟล์เช็กซัม `.sha256` อยู่คู่กัน |
+
+OpenIDEA ใช้ Microsoft Edge WebView2 runtime ซึ่งติดตั้งมาพร้อมกับ Windows 10 และ 11 อยู่แล้ว ตัวติดตั้ง (Setup program) จะช่วยติดตั้งให้หากยังไม่มีในเครื่อง
+
+<Warning>
+  แพ็กเกจสำหรับ Windows ยังไม่ได้ลงนามโค้ด (code-signed) ดังนั้น Microsoft Defender SmartScreen
+  อาจแจ้งเตือนเรื่องผู้เผยแพร่ที่ไม่รู้จักในครั้งแรกที่เปิดใช้งาน ให้เลือก **More info** แล้วคลิก **Run anyway**
+</Warning>
+
+## Linux
+
+มีแพ็กเกจให้เลือก 3 แบบสำหรับแต่ละสถาปัตยกรรม:
+
+| แพ็กเกจ                  | x64                                 | arm64                                 |
+| ------------------------ | ----------------------------------- | ------------------------------------- |
+| Debian / Ubuntu          | `OpenIDEA_<version>_amd64.deb`      | `OpenIDEA_<version>_arm64.deb`        |
+| Fedora / RHEL / openSUSE | `OpenIDEA-<version>-1.x86_64.rpm`   | `OpenIDEA-<version>-1.aarch64.rpm`    |
+| AppImage                 | `OpenIDEA_<version>_amd64.AppImage` | `OpenIDEA_<version>_aarch64.AppImage` |
+
+<CodeGroup>
+
+```sh Debian / Ubuntu
+sudo apt install ./OpenIDEA_<version>_amd64.deb
+```
+
+```sh Fedora / RHEL
+sudo dnf install ./OpenIDEA-<version>-1.x86_64.rpm
+```
+
+```sh AppImage
+chmod +x OpenIDEA_<version>_amd64.AppImage
+./OpenIDEA_<version>_amd64.AppImage
+```
+
+</CodeGroup>
+
+แอปต้องการ glibc 2.35 ขึ้นไปและ WebKitGTK 4.1 เช่นเดียวกับใน Ubuntu 22.04 และ Debian 12 ขึ้นไป โดยแพ็กเกจ `.deb` และ `.rpm` จะติดตั้ง WebKitGTK เป็น dependency ให้อัตโนมัติ ส่วน AppImage ได้รวม WebKitGTK มาในตัวแล้ว แต่ยังใช้ glibc และ libstdc++ ของระบบ จึงไม่สามารถเปิดใช้งานบนระบบรุ่นเก่ากว่าได้เช่นกัน (ตัวโหลดจะรายงานว่าขาดเวอร์ชัน `GLIBC_2.xx`) ระบบ Red Hat Enterprise Linux 9 และดิสโทรที่สร้างต่อยอด, Debian 11 และดิสโทรที่ใช้ฐาน Debian 11 หรือเก่ากว่าจะไม่รองรับ เนื่องจากใช้ glibc รุ่นเก่าและไม่มี WebKitGTK 4.1
+
+<Note>
+  เก็บไฟล์ AppImage ไว้ในตำแหน่งที่ถาวร เนื่องจากคำสั่งเชลล์ `openidea` จะชี้ไปยังไฟล์ AppImage หากย้ายไฟล์ในภายหลัง
+  ให้ติดตั้งคำสั่งใหม่อีกครั้ง
+</Note>
+
+## การอัปเดต
+
+OpenIDEA จะตรวจสอบเวอร์ชันใหม่เมื่อเริ่มต้นแอปและทุกๆ 4 ชั่วโมงระหว่างการทำงาน และจะแสดงการแจ้งเตือนเมื่อมีเวอร์ชันใหม่พร้อมใช้งาน ให้เลือก **Install and Restart** ในการแจ้งเตือน จากนั้น OpenIDEA จะดาวน์โหลดอัปเดตในเบื้องหลัง ติดตั้ง และรีสตาร์ทให้เอง หากมีหน้าต่างที่ยังไม่ได้บันทึกการเปลี่ยนแปลงและยกเลิกการรีสตาร์ท อัปเดตจะถูกนำไปใช้ในครั้งถัดไปที่คุณเปิด OpenIDEA นอกจากนี้คุณยังสามารถตรวจสอบด้วยตนเองได้ที่:
+
+- macOS: **OpenIDEA › Check for Updates…**
+- Windows และ Linux: **Help › Check for Updates…**
+
+กำหนดค่าการอัปเดตได้ใน **Settings › Appearance & Behavior › System Settings › Updates**:
+
+- **Check for updates automatically**: ปิดการตรวจสอบอัปเดตอัตโนมัติในเบื้องหลัง แต่ **Check Now** ยังคงใช้งานได้
+- **Update source**: **GitHub**, **CNB (China mirror)** หรือ **Automatic** ซึ่งจะใช้ CNB เมื่อภาษาของ IDE เป็นภาษาจีน และใช้ GitHub ในกรณีอื่นๆ หากไม่สามารถเชื่อมต่อแหล่งที่เลือกได้ ระบบจะลองใช้อีกแหล่งหนึ่งให้โดยอัตโนมัติ
+
+หากต้องการอัปเดตเวอร์ชัน Portable บน Windows ให้ดาวน์โหลดไฟล์ zip เวอร์ชันใหม่แล้วนำไปเขียนทับ `openidea.exe`
+
+การอัปเดตจะเชื่อมต่อผ่านพร็อกซีที่ตั้งค่าไว้ใน **Settings › Appearance & Behavior › System Settings › HTTP Proxy**
+
+## การคอมไพล์จากซอร์สโค้ด
+
+หากต้องการคอมไพล์และรัน OpenIDEA จากซอร์สโค้ดโดยตรง ดูรายละเอียดได้ที่ [การตั้งค่าสภาพแวดล้อมการพัฒนา](/th/contribute/setup)

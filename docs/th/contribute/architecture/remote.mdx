@@ -1,0 +1,109 @@
+---
+title: "การพัฒนาระยะไกล"
+description: "วิธีที่หน้าต่างเดสก์ท็อปทำงานกับโปรเจกต์บนเครื่องอื่น: openidea-server, โปรโตคอล JSON-RPC ผ่าน SSH, WSL หรือ docker exec และการส่งต่อคำสั่งในฟรอนต์เอนด์"
+---
+
+ในการพัฒนาระยะไกล (Remote development) โปรเจกต์ของหน้าต่างจะอยู่บนเครื่องอื่น (เช่น SSH host, WSL distribution หรือ dev container) โดย UI ยังคงทำงานอยู่บนเดสก์ท็อป ส่วนแบ็กเอนด์สำหรับโปรเจกต์นั้น — ซึ่งเป็น `Host` จาก `ide-host` ตัวเดียวกับที่เดสก์ท็อปใช้ — จะรันอยู่บนเครื่องระยะไกลในฐานะ `openidea-server` สำหรับวิธีใช้งานทั่วไป ดูได้ที่[การพัฒนาระยะไกลผ่าน SSH](/th/guide/remote/ssh)
+
+<Note>
+  มีสอง crate ที่มีคำว่า "remote" อยู่ในชื่อแต่ทำหน้าที่ต่างกัน **Remote development** คือ `ide-host` (`rpc.rs`, ไบนารี
+  `openidea-server`) ร่วมกับไคลเอนต์ใน `src-tauri/src/remote_dev.rs` ส่วน **`ide-remote`** คือการ deploy ผ่าน SFTP และ
+  run target (การรัน configuration ผ่าน SSH หรือใน Docker จากโปรเจกต์ในเครื่อง)
+</Note>
+
+## ส่วนประกอบ
+
+```mermaid
+flowchart LR
+  subgraph Desktop
+    UI["frontend<br/>platform/remote.ts"] -- "remote_invoke" --> RD["src-tauri remote_dev.rs<br/>Connection"]
+  end
+  RD -- "JSON-RPC, Content-Length framing" --> T{"transport"}
+  T -- "SSH exec channel" --> S1["openidea-server --stdio"]
+  T -- "wsl.exe --exec" --> S2["openidea-server --stdio"]
+  T -- "docker exec -i" --> S3["openidea-server --stdio"]
+  S1 --> H["ide-host: Host<br/>projects, LSP, index, git,<br/>terminals, runs, debugger, plugins"]
+```
+
+| ส่วนประกอบ                                  | ตำแหน่ง                                                                              |
+| ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| ไบนารีเซิร์ฟเวอร์                           | `crates/ide-host/src/bin/server.rs` (`openidea-server`)                              |
+| Daemon แบบทำงานต่อเนื่องและการเชื่อมต่อเข้า | `crates/ide-host/src/daemon.rs` (`openidea-server --attach` / `--daemon`)            |
+| โปรโตคอลและ dispatcher                      | `crates/ide-host/src/rpc.rs`                                                         |
+| ไคลเอนต์: เชื่อมต่อ, ติดตั้ง, ส่งต่อ        | `src-tauri/src/remote_dev.rs`                                                        |
+| ตัวส่งสัญญาณสำหรับ WSL และ dev container    | `src-tauri/src/remote_wsl.rs`, `src-tauri/src/remote_container.rs`                   |
+| ตัวส่งต่อพอร์ตภายในคอนเทนเนอร์              | `crates/ide-host/src/relay.rs` (`openidea-server --connect`)                         |
+| การกำหนดเส้นทางฝั่งฟรอนต์เอนด์              | `src/platform/remote.ts` ซึ่งเชื่อมเข้ากับ `invoke` ผ่าน `src/platform/tauriCore.ts` |
+| UI (File › Remote Development…)             | `src/features/remote-dev/`                                                           |
+
+## เซิร์ฟเวอร์
+
+```text
+openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path>] | --connect <host> <port> | --version
+```
+
+- `--attach <project-path>` เชื่อมต่อ stdin/stdout เข้ากับ daemon ที่แยกตัวทำงานอยู่บน Unix socket สิทธิ์ `0600` ภายในไดเรกทอรีสิทธิ์ `0700`: มีหนึ่งตัวต่อหนึ่งผู้ใช้และหนึ่ง server home โดยให้บริการทุกโปรเจกต์และทุกไคลเอนต์บนโฮสต์นั้น (`crates/ide-host/src/clients.rs`) หน้าต่างเดสก์ท็อปจะระบุชื่อตัวเองใน `initialize` (`client`) และเซิร์ฟเวอร์จะรู้จักหน้าต่างในรูปแบบ `<client>|<window>` ส่วนโทรศัพท์ที่จับคู่ไว้และเดสก์ท็อปอนุญาต (`phone_allow`) จะเชื่อมต่อผ่าน iroh (`crates/ide-host/src/phones.rs`) daemon แบบแยกต่อโปรเจกต์จากเวอร์ชันเก่าจะถูกปลดระวางเช่นเดียวกับบิลด์อื่น คีย์ของ socket จะคงที่ข้ามบิลด์ โดยตัว relay จะตรวจสอบบิลด์ของ daemon ก่อนเชื่อมต่อ และบิลด์ที่ต่างกันจะเข้ามาแทนที่ได้ก็ต่อเมื่อไม่มีหน้าต่าง งานที่กำลังรัน หรือเอกสารที่ยังไม่บันทึกค้างอยู่เท่านั้น เมื่อหยุดทำงานจากความว่างหรือการสั่งปิดโดยตรง socket จะยังคงถูกผูกไว้จนกว่าการเก็บกวาดจะเสร็จสิ้น
+- `--stdio` ให้บริการไคลเอนต์เดสก์ท็อปหนึ่งตัวโดยตรงผ่าน stdin/stdout และจบการทำงานเมื่อได้รับ EOF เนื่องจาก stdout ใช้ส่งโปรโตคอล ข้อมูล log จึงถูกส่งไปที่ stderr แทน (กรองด้วย `OPENIDEA_LOG`)
+- สถานะของเซิร์ฟเวอร์เก็บไว้ใต้ `OPENIDEA_SERVER_HOME` (ค่าเริ่มต้น `~/.openidea`) ใน `config/` และ `data/` สามารถเพิ่มนิยามภาษาเพิ่มเติมได้ที่ `config/languages/`
+- ช่องทาง SSH exec มักได้รับ environment ที่จำกัดมาก ดังนั้นทุกครั้งที่เริ่มต้น เซิร์ฟเวอร์จะดึง environment ของ login shell มาใช้และเพิ่มไดเรกทอรีเครื่องมือที่ IDE จัดการเข้าไปใน `PATH`
+- `--version` พิมพ์เวอร์ชันของแอปและเวอร์ชันของโปรโตคอล
+
+### การติดตั้งบนเครื่องระยะไกล
+
+แอปเดสก์ท็อปจะเลือกไบนารีเซิร์ฟเวอร์ให้ตรงกับ OS และสถาปัตยกรรมของเครื่องระยะไกล (จาก `uname -sm`): ใช้ `OPENIDEA_SERVER_BINARY` หากมีการตั้งค่าไว้ มิฉะนั้นจะใช้ตัวที่อยู่ข้างแอปหากแพลตฟอร์มตรงกัน หรือไม่ก็ใช้ release build ของเวอร์ชันนี้สำหรับแพลตฟอร์มนั้น ซึ่งดาวน์โหลดเก็บไว้ครั้งเดียวที่ `<data dir>/server/<version>/<os>-<arch>/` ในกรณีออฟไลน์ จะถอยไปใช้บิลด์ของเวอร์ชันนี้ที่มีอยู่แล้วบนโฮสต์ และถัดไปคือ `<data dir>/server/<os>-<arch>/openidea-server` ที่ไม่ระบุเวอร์ชัน เซิร์ฟเวอร์จะรายงานเวอร์ชันของตัวเองใน `initialize` หากมี command ที่ขาดไปบนเซิร์ฟเวอร์คนละเวอร์ชัน คำสั่งนั้นจะล้มเหลวพร้อมระบุชื่อทั้งสองเวอร์ชัน จากนั้นระบบจะอัปโหลดไบนารีไปยัง `~/.openidea/server/` บนเครื่องระยะไกล แยกโฟลเดอร์ตามเวอร์ชันและกำหนดคีย์ด้วยแฮชของเนื้อหา พร้อมลบบิลด์อื่นของเวอร์ชันเดียวกันทิ้ง CI จะคอยดูแลให้บิลด์ Linux แบบ static (musl) ทำงานได้อยู่เสมอ
+
+## โปรโตคอล
+
+ใช้ JSON-RPC 2.0 ร่วมกับ `Content-Length` framing (`ide-jsonrpc`) ผ่าน stdio ของเซิร์ฟเวอร์:
+
+| ข้อความ                 | ทิศทาง          | Payload                                                                                                                                                   |
+| ----------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| request `initialize`    | client → server | `{ version }` → `ServerInfo { version, protocol, os, arch, home }`                                                                                        |
+| request `commands`      | client → server | รายชื่อของ command ที่เซิร์ฟเวอร์รองรับ                                                                                                                   |
+| request `invoke`        | client → server | `{ window, cmd, args }` → ผลลัพธ์ของ command โดย `args` อยู่ในรูปที่คำสั่งเดสก์ท็อปรับ (camelCase) ส่วนอาร์กิวเมนต์สตรีมมิ่งจะเป็น `{ "$channel": <id> }` |
+| notification `event`    | server → client | `{ window, event }`: `IdeEvent` สำหรับหน้าต่างนั้น หรือสำหรับทุกหน้าต่างเมื่อ `window` เป็น null                                                          |
+| notification `channel`  | server → client | `{ id, data }`: ค่าหนึ่งค่าของอาร์กิวเมนต์สตรีมมิ่ง                                                                                                       |
+| notification `plugin`   | server → client | `{ window, event }` จากปลั๊กอินแบบโค้ดของโปรเจกต์ระยะไกล                                                                                                  |
+| request `plugin_secret` | server → client | `{ plugin, name }` → `string` หรือ `null`: ค่าลับจาก keychain ของเดสก์ท็อป                                                                                |
+
+เวอร์ชันของโปรโตคอลคือ `PROTOCOL_VERSION` ใน `rpc.rs` แอปเดสก์ท็อปจะปฏิเสธเซิร์ฟเวอร์ที่ใช้เวอร์ชันอื่น ให้เพิ่มเลขเวอร์ชันนี้เมื่อมีการเปลี่ยนโครงสร้างอาร์กิวเมนต์หรือผลลัพธ์ของ command เดิม อาร์กิวเมนต์ที่เป็นไบนารีต้องใช้ `IpcBytes` (สตริง base64 ใน JSON และ `string` ใน binding) ห้ามใช้ `Vec<u8>` ซึ่งกลายเป็นอาเรย์ตัวเลขที่มีขนาดใหญ่กว่าถึง 3.6 เท่า ข้อผิดพลาดคือ `IdeError` ที่ส่งเป็น JSON ภายในข้อความ error ของ JSON-RPC ทำให้ฟรอนต์เอนด์ได้รับ `kind` / `message` แบบเดียวกับคำสั่งภายในเครื่อง
+
+## การกำหนดเส้นทางคำสั่ง (Routing commands)
+
+ฟรอนต์เอนด์ไม่จำเป็นต้องรู้ว่าหน้าต่างเป็นแบบระยะไกลหรือไม่ ฟีเจอร์ต่าง ๆ ยังคงเรียก `commands.*` ตามปกติ ส่วนการส่งต่อเส้นทางเกิดขึ้นในชั้นใต้ binding ที่สร้างขึ้น:
+
+1. `src/platform/tauriCore.ts` คือไฟล์ที่ `@tauri-apps/api/core` ชี้ไปหา (ผ่าน Vite alias) ฟังก์ชัน `invoke` ของไฟล์นี้จะถามเส้นทางที่ติดตั้งไว้ก่อน
+2. ในหน้าต่างระยะไกล `src/platform/remote.ts` จะติดตั้งเส้นทางที่ส่ง command ซึ่งอยู่ในรายการ `commands` ของเซสชันไปยัง `remote_invoke` ส่วนคำสั่งอื่น ๆ จะรันภายในเครื่องตามปกติ
+3. `remote_invoke` จะแทนที่อาร์กิวเมนต์ `Channel` แต่ละตัวด้วย `{ "$channel": id }`, ส่งต่อคำขอเป็น `invoke` request และนำ `channel` notification ส่งกลับไปยัง `Channel` ที่ถูกต้อง ส่วน `event` notification จะถูกปล่อยซ้ำไปยังหน้าต่างผ่าน event sink ปกติ
+
+command บางตัวจะรันในเครื่องเสมอแม้ว่าเซิร์ฟเวอร์จะรู้จักก็ตาม ได้แก่ `open_project` และ `close_project` (การเปิดโฟลเดอร์ในเครื่องจะออกจากโปรเจกต์ระยะไกล ส่วนการปิดจะตัดการเชื่อมต่อ), การแสดงรายชื่อฟอนต์ของระบบ และการตั้งค่า UI ฝั่งไคลเอนต์ การตั้งค่าฝั่งไคลเอนต์ (keymaps, รูปลักษณ์, ฟอนต์และสีของเอดิเตอร์…) อยู่ในรายการ `src/platform/clientSettings.ts` ส่วนการตั้งค่าเครื่องมือระดับโกลบอลจะถูกนำไปใช้ทั้งสองฝั่ง
+
+### อะไรรันที่ไหน
+
+| บนเครื่องระยะไกล                                             | บนเดสก์ท็อป                          |
+| ------------------------------------------------------------ | ------------------------------------ |
+| โปรเจกต์: ไฟล์, เอกสาร, การตั้งค่า                           | หน้าต่าง, เมนู, webview              |
+| Language servers, index, search                              | การตั้งค่า UI ไคลเอนต์, keymaps, ธีม |
+| Git, เทอร์มินัล, การรัน, debug adapters, built-in MCP server | การเชื่อมต่อ SSH และการส่งต่อพอร์ต   |
+| ปลั๊กอินแบบโค้ดของโปรเจกต์ โปรเซส และการดึงข้อมูลของปลั๊กอิน | ความลับของปลั๊กอิน (keychain)        |
+
+## การส่งต่อพอร์ต (Port forwarding)
+
+พอร์ตที่ส่งต่อจะวิ่งผ่านการเชื่อมต่อ SSH สำหรับใน dev container การเชื่อมต่อแต่ละครั้งไปยังพอร์ตที่ส่งต่อจะรัน `openidea-server --connect localhost <port>` ภายในคอนเทนเนอร์ (ผ่าน `docker exec`) และเชื่อมต่อท่อสื่อสารผ่าน stdin/stdout ของมัน ทำให้สามารถเข้าถึงเครือข่ายของคอนเทนเนอร์ได้เหมือนกันในทุกการตั้งค่า Docker
+
+## ความน่าเชื่อถือ (Trust)
+
+Restricted mode ทำงานแบบเดียวกันในหน้าต่างระยะไกล: ก่อนส่งต่อ command ที่ไม่ได้มี trust class เป็น `always` เดสก์ท็อปจะตรวจสอบการตัดสินใจของตัวเองต่อโปรเจกต์ระยะไกลนั้น และเซิร์ฟเวอร์จะตรวจสอบสิทธิ์ของทุก `invoke` อีกครั้งด้วย `Host::authorize` ตาม class ที่ command ประกาศไว้ สำหรับ dev container ของโฟลเดอร์ที่ผู้ใช้เชื่อถืออยู่แล้ว เดสก์ท็อปจะเริ่มเซิร์ฟเวอร์โดยทำเครื่องหมายว่าโฟลเดอร์โปรเจกต์นั้นเชื่อถือได้ (`OPENIDEA_TRUSTED_ROOT` โดยไม่มีการบันทึกลงดิสก์)
+
+ตัวส่งสัญญาณของ WSL และ container จะรันโปรแกรมพร้อมอาร์กิวเมนต์โดยตรง (`wsl.exe --exec`, `docker exec`); มีเพียงสคริปต์ตายตัวเท่านั้นที่ส่งผ่าน `sh -c` และค่าตัวแปรทุกตัวจะถูกส่งเป็น positional argument
+
+## การทำให้ command ทำงานระยะไกลได้
+
+ประกาศ command ด้วย `#[command(trust = …)]` บนตัว implementation ใน `ide-host::ops::<domain>` และเพิ่มชื่อลงใน `domain!` ของโมดูลนั้น (ดู [Commands](/th/contribute/architecture/ipc#commands)) `Dispatcher` ของเซิร์ฟเวอร์จะได้ตัว handler และเดสก์ท็อปจะส่งต่อคำสั่งให้จากการประกาศครั้งเดียวนั้น รายการของ command ที่ส่งต่อฝั่งเดสก์ท็อปมาจากบิลด์ของเดสก์ท็อปเอง ไม่ได้มาจากเซิร์ฟเวอร์ ดังนั้นเซิร์ฟเวอร์จึงไม่สามารถย้ายคำสั่งมาที่เดสก์ท็อปได้
+
+command ที่ประกาศด้วย `#[desktop_command]` ใน `src-tauri` จะรันบนเดสก์ท็อปเสมอแม้จะอยู่ในหน้าต่างระยะไกล ซึ่งไม่ถูกต้องสำหรับคำสั่งใด ๆ ที่เข้าถึงโปรเจกต์
+
+## การทดสอบ
+
+- `crates/ide-host/tests/rpc.rs`, `remote_env.rs`, `remote_plugins.rs`: ทดสอบโปรโตคอลและพฤติกรรมของเซิร์ฟเวอร์
+- `smoke/server.ts` จะเริ่มรัน `openidea-server --stdio` จริง ๆ และสื่อสารด้วยโปรโตคอลกับมัน ส่วน `smoke/desktop.ts` มอบ Tauri runtime ให้โมดูลฝั่งฟรอนต์เอนด์โดยที่คำสั่งทั้งหมดจะถูกส่งไปยังเซิร์ฟเวอร์นั้นผ่านเส้นทาง remote-development การทดสอบ smoke test ของ run และ debug ใช้โครงสร้างนี้ (ดู [Smoke tests](/th/contribute/testing/smoke))

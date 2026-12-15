@@ -1,0 +1,83 @@
+---
+title: "การแก้ไขปัญหา"
+description: "วิธีค้นหาไฟล์บันทึก และแก้ไขปัญหาที่พบบ่อย: Restricted Mode, ข้อมูลเชิงลึกของโค้ดหายไป, การใช้หน่วยความจำของ Java, แคชเก่า, แป้นพิมพ์ลัด, การเปิดโปรแกรม และปัญหาการดาวน์โหลด"
+---
+
+## ค้นหาไฟล์บันทึก (Logs)
+
+เมนู **Help › Show Log in Finder** (macOS), **Help › Show Log in Explorer** (Windows) หรือ **Help › Show Log in Files** (Linux) จะเปิดโฟลเดอร์ไฟล์บันทึกพร้อมเลือกไฟล์บันทึกล่าสุดให้ทันที ไฟล์บันทึกจะตั้งชื่อว่า `openidea.<date>.log` ดูตำแหน่งที่เก็บและวิธีเปิดรายละเอียดเพิ่มเติมด้วย `RUST_LOG` ได้ที่ [ไดเรกทอรีข้อมูลและไฟล์บันทึก](/th/reference/data-directories#logs)
+
+## รันอะไรไม่ได้ และข้อมูลเชิงลึกของโค้ดไม่ทำงาน
+
+หากมีแบนเนอร์แสดงข้อความ **Restricted Mode: project commands and tools are disabled.** แสดงว่าโปรเจกต์นั้นยังไม่ได้รับการเชื่อถือ ใน Restricted Mode ระบบจะไม่เริ่มต้น Language Server การบิลด์ การตั้งค่าการรัน และคำสั่งโปรเจกต์อื่นๆ และคำสั่งที่ต้องใช้สิ่งเหล่านี้จะล้มเหลวด้วยข้อความ "Project is in Restricted Mode. Trust the project to enable execution."
+
+คลิก **Trust Project** บนแบนเนอร์หากคุณเชื่อถือแหล่งที่มาของโปรเจกต์ หากต้องการตรวจสอบหรือเพิกถอนสิทธิ์ ให้เปิด **Settings › Security › Project Trust** โฟลเดอร์ที่อยู่ภายใต้ **Trusted locations** จะเชื่อถือทุกโปรเจกต์ที่อยู่ภายในโดยอัตโนมัติโดยไม่ถามซ้ำ
+
+## ข้อมูลเชิงลึกของโค้ดหายไปสำหรับภาษาใดภาษาหนึ่ง
+
+- **ยังไม่ได้ติดตั้ง Language Server** OpenIDEA จะแสดงการแจ้งเตือน เช่น "rust-analyzer is not installed" พร้อมปุ่ม **Install** และ **Language Servers…** คุณสามารถติดตั้งจากตรงนั้น หรือเปิด **Settings › Languages & Frameworks › Language Servers** เพื่อติดตั้งเซิร์ฟเวอร์ ชี้ไปยังเซิร์ฟเวอร์ที่คุณติดตั้งไว้เอง หรือตรวจสอบสิ่งที่ OpenIDEA ตรวจพบ
+- **โปรเจกต์ยังจัดทำดัชนี (Indexing) ไม่เสร็จ** รอให้งาน **Indexing** ในแถบสถานะทำงานจนเสร็จสมบูรณ์
+- **เปิดโหมดประหยัดพลังงาน (Power Save Mode) อยู่** แบนเนอร์เหนือตัวแก้ไขจะระบุว่า "Power save mode is on: completion and documentation popups and usage highlighting are off." คลิก **Turn Off** หรือสลับผ่าน **File › Power Save Mode**
+
+ดูรายละเอียดสิ่งที่แต่ละภาษาต้องใช้ได้ที่ [Languages](/th/languages/index)
+
+## Language Server ของ Java ใช้หน่วยความจำสูง
+
+Language Server ของ Java (jdtls) จะวิเคราะห์ทุกโมดูลที่นำเข้า ดังนั้นโปรเจกต์ Maven หรือ Gradle ขนาดใหญ่จึงต้องการหน่วยความจำสูง โดยค่าเริ่มต้นจะรันด้วย `-Xmx2G`
+
+- **เพิ่มหรือลดหน่วยความจำ** ใน **Settings › Languages & Frameworks › Java** ภายใต้ **Language Server** ให้กำหนดค่า **JVM options** เช่น `-Xmx4g` ค่าที่กำหนดที่นี่จะแทนที่ค่าเริ่มต้นของการตั้งค่าเดียวกัน
+- **นำเข้าโมดูลให้น้อยลง** ในหน้าต่างเครื่องมือ Maven ให้คลิกขวาที่โมดูลที่คุณไม่ได้ใช้งานแล้วเลือก **Unlink Maven Projects** ตัว Language Server จะหยุดนำเข้าโมดูลเหล่านั้น โดยไฟล์ยังคงอยู่ในมุมมอง Project และสามารถเพิ่ม `pom.xml` กลับเข้ามาได้ภายหลัง
+- **ใช้เซิร์ฟเวอร์ร่วมกัน** ตัวเลือก **Share JDT LS across builds** ในหน้าเดียวกันจะใช้โปรเซส jdtls เดียวร่วมกันสำหรับบิลด์ที่ลิงก์ไว้ทั้งหมดในหน้าต่างโปรเจกต์
+
+ดูข้อมูลเพิ่มเติมที่ [Java และ Kotlin](/th/languages/java)
+
+## ผลลัพธ์ดูเก่าหรือไม่ถูกต้อง
+
+หากการนำทาง การค้นหา หรือการไฮไลต์ไม่ตรงกับไฟล์ปัจจุบัน ให้สร้างแคชใหม่ด้วย **File › Invalidate Caches…** แล้วเลือก **Invalidate and Restart** ระบบจะสร้างดัชนีสัญลักษณ์ใหม่เสมอ และควรเลือก **Clear language server workspaces (Java import data and indexes)** เมื่อ Language Server ยังเก็บข้อมูลโปรเจกต์เก่าอยู่ หรือเลือก **Clear build tool caches (Maven / Gradle sync results)** หลังจากพบปัญหาเกี่ยวกับไฟล์บิลด์
+
+## แป้นพิมพ์ลัดไม่ทำงาน
+
+1. เปิด **Settings › Keymap** คลิก **Find Actions by Shortcut** แล้วกดแป้นพิมพ์ลัดเพื่อดูว่าผูกไว้กับคำสั่งใด
+2. หาก OpenIDEA ไม่ได้รับสัญญาณปุ่มเลย แสดงว่าโปรแกรมอื่นดักจับปุ่มนั้นไปแล้ว เช่น ระบบปฏิบัติการ (เช่น `⌃⌘D` บน macOS) หรือแอปอย่าง GPU overlay ให้เปลี่ยนแป้นพิมพ์ลัดของโปรแกรมนั้น หรือกำหนดปุ่มอื่นใน OpenIDEA แทน
+3. หากเปิดโหมด Vim อยู่ Vim อาจเป็นตัวรับปุ่มนั้นในตัวแก้ไข ดูเพิ่มเติมที่ [โหมด Vim](/th/guide/vim)
+
+## Windows แสดงคำเตือนก่อนติดตั้ง
+
+แพ็กเกจของ Windows ยังไม่ได้ลงนามดิจิทัล (code-signed) ทำให้ Microsoft Defender SmartScreen อาจแสดงคำเตือนผู้เผยแพร่ที่ไม่รู้จัก เลือก **More info** แล้วกด **Run anyway** ดูเพิ่มเติมที่ [การติดตั้ง](/th/guide/install#windows)
+
+## หน้าต่างค้างเป็นหน้าว่างหรือหยุดตอบสนองบน Linux
+
+ตัวเรนเดอร์ DMA-BUF ของ WebKitGTK อาจทำงานล้มเหลวบน Wayland บางการตั้งค่า เมื่อใช้ไดรเวอร์ NVIDIA บน Wayland โปรแกรม OpenIDEA จะปิด explicit sync ของไดรเวอร์สำหรับตัวมันเองให้อัตโนมัติ (`__NV_DISABLE_EXPLICIT_SYNC=1`) เพื่อหลีกเลี่ยงปัญหาและยังคงใช้ตัวเรนเดอร์เดิมได้ ส่วนบน X11 กับไดรเวอร์ NVIDIA ซึ่งตัวเรนเดอร์อาจทำให้หน้าต่างค้าง OpenIDEA จะปิดตัวเรนเดอร์ DMA-BUF สำหรับตัวมันเอง (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) หากหน้าต่างยังว่างเปล่า แสดงผลผิดพลาด หรือหยุดตอบสนองต่อคีย์บอร์ดและเมาส์ภายในไม่กี่วินาทีหลังเปิดในสภาพแวดล้อมอื่น ให้ปิด OpenIDEA แล้วลองเปิดจากเทอร์มินัลผ่าน XWayland ก่อน:
+
+```sh
+GDK_BACKEND=x11 ./OpenIDEA_<version>_amd64.AppImage
+```
+
+วิธีนี้ยังคงวาดหน้าเว็บด้วย GPU อยู่ แต่หากใช้สเกลหน้าจอแบบทศนิยม หน้าต่างอาจดูคมชัดน้อยลง หากยังไม่ช่วย ให้ปิดตัวเรนเดอร์ DMA-BUF แทน:
+
+```sh
+WEBKIT_DISABLE_DMABUF_RENDERER=1 ./OpenIDEA_<version>_amd64.AppImage
+```
+
+วิธีนี้จะวาดหน้าเว็บโดยไม่ใช้ GPU จึงอาจทำให้การลากพาเนลขนาดใหญ่ช้าลง หากต้องการให้ค่านี้มีผลถาวรเมื่อเปิดจากเมนูแอปพลิเคชันสำหรับแพ็กเกจ deb หรือ rpm ให้คัดลอก `/usr/share/applications/OpenIDEA.desktop` ไปยัง `~/.local/share/applications/` แล้วแก้ไขบรรทัด `Exec=` เช่นเป็น `Exec=env GDK_BACKEND=x11 openidea`
+
+## OpenIDEA ปิดตัวลงตอนเริ่มต้นพร้อมข้อผิดพลาดไดเรกทอรีข้อมูล
+
+ตัวแปร `OPENIDEA_LOCAL_DATA_DIR` ถูกตั้งค่าเป็นพาธแบบสัมพัทธ์ หรือชี้ไปยังโฟลเดอร์ที่ไม่สามารถเขียนได้ ให้แก้ไขหรือลบตัวแปรนี้ออก ดูที่ [ย้ายข้อมูลภายในเครื่อง](/th/reference/data-directories#move-the-local-data)
+
+## การตั้งค่าไม่มีผล
+
+หากไฟล์ `settings.toml` ที่คุณแก้ไขด้วยตนเองไม่สามารถแปลงรูปแบบได้ หรือมีค่าที่ชนิดข้อมูลผิด OpenIDEA จะข้ามไฟล์นั้นทั้งไฟล์และเขียนคำเตือน เช่น "has invalid settings, ignoring it" ลงในไฟล์บันทึก ให้แก้ไขไฟล์ดังกล่าว หรือปรับค่าในหน้าต่าง Settings ซึ่งจะเขียนไฟล์ TOML ที่ถูกต้องให้ ดูเพิ่มเติมที่ [เอกสารอ้างอิงการตั้งค่า](/th/reference/settings)
+
+## การดาวน์โหลดหรือการอัปเดตช้าหรือล้มเหลว
+
+- ตรวจสอบ **Settings › Appearance & Behavior › System Settings › HTTP Proxy** ปุ่ม **Check connection…** ใช้ทดสอบ URL ผ่านการตั้งค่าพร็อกซีปัจจุบันได้
+- หากใช้งานจากจีนแผ่นดินใหญ่ ให้ตั้งค่า **Update source** เป็น **CNB (China mirror)** ใน **Settings › Appearance & Behavior › System Settings › Updates** หากการดาวน์โหลดล้มเหลวหรือถูกยกเลิก การแจ้งเตือนจะมีตัวเลือกให้ลองใหม่จากอีกแหล่งหนึ่ง
+
+## แจ้งปัญหา
+
+1. ใน **About OpenIDEA** ให้ใช้ **Copy Info** เพื่อคัดลอกเวอร์ชันและแพลตฟอร์ม
+2. คลิก **Report an Issue** (หรือไปที่ [GitHub issues](https://github.com/l0ng-ai/openidea/issues/new/choose)) แล้วอธิบายขั้นตอนในการทำซ้ำปัญหา
+3. แนบส่วนที่เกี่ยวข้องของไฟล์บันทึกไปด้วย
+
+หากมีคำถามหรือข้อเสนอแนะ สามารถพูดคุยเพิ่มเติมได้ที่ [Discord](https://discord.gg/AsZqMgxZm)

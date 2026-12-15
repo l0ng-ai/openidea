@@ -1,0 +1,160 @@
+---
+title: "PHP"
+description: "Intelephense, PHPantom และ Phoxite, PHP interpreter และระดับภาษา, Composer, PHPUnit และ Pest, PHPStan, การดีบักด้วย Xdebug, เทมเพลต Blade และ Twig รวมถึงการรองรับ Laravel, Symfony และเฟรมเวิร์กอื่น ๆ"
+---
+
+OpenIDEA รองรับการเน้นสีไวยากรณ์ไฟล์ PHP (`.php`, `.phtml`, `.phpt` และนามสกุลเก่า `.php3`–`.php5` รวมถึงไฟล์ที่ขึ้นต้นด้วย `<?php` หรือ shebang `php`), มุมมอง Blade (`.blade.php`) และเทมเพลต Twig (`.twig`) ทันทีตั้งแต่เริ่มต้น การเติมโค้ด การนำทาง การ refactoring และการแจ้งเตือนข้อผิดพลาดมาจาก Intelephense ส่วนสคริปต์ Composer, ชุดทดสอบ PHPUnit/Pest และเซิร์ฟเวอร์พัฒนาของ Laravel จะถูกตรวจจับเป็น run configuration และการดีบัก Xdebug ทำงานผ่านอะแดปเตอร์ PHP Debug ดู [ตารางสรุปภาษาที่รองรับ](/th/languages/index) สำหรับภาษาอื่น ๆ
+
+## Language servers
+
+| เซิร์ฟเวอร์       | เมื่อใดที่ทำงาน                                                                                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intelephense`    | ค่าเริ่มต้น Workspace root: `composer.json`, `.phpactor.json` หรือ `index.php`                                                                                                                                  |
+| `phpantom`        | ตัวสำรองที่มีระบบรองรับเฟรมเวิร์ก, Blade และ Twig ในตัว (ดู [เฟรมเวิร์ก](#เฟรมเวิร์ก)): ใช้เมื่อไม่ได้ติดตั้ง Intelephense หรือเมื่อคุณเลือกใช้ใน **Settings › Languages & Frameworks › Language Servers**      |
+| `phpactor`        | ตัวสำรอง: ใช้เฉพาะเมื่อไม่ได้ติดตั้งทั้งสองเซิร์ฟเวอร์ข้างต้น                                                                                                                                                   |
+| `phoxite`         | ทางเลือกที่มีระบบรองรับเฟรมเวิร์ก, Blade และ Twig ในตัว (ดู [เฟรมเวิร์ก](#เฟรมเวิร์ก)): ใช้เมื่อไม่ได้ติดตั้งเซิร์ฟเวอร์ข้างต้น หรือเมื่อคุณเลือกใช้ใน **Settings › Languages & Frameworks › Language Servers** |
+| `devsense-php-ls` | ทางเลือกที่เอนจินมาในรูปแบบ native build ตัวเซิร์ฟเวอร์จึงไม่ต้องใช้ Node หรือ PHP: ใช้เมื่อไม่ได้ติดตั้งเซิร์ฟเวอร์ข้างต้น หรือเมื่อคุณเลือกใช้ใน **Settings › Languages & Frameworks › Language Servers**     |
+| `laravel-lsp`     | เฉพาะโปรเจกต์ Laravel (ภายใต้ไฟล์ `artisan`): แสดงคำอธิบายเมื่อ hover, Go to Definition และการเติมโค้ดภายใน `config('…')`, `route('…')` และ `view('…')`                                                         |
+
+มุมมอง Blade จะถูกให้บริการโดยเซิร์ฟเวอร์เดียวกับไฟล์ PHP ของโปรเจกต์ ขณะที่ PHPantom, Phoxite หรือ DEVSENSE กำลังให้บริการโปรเจกต์อยู่ ระบบจะไม่เริ่ม `laravel-lsp` เนื่องจากเซิร์ฟเวอร์เหล่านี้จัดการสตริงของ Laravel ได้เอง
+
+เมื่อ PHPantom เป็นเซิร์ฟเวอร์ PHP ของโปรเจกต์ มันจะอ่านเทมเพลต Twig รวมถึงไฟล์ YAML และ XML ด้วย: การตั้งค่า Symfony และ Drupal, การแมปของ Doctrine และแค็ตตาล็อกคำแปล XLIFF โดยรันเพียงครั้งเดียวสำหรับไฟล์ทั้งหมดควบคู่กับเซิร์ฟเวอร์ของภาษาเหล่านั้น และจะไม่เริ่มทำงานในโปรเจกต์ที่ไม่มี PHP
+
+เมื่อ Phoxite เป็นเซิร์ฟเวอร์ PHP ของโปรเจกต์ มันจะอ่านไฟล์ของภาษาอื่นด้วยเช่นกัน: เทมเพลต Twig, ไฟล์ `.env` และ `lang/*.json` ของ Laravel โดยรันเพียงครั้งเดียวสำหรับไฟล์ทั้งหมดควบคู่กับเซิร์ฟเวอร์ของภาษาเหล่านั้น และจะไม่เริ่มทำงานในโปรเจกต์ที่ไม่มี PHP
+
+เมื่อ Phoxite พบแพลตฟอร์มใดแพลตฟอร์มหนึ่งด้านล่างในโปรเจกต์ มันจะอ่านไฟล์เฉพาะของแพลตฟอร์มนั้นด้วย ทำให้ชื่อที่มันรู้จักใน PHP (services, routes, hooks, configuration paths, language keys) สามารถเติมคำและนำทางในไฟล์เหล่านั้นได้เช่นกัน:
+
+| แพลตฟอร์ม | ไฟล์                                                                                          |
+| --------- | --------------------------------------------------------------------------------------------- |
+| WordPress | ไฟล์ JavaScript และ TypeScript และ `block.json`                                               |
+| Drupal    | ไฟล์ `*.yml` ของโมดูลหรือธีม (`*.services.yml`, `*.routing.yml`, `*.info.yml`, …) และ `.info` |
+| Magento   | ไฟล์ `etc/**/*.xml` ของโมดูล, layout และ UI component XML รวมถึง `schema.graphqls`            |
+| Joomla    | Manifest, form และ XML อื่น ๆ, `language/**/*.ini` และ `joomla.asset.json`                    |
+
+ไฟล์เหล่านั้นยังคงใช้ language server ของตัวเองตามปกติ (เซิร์ฟเวอร์ YAML, XML และ TypeScript) โดย Phoxite จะเพิ่มข้อมูลของตัวเองเข้าไปในโปรเจกต์ที่มันทำงานให้ PHP อยู่แล้ว
+
+DEVSENSE สามารถใช้งานได้โดยไม่ต้องมีใบอนุญาตสำหรับการวิเคราะห์โค้ดทั่วไป (การเติมโค้ด, hover, go to definition, references, diagnostics, และการรองรับ Laravel กับ Blade) ส่วนการ refactoring และ call/type hierarchy ต้องใช้ใบอนุญาต DEVSENSE
+
+Intelephense จะตรวจสอบโค้ดเทียบกับเวอร์ชัน PHP ของโปรเจกต์ (ดู [ระดับภาษา](#ระดับภาษา)) และทำดัชนี stubs และ include paths ที่คุณตั้งค่าไว้
+
+## การตั้งค่า
+
+### การติดตั้งเครื่องมือ
+
+เมื่อเปิดไฟล์ `.php` และยังไม่มี Intelephense การแจ้งเตือนจะเสนอปุ่ม **Install** โดย IDE จะติดตั้งด้วย npm ลงในโฟลเดอร์ tools ของตัวเอง (ต้องมี `npm` หรือ `pnpm` บน `PATH`) เครื่องมือทั้งหมดยังมีรายการอยู่ใน **Settings › Languages & Frameworks › Language Servers**
+
+| เครื่องมือ         | ติดตั้งด้วย                                                      |
+| ------------------ | ---------------------------------------------------------------- |
+| Intelephense       | npm (`intelephense`)                                             |
+| PHPantom           | GitHub release (`PHPantom-dev/phpantom_lsp`)                     |
+| Phpactor           | GitHub release (`phpactor/phpactor`, `phpactor.phar`); รันบน PHP |
+| Laravel LSP        | GitHub release (`laravel/lsp`)                                   |
+| Phoxite            | GitHub release (`samehelhawary/phoxite`)                         |
+| DEVSENSE           | npm (`devsense-php-ls`); ต้องใช้ Node.js ในการเรียกทำงาน         |
+| PHP Debug (Xdebug) | Open VSX (`xdebug.php-debug`); ต้องใช้ Node.js ในการทำงาน        |
+
+### PHP interpreter
+
+ใน **Settings › Languages & Frameworks › PHP** ส่วน **CLI Interpreter**:
+
+- **PHP interpreter**: `php` ที่ใช้รันสคริปต์, PHPUnit, Composer, `artisan` และเซิร์ฟเวอร์ที่รันบน PHP เช่น phpactor ค่า **Default** ใช้ `php` บน `PATH` โฟลเดอร์ของมันจะถูกวางไว้หน้าสุดของ `PATH` เพื่อให้ `vendor/bin/phpunit` และสคริปต์ `#!/usr/bin/env php` อื่น ๆ ใช้ PHP ตัวเดียวกัน รายการจะรวมถึง PHP ที่พบใน `PATH` (รวมถึงไฟล์แยกเวอร์ชันอย่าง `php8.3`), Homebrew, phpbrew, phpenv, Laravel Herd และบน Windows ได้แก่ XAMPP กับ Laragon
+- **Run in target**: รันคำสั่ง PHP และ Composer บนเครื่องหรือใน run target จาก **Settings › Build, Execution, Deployment › Run Targets** ตัว target จะรัน `php` บน `PATH` ของตัวเอง ให้กำหนด **PHP interpreter** ของ target หากต้องการรันตัวอื่น เช่น `/usr/local/bin/php8.3`
+- หน้านี้จะแสดงเวอร์ชันของ PHP ที่เลือกและเวอร์ชัน Xdebug ที่โหลดอยู่ (หรือ **Not installed**) เมื่อ PHP รันใน Docker หรือ Docker Compose run target ระบบจะแสดงเวอร์ชันของ PHP และ Xdebug ภายในคอนเทนเนอร์แทน: โดย IDE จะเริ่ม PHP นั้นหนึ่งครั้งในคอนเทนเนอร์ใหม่ซึ่งจะถูกลบเมื่อจบการทำงาน และเก็บคำตอบไว้ คลิกปุ่มรีเฟรชหลังจากอิมเมจมีการเปลี่ยนแปลง
+
+### ระดับภาษา
+
+**PHP language level** ในหน้าเดียวกันใช้กำหนดเวอร์ชันที่ Intelephense จะใช้ตรวจสอบ (5.6 ถึง 8.5); ไวยากรณ์และฟังก์ชันที่ใหม่กว่านั้นจะถูกแจ้งเตือน ค่า **Auto** จะใช้ `config.platform.php` จาก `composer.json` มิฉะนั้นจะใช้เวอร์ชันต่ำสุดที่ `require.php` อนุญาต แถบสถานะ (status bar) จะแสดงระดับภาษาปัจจุบัน ซึ่งคลิกเพื่อสลับได้
+
+นอกจากนี้ในหน้าเดียวกันยังมี:
+
+- **Include paths**: โฟลเดอร์นอกโปรเจกต์ที่ต้องการให้ Intelephense ทำดัชนีด้วย เช่น แพลตฟอร์มที่โมดูลของคุณต่อยอดอยู่
+- **Additional stubs**: ชุด stub ของ Intelephense เพิ่มเติมจากค่าเริ่มต้น (เช่น `wordpress`) โดยแต่ละ `ext-*` ใน `require` / `require-dev` ของ `composer.json` จะเพิ่ม stub ของตัวเองให้อัตโนมัติ
+
+Phoxite จะได้รับค่าการตั้งค่าเดียวกัน: ระดับภาษาที่คุณเลือก (สำหรับ **Auto** ตัวมันจะอ่านจาก `composer.json` เอง), include paths, additional stubs และ PHP interpreter สำหรับตัววิเคราะห์ที่มันรัน ส่วนการตั้งค่าเฉพาะของมันเอง เช่น `frameworks` เพื่อเปิดหรือปิดการรองรับเฟรมเวิร์ก (`{ "frameworks": { "wordpress": "disabled" } }`) จะอยู่ใน **Settings › Languages & Frameworks › Language Servers › Phoxite › Workspace Configuration** หรือในไฟล์ `phoxite.json` ที่ root ของโปรเจกต์
+
+PHPantom จะอ่านเวอร์ชัน PHP จาก `composer.json` (หรือ `.phpantom.toml` ของตัวเอง) และไม่ใช้ include paths หรือ additional stubs โดยมันจะได้รับแจ้งว่าโปรเจกต์นี้เชื่อถือได้ จึงสามารถรัน PHPStan, PHP_CodeSniffer และตัวจัดรูปแบบของโปรเจกต์ได้โดยไม่ต้องถามซ้ำ และจะข้ามโฟลเดอร์ที่ถูกยกเว้นใน **Settings › Project Structure** กับ **Settings › Editor › File Types** รวมถึงทำดัชนีให้กับนามสกุลไฟล์ที่เพิ่มให้ PHP ไว้ที่นั่น (เช่น `module` สำหรับ Drupal) การตั้งค่าเฉพาะของมันจะอยู่ใน `.phpantom.toml` ที่ root ของโปรเจกต์
+
+### Composer
+
+ในโปรเจกต์ Composer ที่ไม่มี `vendor/` หรือแพ็กเกจที่ติดตั้งไว้ไม่ตรงกับ `composer.lock` จะมีแบนเนอร์ "Composer dependencies are not installed" แสดงเหนือไฟล์ PHP และ `composer.json` พร้อมปุ่ม **Install** (รัน `composer install` ด้วย PHP ที่ตั้งค่าไว้) และ **Ignore**
+
+## การวิเคราะห์โค้ดแบบสถิตและการจัดรูปแบบ
+
+- **PHPStan**: เมื่อโปรเจกต์มี `vendor/bin/phpstan` ไฟล์ที่บันทึกจะถูกตรวจสอบด้วย PHPStan และผลลัพธ์จะแสดงเป็นการแจ้งเตือน (diagnostics) การตั้งค่า **PHPStan › Configuration file** ใช้เลือกไฟล์ตั้งค่า; หากปล่อยว่างจะใช้ `phpstan.neon`, `phpstan.neon.dist` หรือ `phpstan.dist.neon` ใน root ของโปรเจกต์
+- **ใน Docker หรือ Compose run target**: เมื่อ **Run in target** เป็น target ลักษณะนี้ PHPStan, PHP-CS-Fixer และ Laravel Pint จะรันด้วย PHP ของ target โดยแต่ละครั้งจะสร้างคอนเทนเนอร์ใหม่ที่ถูกลบเมื่อจบงาน และผลการตรวจสอบของ PHPStan จะเปิดไปยังไฟล์ในเครื่องนี้ คอนเทนเนอร์จะไม่มีการเปิดพอร์ต ข้าม entrypoint ของอิมเมจ และไม่เริ่ม dependency ของเซอร์วิส โดย `vendor` และไฟล์ตั้งค่าต้องอยู่ในโฟลเดอร์ที่คอนเทนเนอร์ mount ไว้ ค่าเริ่มต้น PHPStan จะเก็บ result cache ในโฟลเดอร์ชั่วคราวของคอนเทนเนอร์ซึ่งจะหายไปพร้อมคอนเทนเนอร์: ให้ตั้งค่า `tmpDir` ใน `phpstan.neon` ชี้ไปยังโฟลเดอร์ในโปรเจกต์เพื่อเก็บไว้ใช้ระหว่างการตรวจสอบแต่ละครั้ง
+- **PHP-CS-Fixer**: เมื่อโฟลเดอร์ที่อยู่เหนือไฟล์มี `.php-cs-fixer.php` หรือ `.php-cs-fixer.dist.php` และโปรเจกต์มี `vendor/bin/php-cs-fixer` คำสั่ง **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) จะใช้ PHP-CS-Fixer แทน language server
+- **Laravel Pint**: เมื่อโปรเจกต์มี `vendor/bin/pint` และมี `pint.json` อยู่ข้างโฟลเดอร์ `vendor` คำสั่ง **Reformat Code** จะจัดรูปแบบไฟล์ PHP ด้วย Pint และการตั้งค่านั้น เช่นเดียวกับ `vendor/bin/pint <file>` Pint จะจัดรูปแบบจากสำเนาข้อความในตัวแก้ไขโค้ด ดังนั้นกฎที่ขึ้นกับตำแหน่งไฟล์ (เช่น `psr_autoloading` กับ `dir`) จะไม่ถูกนำมาใช้ การตั้งค่า **Laravel Pint › Configuration file** ใช้เลือกไฟล์ตั้งค่าอื่น Pint จะจัดรูปแบบทั้งไฟล์แม้เลือกข้อความไว้บางส่วน และต้องใช้ Pint 1.15 ขึ้นไป ทั้งนี้ Pint ไม่ได้จัดรูปแบบเทมเพลต Blade
+- **Reformat with**: การตั้งค่านี้ใช้เลือกตัวจัดรูปแบบสำหรับไฟล์ PHP ค่า **Auto** (ค่าเริ่มต้น) จะใช้ PHP-CS-Fixer เมื่อโปรเจกต์มี, มิฉะนั้นใช้ Laravel Pint เมื่อโปรเจกต์มี `vendor/bin/pint` และ `pint.json` หรือไฟล์ที่กำหนดใน **Laravel Pint › Configuration file**, มิฉะนั้นใช้ language server ส่วน **PHP-CS-Fixer** และ **Laravel Pint** จะบังคับใช้เครื่องมือนั้นเสมอและแจ้งว่าโปรเจกต์ขาดอะไรเมื่อยังไม่ได้ตั้งค่า สำหรับ **Language server** จะใช้การจัดรูปแบบของ language server
+- **Alignment**: **Settings › Editor › Code Style › PHP › Alignment** มีตัวเลือกแบบ PhpStorm ได้แก่ **Align key-value pairs** (`=>` ในอาร์เรย์หลายบรรทัด) และ **Align consecutive assignments** (`=` ในคำสั่งกำหนดค่าในบรรทัดที่ต่อเนื่องกัน) ทั้งคู่ปิดเป็นค่าเริ่มต้น ตัวเลือกเหล่านี้จะมีผลหลังจาก language server, PHP-CS-Fixer หรือ Laravel Pint จัดรูปแบบเสร็จ รวมถึงเมื่อบันทึกไฟล์; หากเลือกข้อความไว้จะมีผลเฉพาะบรรทัดที่เลือก บรรทัดว่าง บรรทัดคอมเมนต์ คำสั่งอื่น หรือค่าที่ยาวหลายบรรทัดจะเริ่มกลุ่มจัดแนวใหม่ และอาร์เรย์ที่ซ้อนกันจะจัดแนวแยกของตัวเอง
+
+## การรันและทดสอบ
+
+ระบบจะตรวจจับเมื่อโปรเจกต์มี `composer.json` หรือไฟล์ตั้งค่า PHPUnit:
+
+- `composer <script>` สำหรับแต่ละสคริปต์ใน `composer.json` (Composer event hooks จะถูกข้าม); สคริปต์ชื่อ `test` จะเป็นการตั้งค่าทดสอบ
+- **PHPUnit** (หรือ **Pest** เมื่อมี `vendor/bin/pest`) เมื่อพบ `phpunit.xml`, `phpunit.xml.dist`, `phpunit.dist.xml`, มี dependency `phpunit/phpunit` หรือ `pestphp/pest` หรือมีตัวรันใน `vendor/bin`
+- `artisan serve` ในโปรเจกต์ Laravel
+
+run configuration แบบ PHPUnit มีช่อง **Target**, **Configuration file**, **Test filter** และ **PHPUnit options**
+
+**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) จะรันไฟล์ `*Test.php` ผ่านการตั้งค่า PHPUnit และรันไฟล์ PHP อื่น ๆ ด้วย interpreter ที่เลือกไว้ ในไฟล์ `*Test.php` และไฟล์ใต้ `test/` หรือ `tests/` ไอคอนที่ gutter สามารถรันคลาสเทสต์เดี่ยว เมธอดเทสต์เดี่ยว หรือเทสต์ของ Pest ได้ เอเจนต์เขียนโค้ดสามารถเข้าถึงเทสต์เดียวกันนี้ผ่าน [MCP server](/th/guide/mcp): `get_run_configurations` พร้อม `filePath` ของไฟล์จะแสดงรายการเทสต์ และ `execute_run_configuration` จะรันเทสต์ตามหมายเลขบรรทัด ผลลัพธ์จะแสดงในแผนผังการทดสอบพร้อม **Rerun Failed Tests** ดู [การทดสอบ](/th/guide/testing)
+
+สำหรับ [Run with Coverage](/th/guide/coverage) ให้เปิดใช้งานส่วนขยาย Xdebug หรือ PCOV ใน PHP interpreter บนเครื่อง เลือกไดเรกทอรีซอร์สที่ต้องการวัดผลในส่วน `<source>` ของ `phpunit.xml` หรือเพิ่ม `--coverage-filter src` ใน **PHPUnit options**
+
+รัน `phpunit` หรือ `pest` โดยตรง (รวมถึง `vendor/bin`, `.bat` และ `.phar`) หรือส่งตัวรันเป็นอาร์กิวเมนต์แรกให้ `php` IDE จะกำหนด `XDEBUG_MODE=coverage` สำหรับการรันนี้และเพิ่ม `--coverage-cobertura` พร้อมพาธรายงานใหม่ให้ กรุณาลบ `--coverage-cobertura` หรือ `--no-coverage` ที่มีอยู่เดิมออกก่อน หากมีเทสต์ล้มเหลว IDE ก็ยังคงอ่านรายงานได้
+
+## การดีบัก
+
+- **Symfony server** ในแอปพลิเคชัน Symfony (`symfony/framework-bundle`, `bin/console` และ `public/index.php`): ใช้เว็บเซิร์ฟเวอร์ในตัวของ PHP (`php -S 127.0.0.1:8000 -t public`) โดยไม่จำเป็นต้องมี Symfony CLI
+
+การดีบักใช้ PHP Debug (vscode-php-debug) ร่วมกับ Xdebug โดย PHP ที่เลือกต้องโหลดส่วนขยาย Xdebug ไว้ ซึ่งหน้าตั้งค่า PHP จะแสดงสถานะว่าโหลดอยู่หรือไม่
+
+- **Debug** ทำงานได้กับไฟล์ PHP, PHPUnit/Pest, `artisan serve` และ Symfony server IDE จะเปิดใช้งาน Xdebug เฉพาะเซสชันนั้นด้วยตัวเลือก `-d` และพอร์ตที่ว่าง คุณจึงไม่ต้องแก้ไข `php.ini` และไม่ชนกับ IDE อื่นที่อาจฟังพอร์ต 9003 อยู่
+- **ใน Docker หรือ Docker Compose run target** (**Run in target**), การดีบักทำงานได้กับการตั้งค่าเดียวกัน โดย debugger จะฟังพอร์ตที่ว่างก่อน จากนั้นเริ่มรันในคอนเทนเนอร์ใหม่ด้วย `XDEBUG_MODE=debug`, `XDEBUG_SESSION=1` และ `XDEBUG_CONFIG` ที่ชี้ Xdebug มายัง `host.docker.internal` และพอร์ตนั้น โฟลเดอร์ที่คอนเทนเนอร์ mount จะถูกจับคู่กับโฟลเดอร์บนเครื่องนี้ PHP ในอิมเมจต้องโหลด Xdebug 3 (หน้าตั้งค่า PHP จะแสดงสถานะ) Docker Desktop สามารถ resolve `host.docker.internal` ได้เอง; บน Linux ตัว Docker target จะใส่ `--add-host` ให้ ส่วน Compose service ต้องระบุ `extra_hosts: ["host.docker.internal:host-gateway"]` สำหรับ PHP บน SSH run target ไม่สามารถดีบักด้วยวิธีนี้ได้ ให้ใช้ PHP Remote Debug แทน
+- **PHP Remote Debug (Xdebug)** เป็นรูปแบบ run configuration ที่รอรับการเชื่อมต่อ Xdebug จากภายนอก (พอร์ตเริ่มต้น 9003) สำหรับคำขอที่ให้บริการจากที่อื่น เช่น php-fpm หรือคอนเทนเนอร์ ช่อง **Start the remote side with** จะแสดงคำสั่ง `php -dxdebug.mode=debug …` ที่ตรงกัน; สำหรับเว็บ request ให้ใช้คุกกี้หรือ query parameter `XDEBUG_SESSION` และตั้งค่า **Local root** กับ **Remote root** เพื่อจับคู่พาธ
+
+ดู [การดีบัก](/th/guide/debugging)
+
+## เฟรมเวิร์ก
+
+Run configuration และการเน้นสีเทมเพลตทำงานได้กับเซิร์ฟเวอร์ PHP ทุกตัว ส่วนชื่อเฉพาะที่เฟรมเวิร์กกำหนดขึ้น (routes, views, services, configuration keys, hooks) จะได้รับการรองรับจาก PHPantom และ Phoxite: ในหัวข้อที่ระบุว่า "เมื่อใช้ PHPantom" หรือ "เมื่อใช้ Phoxite" ให้เลือกเซิร์ฟเวอร์นั้นเป็นเซิร์ฟเวอร์ PHP ใน **Settings › Languages & Frameworks › Language Servers** ทั้งคู่จะตรวจหาเฟรมเวิร์กของโปรเจกต์จากตัวโปรเจกต์เองโดยไม่ต้องตั้งค่า
+
+### Laravel
+
+- **การรันและดีบัก**: การตั้งค่า `artisan serve`
+- **มุมมอง Blade** (`.blade.php`) ได้รับการเน้นสีไวยากรณ์: HTML, directives, `{{ }}`, `{!! !!}` และโค้ด PHP ภายใน พร้อมคอมเมนต์ `{{-- --}}`
+- **Laravel LSP** ร่วมกับ Intelephense: แสดง hover, Go to Definition และการเติมโค้ดภายใน `config('…')`, `route('…')` และ `view('…')`
+- **เมื่อใช้ PHPantom**: การเติมโค้ด, การนำทาง, Find Usages และการแจ้งเตือน "unknown" สำหรับ route names, views, config keys, translation keys, middleware, gates และ policies, Eloquent relations, scopes และ columns, Livewire components และ Folio pages; การเติมโค้ด, hover, การนำทาง และการแจ้งเตือนปัญหาภายในมุมมอง Blade พร้อมชนิดข้อมูลของตัวแปรที่ส่งเข้าไปเรนเดอร์
+- **เมื่อใช้ Phoxite**: การเติมโค้ด, การนำทาง, Find Usages, การเปลี่ยนชื่อ และการแจ้งเตือน "undefined" สำหรับ route names, views, config keys, translation keys, environment variables, validation rules, Eloquent columns และ relations, Livewire components และ Inertia pages; การเติมโค้ด, hover, signature help และการนำทางภายในมุมมอง Blade; Find Usages และการเปลี่ยนชื่อคีย์ใน `.env` และใน `lang/*.json`
+
+### Symfony
+
+- **เทมเพลต Twig** (`.twig`) ได้รับการเน้นสีไวยากรณ์: HTML พร้อมแท็ก, นิพจน์ และคอมเมนต์ `{# #}`; สามารถพับบล็อก (fold) ได้
+- **เมื่อใช้ PHPantom**: การเติมโค้ด, การนำทาง, Find Usages และการแจ้งเตือน "unknown" สำหรับ route names, ชื่อเทมเพลต, services และ parameters, translation keys, ตัวเลือก form และ validation, events และ Messenger handlers ข้ามระหว่าง PHP, YAML, XML และ Twig; Doctrine entities, repositories, mapping files และ DQL สำหรับในเทมเพลต Twig ไม่ว่าจะอยู่ในโปรเจกต์ Symfony หรือไม่: การเติมโค้ด, hover, การนำทาง และการแจ้งเตือนปัญหาสำหรับชื่อเทมเพลต, blocks, filters, functions และตัวแปรที่ส่งไปเรนเดอร์
+- **เมื่อใช้ Phoxite**: การเติมโค้ด, การนำทาง และการเปลี่ยนชื่อสำหรับ route names, ชื่อเทมเพลต, services และ parameters, translation keys และฟิลด์ Doctrine; ในเทมเพลต Twig: การเติมโค้ด, hover, การนำทาง (ไปยังเทมเพลตที่ extend หรือ include, ฟังก์ชัน, ฟิลเตอร์, route), การเปลี่ยนชื่อ, โครงร่างไฟล์ (outline), การจัดรูปแบบ และการแจ้งเตือนปัญหา
+
+### WordPress, Drupal, Magento และ Joomla
+
+เมื่อใช้ PHPantom สำหรับ WordPress และ Drupal: ชนิดข้อมูลแกนหลักของ WordPress มาจาก `php-stubs/wordpress-stubs` เมื่อ Composer ติดตั้งแล้ว พร้อม return types ที่แปรผันตามอาร์กิวเมนต์ และชื่อ hook สามารถเติมโค้ด นำทางระหว่างจุดที่ fire กับจุดที่ listen และเปลี่ยนชื่อได้ ส่วน Drupal services, entity types, hooks, routes, permissions, configuration names และ plugin IDs สามารถเติมโค้ดและนำทางได้ใน PHP และใน YAML ของโมดูล รวมถึงแจ้งเตือนรายการที่ไม่ได้ประกาศไว้
+
+เมื่อใช้ Phoxite ใน PHP: การเติมโค้ด, การนำทาง และ Find Usages สำหรับชื่อเฉพาะของแพลตฟอร์ม เช่น WordPress hooks, shortcodes, options และ block names; Drupal services, routes และ permissions; Magento events, configuration paths, ACL resources และ layout handles; Joomla language keys, layouts และ form fields
+
+เมื่อใช้ Intelephense ให้เพิ่ม stubs ของแพลตฟอร์มไว้ใต้ **Additional stubs** (เช่น `wordpress`) และเพิ่มโฟลเดอร์ไว้ใต้ **Include paths**
+
+### CodeIgniter, Yii, CakePHP และ Laminas
+
+เมื่อใช้ Phoxite ใน PHP: การเติมโค้ด, การนำทาง และ Find Usages สำหรับชื่อเฉพาะของเฟรมเวิร์ก (routes, views หรือ templates, config keys, translation messages, services และ components) รวมถึงชนิดข้อมูลของ services, models และตัวแปรใน view ที่เฟรมเวิร์กจัดเตรียมให้
+
+เมื่อใช้ PHPantom สำหรับ Yii 3: route names, views, aliases, DI definitions, params และ translation message IDs สามารถเติมโค้ด นำทาง และตรวจสอบได้ โดยอ่านจากการตั้งค่าของแอปพลิเคชันโดยไม่ต้องบูตแอป
+
+### Tempest
+
+เมื่อใช้ PHPantom: การเติมโค้ด, hover, การนำทาง และการแจ้งเตือนปัญหาภายในเทมเพลต `.view.php` และ view components พร้อมชนิดข้อมูลที่ส่งเข้าไปเรนเดอร์ view; component tags และ view paths สามารถเติมโค้ดและนำทางได้
+
+## ข้อจำกัด
+
+- เมื่อใช้ Intelephense, Phpactor หรือ DEVSENSE มุมมอง Blade และเทมเพลต Twig จะได้รับการเน้นสีไวยากรณ์ แต่ไม่มีระบบวิเคราะห์โค้ดเฉพาะของเทมเพลตเอง (มุมมอง Blade จะถูกอ่านเป็น PHP) แต่เมื่อใช้ PHPantom หรือ Phoxite จะมีให้ครบถ้วน
+- การวัด Coverage ของ PHPUnit และ Pest ต้องใช้ local run target ยังไม่รองรับสคริปต์ Composer และตัวครอบคำสั่งแบบกำหนดเอง
+- การดีบักต้องมีส่วนขยาย Xdebug ใน PHP ของคุณ โดย IDE ไม่ได้ติดตั้งให้
+- เมื่อตั้งค่า **Run in target** เป็น Docker หรือ Compose target ตัว language server จะยังคงรันบนเครื่องนี้และอ่านไฟล์ที่ mount ไว้; Phpactor ยังคงต้องมี `php` บนเครื่องด้วย
+- PHP-CS-Fixer และ Laravel Pint จะหยุดทำงานพร้อมแจ้งข้อผิดพลาดหากการจัดรูปแบบไฟล์ใช้เวลานานกว่า 30 วินาที ซึ่งอาจเกิดขึ้นได้กับไฟล์ขนาดใหญ่มาก

@@ -1,0 +1,55 @@
+---
+title: "Profiler"
+description: "ทำ profiling ให้กับ run configuration ด้วย sampling profiler และสำรวจผลลัพธ์ในรูปแบบ flame graph, call tree หรือ method list"
+---
+
+**Profile** จะรัน [run configuration](/th/guide/run) ภายใต้ sampling profiler ภายนอก เมื่อโปรแกรมจบการทำงาน (หรือคุณสั่งหยุด) IDE จะอ่านข้อมูลตัวอย่าง (samples) และเปิดแสดงในหน้าต่างเครื่องมือ Profiler
+
+## ทำ profiling การรัน
+
+- ใช้ **Run › Profile** เพื่อทำ profile ให้กับ configuration ที่เลือกอยู่
+- เลือก **Profile '…'** จากเมนูไอคอนรันที่ขอบซ้าย (gutter) หรือจากเมนู **More Actions** ของวิดเจ็ตการรัน
+- **Profile Context Configuration** (ใน **Find Action…**, `⌘⇧A` / `Ctrl+Shift+A`) ทำ profile โปรแกรมหรือเทสต์ที่ตำแหน่งเคอร์เซอร์
+
+โปรแกรมจะรันในหน้าต่างเครื่องมือ Run ตามปกติ หากยังไม่มี profiler ติดตั้งอยู่ การแจ้งเตือนจะระบุชื่อและมีตัวเลือก **Install** (เมื่อมีคำสั่งติดตั้ง) หรือ **Download…** (ไปยังหน้าดาวน์โหลดของ profiler)
+
+## Runtime ที่รองรับ
+
+| Runtime         | Configurations                                                         | Profiler                                                                                    | แพลตฟอร์ม    |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------ |
+| Node.js         | โปรแกรม `node`, `npx`, `tsx`, `ts-node` และสคริปต์ npm, pnpm หรือ yarn | `node --cpu-prof` (ตั้งค่าผ่าน `NODE_OPTIONS` จึงทำ profile ทุก process ของ Node.js ที่รัน) | ทั้งหมด      |
+| Python          | สคริปต์, โมดูล, pytest                                                 | yappi, มิฉะนั้น `py-spy record`, มิฉะนั้น cProfile (ดูด้านล่าง)                             | ทั้งหมด      |
+| JVM             | configuration ที่เริ่มรัน `java` เช่น Application และ JAR Application  | async-profiler agent (ตั้งค่าผ่าน `JAVA_TOOL_OPTIONS`)                                      | macOS, Linux |
+| .NET            | .NET Project configurations                                            | `dotnet-trace collect`                                                                      | ทั้งหมด      |
+| Rust            | `cargo run`                                                            | `perf record -g`                                                                            | Linux        |
+| Native programs | native configurations                                                  | `perf record -g`                                                                            | Linux        |
+
+การตั้งค่า profiler แต่ละตัว:
+
+- **yappi**: เมื่อ interpreter ของการรันสามารถ import ได้ Profile จะใช้งานตัวนี้ (Settings › Python › Profiler › Automatic) โดยจะทำ profile ทุกเธรดตามเวลาจริง (wall clock) ดังนั้นเวลาของ coroutine จะรวมช่วง await ด้วย และใน snapshot จะมีตัวเลือกเธรด: **All threads merged** หรือเลือกดูทีละเธรด (แสดง 64 เธรดที่ทำงานหนักที่สุด) เนื่องจากใช้ wall clock เธรดที่รออยู่เฉย ๆ จะถูกนับว่ากำลังทำงานและเวลาของแต่ละเธรดจะซ้อนทับกัน เวลารวมเมื่อผสานจึงอาจมากกว่าเวลาจริงที่โปรแกรมรันได้ หากเลือก yappi แล้วยังไม่ได้ติดตั้ง จะมีตัวเลือก `python -m pip install yappi` ให้
+- **py-spy**: IDE จะค้นหาข้าง ๆ interpreter ของโปรเจกต์ก่อน จากนั้นจึงหาใน search path หากไม่มีตัวจัดการแพ็กเกจ จะเสนอคำสั่ง `python -m pip install py-spy`
+- **async-profiler**: แตกไฟล์ release จาก [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) แล้วนำ `bin/asprof` ไปใส่ใน `PATH` หรือตั้งค่า `ASYNC_PROFILER_HOME` ชี้ไปยังโฟลเดอร์ที่แตกไฟล์ไว้ IDE ไม่สามารถติดตั้งตัวนี้ให้โดยอัตโนมัติ
+- **dotnet-trace**: เป็น .NET tool; เมื่อยังไม่มีการติดตั้ง การแจ้งเตือนจะเสนอ **Install** ซึ่งจะติดตั้งจาก tool registry (ต้องใช้ .NET 8 SDK ขึ้นไป) หากมี dotnet-trace อยู่บน `PATH` แล้ว ต้องเป็นเวอร์ชัน 9.0.661903 ขึ้นไป ตัวเครื่องมือจะเก็บตัวอย่างทุกเธรดของโปรแกรมโดยนับเฉพาะเวลาที่รันโค้ด .NET ดังนั้นเธรดที่รอหรือ sleep จะไม่ถูกนับรวม เฟรมข้อมูลจะไม่เชื่อมโยงไปยังไฟล์ซอร์สโค้ด
+- **perf**: ติดตั้งแพ็กเกจ `linux-tools` / `linux-perf` ของดิสโทรที่คุณใช้
+
+สิ่งที่ไม่รองรับ: โปรแกรม Bun และ Deno, โปรแกรม JVM บน Windows, native programs และ `cargo run` บน macOS และ Windows, รวมถึง Maven หรือ Gradle configurations
+
+## ทำ profile การจัดสรรหน่วยความจำ Python
+
+บน macOS และ Linux คำสั่ง **Profile '…' Allocations** จะรันสคริปต์ Python โมดูล หรือ pytest configuration ด้วย [memray](https://github.com/bloomberg/memray) เพื่อติดตามการจัดสรรหน่วยความจำ ทั้งนี้ต้องติดตั้ง memray ใน interpreter ของโปรเจกต์ไว้ก่อน หากยังไม่มี การแจ้งเตือนจะเสนอคำสั่งติดตั้งให้ โดย memray ไม่สามารถรันบน Windows ได้
+
+Snapshot จะแสดงข้อมูลสิ่งที่ถูกจัดสรร **ณ จุดที่การใช้หน่วยความจำสูงสุด** แยกตาม allocation stack พร้อมขนาดเป็นไบต์ หน่วยความจำที่ถูกคืนไปก่อนจุดนั้นจะไม่แสดง ระบบจะติดตามการจัดสรรออบเจกต์ Python ทุกตัว ดังนั้นโปรแกรมจะทำงานช้ากว่าปกติ และจะติดตามเฉพาะ process ที่ถูก profile เท่านั้น ไม่รวม child process
+
+## การอ่านผลลัพธ์
+
+การรันที่ทำ profile แต่ละครั้งจะถูกเก็บเป็น snapshot โดย 5 snapshot ล่าสุดจะยังคงเปิดเป็นแท็บอยู่ในส่วนหัวของหน้าต่างเครื่องมือ Profiler แต่ละ snapshot มีมุมมองให้เลือก 3 แบบ:
+
+| มุมมอง          | สิ่งที่แสดง                                                                                                                                                                        |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Flame Graph** | Call stack ซ้อนกันจาก root ลงมา; เฟรมที่กว้างกว่าคือใช้เวลามากกว่า คลิกที่เฟรมเพื่อซูมเข้าไปดู และใช้ **Reset Zoom** เพื่อย้อนกลับ ชี้เมาส์ที่เฟรมเพื่อดูค่า total และ self weight |
+| **Call Tree**   | Stack ชุดเดียวกันในรูปแบบต้นไม้ที่ขยายดูได้ เรียงตามการเรียกที่ใช้เวลามากที่สุดขึ้นก่อน                                                                                            |
+| **Method List** | หนึ่งแถวต่อหนึ่งฟังก์ชัน พร้อมค่า self และ total weight คลิกที่ส่วนหัวคอลัมน์ **Self**, **Total** หรือ **Method** เพื่อจัดเรียง                                                    |
+
+ดับเบิลคลิกที่เฟรมหรือแถวเพื่อเปิดไปยังตำแหน่งซอร์สโค้ด พิมพ์ในช่อง **Search frames** ที่ส่วนหัวเพื่อเน้นเฟรมที่ตรงกันใน flame graph และกรองรายการใน method list
+
+Snapshot จะถูกเก็บไว้เฉพาะในเซสชันปัจจุบันเท่านั้น ข้อมูลจะถูกล้างเมื่อคุณสลับโปรเจกต์หรือปิดหน้าต่าง

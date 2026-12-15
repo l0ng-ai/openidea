@@ -1,0 +1,156 @@
+---
+title: "Android"
+description: "การพัฒนา Android ใน OpenIDEA: การตั้งค่า SDK และ JDK, Gradle sync สำหรับโปรเจกต์ Android Gradle plugin, ตัวเลือก Build Variant, การรันและดีบักบนอุปกรณ์หรือ Emulator, ระบบวิเคราะห์โค้ด Kotlin และ Java รวมถึง Logcat"
+---
+
+OpenIDEA เปิดโปรเจกต์ Android ในฐานะโปรเจกต์ Gradle โดย Gradle sync จะอ่านโมดูลของ Android Gradle plugin (AGP) และ Build Variant ต่างๆ จากนั้นตัวเลือก Build Variant บนแถบชื่อหน้าต่างจะกำหนดว่าเอดิเตอร์ใช้โฟลเดอร์ซอร์สโค้ดของ Variant ใด ส่วน Run configuration แบบ **Android App** จะทำหน้าที่บิลด์ ติดตั้ง สตาร์ต และดีบักแอป และหน้าต่างเครื่องมือ Logcat จะอ่าน Log จากอุปกรณ์หรือ Emulator สำหรับระบบวิเคราะห์โค้ดอัจฉริยะของ Kotlin และ Java นั้นมาจากเซิร์ฟเวอร์ชุดเดียวกับโปรเจกต์อื่นๆ ดูได้ที่ [Java และ Kotlin](/th/languages/java) ส่วนภาษาอื่นๆ ดูได้ที่[ตารางภาษาที่รองรับ](/th/languages/index)
+
+## การตั้งค่า
+
+### Android SDK
+
+เปิด **Settings › Languages & Frameworks › Android** ช่อง **Android SDK location** คือโฟลเดอร์ของ Android SDK เมื่อช่องนี้ว่างเปล่า OpenIDEA จะค้นหา SDK ตามลำดับต่อไปนี้และเลือกใช้รายการแรกที่พบ:
+
+1. **การตั้งค่านี้** (พาธแบบ Relative จะอ้างอิงจากโฟลเดอร์โปรเจกต์ และ `~/` คือโฟลเดอร์ Home ของคุณ)
+2. `ANDROID_HOME` หรือ `ANDROID_SDK_ROOT` ที่กำหนดไว้ใน `.envrc` ของโปรเจกต์
+3. `sdk.dir` ในไฟล์ `local.properties` ข้างไฟล์บิลด์ของ Gradle (สำหรับโปรเจกต์ Flutter หรือ React Native จะเป็นไฟล์ที่อยู่ใน `android/`)
+4. ตัวแปรสภาพแวดล้อม `ANDROID_HOME` ตามด้วย `ANDROID_SDK_ROOT` หากระบุชื่อโฟลเดอร์ที่มีอยู่จริง
+5. โฟลเดอร์เริ่มต้น: `~/Library/Android/sdk` บน macOS, `~/Android/Sdk` บน Linux และ `%LOCALAPPDATA%\Android\Sdk` บน Windows
+
+แถว **SDK in use** จะแสดงโฟลเดอร์ที่ถูกเลือกและที่มาจากการค้นหาด้านบน แต่ในขณะที่โปรเซสของโปรเจกต์ยังไม่ได้รับค่าโฟลเดอร์นั้น (เช่น โปรเจกต์ยังไม่ถูกเชื่อถือ ไม่ใช่โปรเจกต์ Android หรือยังไม่ได้รัน Gradle sync) แถวนี้จะแสดงชื่อว่า **Detected SDK** และแจ้งสถานะให้ทราบ ทั้งนี้ตัว Gradle เองจะให้ความสำคัญกับ `sdk.dir` ใน `local.properties` เสมอ หากค่านั้นชี้ไปยังคนละโฟลเดอร์ หน้าการตั้งค่าจะแจ้งเตือนคุณ และเมื่อไม่พบ SDK เลย หน้านี้จะให้คุณเลือกโฟลเดอร์ หรือแนะนำให้ติดตั้ง SDK ด้วย Android Studio หรือ Android command-line tools
+
+โปรเจกต์ Android ที่ได้รับความเชื่อถือจะส่งต่อค่า SDK ไปยังทุกอย่างที่โปรเจกต์สั่งรัน: Gradle, Language Server (`kotlin-lsp`, `kotlin-language-server`, `kmp-lsp`, `jdtls` และ `java-analyzer`), Run configuration และเทอร์มินัลของโปรเจกต์ โปรเซสเหล่านี้จะได้รับ `ANDROID_HOME` และ `ANDROID_SDK_ROOT` ที่ชี้ไปยัง SDK และโฟลเดอร์ `platform-tools` จะถูกนำไปไว้หน้าสุดใน `PATH` เพื่อให้คำสั่ง `adb` ใช้งานในเทอร์มินัลได้ทันทีโดยไม่ต้องตั้งค่า Shell ใดๆ หากกำหนด SDK ไว้ใน `.envrc` ระบบจะคงค่าตาม `.envrc` ไว้ ยกเว้นเมื่อการตั้งค่านี้ระบุเขียนทับลงไป การเปลี่ยนการตั้งค่านี้จะรีสตาร์ต Language Server ของ Kotlin และ Java
+
+โปรเจกต์จะนับเป็นโปรเจกต์ Android เมื่อการตั้งค่าโปรเจกต์ระบุตำแหน่ง SDK ไว้ หรือเมื่อ Gradle build ใดๆ มีโมดูล Android จากการ Sync ครั้งล่าสุด (หรือก่อนการ Sync หากในสคริปต์บิลด์มีการระบุ Android Gradle plugin) สำหรับโปรเจกต์ที่ยังไม่ถูกเชื่อถือ ระบบจะไม่ส่งต่อค่าใดๆ ดู [Restricted Mode](/th/guide/quickstart)
+
+### คอมโพเนนต์ SDK ที่ขาดหายไป
+
+หลังการทำ Gradle sync ของโปรเจกต์ Android OpenIDEA จะตรวจสอบ SDK เทียบกับโมดูลที่พบ และจะแสดงการแจ้งเตือนเมื่อ:
+
+- **Android SDK not found**: ไม่พบ SDK ให้กำหนดตำแหน่งในหน้าการตั้งค่า Android
+- **Android SDK components missing**: SDK ขาด `platform-tools` (ซึ่งเป็นที่เก็บ `adb`) หรือขาด Platform ที่โมดูลใช้คอมไพล์ เช่น `platforms;android-36`
+
+ทั้งการแจ้งเตือนและหน้าการตั้งค่า Android จะแสดงคำสั่ง `sdkmanager` สำหรับติดตั้งสิ่งที่ขาดหายไป โดยจะใช้ `cmdline-tools/latest/bin/sdkmanager` ของตัว SDK เองหากมีอยู่ หรือใช้ `sdkmanager --sdk_root=<SDK>` จาก `PATH` ของคุณหากไม่มี ให้รันคำสั่งดังกล่าวในเทอร์มินัล
+
+### JDK
+
+Gradle จะรันบน JDK ที่เลือกไว้ใน **Settings › Build, Execution, Deployment › Gradle › Gradle JVM** ซึ่งใช้สำหรับการทำ Gradle sync, การรัน Task, Run configuration และการทดสอบ โดยค่า `JAVA_HOME` ที่ระบุไว้โดยตรงใน Run configuration จะมีลำดับความสำคัญเหนือกว่า กรุณาเลือก JDK ที่ Android Gradle plugin ของคุณรองรับ เช่น AGP 8 ต้องใช้ JDK 17 หรือใหม่กว่า วิธีการที่ OpenIDEA ใช้ค้นหาและดาวน์โหลด JDK รวมถึงตัวเลือก JDK ที่ Language Server ใช้นั้นอธิบายไว้ในหัวข้อ [การตรวจหา JDK](/th/languages/java#jdk-detection) ในคู่มือ Java และ Kotlin
+
+## การเปิดโปรเจกต์
+
+เปิดโฟลเดอร์โปรเจกต์ (ชั้นที่มีไฟล์ `settings.gradle(.kts)`) OpenIDEA จะนำเข้าเหมือนโปรเจกต์ Gradle ทั่วไป โดยหน้าต่างเครื่องมือ **Gradle** จะมีรายการ Task และ **Reload All Gradle Projects** ดูได้ที่ [เครื่องมือบิลด์](/th/guide/build-tools#gradle) การทำ Gradle sync ยังรายงานโมดูล Android ออกมาด้วย และจะรันใหม่อีกครั้งเมื่อสคริปต์บิลด์มีการเปลี่ยนแปลงและคุณสั่งโหลดการเปลี่ยนแปลงนั้น
+
+การ Sync รองรับโมดูลประเภทต่อไปนี้:
+
+| ปลั๊กอิน                                   | ประเภทโมดูล                                  |
+| ------------------------------------------ | -------------------------------------------- |
+| `com.android.application`                  | Application                                  |
+| `com.android.library`                      | Library                                      |
+| `com.android.test`                         | Test module                                  |
+| `com.android.dynamic-feature`              | Dynamic feature                              |
+| `com.android.kotlin.multiplatform.library` | Kotlin Multiplatform library (ไม่มี Variant) |
+
+สำหรับแต่ละโมดูล OpenIDEA จะคำนวณ Build Variant ในลักษณะเดียวกับ AGP คือทุกชุดค่าผสมของ Product flavor (หนึ่งรายการต่อหนึ่ง Flavor dimension) กับทุก Build type เช่น `freeDebug` หรือ `paidRelease` นอกจากนี้ยังอ่านค่า `namespace`, `compileSdk`, `minSdk`, `targetSdk`, `applicationId` ของ Variant ที่เลือก และ Launcher activity จากไฟล์ Manifest ส่วนโมดูล Kotlin Multiplatform library จะถูกจดจำว่าเป็นโมดูลประเภทนี้แต่ไม่มี Variant
+
+โปรเจกต์ Gradle ที่มีโมดูล Android จะแสดงไอคอน Android ในแผนผังโปรเจกต์
+
+### Build Variant
+
+เมื่อโมดูลที่ Sync แล้วมี Variant แถบชื่อหน้าต่างจะแสดงปุ่ม **Build Variant** พร้อมชื่อของ Variant ที่เลือกอยู่ เช่น `freeDebug` โดยจะแสดงชื่อตามโมดูล Application แรก หรือโมดูลแรกที่มี Variant หากไม่มีโมดูล Application คุณยังสามารถเรียกใช้ **Select Build Variant…** จากการค้นหา Action ได้เช่นกัน
+
+เมนูของตัวเลือกนี้จะปรับเปลี่ยนตามโครงสร้างโปรเจกต์:
+
+- หากมีเพียงโมดูลเดียวที่มี Variant เมนูจะแสดงรายการ Variant ของโมดูลนั้น
+- หากมีหลายโมดูล แต่ละโมดูลจะมีเมนูย่อยเป็น Variant ของตัวเอง และมี **All Modules** ที่แสดงชื่อ Variant เพื่อให้คุณสลับทุกโมดูลที่มีชื่อ Variant นั้นได้พร้อมกัน ส่วนโมดูลที่ไม่มี Variant ชื่อดังกล่าวจะคงค่าเดิมของตัวเองไว้
+- **Android SDK Settings…** ที่ท้ายเมนูใช้เปิดหน้าการตั้งค่า Android
+
+ค่าที่เลือกจะถูกบันทึกแยกตามโปรเจกต์ (การตั้งค่า `languages.android.buildVariants` โดยอ้างอิงคีย์ด้วยพาธของโมดูล Gradle) ก่อนที่คุณจะเลือก โมดูลจะใช้ Variant แบบ `debug` ตัวแรกเป็นค่าเริ่มต้น การสลับ Variant จะส่งผลต่อสิ่งต่อไปนี้:
+
+- **Source roots**: โฟลเดอร์ซอร์สโค้ด, Resource, Asset และ AIDL ของ Variant นั้นจะถูกทำเครื่องหมาย: `main`, โฟลเดอร์ของ Flavor, Build type และโฟลเดอร์ของ Variant เอง รวมถึงโฟลเดอร์ `test`, `testFixtures` และ `androidTest` ที่ตรงกัน สำหรับโฟลเดอร์ `androidTest` จะถูกทำเครื่องหมายเฉพาะ Test build type ของโมดูลนั้นเท่านั้น (`debug` เป็นค่าเริ่มต้น) ส่วนโฟลเดอร์ที่ถูกสร้างขึ้นใน `build/generated` สำหรับ Variant นั้นก็จะถูกทำเครื่องหมายด้วยเช่นกัน ได้แก่ `BuildConfig`, AIDL, Annotation processor (KAPT), KSP และ Data binding ขณะที่โฟลเดอร์ของ Variant อื่นๆ จะไม่ถูกทำเครื่องหมาย
+- **Language servers**: Language Server ของ Kotlin และ Java (`kotlin-lsp`, `kotlin-language-server`, `kmp-lsp`, `jdtls` และ `java-analyzer`) จะรีสตาร์ตเพื่อนำเข้า Source set ชุดใหม่
+- **Logcat**: `package:mine` จะติดตาม `applicationId` ของ Variant ที่เลือกไว้ ดู [Logcat](#logcat)
+
+Variant ที่เลือกยังเป็นตัวกำหนด Gradle task ที่ IDE จะสั่งรันด้วย การรัน Android App จะสั่งประกอบไฟล์ของ Variant นั้น (เช่น `:app:assembleFreeDebug`) การรันการทดสอบจากไฟล์ภายใต้ `src/test` จะใช้ Unit test task ของ Variant นั้น (`testFreeDebugUnitTest`) และไฟล์ภายใต้ `src/androidTest` จะใช้ Connected test task (`connectedFreeDebugAndroidTest`) บนอุปกรณ์ที่เลือก
+
+### ระบบวิเคราะห์โค้ดอัจฉริยะ
+
+ไฟล์ Kotlin ใช้ `kotlin-lsp` เป็นค่าเริ่มต้น ส่วนไฟล์ Java ใช้ `java-analyzer` หรือ `jdtls` ดูการตั้งค่า ตัวเลือกสำรอง และการตั้งค่าหน่วยความจำได้ที่ [Java และ Kotlin](/th/languages/java) ไฟล์ `AndroidManifest.xml`, ไฟล์ Layout และสคริปต์ `.gradle` จะได้รับการไฮไลต์ไวยากรณ์ ทั้งนี้การค้นหา Resource (`R.string.*` ไปยัง XML), การเติมโค้ดใน XML และ Android Lint ยังไม่ถูกรวมอยู่ใน OpenIDEA ในขณะนี้
+
+## การรันและดีบัก
+
+### เลือกอุปกรณ์
+
+ในโปรเจกต์ที่มีโมดูล Android ที่ Sync แล้ว ตัวเลือกอุปกรณ์ในแถบชื่อหน้าต่างจะแสดงรายการ **Physical Devices**, **Running Emulators** และ **Virtual Devices** (AVD ที่ยังไม่ได้รัน) อุปกรณ์ที่เลือกจะถูกนำไปใช้โดย Run configuration แบบ Android App, Run configuration แบบ `adb` และ Gradle task อย่าง `install`, `uninstall` และ `connected…AndroidTest` โดยจะได้รับค่าเป็นตัวแปร `ANDROID_SERIAL` หากเลือก Virtual device ที่ยังไม่ได้ทำงาน ระบบจะสั่งเปิดขึ้นมาให้ก่อน
+
+ในเมนูของตัวเลือกอุปกรณ์ยังมีคำสั่ง **Launch Emulator**, **Cold Boot Emulator**, **Stop Emulator** และ **Pair Devices Using Wi-Fi…** แสดงตามประเภทอุปกรณ์ที่เลือก
+
+### การตั้งค่า Run configuration แบบ Android App
+
+โมดูล Application แต่ละตัวจากการทำ Gradle sync ครั้งล่าสุดจะได้รับ Run configuration แบบ **Android App** โดยอัตโนมัติ การกด **Run** จะรออุปกรณ์ บิลด์ Variant ที่เลือกด้วย Gradle เลือก APK ที่ตรงกับ ABI ของอุปกรณ์ ติดตั้งด้วย `adb` แล้วสั่งเปิดแอป คอนโซลการรันจะติดตามโปรเซสของแอป และ **Stop** จะสั่งบังคับหยุดแอป
+
+| ช่องข้อมูล    | ความหมาย                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------ |
+| Module        | โมดูล Application ที่ต้องการบิลด์                                                                |
+| Launch        | **Default Activity**, **Specified Activity**, **Deep Link** หรือ **Nothing** (ติดตั้งอย่างเดียว) |
+| Launch flags  | แฟล็กเพิ่มเติมที่ส่งให้ `am start`                                                               |
+| Install flags | ตัวเลือกของ `adb install` ค่าเริ่มต้นคือ `-r -t` ส่วน `-d` ใช้สำหรับอนุญาตให้ดาวน์เกรดได้        |
+
+เมื่อแอปที่ติดตั้งไว้อยู่ในเครื่องมีลายเซ็นหรือเวอร์ชันที่ขัดขวางการติดตั้ง การแจ้งเตือนจะเสนอตัวเลือก **Uninstall and Run…** ซึ่งจะลบข้อมูลแอปบนอุปกรณ์หลังจากที่คุณยืนยัน หลังจากเปิดแอปแล้ว ปุ่ม **Show Logcat** จะเปิดหน้าต่าง Logcat ที่กรองด้วย `package:mine` ส่วนข้อผิดพลาดจาก AAPT2, การผสาน Manifest, KSP/KAPT และ R8/D8 จะปรากฏในหน้าต่างเครื่องมือ **Problems** พร้อมลิงก์กลับไปยังไฟล์ซอร์สโค้ดต้นทาง
+
+### การดีบัก
+
+การกด **Debug** บน Run configuration แบบ Android App จะบิลด์ ติดตั้ง และสตาร์ตแอปในโหมดรอดีบักเกอร์ จากนั้นจึงเชื่อมต่อเข้ากับตัวแอป คุณสามารถใช้ Breakpoint ของ Kotlin และ Java ได้ในซอร์สโค้ดของโมดูลแอปและโมดูล Library ของโปรเจกต์ ทั้งนี้แอปต้องอยู่ในสถานะ Debuggable ได้ ซึ่งบิลด์แบบ Release มักจะไม่ได้เปิดไว้ และการจบเซสชันดีบักจะปิดตัวแอปลงด้วย
+
+Run configuration แบบ Android App สามารถรันได้เฉพาะบนเครื่องคอมพิวเตอร์นี้เท่านั้น ไม่สามารถใช้งานในการพัฒนาแบบรีโมต หรือกับ Run target แบบ SSH หรือคอนเทนเนอร์
+
+## Logcat
+
+หน้าต่างเครื่องมือ **Logcat** แสดง Log ของอุปกรณ์หรือ Emulator ผ่าน `adb` เปิดได้จาก **View › Tool Windows › Logcat** หรือปุ่ม **…** บนแถบหน้าต่างเครื่องมือ วิธีการค้นหา `adb` แถบเครื่องมือ และข้อจำกัดต่างๆ อธิบายไว้ใน [Android และ Logcat](/th/guide/android) ส่วนในหัวข้อนี้จะครอบคลุมคิวรีตัวกรองและส่วนที่เฉพาะเจาะจงกับโปรเจกต์ Android
+
+### คิวรีตัวกรอง
+
+พิมพ์คิวรีลงในช่องกรอง การจับคู่ทั้งหมดเป็นแบบไม่สนใจตัวพิมพ์เล็ก-ใหญ่
+
+| คิวรี                              | สิ่งที่จับคู่                                                                                              |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `tag:glide`                        | Tag มีคำว่า `glide`                                                                                        |
+| `message:boom`                     | ข้อความมีคำว่า `boom` (ใช้ `msg:` แทนได้เช่นกัน)                                                           |
+| `package:com.example`              | แอปที่เขียนบรรทัดนั้น รวมถึงโปรเซสอื่นของแอป เช่น `com.example:remote`                                     |
+| `package:mine`                     | แอปของโปรเจกต์ ดูรายละเอียดด้านล่าง                                                                        |
+| `process:MyApp`                    | ชื่อโปรเซสมีคำว่า `MyApp`                                                                                  |
+| `pid:4242`                         | Process ID หรือ Thread ID คือ `4242`                                                                       |
+| `level:error`                      | ระดับของ Log สามารถคั่นหลายระดับด้วยจุลภาค (`level:warn,error`) และใช้ตัวย่อตัวอักษรเดียวได้ (`level:w,e`) |
+| `-tag:chatty`                      | ปฏิเสธ: ตัดบรรทัดที่ตรงเงื่อนไขออก (ใช้ `!` แทน `-` ได้เช่นกัน)                                            |
+| `tag:Net level:error`              | ต้องตรงทั้งสองเงื่อนไข: การเว้นวรรค หรือ `&` หมายถึง "และ"                                                 |
+| `tag:Net\|tag:Http`                | เงื่อนไขใดเงื่อนไขหนึ่ง: `\|` หมายถึง "หรือ"                                                               |
+| `(tag:Net\|tag:Http) -level:debug` | วงเล็บใช้จัดกลุ่มเงื่อนไข                                                                                  |
+| `message~:^Tile.*`                 | `~:` ทำให้ค่าที่ตามมาเป็น Regular expression                                                               |
+| `message:"two words"`              | ค่าที่ครอบด้วยเครื่องหมายคำพูด ใช้ได้ทั้ง Single quote และ Double quote                                    |
+
+คำเดี่ยวๆ ที่ไม่มีชื่อฟิลด์นำหน้าจะจับคู่กับ Tag, ข้อความ หรือชื่อโปรเซส และ `#4242` จะจับคู่กับ Process ID หรือ Thread ID ส่วน `key:value` ที่ใช้คีย์ที่ไม่รู้จักจะถูกมองเป็นข้อความธรรมดา เมื่อคิวรีไม่ถูกต้อง ช่องกรองจะแสดงเครื่องหมายแจ้งเตือนและแสดง Log ทุกบรรทัดจนกว่าจะแก้ไขให้ถูกต้อง โดยตัวเลือกระดับ Log จะทำงานซ้อนทับบนคิวรีอีกชั้นหนึ่ง
+
+กด **Enter** เพื่อบันทึกคิวรีลงในประวัติ ใช้ปุ่ม **↑** และ **↓** ในช่องกรองเพื่อเลื่อนดูประวัติ และกด **Filter history** เพื่อเปิดดูเป็นเมนู (เก็บประวัติ 20 รายการล่าสุดและคงอยู่ข้ามการรีสตาร์ต)
+
+### package และ process
+
+Logcat ได้รับเฉพาะ Process ID ของแต่ละบรรทัดจาก `adb` โดย OpenIDEA จะอ่านชื่อโปรเซสจากคำสั่ง `ps` ของอุปกรณ์ เรียนรู้การเปิดและปิดแอปจากบรรทัด Log ของ `ActivityManager` และรีเฟรชรายการทุกๆ 10 วินาทีรวมถึงเมื่อพบ Log จากโปรเซสที่ยังไม่รู้จัก การรีสตาร์ต การแครช หรือการติดตั้งซ้ำจะทำให้แอปได้ Process ID ใหม่ แต่ `package:` และ `process:` จะติดตามให้อัตโนมัติ ตัวกรองจึงไม่ต้องแก้ไข
+
+- `package:name` จับคู่กับชื่อแอปของโปรเซส: คือชื่อโปรเซสก่อนถึงเครื่องหมาย `:` ตัวแรก
+- `process:name` จับคู่กับชื่อโปรเซสแบบเต็ม เช่น `com.example.app:remote`
+- `package:mine` แทนค่า `applicationId` ของ Build Variant ที่เลือกไว้ของทุกโมดูล Android application ในโปรเจกต์ โดยจับคู่แบบตรงตัว Variant แบบ Debug ที่มีการกำหนด `applicationIdSuffix` จะถือเป็นคนละแพ็กเกจกับตัวที่ไม่มี Suffix ปุ่ม Package บนแถบเครื่องมือจะเพิ่ม `package:mine` ลงในตัวกรอง (และจะถูกปิดใช้งานหากไม่มีโมดูลแอปที่ Sync แล้ว) เมื่อไม่มีโมดูลที่ตรงกัน Log จะแสดงข้อความว่า `package:mine` ไม่ตรงกับรายการใด
+
+### Stack frames
+
+JVM stack frame ในข้อความ เช่น `at com.example.Bar.baz(Bar.kt:42)` และ URL ต่างๆ จะแสดงเป็นลิงก์ สามารถคลิก หรือเลื่อนโฟกัสด้วยคีย์บอร์ดแล้วกด **Enter** เพื่อเปิดไฟล์ที่บรรทัดนั้นได้ทันที หากคลาสมีอยู่ในหลาย Source set เช่น Flavor แบบ `free` และ `paid` หน้าต่าง **Choose Target File** จะแสดงรายการแยกตาม Source set ให้เลือก ส่วนพาธไฟล์บนอุปกรณ์จะไม่แสดงเป็นลิงก์
+
+## สิ่งที่ยังไม่รองรับในขณะนี้
+
+ส่วนประกอบของการพัฒนา Android ต่อไปนี้ยังไม่พร้อมใช้งานใน OpenIDEA (ลำดับที่แสดงไม่ได้เป็นการรับประกันลำดับการพัฒนา):
+
+- **การ Attach ดีบักเกอร์** จากเมนูเข้ากับแอปที่กำลังทำงานอยู่แล้ว
+- **การนำทางและการเติมโค้ดสำหรับ XML resource**, Android Lint และเทมเพลตโปรเจกต์ Android
+
+ใน [Plugin Marketplace](/th/plugins/index) มีปลั๊กอินจากชุมชนที่มีเครื่องมือสำหรับ Android เพิ่มเติม ซึ่งเขียนและดูแลโดยผู้สร้างปลั๊กอินเหล่านั้น ไม่ใช่โดย OpenIDEA โปรดอ่านสิทธิ์ที่ปลั๊กอินร้องขอก่อนติดตั้งทุกครั้ง:
+
+- **Android Tools** (`fage.android-tools`): บิลด์ ติดตั้ง และรันแอป จัดการ Emulator ตรวจสอบ Layout ของแอปโหมด Debug และรันคำสั่ง `adb`
+- **Android OToolkit** (`owliao.android-otoolkit`): แดชบอร์ดอุปกรณ์ ตัวจัดการไฟล์บนอุปกรณ์ ตัววิเคราะห์ APK และการสะท้อนหน้าจออุปกรณ์ด้วย `scrcpy`

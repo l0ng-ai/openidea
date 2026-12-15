@@ -1,0 +1,209 @@
+---
+title: "การกำหนดค่าการรัน"
+description: "สร้าง แก้ไข และสั่งทำงานการกำหนดค่าการรัน (run configurations) รันโค้ดจากรางข้างตัวแก้ไข (gutter) และอ่านผลลัพธ์ในหน้าต่างเครื่องมือ Run"
+---
+
+การกำหนดค่าการรัน (run configuration) อธิบายวิธีเริ่มต้นการทำงานของสิ่งต่าง ๆ เช่น บรรทัดคำสั่ง, main class, ชุดทดสอบ, สคริปต์ npm หรือคอนเทนเนอร์ Docker โดย OpenIDEA แบ่งออกเป็น 3 ประเภท:
+
+- การกำหนดค่าแบบ **ตรวจจับอัตโนมัติ (Detected)** ซึ่งอ่านจากไฟล์บิลด์ของโปรเจกต์ทุกครั้งที่มีการเปลี่ยนแปลง
+- การกำหนดค่าของ **ผู้ใช้ (User)** ที่คุณสร้างหรือบันทึกไว้ใน **Run/Debug Configurations**
+- การกำหนดค่าแบบ **ชั่วคราว (Temporary)** ที่สร้างขึ้นเมื่อคุณรันโค้ดที่ตำแหน่งเคอร์เซอร์หรือไฟล์ปัจจุบัน โดยจะเก็บรายการล่าสุดไว้ 5 รายการ
+
+การกำหนดค่าที่เลือกอยู่จะแสดงในวิดเจ็ตการรันบนแถบชื่อเรื่อง พร้อมปุ่ม Run, Debug และ Stop อยู่ข้าง ๆ
+
+## การกำหนดค่าที่ตรวจจับอัตโนมัติ
+
+เมื่อเปิดโปรเจกต์ OpenIDEA จะสแกนไฟล์บิลด์ (รวมถึงโปรเจกต์ย่อยในโฟลเดอร์ที่มีหลายโปรเจกต์) และแสดงรายการสิ่งที่สามารถรันได้:
+
+| ไฟล์บิลด์                                                                                       | การกำหนดค่า                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package.json`                                                                                  | หนึ่งรายการต่อหนึ่ง `scripts` โดยรันด้วยตัวจัดการแพ็กเกจของไฟล์ lock (npm, pnpm, yarn หรือ bun) สคริปต์ `test`, `test:*`, `jest` และ `vitest` จะถูกทำเครื่องหมายเป็นเทสต์ |
+| `deno.json` / `deno.jsonc`                                                                      | งาน Deno (Deno tasks)                                                                                                                                                     |
+| `playwright.config.*`                                                                           | สคริปต์ที่รัน `playwright test` จะเป็นเทสต์; หากไม่มีจะใช้ `npx playwright test`                                                                                          |
+| `cypress.config.*` / ไลบรารี `cypress`                                                          | สคริปต์ที่รัน `cypress run` จะเป็นเทสต์; หากไม่มีจะใช้ `npx cypress run` (การกำหนดค่า Cypress)                                                                            |
+| `Cargo.toml`                                                                                    | `cargo run` สำหรับแต่ละไบนารี, `cargo test`, `cargo build` โดยรวม workspace members ด้วย                                                                                  |
+| `build.gradle(.kts)` / `pom.xml`                                                                | การกำหนดค่าการรัน Gradle และ Maven                                                                                                                                        |
+| `go.mod` / `go.work`                                                                            | โปรแกรมและเทสต์ภาษา Go                                                                                                                                                    |
+| `pyproject.toml`, `setup.py`, `requirements.txt`, `pytest.ini`, `tox.ini`, `manage.py`, `.venv` | โปรแกรม Python, pytest, แอป Django, Flask และ FastAPI                                                                                                                     |
+| `composer.json`, `phpunit.xml`                                                                  | PHPUnit                                                                                                                                                                   |
+| โปรเจกต์ Ruby (`Gemfile`, `Rakefile`, …)                                                        | งาน Rake, RSpec, Minitest                                                                                                                                                 |
+| `CMakeLists.txt`                                                                                | เป้าหมายการบิลด์และการรันของ CMake                                                                                                                                        |
+| `.csproj` / `.sln`                                                                              | โปรเจกต์และเทสต์ของ .NET                                                                                                                                                  |
+| `Makefile`, `justfile`                                                                          | เป้าหมายของ Make และ just                                                                                                                                                 |
+| `project.godot`                                                                                 | Godot                                                                                                                                                                     |
+
+ปลั๊กอินสามารถเพิ่มตัวตรวจจับได้อีก การกำหนดค่าที่ตรวจจับอัตโนมัติจะโหลดใหม่เมื่อไฟล์บิลด์เปลี่ยนแปลง หากต้องการบังคับโหลดใหม่ให้รัน **Reload Run Configurations** จาก Find Action
+
+หากคุณแก้ไขการกำหนดค่าที่ตรวจจับอัตโนมัติ การเปลี่ยนแปลงจะถูกบันทึกเป็นการกำหนดค่าของผู้ใช้เพื่อทับค่าเดิม ส่วนการลบการกำหนดค่าที่ตรวจจับอัตโนมัติจะเป็นการซ่อนรายการนั้นสำหรับเวิร์กสเปซนี้
+
+## รันโค้ดจากตัวแก้ไข (Editor)
+
+<Steps>
+  <Step title="คลิกไอคอนที่รางข้างตัวแก้ไข (Gutter)">
+    ไอคอน ▶ จะปรากฏข้างฟังก์ชัน `main`, เทสต์ และคลาสเทสต์ในภาษา Rust, Go, Java, Kotlin, Scala, Groovy, JavaScript /
+    TypeScript, Python, PHP, Ruby, C# และ C / C++ รวมถึงปรากฏบนรายการ `scripts` ใน `package.json` ด้วย
+    คลิกไอคอนเพื่อเลือก **Run '…'**, **Debug '…'**, ตัวรันอื่น ๆ (เช่น coverage หรือ profiling) หรือ **Modify Run
+    Configuration…**
+  </Step>
+  <Step title="หรือรันตามบริบทปัจจุบัน">
+    **Run › Run Context Configuration** จะรันเทสต์หรือโปรแกรมที่ตำแหน่งเคอร์เซอร์ หรือไฟล์ปัจจุบัน
+    รายการเดียวกันนี้จะปรากฏในเมนูคลิกขวาของตัวแก้ไข แท็บตัวแก้ไข และหน้าต่าง Project ในชื่อ **Run '…'**, **Debug '…'**
+    และ **More Run/Debug** หากใช้กับโฟลเดอร์ในหน้าต่าง Project จะเป็นการรันเทสต์ทั้งหมดในโฟลเดอร์นั้น
+  </Step>
+  <Step title="บันทึกเก็บไว้">
+    การรันตามบริบทจะสร้างการกำหนดค่าแบบชั่วคราว เปิดตัวเลือกการกำหนดค่าแล้วเลือก **Save '…' Configuration**
+    เพื่อบันทึกเก็บไว้เป็นการกำหนดค่าของผู้ใช้
+  </Step>
+</Steps>
+
+หลังจากรันเทสต์เสร็จ ไอคอนที่รางข้างตัวแก้ไขจะเปลี่ยนเป็นสีเขียวหรือสีแดงเพื่อแสดงผลลัพธ์ล่าสุดของเทสต์นั้น
+
+## เรียกใช้งานการกำหนดค่า
+
+| คำสั่ง                                 | macOS        | Windows / Linux  |
+| -------------------------------------- | ------------ | ---------------- |
+| **Run** (การกำหนดค่าที่เลือกไว้)       | `⌃R`         | `Shift+F10`      |
+| **Debug** (การกำหนดค่าที่เลือกไว้)     | `⌃D`         | `Shift+F9`       |
+| **Run Context Configuration**          | `⌃⇧R`        | `Ctrl+Shift+F10` |
+| **Debug Context Configuration**        | `⌃⇧D`        | —                |
+| **Run…** (เลือกการกำหนดค่าแล้วรัน)     | `⌃⌥R`        | `Alt+Shift+F10`  |
+| **Debug…** (เลือกการกำหนดค่าแล้วดีบัก) | `⌃⌥D`        | `Alt+Shift+F9`   |
+| **Edit Configurations…**               | `⌃⌥⇧R`       | —                |
+| **Stop**                               | `⌘F2`        | `Ctrl+F2`        |
+| **Rerun** (ในหน้าต่างเครื่องมือ Run)   | `⌘R`         | `Ctrl+F5`        |
+| **Run Anything…**                      | `⌃` สองครั้ง | `Ctrl` สองครั้ง  |
+
+ในตัวเลือกการกำหนดค่า ให้กด `Shift` ค้างไว้เพื่อดีบักการกำหนดค่านั้นแทนการรัน รายการแรกคือ **Current File** ซึ่งจะรันสิ่งที่เปิดอยู่ในตัวแก้ไขที่ใช้งานอยู่
+
+**Stop** จะหยุดโปรเซสของแท็บ Run ที่โฟกัสอยู่ หากอยู่ที่อื่นจะเป็นการหยุดโปรเซสเดียวที่กำลังทำงาน หรือแสดงรายการพร้อม **Stop All** เมื่อมีหลายโปรเซสทำงานอยู่ กด Stop อีกครั้งเพื่อบังคับปิด (kill) โปรเซสที่ไม่ยอมออก
+
+**Run Anything…** ใช้รันคำสั่งเชลล์ในไดเรกทอรีโปรเจกต์, การกำหนดค่าการรัน หรือ goal ของเครื่องมือบิลด์ บรรทัดที่ขึ้นต้นด้วย `mvn` หรือ `gradle` จะมีการเติมคำอัตโนมัติสำหรับ goal และ task พิมพ์ `open` เพื่อเลือกโปรเจกต์ล่าสุด ระบบจะโฟกัสหน้าต่างของโปรเจกต์นั้นหากเปิดอยู่แล้ว มิฉะนั้นจะเปิดตามที่ตั้งค่าไว้ใน **Open project in**
+
+## แก้ไขการกำหนดค่า
+
+เปิด **Run › Edit Configurations…** (มีในเมนูของวิดเจ็ตการรันด้วย) กล่องโต้ตอบ **Run/Debug Configurations** จะแสดงรายการการกำหนดค่าทางด้านซ้ายโดยจัดกลุ่มตามโฟลเดอร์
+
+- **Add New Configuration** (`⌘N` / `Ctrl+N` หรือ `Alt+Insert`) เปิดรายการประเภทของการกำหนดค่า
+- **Copy Configuration**, **Create New Folder**, **Move Up** / **Move Down** ใช้จัดระเบียบรายการ ปุ่ม `Delete` ใช้ลบรายการที่เลือก
+- **Edit configuration templates…** กำหนดค่าเริ่มต้นสำหรับการกำหนดค่าใหม่แต่ละประเภท
+- **Store as project file** กำหนดตำแหน่งที่บันทึกการกำหนดค่า (ดู [ตำแหน่งที่เก็บการกำหนดค่า](#where-configurations-are-stored))
+- **Modify options** (`⌥M` / `Alt+M`) เพิ่มช่องตัวเลือกเสริมลงในฟอร์ม
+
+### ประเภทของการกำหนดค่า
+
+| ประเภท                                                  | สิ่งที่รัน                                                           |
+| ------------------------------------------------------- | -------------------------------------------------------------------- |
+| **Shell Script**                                        | ไฟล์สคริปต์ ข้อความสคริปต์ หรือบรรทัดคำสั่ง                          |
+| **Program**                                             | ไฟล์ปฏิบัติการพร้อมอาร์กิวเมนต์                                      |
+| **npm**                                                 | สคริปต์ใน `package.json` ด้วย npm, pnpm, yarn หรือ bun               |
+| **Gradle** / **Maven**                                  | งาน Gradle หรือ goal ของ Maven โดยเลือกใช้ผ่าน wrapper ได้           |
+| **Application** / **JAR Application** / **Spring Boot** | คลาสหลัก Java, ไฟล์ JAR ที่รันได้, แอปพลิเคชัน Spring Boot           |
+| **Tomcat Server**                                       | แอปพลิเคชัน WAR ใน Tomcat บนเครื่อง                                  |
+| **Python**                                              | สคริปต์ Python หรือโมดูล `-m`                                        |
+| **pytest** / **Django tests**                           | เทสต์ pytest, `manage.py test`                                       |
+| **Flask server** / **FastAPI**                          | `flask run`, `uvicorn module:app`                                    |
+| **Celery**                                              | Celery worker (พร้อม Beat) หรือหนึ่ง task ที่ส่งด้วย `celery call`   |
+| **Ruby** / **Rake** / **RSpec**                         | สคริปต์ Ruby, งาน Rake, ตัวอย่าง RSpec                               |
+| **PHPUnit**                                             | เทสต์ PHPUnit                                                        |
+| **Go Build** / **Go Test**                              | แอปพลิเคชัน Go, เทสต์ Go                                             |
+| **.NET Project** / **dotnet test**                      | โปรเจกต์ .NET พร้อม launch profile, เทสต์ .NET                       |
+| **Godot**                                               | ฉากหลักของโปรเจกต์ Godot หรือฉากที่เลือก                             |
+| **Dockerfile** / **Docker Image** / **Docker Compose**  | คอนเทนเนอร์ที่สร้างจาก Dockerfile หรือเริ่มจากอิมเมจ, บริการ Compose |
+| **Compound**                                            | รันการกำหนดค่าหลายรายการพร้อมกัน                                     |
+
+ดีบักเกอร์ยังเพิ่มประเภทแบบ attach-only เช่น **Remote JVM Debug**, **Go Remote**, **Python Remote Debug (debugpy)**, **Attach to Node.js** และ **PHP Remote Debug (Xdebug)** ดูรายละเอียดที่ [การดีบัก](/th/guide/debugging) และปลั๊กอินสามารถเพิ่มประเภทของตัวเองได้
+
+### ช่องข้อมูลทั่วไป
+
+- **Run on**: เครื่องของคุณ หรือโฮสต์ SSH ที่กำหนดไว้ใน **Settings › Build, Execution, Deployment › Run Targets** การกำหนดค่าของ Python, Node.js และ Go สามารถดีบักบน run target ได้ (การรัน Node.js ด้วย tsx ยังไม่รองรับ) ส่วน PHP สามารถดีบักใน Docker หรือ Compose target ได้ ดู [การดีบัก Python](/th/languages/python#debugging), [การดีบัก JavaScript](/th/languages/javascript#debugging), [การดีบัก Go](/th/languages/go#debugging) และ [การดีบัก PHP](/th/languages/php#debugging) รวมถึงดู [SSH](/th/guide/remote/ssh)
+- **Working directory**: อ้างอิงแบบสัมพัทธ์จากรากของโปรเจกต์; หากเว้นว่างไว้จะใช้รากของโปรเจกต์ สามารถใช้ path macros ได้แก่ `$PROJECT_DIR$`, `$ContentRoot$`, `$MODULE_DIR$`, `$MODULE_WORKING_DIR$` และ `$USER_HOME$` ซึ่งจะถูกขยายค่าเมื่อการกำหนดค่าเริ่มทำงาน เพื่อให้การกำหนดค่าที่แชร์ไว้ทำงานได้บนทุกเครื่อง
+- **Environment variables**: คู่ `VAR=value` คั่นด้วย `;` ปุ่มรายการจะเปิดกล่องโต้ตอบ **Environment Variables** ซึ่งสามารถปิด **Include system environment variables** ได้
+- **Debug adapter**: ดีบักเกอร์ที่ **Debug** ใช้สำหรับการกำหนดค่านี้ (เช่น `debugpy`, `js-debug`, `codelldb`, `delve`)
+
+### ตัวแปรสภาพแวดล้อมและไฟล์ `.env`
+
+เปิด **Modify options › Paths to ".env" files** เพื่อโหลดไฟล์ `.env` หนึ่งไฟล์หรือมากกว่า (อ้างอิงแบบสัมพัทธ์จากรากโปรเจกต์ คั่นด้วย `;`) โดยรองรับ `KEY=value`, คำนำหน้า `export`, คอมเมนต์ `#`, ค่าในเครื่องหมายคำพูด และการอ้างอิง `${VAR}` ตัวแปรที่ตั้งค่าในการกำหนดค่าจะทับค่าที่มาจากไฟล์ `.env`
+
+เมื่อเปิด **Include system environment variables** โปรเซสจะได้รับสภาพแวดล้อมของ IDE และตัวแปรจาก login shell ของคุณด้วย
+
+### direnv และ Nix flakes
+
+เมื่อโปรเจกต์ที่เชื่อถือแล้วมีไฟล์ `.envrc` อยู่ที่รากโปรเจกต์ IDE จะรัน `direnv export json` ที่นั่น (ต้องติดตั้ง `direnv` ไว้) และส่งค่าที่ export ออกมาไปยังเทอร์มินัล การกำหนดค่าการรัน เซิร์ฟเวอร์ภาษา เครื่องมือบิลด์ และดีบักเกอร์ที่เริ่มต้นในโปรเจกต์ เซิร์ฟเวอร์ภาษาจะรอจนกว่าการโหลดนี้จะเสร็จสิ้น; `.envrc` ที่ใช้ `use flake` จะโหลด devshell ของ flake ด้วยวิธีนี้ ซึ่งอาจใช้เวลาสักครู่ในครั้งแรก IDE จะไม่รัน `direnv allow` ให้คุณโดยอัตโนมัติ: เมื่อ `.envrc` ถูกบล็อก จะมีการแจ้งเตือนบอก หลังจากคุณแก้ไข `.envrc`, `flake.nix` หรือ `flake.lock` การแจ้งเตือนจะเสนอ **Reload Environment**
+
+### Modify options
+
+| กลุ่ม            | ตัวเลือก                                                                                                                                                  |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operating System | **Allow multiple instances**, **Redirect input**, **Paths to ".env" files**, **Emulate terminal in output console**                                       |
+| Logs             | **Save console output to file**, **Show console when a message is printed to stdout**, **Show console when a message is printed to stderr**               |
+| Test             | **Show results in the test runner**                                                                                                                       |
+| Before Launch    | **Build** (Java, Maven และ Gradle), **Add before launch task**, **Open run/debug tool window when started**, **Focus run/debug tool window when started** |
+
+**Emulate terminal in output console** จะรันโปรเซสในเทอร์มินัล สำหรับโปรแกรมที่ต้องการ TTY ตัวเลือกนี้ไม่สามารถใช้ร่วมกับ **Redirect input** ได้
+
+### งานก่อนเริ่มทำงาน (Before launch tasks)
+
+เพิ่มงานภายใต้ **Modify options › Add before launch task** งานเหล่านี้จะรันตามลำดับก่อนโปรเซสเริ่มทำงาน:
+
+- **Run Another Configuration**
+- **Build Project**, **Build Module**, **Build Artifacts**, **Build .NET project** (สำหรับการกำหนดค่า .NET)
+- **Run External Tool**
+- **Run Shell Command**
+- **Activate Tool Window**
+
+สำหรับการกำหนดค่า Java, Maven และ Gradle ตัวเลือก **Build** จะเลือกว่าจะบิลด์โปรเจกต์ก่อนอย่างไร: **Automatic (incremental)**, **Build (Make)**, **Rebuild**, **No build** หรือ **Build, no error check**
+
+โมดูล Maven จะถูกบิลด์โดย jdtls (ECJ) สำหรับ **Automatic** และ **Build (Make)** และโดย Maven สำหรับ **Rebuild** เปิด **Settings › Build, Execution, Deployment › Maven › Delegate IDE build/run actions to Maven** เพื่อบิลด์ด้วย Maven (`javac` ของโปรเจกต์) ทุกครั้ง โดย **Problems** ในตัวแก้ไขยังคงมาจาก jdtls
+
+### การกำหนดค่าแบบ Compound
+
+การกำหนดค่าแบบ **Compound** จะเริ่มการกำหนดค่าหลายรายการพร้อมกัน กด Run เพื่อเริ่มทั้งหมด หรือ Debug เพื่อดีบักแต่ละรายการ การกด Stop จากวิดเจ็ตการรันจะหยุดทั้งหมด งาน **Before launch** ของแต่ละรายการจะรันต่อกันทีละอย่าง หากยกเลิกงานหนึ่ง งานบิลด์ที่รออยู่ทั้งหมดจะถูกยกเลิกด้วย และการกำหนดค่าเหล่านั้นจะไม่เริ่มทำงาน
+
+## หน้าต่างเครื่องมือ Run
+
+การสั่งรันแต่ละครั้งจะเปิดแท็บในหน้าต่างเครื่องมือ **Run** (ด้านล่าง) แถบเครื่องมือประกอบด้วย **Rerun**, **Debug**, **Rerun Failed Tests** (สำหรับการรันเทสต์), **Update Application**, **Find…**, **Scroll to End**, **Soft-Wrap**, **Clear All** และ **Edit Configurations…**
+
+- พาธไฟล์และเฟรมของ stack trace ในเอาต์พุตจะเป็นลิงก์ สามารถใช้ **Up the Stack Trace** / **Down the Stack Trace** บนแถบเครื่องมือ (หรือ **Previous / Next Occurrence**, `⌥⌘↑` / `⌥⌘↓`, `Ctrl+Alt+↑` / `Ctrl+Alt+↓` บน Windows และ Linux) เพื่อเลือกและเปิดรายการก่อนหน้า / ถัดไป โดยลิงก์ในส่วนที่พับอยู่ (collapsed folds) จะถูกข้ามไป ในการรันเทสต์ ปุ่มลัดเหล่านี้จะเลื่อนไปยังเทสต์ที่ล้มเหลวแทน
+- บรรทัดที่ซ้ำกันสามารถพับเก็บได้; กำหนดแพตเทิร์นได้ใน **Settings › Build, Execution, Deployment › Console** พร้อมขนาดบัฟเฟอร์และการเข้ารหัสคอนโซล **Fold Lines Like This** ในเมนูคลิกขวาของคอนโซลจะเปิดหน้านั้นพร้อมเพิ่มข้อความที่เลือก (หรือบรรทัดที่คลิก) เป็นแพตเทิร์น
+- **Search with Google** ในเมนูคลิกขวาของคอนโซลจะค้นหาข้อความเอาต์พุตที่เลือก เช่น ข้อความแสดงข้อผิดพลาด บนเว็บในเบราว์เซอร์
+- บรรทัดบันทึก (log) สามารถแสดงสีตามระดับ (`ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`) ได้ โดยสีที่โปรแกรมพิมพ์ออกมาเองจะยังคงอยู่ เปิดใช้งานและเลือกสีได้ใน **Settings › Build, Execution, Deployment › Console**
+- สำหรับการรันเทสต์ แท็บจะแสดงโครงสร้างต้นไม้ของเทสต์ (test tree) ข้างเอาต์พุต ดู [การทดสอบ](/th/guide/testing)
+
+**Settings › Build, Execution, Deployment › Run/Debug** ใช้ควบคุมว่าจะเปิดหน้าต่างเครื่องมือเมื่อโปรเซสเริ่มทำงานหรือไม่ ถามยืนยันก่อนสั่งรันใหม่หรือปิดแท็บที่กำลังทำงานหรือไม่ และกำหนดขีดจำกัดเวลาให้โปรเซสจบการทำงานหลังกด Stop
+
+## นำเข้าการกำหนดค่า
+
+คำสั่งสองรายการใน Find Action (และมีลิงก์ในกล่องโต้ตอบด้วย) ใช้สำหรับนำเข้าการกำหนดค่าที่มีอยู่แล้ว:
+
+- **Import Run Configurations from .vscode/launch.json**: การรันและ attach ของ Python และ Node.js, การรัน Dart (แอป Flutter เป็นการกำหนดค่า Flutter) รวมถึง compounds ตัวแปรคงที่ เช่น `${workspaceFolder}` และ `${env:NAME}` จะถูกแทนที่ ส่วนรายการที่ใช้ `${file}`, `${input:…}` หรือ `${command:…}` จะถูกข้ามไป
+- **Import Run Configurations from JetBrains (.run, .idea)**: อ่าน `.run/*.run.xml`, `.idea/runConfigurations/*.xml` และ `.idea/workspace.xml` ในโปรเจกต์และในโปรเจกต์ IDEA ที่ลึกลงไปได้ไม่เกินสองระดับโฟลเดอร์ (เช่น โฟลเดอร์รวมหลาย repository ที่มี `.run` ของตัวเอง) โดย `$PROJECT_DIR$` คือโฟลเดอร์ของโปรเจกต์นั้น การกำหนดค่าแบบ Python, Django, pytest, npm, Jest, Vitest, Node.js, Shell Script, Application, JAR Application, Spring Boot, Go, Flutter และ compound จะถูกแปลงมา ส่วนประเภทอื่นจะถูกข้าม รายการที่รันคำสั่งเดียวกับการกำหนดค่าที่มีอยู่แล้ว เช่น `flutter run` ที่ตรวจจับอัตโนมัติ จะถูกข้าม
+
+การแจ้งเตือนจะระบุจำนวนรายการที่นำเข้าสำเร็จและเหตุผลที่รายการอื่นถูกเว้นไว้
+
+## ตำแหน่งที่เก็บการกำหนดค่า
+
+| ไฟล์                       | เนื้อหา                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `.openidea/run.toml`       | การกำหนดค่าที่เปิด **Store as project file** และเทมเพลต คอมมิตไฟล์นี้เพื่อแชร์ร่วมกัน                               |
+| `.openidea/run.local.toml` | การกำหนดค่าอื่น ๆ ของคุณและรายการที่ตรวจจับอัตโนมัติซึ่งคุณลบออก ถูกเพิ่มเข้าใน `.openidea/.gitignore` โดยอัตโนมัติ |
+
+ทั้งสองไฟล์เป็น TOML ธรรมดาและสามารถแก้ไขด้วยตนเองได้:
+
+```toml
+[[configurations]]
+id = "user:server"
+name = "Server"
+kind = "shell"
+command = "cargo"
+args = ["run", "--release"]
+cwd = "server"
+env = { RUST_LOG = "debug" }
+env-files = [".env"]
+before-launch = [{ kind = "build" }, { kind = "run", target = "user:migrate" }]
+
+[[templates]]
+kind = "npm"
+env = { NODE_ENV = "development" }
+```
+
+ไฟล์จะถูกโหลดใหม่โดยอัตโนมัติเมื่อมีการเปลี่ยนแปลงบนดิสก์

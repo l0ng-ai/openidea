@@ -104,6 +104,55 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
         other: "其他",
       },
     },
+    th: {
+      eyebrow: "ตลาดปลั๊กอิน",
+      title: "ปรับแต่ง OpenIDEA ในแบบของคุณ",
+      lead: "ภาษา เฟรมเวิร์ก ตัวตรวจโค้ด ธีม และเครื่องมือต่าง ๆ ที่ลงนามโดยผู้เผยแพร่และติดตั้งได้ในคลิกเดียวจาก",
+      path: "Settings › Plugins › Marketplace",
+      leadEnd: "",
+      plugins: "ปลั๊กอิน",
+      publishers: "ผู้เผยแพร่",
+      downloads: "การดาวน์โหลด",
+      downloadsLabel: "ยอดดาวน์โหลด",
+      listSep: ", ",
+      search: "ค้นหาปลั๊กอิน",
+      sort: "เรียงลำดับ",
+      popular: "ยอดนิยม",
+      az: "A–Z",
+      category: "หมวดหมู่",
+      empty: (q) => `ไม่พบปลั๊กอินที่ตรงกับ “${q}”`,
+      buildEyebrow: "สร้างปลั๊กอิน",
+      buildTitle: "ส่งต่อปลั๊กอินของคุณให้ผู้ใช้ OpenIDEA ทุกคน",
+      buildLead:
+        "ปลั๊กอินคือคอมโพเนนต์ WebAssembly ที่ทำงานในแซนด์บ็อกซ์พร้อม API ที่มี type ครบถ้วน สำหรับธีม ชุดไอคอน และภาษา ไม่จำเป็นต้องเขียนโค้ดเลย สร้างโครงร่างได้ในหนึ่งนาที แล้วเผยแพร่ผ่านรีจิสทรีของชุมชน",
+      quickstart: "เริ่มต้นใช้งานปลั๊กอิน",
+      publish: "เผยแพร่ไปยังตลาดปลั๊กอิน",
+      term1: "# แนบไฟล์ .oiplugin ใน release จากนั้นเปิด",
+      term2: "# pull request ที่ l0ng-ai/openidea-plugins",
+      note: (d) => `ภาพรวมดัชนีตลาดปลั๊กอิน ณ วันที่ ${d} ตัว IDE จะแสดงรายการล่าสุดเสมอ ปลั๊กอินจากชุมชนถูกสร้างและลงนามโดยผู้พัฒนาเอง`,
+      close: "ปิด",
+      version: "เวอร์ชัน",
+      categoriesLabel: "หมวดหมู่",
+      pluginId: "Plugin id",
+      install: (name) => (
+        <>
+          <b>การติดตั้ง</b> ใน OpenIDEA ให้เปิด <b>Settings › Plugins › Marketplace</b> ค้นหา “{name}” แล้วคลิก <b>Install</b>
+        </>
+      ),
+      source: "ซอร์สโค้ดและเอกสาร",
+      categories: {
+        all: "ทั้งหมด",
+        frameworks: "เฟรมเวิร์ก",
+        languages: "ภาษา",
+        tools: "เครื่องมือ",
+        linters: "ตัวตรวจโค้ด",
+        vcs: "การควบคุมเวอร์ชัน",
+        ai: "AI",
+        themes: "ธีม",
+        "icon-themes": "ชุดไอคอน",
+        other: "อื่น ๆ",
+      },
+    },
   };
 
   const CATEGORY_IDS = [
@@ -342,7 +391,11 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
               </div>
               <div>
                 <dt>{t.downloadsLabel}</dt>
-                <dd>{current.downloads ? current.downloads.toLocaleString(lang === "zh" ? "zh-CN" : "en-US") : "—"}</dd>
+                <dd>
+                  {current.downloads
+                    ? current.downloads.toLocaleString(lang === "zh" ? "zh-CN" : lang === "th" ? "th-TH" : "en-US")
+                    : "—"}
+                </dd>
               </div>
               <div>
                 <dt>{t.categoriesLabel}</dt>

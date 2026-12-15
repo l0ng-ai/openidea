@@ -1,0 +1,194 @@
+---
+title: "การดีบัก (Debugging)"
+description: "ตั้งค่า Breakpoint เดินโค้ดทีละขั้น ตรวจสอบตัวแปร และประเมินนิพจน์ด้วยไคลเอนต์ Debug Adapter Protocol ในตัว"
+---
+
+OpenIDEA ดีบักโปรแกรมผ่าน [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) (DAP) แต่ละภาษาจะระบุ debug adapter ของตัวเองไว้ในไฟล์นิยาม (`languages/<id>.toml` ในตาราง `[debugger]`) และ IDE จะเริ่มทำงาน adapter นั้นเมื่อคุณดีบัก run configuration คำสั่งและคีย์ลัดอ้างอิงตาม IntelliJ IDEA ดังนั้นสิ่งที่คุณคุ้นเคยจาก IDEA ส่วนใหญ่จึงใช้งานได้เหมือนกัน
+
+## เริ่มเซสชันดีบัก
+
+[run configuration](/th/guide/run) ใดๆ ที่มี debug adapter สามารถดีบักได้ทั้งหมด:
+
+- คลิกไอคอนรันที่ gutter ข้างฟังก์ชัน `main` หรือเทสต์ แล้วเลือก **Debug**
+- เลือก configuration ในวิดเจ็ตการรันบนแถบเครื่องมือ แล้วคลิกปุ่มดีบัก
+- ใช้ **Run › Debug** เพื่อดีบัก configuration ที่เลือกอยู่, **Run › Debug…** เพื่อเลือก configuration หรือ **Run › Debug Context Configuration** เพื่อดีบักโปรแกรมหรือเทสต์ตรงตำแหน่งเคอร์เซอร์
+
+ฟิลด์ **Debug adapter** ใน **Run › Edit Configurations…** เป็นตัวกำหนดว่า configuration นั้นจะใช้ดีบักเกอร์ตัวใด หากต้องการปิดการดีบักสำหรับ configuration นั้นให้ตั้งค่าเป็น **None**
+
+ก่อนเริ่มเซสชัน OpenIDEA จะบันทึกไฟล์ที่เปิดอยู่ทั้งหมด หากไม่พบ adapter ทาง IDE จะแจ้งเตือน และสำหรับดีบักเกอร์ที่ติดตั้งได้ จะมีตัวเลือก **Install and Debug** ให้ด้วย
+
+หน้าต่างเครื่องมือ Debug (`⌘5` / `Alt+5`) จะเปิดขึ้นโดยมีหนึ่งแท็บต่อหนึ่งเซสชัน และมีมุมมองหลักสองส่วน:
+
+- **Threads & Variables**: แสดงเธรด, stack frame ของเธรดที่เลือก และตัวแปรของเฟรมที่เลือก เฟรมของไลบรารีจะถูกพับไว้ สามารถใช้ **Show All Frames** เพื่อขยายดูทั้งหมดได้
+- **Console**: แสดงเอาต์พุตของโปรแกรม พร้อมช่องป้อนคำสั่งสำหรับประเมินนิพจน์ในเฟรมที่เลือก สามารถเรียกดูนิพจน์ก่อนหน้าได้ด้วย **Browse Console History** (`⌘⌥E` / `Ctrl+Alt+E`)
+
+## ดีบักเกอร์ที่รองรับ
+
+| ภาษา                                           | Debug adapter                            | วิธีติดตั้ง                                                                           |
+| ---------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------- |
+| Java                                           | Microsoft java-debug (ทำงานภายใน JDT LS) | ติดตั้งได้ในคลิกเดียว                                                                 |
+| Kotlin                                         | kotlin-debug-adapter                     | ติดตั้งได้ในคลิกเดียว                                                                 |
+| C, C++, Objective-C, Swift                     | `lldb-dap`                               | มาพร้อมกับ LLVM, Xcode (`xcrun -f lldb-dap`) และ toolchain ของ Swift 6+               |
+| Rust, Zig                                      | CodeLLDB                                 | ติดตั้งได้ในคลิกเดียว                                                                 |
+| Go                                             | Delve (`dlv`)                            | ติดตั้งได้ในคลิกเดียว (รัน `go install` จึงต้องมี Go ติดตั้งอยู่ก่อน)                 |
+| Python                                         | debugpy                                  | ติดตั้งชุดส่วนตัวในคลิกเดียวเพื่อใช้กับทุกอินเทอร์พรีเตอร์ หรือ `pip install debugpy` |
+| JavaScript, TypeScript (Node.js, Chrome, Edge) | vscode-js-debug                          | ติดตั้งได้ในคลิกเดียว                                                                 |
+| C#, F#                                         | netcoredbg                               | ติดตั้งได้ในคลิกเดียว                                                                 |
+| PHP                                            | PHP Debug (Xdebug)                       | ติดตั้ง adapter ได้ในคลิกเดียว ส่วนตัว PHP เองต้องมีส่วนขยาย Xdebug 3                 |
+| Shell scripts                                  | Bash Debug                               | ติดตั้งได้ในคลิกเดียว                                                                 |
+| Ruby                                           | rdbg                                     | `gem install debug`                                                                   |
+| Elixir                                         | ElixirLS debugger                        | ติดตั้งได้ในคลิกเดียว                                                                 |
+| Dart, Flutter                                  | `dart debug_adapter`                     | มาพร้อมกับ Dart / Flutter SDK                                                         |
+| OCaml                                          | earlybird                                | `opam install earlybird`                                                              |
+| GDScript                                       | Godot editor                             | Godot 4                                                                               |
+
+สำหรับการดีบัก C และ C++ สามารถเลือกใช้ GDB 14 ขึ้นไป (`gdb -i dap`) ได้เช่นกัน โดยเลือก **GDB (C, C++)** ในฟิลด์ **Debug adapter** ทั้งนี้ IDE จะไม่ติดตั้ง GDB ให้อัตโนมัติ (`apt install gdb`, `dnf install gdb`, `brew install gdb`)
+
+การติดตั้งในคลิกเดียวจะอยู่ใน **Settings › Languages & Frameworks › Language Servers** ซึ่งแสดงรายการดีบักเกอร์เคียงข้างกับ language server คุณสามารถติดตั้ง อัปเดต หรือชี้ให้ IDE ไปใช้ชุดที่คุณติดตั้งเองได้จากหน้านั้น
+
+<Warning>
+  บน macOS ตัว CodeLLDB และ Delve อาจเริ่มทำงานหรือ attach ไม่สำเร็จหากยังไม่ได้เปิดใช้งาน Developer Mode ให้รัน `sudo
+  DevToolsSecurity -enable` หนึ่งครั้ง แล้วเริ่มเซสชันใหม่อีกครั้ง
+</Warning>
+
+## Breakpoint
+
+คลิกที่หมายเลขบรรทัดเพื่อเพิ่มหรือลบ line breakpoint หรือใช้ **Toggle Line Breakpoint** (`⌘F8` / `Ctrl+F8`) บน gutter:
+
+- `⌥`-click (`Alt`-click) เพื่อเพิ่ม temporary breakpoint ซึ่งจะถูกลบออกหลังจากหยุดทำงานหนึ่งครั้ง
+- `⇧`-click (`Shift`-click) เพื่อเพิ่ม logging breakpoint ที่ไม่หยุดการทำงานของโปรแกรม และเปิดหน้าต่างคุณสมบัติขึ้นมา
+- คลิกเมาส์กลางเพื่อเปิดหรือปิดใช้งาน breakpoint ที่มีอยู่ หากใช้คีย์บอร์ด คำสั่ง **Toggle Breakpoint Enabled** (ผ่าน Find Action) จะเปิดหรือปิดการใช้งานทุก breakpoint ในบรรทัดที่เคอร์เซอร์อยู่ หรือทุกบรรทัดที่ครอบคลุมด้วยการเลือกข้อความหรือหลายเคอร์เซอร์
+- คลิกขวาที่ breakpoint เพื่อแก้ไขคุณสมบัติ
+
+บรรทัดว่างและบรรทัดที่มีเพียงคอมเมนต์ไม่สามารถวาง breakpoint ได้ โดยค่าเริ่มต้น line breakpoint จะวางได้เฉพาะในไฟล์ของภาษาที่มีดีบักเกอร์เท่านั้น สามารถเปิด **Allow placing breakpoints in any file** ใน **Settings › Build, Execution, Deployment › Debugger** เพื่อปลดล็อกข้อจำกัดนี้
+
+### คุณสมบัติของ Breakpoint
+
+| ตัวเลือก                     | หน้าที่                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
+| **Enabled**                  | เปิดหรือปิดใช้งาน breakpoint โดยไม่ต้องลบออก                                                           |
+| **Suspend**                  | เมื่อปิด: โปรแกรมจะทำงานต่อไปเมื่อชน breakpoint (มีประโยชน์สำหรับการบันทึก log)                        |
+| **Condition**                | หยุดการทำงานเฉพาะเมื่อนิพจน์มีค่าเป็นจริง                                                              |
+| **Hit count**                | หยุดการทำงานเฉพาะเมื่อจำนวนครั้งที่ชนตรงตามเงื่อนไข (ไวยากรณ์ขึ้นอยู่กับ adapter เช่น `5` หรือ `>= 5`) |
+| **"Breakpoint hit" message** | พิมพ์ข้อความลงในคอนโซลทุกครั้งที่ชน breakpoint                                                         |
+| **Evaluate and log**         | ประเมินและพิมพ์ค่าของนิพจน์ลงในคอนโซลทุกครั้งที่ชน breakpoint                                          |
+
+ในหน้าต่าง Breakpoints มีตัวเลือกเดียวกันทั้งหมด พร้อมตัวเลือก **Remove once hit** ที่ทำให้ breakpoint กลายเป็นแบบชั่วคราว ความสามารถใดที่ใช้งานได้บ้างขึ้นอยู่กับแต่ละ adapter: เงื่อนไข (conditions), hit counts และข้อความ log เป็นฟีเจอร์ของ DAP ที่ adapter ส่วนใหญ่รองรับ แต่ไม่ใช่ทั้งหมด
+
+### Breakpoint ประเภทอื่น
+
+| ประเภท                    | วิธีเพิ่ม                                                                                                                                                                              |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Temporary line breakpoint | **Toggle Temporary Line Breakpoint** (`⌘⌥⇧F8` / `Ctrl+Alt+Shift+F8`) หรือ `⌥`-click บน gutter                                                                                          |
+| Method breakpoint         | **Toggle Method Breakpoint** บนการประกาศเมธอด หรือ **Add Method Breakpoint** ในหน้าต่าง Breakpoints                                                                                    |
+| Field watchpoint          | **Toggle Field Watchpoint** บนการประกาศฟิลด์ หรือ **Add Field Watchpoint** บนค่าในมุมมอง Variables เลือกได้ว่าจะให้หยุดเมื่อ **Field access**, **Field modification** หรือทั้งสองอย่าง |
+| Exception breakpoints     | ส่วน **Exception Breakpoints** ในหน้าต่าง Breakpoints จะแสดงตัวกรอง exception ที่ adapter รองรับ (เช่น caught และ uncaught exceptions)                                                 |
+
+Method breakpoint และ field watchpoint จำเป็นต้องใช้ adapter ที่รองรับ function และ data breakpoints ของ DAP ตัวกรองสำหรับ debugpy, java-debug, js-debug และ CodeLLDB จะแสดงขึ้นทันที ส่วนตัวกรองของ adapter อื่นๆ จะปรากฏหลังจากที่คุณเคยใช้ดีบักอย่างน้อยหนึ่งครั้ง
+
+### หน้าต่าง Breakpoints
+
+**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) แสดงรายการ breakpoint ทั้งหมดในโปรเจกต์ จากหน้าต่างนี้คุณสามารถเปิด/ปิด แก้ไข ลบ และกระโดดไปยัง breakpoint สลับโหมด **Mute breakpoints** (ข้ามทั้งหมดโดยไม่ลบ) และตั้งค่าตัวกรอง exception ได้ ปุ่ม **Remove All Breakpoints** จะล้างรายการทั้งหมด ส่วน **Remove All Breakpoints In The Current File** (ผ่าน Find Action) จะลบเฉพาะ line, method และ field breakpoints ของไฟล์ในเอดิเตอร์ที่กำลังใช้งานอยู่
+
+Breakpoint จะถูกบันทึกแยกตามโปรเจกต์และคงอยู่ข้ามการรีสตาร์ท หาก adapter ไม่สามารถวาง breakpoint ได้ จะแสดงสถานะเป็น unverified ให้ชี้เมาส์บน gutter เพื่อดูสาเหตุ สำหรับ lldb-dap หรือ CodeLLDB มักเกิดจากโค้ดยังไม่ได้ถูกโหลด หรือข้อมูลดีบักบันทึกไฟล์ไว้ภายใต้พาธอื่น (เช่น symlink หรือ `/tmp` แทน `/private/tmp`) ซึ่งสามารถใช้ `sourceMap` ใน launch configuration เพื่อแมปกลับได้ ส่วน Xcode schemes ภายใต้ `/private/tmp`, `/private/var` หรือ `/private/etc` จะได้รับการแมปให้อัตโนมัติ
+
+## การเดินโค้ดทีละขั้น (Step through code)
+
+คำสั่งเหล่านี้อยู่ในเมนู **Run** และบนแถบเครื่องมือของหน้าต่างเครื่องมือ Debug
+
+| คำสั่ง                             | macOS         | Windows / Linux |
+| ---------------------------------- | ------------- | --------------- |
+| Resume Program                     | `⌘⌥R` or `F9` | `F9`            |
+| Pause Program                      | —             | —               |
+| Step Over                          | `F8`          | `F8`            |
+| Step Into                          | `F7`          | `F7`            |
+| Smart Step Into                    | `⇧F7`         | `Shift+F7`      |
+| Step Out                           | `⇧F8`         | `Shift+F8`      |
+| Force Step Over                    | `⌥⇧F8`        | `Alt+Shift+F8`  |
+| Force Step Into                    | `⌥⇧F7`        | `Alt+Shift+F7`  |
+| Run to Cursor                      | `⌥F9`         | `Alt+F9`        |
+| Force Run to Cursor                | `⌘⌥F9`        | `Ctrl+Alt+F9`   |
+| Show Execution Point               | `⌥F10`        | `Alt+F10`       |
+| Reset Frame                        | —             | —               |
+| Stop                               | `⌘F2`         | `Ctrl+F2`       |
+| Rerun (ในหน้าต่างเครื่องมือ Debug) | `⌘R`          | `Ctrl+F5`       |
+
+- **Smart Step Into** ให้คุณเลือกว่าจะ step into การเรียกฟังก์ชันใดในบรรทัดปัจจุบัน เมื่อบรรทัดนั้นมีการเรียกหลายฟังก์ชัน
+- คำสั่งตระกูล Force จะข้าม breakpoint ที่ขวางอยู่ระหว่างทาง
+- **Run to Cursor** ยังแสดงเป็นปุ่มแบบอินไลน์บนบรรทัดขณะที่โปรแกรมหยุดชั่วคราวด้วย (ตั้งค่าได้ใน **Show inlay Run to Cursor popup** ในการตั้งค่า Debugger)
+- **Reset Frame** จะย้อนกลับไปยังจุดเริ่มต้นของเมธอดในเฟรมที่เลือก เมื่อ adapter รองรับ
+
+## การตรวจสอบและแก้ไขค่า
+
+ขณะที่โปรแกรมหยุดชั่วคราว:
+
+- มุมมอง **Variables** แสดงตัวแปรของเฟรมที่เลือก คลิกขวาที่ค่าเพื่อใช้ **Set Value…** (`F2`), **Copy Value**, **Compare Value with Clipboard** (เปรียบเทียบความต่างระหว่างคลิปบอร์ดกับค่าเต็ม), **Copy Name**, **Jump to Source** (`F4`) และ **Add to Watches**
+- **Watches** จะแสดงอยู่ที่ด้านบนของมุมมอง Variables และถูกประเมินค่าใหม่ทุกครั้งที่หยุดหรือเปลี่ยนเฟรม เพิ่มได้ด้วย **Add to Watches** ลบด้วย **Remove Watch** หรือลบทั้งหมดด้วย **Remove All Watches**
+- การชี้เมาส์เหนือตัวแปรในเอดิเตอร์จะแสดงค่าของตัวแปรนั้น กด `⌥`-click (`Alt`-click) หรือ **Quick Evaluate Expression** (`⌘⌥F8` / `Ctrl+Alt+F8`) เพื่อประเมินนิพจน์ใต้เมาส์หรือส่วนที่เลือกไว้
+- ค่าของตัวแปรโลคอลจะแสดงแบบอินไลน์ต่อท้ายบรรทัดที่ใช้งานตัวแปรนั้น
+- **Evaluate Expression…** (`⌥F8` / `Alt+F8`) เปิดหน้าต่างสำหรับประเมินนิพจน์ใดๆ ในเฟรมที่เลือก เก็บประวัติไว้ให้ และสามารถเพิ่มนิพจน์เข้าสู่ watches ได้
+
+นิพจน์ใช้ภาษาของโปรแกรมนั้นและถูกประเมินโดย debug adapter ดังนั้นสิ่งที่เขียนได้จึงขึ้นอยู่กับ adapter นั้นๆ
+
+## การ Attach เข้ากับโพรเซสที่กำลังทำงานอยู่
+
+**Run › Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) แสดงรายการโพรเซสของคุณที่ดีบักเกอร์สามารถ attach ได้ โดยจัดกลุ่มตามดีบักเกอร์:
+
+| กลุ่ม            | โพรเซส                                                                   |
+| ---------------- | ------------------------------------------------------------------------ |
+| Java (JDWP)      | JVM ที่สตาร์ทพร้อม JDWP agent                                            |
+| Node.js          | โพรเซส Node ที่สตาร์ทด้วย `--inspect`                                    |
+| Python (debugpy) | โพรเซส Python (มีการ inject debugpy หรือ attach เข้ากับพอร์ต `--listen`) |
+| Go (Delve)       | ไบนารี Go                                                                |
+| Native (LLDB)    | โพรเซสอื่นๆ ผ่าน CodeLLDB หากติดตั้งไว้ หรือ `lldb-dap`                  |
+
+พิมพ์เพื่อกรองตามชื่อ PID หรือ command line ได้ทันที
+
+### การตั้งค่า Remote debug
+
+หากต้องการดีบักโพรเซสที่เริ่มต้นจากที่อื่น (เช่น เครื่องอื่น หรือคอนเทนเนอร์) ให้เพิ่มหนึ่งใน configuration เหล่านี้ใน **Run › Edit Configurations…** โดย configuration เหล่านี้รองรับเฉพาะ Debug เท่านั้นและไม่ได้สตาร์ทโพรเซสใหม่
+
+| Configuration                     | หน้าที่                                                                                                                                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Remote JVM Debug**              | Attach เข้ากับ JVM ที่สตาร์ทด้วย JDWP agent หรือรอรับการเชื่อมต่อจาก JVM (**Debugger mode**: **Attach to remote JVM** / **Listen to remote JVM**) ฟอร์มจะแสดงอาร์กิวเมนต์ของ agent สำหรับนำไปใช้สตาร์ท JVM ระยะไกล |
+| **Go Remote**                     | Attach เข้ากับเซิร์ฟเวอร์ Delve ที่สตาร์ทด้วย `dlv --headless`                                                                                                                                                     |
+| **Python Remote Debug (debugpy)** | Attach เข้ากับโพรเซส Python ที่กำลัง listen ด้วย debugpy                                                                                                                                                           |
+| **Python Debug Server**           | รอรับการเชื่อมต่อจากโปรแกรม Python ที่เชื่อมต่อด้วย `debugpy.connect` ฟอร์มจะแสดงบรรทัดโค้ดสำหรับนำไปใส่ในโปรแกรม และ IDE จะกลับมา listen ใหม่เมื่อโปรแกรมจบการทำงาน                                               |
+| **Attach to Node.js**             | Attach เข้ากับโพรเซส Node.js ที่สตาร์ทด้วย `--inspect`                                                                                                                                                             |
+| **PHP Remote Debug (Xdebug)**     | รอรับการเชื่อมต่อจาก Xdebug สำหรับ PHP ที่รันผ่าน php-fpm หรือคอนเทนเนอร์                                                                                                                                          |
+| **Attach to Godot**               | ดีบักเกมที่ Godot editor กำลังรันอยู่                                                                                                                                                                              |
+
+แต่ละฟอร์มจะมีฟิลด์ **Host** และ **Port** พร้อมแสดงคำสั่งสำหรับรันฝั่งระยะไกล ส่วน **Local root** และ **Remote root** ใช้แมปพาธซอร์สโค้ดเมื่อโค้ดบนเครื่องระยะไกลอยู่ในโฟลเดอร์คนละตำแหน่ง
+
+## ฟีเจอร์เฉพาะภาษา
+
+- **Java HotSwap**: **Run › Debugging Actions › Reload Changed Classes** จะคอมไพล์การแก้ไขของคุณและโหลดคลาสที่เปลี่ยนกลับเข้าไปในเซสชันดีบัก Java ที่กำลังทำงานอยู่ เฟรมที่กำลังทำงานอยู่จะยังรันโค้ดเดิมจนกว่าจะ return เมื่อ JDT LS บิลด์เสร็จหลังการบันทึกไฟล์ IDE จะเสนอให้โหลดซ้ำ โมดูลที่ไม่ได้ให้บริการโดย JDT LS ซึ่งดีบักด้วย java-analyzer ก็จะเสนอให้โหลดซ้ำหลังบันทึกไฟล์ Java เช่นกัน โดยโมดูลนั้นจะถูกบิลด์ด้วยระบบบิลด์ Java ของ IDE เฉพาะเมื่อคุณตอบรับ
+- **JavaScript ในเบราว์เซอร์**: configuration แบบ **JavaScript Debug** จะเปิด URL ใน Chrome หรือ Edge และดีบักสคริปต์ของหน้าเว็บในไฟล์ซอร์สต้นฉบับผ่าน source maps ดูเพิ่มเติมที่ [JavaScript และ TypeScript](/th/languages/javascript#debugging)
+- **Maven และ Gradle**: การดีบัก Maven หรือ Gradle configuration จะสตาร์ท JVM พร้อม JDWP agent และ attach java-debug เข้าไป
+- **Dart / Flutter**: **Settings › Languages & Frameworks › Flutter › Flutter SDK path** ใช้เลือก Flutter SDK เพื่อให้ language server, ดีบักเกอร์, run configurations, คำสั่ง pub, รายการอุปกรณ์ และ **Build › Flutter** ใช้ `flutter` และ Dart จากพาธนั้น หากเว้นว่างจะใช้ตัวที่อยู่บน `PATH` แทน **Hot Reload** และ **Hot Restart** ใช้งานได้ระหว่างที่เซสชัน Dart กำลังทำงานอยู่ ในโปรเจกต์ Flutter ตัวเลือกอุปกรณ์ข้าง run configuration จะกำหนดว่า Run และ Debug จะเปิดแอปบนอุปกรณ์ใด ส่วนฟิลด์ **Device** ใน run configuration จะตรึงไว้กับอุปกรณ์เครื่องเดียว นอกจากนี้ Flutter configuration ยังตั้งค่า **Build mode** (Debug, Profile หรือ Release โดย Profile และ Release จะรันโดยไม่มีดีบักเกอร์หรือ hot reload), **Build flavor** และ **Additional run args** (เช่น `--dart-define=KEY=value`) ได้ ส่วน **Run › Flutter Attach** จะ attach ดีบักเกอร์เข้ากับแอปของ Flutter configuration ที่เลือกซึ่งถูกสตาร์ทจากที่อื่น (เช่น add-to-app host) โดยส่ง **Additional attach args** ไปยัง `flutter attach` การบันทึกไฟล์ Dart ในเซสชันดีบัก Flutter ที่กำลังรันอยู่จะทำการ hot reload แอปให้อัตโนมัติ เว้นแต่ไฟล์นั้นมีข้อผิดพลาด ปิดพฤติกรรมนี้ได้ที่ **Hot reload on save** ใน **Settings › Build, Execution, Deployment › Debugger**
+- **PHP**: หากอินเทอร์พรีเตอร์ PHP ไม่ได้โหลด Xdebug ระบบจะข้าม breakpoint และ IDE จะแจ้งเตือนเมื่อเริ่มเซสชัน
+- **Python**: **Settings › Build, Execution, Deployment › Python Debugger** มีตัวเลือก **Attach to subprocess automatically while debugging** และ **Gevent compatible**
+
+## การตั้งค่า
+
+**Settings › Build, Execution, Deployment › Debugger**:
+
+- **Show debug window on breakpoint hit**, **Focus application on breakpoint**, **Hide debug window on process termination**
+- **Breakpoints**: **Allow placing breakpoints in any file**, **Show inlay Run to Cursor popup**
+- **Data Views**: **Show values inline**, **Sort values alphabetically**, **Show value tooltip on mouse hover**, **Show value tooltip on code selection**, **Value tooltip delay (ms)**
+- **Stepping**: **Do not step into library scripts** (Python: เข้าเฉพาะโค้ดของคุณ; JavaScript: ข้าม `node_modules` และภายในของ Node.js; .NET: Just My Code ดูที่ [โค้ดภายนอกของ C#](/th/languages/csharp#external-code))
+
+## คีย์ลัด
+
+| คำสั่ง                       | macOS  | Windows / Linux |
+| ---------------------------- | ------ | --------------- |
+| Debug                        | `⌃D`   | `Shift+F9`      |
+| Debug… (เลือก configuration) | `⌃⌥D`  | `Alt+Shift+F9`  |
+| Debug Context Configuration  | `⌃⇧D`  | —               |
+| Toggle Line Breakpoint       | `⌘F8`  | `Ctrl+F8`       |
+| View Breakpoints…            | `⌘⇧F8` | `Ctrl+Shift+F8` |
+| Evaluate Expression…         | `⌥F8`  | `Alt+F8`        |
+| Attach to Process…           | `⌥⇧F5` | `Ctrl+Alt+F5`   |
+| หน้าต่างเครื่องมือ Debug     | `⌘5`   | `Alt+5`         |
+
+คีย์ลัดทั้งหมดมาจาก keymap เริ่มต้นและสามารถปรับเปลี่ยนได้ในการตั้งค่า [Keymap](/th/guide/keymap)

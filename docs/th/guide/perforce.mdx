@@ -1,0 +1,55 @@
+---
+title: "Perforce"
+description: "ทำงานใน Perforce (Helix Core) client workspace: pending changelist, submit, sync, shelve และ resolve"
+---
+
+โปรเจกต์ที่อยู่ใน Perforce client workspace จะได้รับหน้าต่างเครื่องมือ Commit ตัวดู diff, annotate และ log เช่นเดียวกับ Git repository โดย workspace จะทำงานเป็น VCS root ร่วมกับ Git repository อื่น ๆ ในโปรเจกต์ได้
+
+OpenIDEA จะเรียกใช้โปรแกรมบรรทัดคำสั่ง `p4` ที่คุณติดตั้งไว้ ดังนั้นไฟล์ `P4CONFIG` ค่าจาก `p4 set` ticket และการตั้งค่าเซิร์ฟเวอร์ของคุณจะมีผลเช่นเดียวกับในเทอร์มินัล คุณต้องมี `p4` อยู่ใน `PATH` (หรือในโฟลเดอร์ติดตั้งมาตรฐาน) และมี client workspace ที่ root ครอบคลุมโปรเจกต์หรือหนึ่งใน content root ของโปรเจกต์
+
+## การตั้งค่า
+
+<Steps>
+  <Step title="ติดตั้ง p4">
+    ติดตั้ง Helix command-line client และตรวจสอบว่าคำสั่ง `p4 info` ในโฟลเดอร์โปรเจกต์แสดงชื่อ client และ root
+    ของคุณถูกต้อง
+  </Step>
+  <Step title="เชื่อถือโปรเจกต์ (Trust the project)">
+    OpenIDEA จะค้นหา workspace เฉพาะในโปรเจกต์ที่เชื่อถือแล้วเท่านั้น เนื่องจากไฟล์ `P4CONFIG`
+    สามารถระบุโปรแกรมที่จะรันเป็นเซิร์ฟเวอร์ได้ (`P4PORT=rsh:…`) ดังนั้นใน [Restricted
+    Mode](/th/guide/quickstart#trust-the-project) จะไม่มีการรัน `p4` เลย เพียงกดเชื่อถือโปรเจกต์ที่เปิดอยู่ workspace
+    ก็จะปรากฏขึ้นโดยไม่ต้องเปิดโปรเจกต์ใหม่
+  </Step>
+  <Step title="เข้าสู่ระบบ">
+    เมื่อเซิร์ฟเวอร์ร้องขอ ticket ให้รัน **Log In to Perforce…** จาก **Find Action** รหัสผ่านจะถูกส่งไปยัง `p4 login`
+    ผ่าน standard input และ ticket จะถูกเก็บไว้ในตำแหน่งที่ `p4` ใช้งานตามปกติ
+  </Step>
+</Steps>
+
+## สิ่งที่เปลี่ยนไปใน Perforce workspace
+
+| ตำแหน่ง                       | ใน Perforce workspace                                                                                                                                     |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| หน้าต่างเครื่องมือ **Commit** | Changelist คือ pending changelist ของ workspace ที่อ่านมาจากเซิร์ฟเวอร์ การสร้าง เปลี่ยนชื่อ ลบ และการย้ายไฟล์ระหว่าง changelist จะถูกส่งไปยังเซิร์ฟเวอร์ |
+| ปุ่ม Commit                   | **Submit**: ไฟล์ที่เลือกจะถูก submit ภายใต้ข้อความ commit ที่ระบุ ตัวเลือก Amend, fixup และตัวเลือกของ Git (author, sign-off, hooks) จะไม่แสดง            |
+| วิดเจ็ต Branch                | แสดง stream ของ stream client หรือชื่อ client หากไม่ใช่ stream client                                                                                     |
+| **Update Project**            | รัน `p4 sync` บน workspace                                                                                                                                |
+| Log, diff, annotate           | แสดง submitted changelist โดย annotate จะระบุ change ที่เขียนแต่ละบรรทัด พร้อมติดตามประวัติของไฟล์ข้าม branch ได้                                         |
+| ไฟล์แบบอ่านอย่างเดียว         | ไฟล์ที่ sync มาจะเป็นแบบอ่านอย่างเดียวจนกว่าจะเปิดแก้ไข เมื่อพิมพ์ลงไปจะมีตัวเลือก **Open for Edit** หรือใช้ **Make File Writable** เพื่อเปิดแก้ไขก็ได้   |
+| สร้าง ลบ เปลี่ยนชื่อใน IDE    | เปิดสถานะเป็น add, delete หรือ move ให้โดยอัตโนมัติ เพื่อให้ประวัติติดตามไฟล์ที่เปลี่ยนชื่อได้ต่อเนื่อง                                                   |
+| คำสั่งเฉพาะของ Git            | ถูกซ่อนเมื่อเลือก Perforce workspace เป็น repository หลัก และโปรเจกต์ที่ไม่มี Git repository จะไม่มีแท็บ Stash หรือ Shelf                                 |
+
+## คำสั่งของ Perforce
+
+เมนูย่อย **Perforce** ในเมนูคลิกขวาของ Project view ตัวแก้ไข และหน้าต่าง Commit ประกอบด้วย **Open for Edit**, **Sync to Head**, **Sync to Revision…**, **Reconcile Offline Work…**, **Resolve…** และ **Revert Unchanged Files** นอกจากนี้ใน **Find Action** ยังมี **Shelve Changelist…**, **Unshelve…**, **Delete Shelved Files…**, **Integrate…** และ **Log In to Perforce…**
+
+- **Reconcile Offline Work…** ค้นหาไฟล์ที่ถูกแก้ไข เพิ่ม หรือลบนอก Perforce แล้วเปิดสถานะให้ถูกต้อง
+- **Resolve…** จัดการไฟล์ที่การ sync หรือ unshelve ทิ้งสถานะ unresolved ไว้ โดยเลือก merge อัตโนมัติ, accept yours หรือ theirs หรือ merge พร้อมใส่ conflict marker ได้
+- **Integrate…** ทำการ integrate, merge หรือ copy ระหว่างสอง depot path; สำหรับ stream client สามารถเลือก parent stream เป็นต้นทางได้
+- การ Sync, unshelve, resolve และ revert จะบันทึกป้ายกำกับใน [Local History](/th/guide/vcs#blame-and-history) ทั้งก่อนและหลังการทำงานเช่นเดียวกับคำสั่งของ Git
+
+## สิ่งที่ยังไม่รองรับ
+
+- Streams: การสลับ client ไปยัง stream อื่น และ stream spec
+- Jobs, labels และการผูก changelist fix จาก UI
+- History for Selection, การ submit การเปลี่ยนแปลงเพียงบางส่วนในไฟล์ และคำสั่ง amend บน submitted changelist

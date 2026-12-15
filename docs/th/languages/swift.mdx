@@ -1,0 +1,163 @@
+---
+title: "Swift"
+description: "ระบบวิเคราะห์โค้ด Swift ด้วย sourcekit-lsp สำหรับโปรเจกต์ SwiftPM และ Xcode, การจัดรูปแบบโค้ด, SwiftLint, การรันไฟล์เดี่ยว และการดีบักด้วย lldb-dap"
+---
+
+OpenIDEA รองรับภาษา Swift ผ่าน [sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp) ซึ่งเป็น language server ที่มาพร้อมกับ Swift toolchain การไฮไลต์ไวยากรณ์ การพับโค้ด และโครงร่างโค้ด (outline) ใช้งานได้ทันทีโดยไม่ต้องตั้งค่า ส่วนการเติมโค้ด การนำทาง การรายงานข้อผิดพลาด การรีแฟกเตอร์ และการจัดรูปแบบโค้ดมาจาก sourcekit-lsp ดูภาษาอื่น ๆ ได้ใน[ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+| ภาษา  | นามสกุลไฟล์                 | Language server | Debugger |
+| ----- | --------------------------- | --------------- | -------- |
+| Swift | `.swift`, `.swiftinterface` | sourcekit-lsp   | lldb-dap |
+
+## การติดตั้ง
+
+IDE ไม่ได้ติดตั้งเครื่องมือของ Swift ให้ คุณต้องติดตั้ง toolchain ซึ่งมาพร้อมกับ `swift`, `sourcekit-lsp` และ `lldb-dap`:
+
+- **macOS**: ติดตั้ง Xcode หรือเฉพาะ Command Line Tools (`xcode-select --install`) สำหรับโปรเจกต์ iOS, แอป macOS และแพลตฟอร์มอื่นของ Apple จำเป็นต้องใช้ Xcode
+- **Linux และ Windows**: ติดตั้ง toolchain จาก [swift.org](https://www.swift.org/install)
+
+เมื่อไม่พบ `sourcekit-lsp` การเปิดไฟล์ Swift จะแสดงคำแนะนำการติดตั้งแทนปุ่ม **Install** บน macOS `/usr/bin/sourcekit-lsp` จะรันตัวที่มาจาก Xcode ซึ่งเลือกไว้ด้วย `xcode-select` (หรือ `DEVELOPER_DIR` ดูที่ [หลายเวอร์ชันของ Xcode](#หลายเวอร์ชันของ-xcode)) หากต้องการใช้ binary อื่น ให้กำหนด **Executable** ของ sourcekit-lsp ใน **Settings › Languages & Frameworks › Language Servers**
+
+## โปรเจกต์ใหม่
+
+**File › New Project** สร้างโปรเจกต์ Swift ได้สองแบบ:
+
+- **Swift** รัน `swift package init` และสร้างแพ็กเกจ SwiftPM: executable, library หรือ command-line tool
+- **Xcode Project** สร้างไฟล์โปรเจกต์ Xcode โดยตรงโดยไม่ต้องใช้เครื่องมือสร้างภายนอก (ไม่ต้องใช้ XcodeGen หรือ Tuist) การทำงานเหมือนตัวเลือกเทมเพลตของ Xcode: เลือกแท็บแพลตฟอร์ม (**Multiplatform**, **iOS** หรือ **macOS**) จากนั้นเลือกเทมเพลตจากส่วน **Application** หรือ **Framework & Library** (ใช้ **Filter** เพื่อกรองรายการได้ ดับเบิลคลิกเทมเพลต หรือเลือกแล้วกด **Continue**) หน้าถัดไปจะให้กรอกตัวเลือกของโปรเจกต์:
+
+  | ตัวเลือก                    | สิ่งที่กำหนด                                                                                                                          |
+  | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+  | **Product Name**            | ชื่อโปรเจกต์, target และ scheme ใช้ได้ทั้งตัวอักษร ตัวเลข ช่องว่าง ยัติภังค์ และขีดล่าง                                               |
+  | **Team**                    | `DEVELOPMENT_TEAM` ซึ่งเป็น Team ID 10 ตัวอักษร หากเว้นว่างไว้จะเซ็นสำหรับรันบนเครื่องนี้เท่านั้น ซึ่งเพียงพอสำหรับ Simulator และ Mac |
+  | **Organization Identifier** | คำนำหน้าของ bundle identifier เช่น `com.example` โดย IDE จะเสนอค่าล่าสุดที่คุณใช้                                                     |
+  | **Bundle Identifier**       | แบบอ่านอย่างเดียว: นำ organization identifier มารวมกับ product name โดยอักขระที่ไม่รองรับใน bundle identifier จะถูกแทนที่ด้วย `-`     |
+  | **Interface**, **Language** | SwiftUI และ Swift                                                                                                                     |
+  | **Testing System**          | **Swift Testing** หรือ **XCTest** สำหรับ unit-test target (แอปจะได้ XCTest UI-test target มาด้วย) หรือ **None**                       |
+
+  เทมเพลตที่มีคือ **App** (แอป SwiftUI: `<Name>App.swift`, `ContentView.swift` และ `Assets.xcassets` ที่มี AppIcon และ AccentColor โดยแอป Multiplatform จะมี target เดียวสำหรับทั้ง iOS และ macOS) และ **Framework** (Swift framework) โปรเจกต์ต้องใช้ Xcode 16 ขึ้นไป: โฟลเดอร์ภายในเป็น synchronized folder ดังนั้นไฟล์ที่คุณเพิ่มในภายหลังใน IDE จะเข้าสู่ target ของตัวเองโดยไม่ต้องแก้ไข `project.pbxproj` (ดู [ไฟล์ใหม่ในโปรเจกต์ Xcode](#ไฟล์ใหม่ในโปรเจกต์-xcode)) โปรเจกต์มี shared scheme ตั้งชื่อตาม product ทำให้เมื่อเปิดโปรเจกต์ใหม่จะเลือก scheme และ Simulator ไว้พร้อมสำหรับ **Run** และรันเทสต์ทันที (ดู [Xcode schemes](#xcode-schemes))
+
+## Language server
+
+sourcekit-lsp ค้นหา workspace root โดยไล่จากไฟล์ขึ้นไปหาไฟล์ใดไฟล์หนึ่งต่อไปนี้: `Package.swift`, `buildServer.json`, `compile_commands.json` หรือ `.sourcekit-lsp` โฟลเดอร์ชั้นนอกสุดภายในโปรเจกต์ที่มีไฟล์เหล่านี้จะกลายเป็น root และหากไม่มีเลย โฟลเดอร์โปรเจกต์จะเป็น root
+
+จากนั้น sourcekit-lsp จะอ่านการตั้งค่าการบิลด์สำหรับ root นั้น:
+
+- **SwiftPM**: root ที่มี `Package.swift` ใช้งานได้โดยไม่ต้องตั้งค่า sourcekit-lsp จะจัดการแพ็กเกจและ dependency ด้วยตัวเอง
+- **Build server**: ไฟล์ `.bsp/*.json` หรือ `buildServer.json` ใน root จะชี้ sourcekit-lsp ไปยัง Build Server Protocol server ซึ่งโปรเจกต์ Xcode ใช้แนวทางนี้ (ดู [โปรเจกต์ Xcode](#โปรเจกต์-xcode))
+- **`compile_commands.json`**: ฐานข้อมูลการคอมไพล์ เช่น ที่สร้างจาก CMake
+
+### แพ็กเกจ dependency
+
+คลิกขวาที่ `Package.swift` ในมุมมอง Project หรือในตัวแก้ไขโค้ด หรือใช้ **Find Action** (`⇧⌘A` / `Ctrl+Shift+A`):
+
+- **Resolve Swift Packages** รัน `swift package resolve`: ดึง dependency และเขียนไฟล์ `Package.resolved`
+- **Update Swift Packages** รัน `swift package update`: อัปเดต dependency เป็นเวอร์ชันใหม่ล่าสุดที่ `Package.swift` อนุญาต
+
+ทั้งสองคำสั่งทำงานในหน้าต่างเครื่องมือ **Run** ภายใต้โฟลเดอร์ของ `Package.swift` โดย sourcekit-lsp จะเฝ้าดู `Package.swift` และ `Package.resolved` และโหลดแพ็กเกจใหม่เมื่อไฟล์ใดไฟล์หนึ่งเปลี่ยนแปลง รวมถึงหลัง `git pull` ทำให้การเติมโค้ดสำหรับ dependency ใหม่ใช้งานได้โดยไม่ต้องรีสตาร์ต server
+
+`.sourcekit-lsp/config.json` เก็บตัวเลือกของ sourcekit-lsp เอง ดูเพิ่มเติมใน[เอกสารอ้างอิงการตั้งค่า sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp/blob/main/Documentation/Configuration%20File.md)
+
+### โปรเจกต์ Xcode
+
+sourcekit-lsp ไม่สามารถอ่านไฟล์ `.xcodeproj` หรือ `.xcworkspace` ได้ หากไม่มี build server ไฟล์ในโปรเจกต์ Xcode จะไม่ได้รับค่า build setting และคุณจะพบข้อผิดพลาดเช่น "No such module" ให้สร้างไฟล์ `buildServer.json` ใน root ของโปรเจกต์ด้วยเครื่องมือใดเครื่องมือหนึ่งต่อไปนี้:
+
+- **[xcode-build-server](https://github.com/SolaWing/xcode-build-server)**: รัน `brew install xcode-build-server` จากนั้นใน root ของโปรเจกต์รัน:
+
+  ```bash
+  xcode-build-server config -workspace App.xcworkspace -scheme App
+  ```
+
+  ใช้ `-project App.xcodeproj` แทน `-workspace` สำหรับโปรเจกต์ที่ไม่มี workspace โดย xcode-build-server จะดึง compile flag มาจาก build log ของ Xcode ดังนั้นให้บิลด์ scheme นั้นหนึ่งครั้งใน Xcode หรือด้วย `xcodebuild` ก่อน และบิลด์ใหม่หลังเพิ่มไฟล์หรือเปลี่ยน build setting เมื่อโปรเจกต์ยังไม่มี build log IDE จะบิลด์สิ่งที่ Run ต้องใช้ให้หนึ่งครั้งในเบื้องหลังด้วยลำดับความสำคัญต่ำ (**Building … for code insight** ในแถบสถานะ พร้อมปุ่ม Cancel) และรีสตาร์ต sourcekit-lsp เมื่อเสร็จสิ้น จากนั้น Run จะบิลด์ต่อยอดจากผลลัพธ์นั้น โดย IDE จะข้ามขั้นตอนนี้หาก Xcode กำลังใช้งานโฟลเดอร์ build อยู่ คุณสามารถปิดฟีเจอร์นี้ได้ที่ **Settings › Build, Execution, Deployment › Compiler › Build Xcode projects in the background for code insight**
+
+- **[sourcekit-xcode-bsp](https://github.com/slime-studio/sourcekit-xcode-bsp)**: ต้องใช้ Xcode 26 ขึ้นไป ติดตั้งด้วย `brew install slime-studio/tap/sourcekit-xcode-bsp` แล้วรัน `sourcekit-xcode-bsp init` ใน root ของโปรเจกต์ ตัวเครื่องมือจะค้นหา `.xcworkspace` หรือ `.xcodeproj` เองและกำหนดเป้าหมายเป็น iOS Simulator โดยค่าเริ่มต้น (ฟิลด์ `platform` ใน `buildServer.json`) ปัจจุบันยังเป็นรีลีสระยะแรก (0.1.x)
+
+เปิดโฟลเดอร์ที่มี `buildServer.json` (หรือ `.bsp/`) เป็นโปรเจกต์ หรือเปิดโฟลเดอร์แม่โดยไม่มี root marker อื่นคั่นกลาง เพื่อให้โฟลเดอร์นั้นเป็น workspace root หลังจากสร้างไฟล์แล้ว ให้เปิดโปรเจกต์ใหม่เพื่อให้ sourcekit-lsp เริ่มต้นด้วยไฟล์ดังกล่าว
+
+<Tip>
+  `buildServer.json` เก็บ path แบบสมบูรณ์เฉพาะเครื่องของคุณ ควรเพิ่มไฟล์นี้ลงใน `.gitignore` แทนที่จะ commit เข้า repo
+</Tip>
+
+**Clean Build Folder** (**Build › Xcode**, Find Action หรือคลิกขวาที่ `.xcodeproj` / `.xcworkspace`) จะรัน `xcodebuild clean` สำหรับ Xcode scheme ที่เลือกในหน้าต่างเครื่องมือ Run ด้วย flag เดียวกับตอนรัน ส่วน **Delete DerivedData** จะย้ายโฟลเดอร์ DerivedData ของโปรเจกต์นี้ (โฟลเดอร์ที่ `xcodebuild -showBuildSettings` รายงาน รวมถึง build ของการรันจาก IDE เอง) ไปยังถังขยะหลังจากถามยืนยัน แล้วรีสตาร์ต sourcekit-lsp โดยไม่กระทบ DerivedData ของโปรเจกต์อื่น
+
+### ไฟล์ใหม่ในโปรเจกต์ Xcode
+
+`xcodebuild` คอมไพล์เฉพาะไฟล์ที่อยู่ในรายการของ target เท่านั้น และ IDE จะไม่แก้ไขไฟล์ `project.pbxproj` สิ่งที่เกิดขึ้นกับซอร์สไฟล์ที่คุณสร้าง เปลี่ยนชื่อ หรือลบ จึงขึ้นอยู่กับวิธีที่โปรเจกต์จัดเก็บรายการไฟล์:
+
+- **Synchronized folders** (Xcode 16 ขึ้นไป): ไฟล์ในโฟลเดอร์ที่แสดงเป็นไอคอนโฟลเดอร์สีน้ำเงินใน navigator ของ Xcode จะอยู่ใน target ของโฟลเดอร์นั้นทันทีที่มีไฟล์อยู่บนดิสก์ หากต้องการแปลง group แบบดั้งเดิมให้เป็นแบบนี้ ให้คลิกขวาที่ group นั้นใน Xcode แล้วเลือก **Convert to Folder** โปรเจกต์ใหม่ของ Xcode 16 ใช้ synchronized folder เป็นค่าเริ่มต้น
+- **Classic groups**: ไฟล์ใหม่ต้องถูกเพิ่มเข้าไปใน target ใน Xcode (**File › Add Files to…** หรือลากเข้าไปใน group) เมื่อมีไฟล์ `.swift`, `.m`, `.h` หรือซอร์สไฟล์ใหม่ที่ไม่มีชื่อใน `project.pbxproj` IDE จะแจ้งเตือนพร้อมปุ่ม **Open in Xcode**
+- **[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`project.yml`) และ [Tuist](https://tuist.dev) (`Project.swift`)**: โปรเจกต์ถูกสร้างขึ้นจากไฟล์สเปก ดังนั้นเมื่อไฟล์เปลี่ยนแปลง IDE จะเสนอให้สร้างโปรเจกต์ใหม่ (`xcodegen generate` หรือ `tuist generate --no-open`) ในหน้าต่างเครื่องมือ Run คุณสามารถสั่ง **Regenerate Xcode Project** ใน **Find Action** (`⌘⇧A` / `Ctrl+Shift+A`) หรือในเมนูคลิกขวาของ `project.yml` และ `Project.swift` ได้ทุกเมื่อ
+
+### CocoaPods
+
+ในโปรเจกต์ที่มี `Podfile` scheme ของ `.xcodeproj` จะบิลด์ผ่าน `.xcworkspace` ที่ `pod install` สร้างไว้ข้างกัน ทั้งสำหรับ run configuration และ test configuration ส่วนโฟลเดอร์ `Pods/` จะไม่ถูกสร้าง run configuration แยกต่างหาก คลิกขวาที่ `Podfile` หรือใช้ **Build › Xcode** หรือ **Find Action**:
+
+- **Pod Install** รัน `pod install` และ **Pod Update** รัน `pod update`
+
+ทั้งสองคำสั่งทำงานในหน้าต่างเครื่องมือ **Run** ภายใต้โฟลเดอร์ของ `Podfile` โดยใช้ `pod` บน `PATH` ของคุณ (IDE ไม่ได้ติดตั้ง CocoaPods ให้) เมื่อรันสำเร็จ ระบบจะตรวจจับ run configuration ใหม่ และหากมี `buildServer.json` ที่ xcode-build-server สร้างไว้สำหรับ project ก็จะสร้างใหม่สำหรับ workspace ให้ด้วย หาก `Pods/Manifest.lock` หายไปหรือต่างจาก `Podfile.lock` ขณะเปิดโปรเจกต์ IDE จะเสนอให้รัน **Pod Install**
+
+### หลายเวอร์ชันของ Xcode
+
+หากต้องการใช้ Xcode เวอร์ชันเฉพาะในโปรเจกต์ ให้เลือกภายใต้ **Xcode** ใน **Settings › Languages & Frameworks › Swift** (รายการจะแสดง Xcode ที่อยู่ใน `/Applications` และ `~/Applications`) หรือกำหนดในไฟล์ `settings.toml` ของโปรเจกต์:
+
+```toml
+[languages.swift]
+xcode = "/Applications/Xcode-beta.app"
+```
+
+ทุกกระบวนการที่ IDE สั่งเริ่มในโปรเจกต์จะได้รับค่านี้เป็น `DEVELOPER_DIR`: ทั้ง sourcekit-lsp, `xcodebuild` (run, test, Clean Build Folder), `simctl`, lldb-dap, รายงาน coverage และ terminal ที่เปิดใหม่ รวมถึงเขียนทับค่า `DEVELOPER_DIR` จาก `.envrc` ด้วย การเปลี่ยนค่านี้จะรีสตาร์ต sourcekit-lsp หากปล่อยว่างไว้จะใช้ Xcode ที่เลือกด้วย `xcode-select`
+
+## การจัดรูปแบบโค้ด
+
+**Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) ใช้ sourcekit-lsp ซึ่งจัดรูปแบบด้วย [swift-format](https://github.com/swiftlang/swift-format) จาก toolchain เดียวกัน โดย swift-format จะอ่านตัวเลือกจากไฟล์ `.swift-format` ในโฟลเดอร์ของไฟล์หรือโฟลเดอร์แม่
+
+## SwiftLint
+
+ในโปรเจกต์ที่มี `.swiftlint.yml` IDE จะตรวจสอบไฟล์ Swift ด้วย [SwiftLint](https://realm.github.io/SwiftLint/) ขณะที่คุณพิมพ์ และแสดงผลลัพธ์เป็นคำเตือนและข้อผิดพลาดในตัวแก้ไขโค้ดและในหน้าต่างเครื่องมือ **Problems** พร้อมชื่อกฎ (เช่น `line_length`) เป็นรหัส
+
+- **การตั้งค่า**: SwiftLint จะรันในโฟลเดอร์ของ `.swiftlint.yml` ที่อยู่ใกล้ไฟล์มากที่สุด ไล่ขึ้นไปจนถึงโฟลเดอร์โปรเจกต์ และใช้ไฟล์ตั้งค่านั้น ไฟล์ Swift ที่ไม่ได้อยู่ใต้ `.swiftlint.yml` ใด ๆ ในโปรเจกต์จะไม่ถูกตรวจสอบ
+- **ข้อความที่บันทึกแล้วและยังไม่บันทึก**: ไฟล์ที่เปิดอยู่หรือบันทึกแล้วจะถูกตรวจตาม path ของไฟล์ เพื่อให้ `excluded` path และไฟล์ตั้งค่าซ้อนกันทำงานได้ตามปกติ ส่วนการแก้ไขที่ยังไม่บันทึกจะถูกส่งให้ SwiftLint ผ่าน stdin (`--use-stdin`) ซึ่งตรวจเทียบกับไฟล์ตั้งค่าที่ใกล้ที่สุดเท่านั้น โดยไฟล์ที่อยู่ในรายการ `excluded` จะยังคงไม่ถูกตรวจระหว่างที่คุณแก้ไข
+- **การติดตั้ง**: IDE จะรัน `swiftlint` ที่พบใน `PATH` หรือในโฟลเดอร์เครื่องมือของ IDE เอง และไม่ติดตั้งเองโดยอัตโนมัติ ติดตั้งได้ด้วย `brew install swiftlint` หรือกด **Install** ข้าง SwiftLint (ภายใต้ Swift, **Command-Line Tools**) ใน **Settings › Languages & Frameworks › Language Servers** เมื่อไม่พบ `swiftlint` ในโปรเจกต์ที่มี `.swiftlint.yml` IDE จะแจ้งเตือนให้ทราบหนึ่งครั้ง
+- **Restricted Mode**: SwiftLint จะไม่ทำงานในโปรเจกต์ที่คุณยังไม่ได้เชื่อถือ (trust)
+
+หากต้องการแก้ไขอัตโนมัติในส่วนที่ SwiftLint แก้ได้ ให้รัน `swiftlint --fix` ใน terminal ทั้งนี้ IDE ยังไม่มี quick fix สำหรับ SwiftLint
+
+## การรันและดีบัก
+
+### ไฟล์เดี่ยว
+
+ไฟล์ `.swift` สามารถรันได้ด้วย **Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) โดย IDE จะรัน `swift <file>` ด้วย `swift` ที่อยู่บน `PATH` ของคุณ
+
+### แพ็กเกจ SwiftPM
+
+Executable product แต่ละตัวใน `Package.swift` จะได้ run configuration แบบ **swift run \<product\>** โดย before launch task จะรัน `swift build --product <product>` จากนั้น **Run** จะเริ่ม `swift run --skip-build <product>` ในโฟลเดอร์แพ็กเกจ เทสต์ใต้ `Tests/` จะมีไอคอนที่ gutter สำหรับรัน `swift test --filter`
+
+### Xcode schemes
+
+แต่ละ scheme ของ `.xcodeproj` หรือ `.xcworkspace` ใน root ของโปรเจกต์จะได้ run configuration แบบ **Xcode App** พร้อม launch argument และ environment variable ของ scheme นั้น เมื่อสั่ง Run ระบบจะบิลด์ scheme ด้วย `xcodebuild` แล้วดำเนินการต่อดังนี้:
+
+- **แอป iOS** จะถูกติดตั้งและเปิดบน Simulator ที่เลือกไว้ในแถบเครื่องมือ หรือตัวที่กำหนดตายตัวในช่อง **Simulator** ของ configuration
+- **แอป macOS** จะบิลด์ด้วย `-destination 'platform=macOS'` และรัน executable ของแอป (`<App>.app/Contents/MacOS/<App>`) โดยตรง: output จะแสดงในคอนโซล Run และปุ่ม **Stop** จะปิดแอป โดยไม่มีการบูต Simulator
+- **แอปที่รองรับทั้งสองแพลตฟอร์ม** จะรันบน Simulator หากต้องการรันบน Mac แทน ให้ตั้งค่า **Simulator** เป็น `macos`
+
+เช่นเดียวกับใน Xcode คอนโซล Run จะแสดง output ของแอป ไม่ใช่ output ของการบิลด์ โดย output ของ `xcodebuild` จะถูกส่งไปยัง build log ที่คอนโซลแสดงลิงก์ให้หลังบิลด์เสร็จ (`Build log: …`) และหากบิลด์ล้มเหลวก็จะพิมพ์บรรทัด error ไว้ที่นั่นด้วย ส่วน error และ warning จะถูกส่งไปยัง **Problems** ทั้งสองกรณี ทั้งนี้คำเตือน `Class … is implemented in both` ของ Simulator และบรรทัด `<bundle id>: <pid>` ของ `simctl` จะถูกกรองออก
+
+### Coverage ของเทสต์ Xcode
+
+คำสั่ง **Run › Run with Coverage** บน Xcode test configuration จะรัน `xcodebuild test -enableCodeCoverage YES` แล้วอ่าน result bundle ด้วย `xcrun xccov` หน้าต่างเครื่องมือ [Coverage](/th/guide/coverage) และ gutter ในตัวแก้ไขโค้ดจะแสดงซอร์สของแอปและ framework ในโปรเจกต์ โดยตัดไฟล์ที่คอมไพล์เฉพาะใน test target (bundle `.xctest`) และไฟล์ภายนอกโปรเจกต์ เช่น SDK และ DerivedData ออกไป บรรทัดที่ครอบคลุมแล้วแต่ยังมีบางช่วงโค้ดไม่เคยทำงาน (เช่น `if` ที่ฝั่ง `else` ถูกข้าม) จะถูกทำเครื่องหมายเป็น partial
+
+### การดีบัก
+
+การดีบักใช้ lldb-dap บน macOS IDE จะค้นหาชุดเครื่องมือของ Xcode ผ่าน `xcrun -f lldb-dap` ส่วนระบบอื่นจะมากับ Swift toolchain บน `PATH`
+
+เริ่ม configuration **swift run \<product\>** ด้วย **Debug** (`⌃D` / `Shift+F9`) ตัว before launch task จะบิลด์ product เช่นเดียวกับการ **Run** จากนั้น IDE จะถาม `swift build --show-bin-path` เพื่อหาตำแหน่งไฟล์ที่บิลด์เสร็จ (ตามตัวเลือกการบิลด์ของ configuration เช่น `-c release`) แล้ว lldb-dap จะเปิดรันด้วยอาร์กิวเมนต์ environment และ working folder ของ configuration นั้น output ของโปรแกรมจะแสดงในคอนโซล **Debug** ทั้งนี้ยังไม่รองรับการดีบักการรัน `swift test`
+
+หากต้องการดีบัก Swift executable อื่น ให้เพิ่ม configuration แบบ **Program** โดยตั้งค่า **Executable** เป็น path ของไฟล์นั้น และตั้ง **Debug adapter** เป็น **lldb-dap (C, C++, Swift)** นอกจากนี้ **Attach to Process…** ยังสามารถ attach เข้ากับโปรแกรม Swift ที่กำลังรันอยู่ด้วย lldb-dap เมื่อไม่ได้ติดตั้ง CodeLLDB ดูเพิ่มเติมเรื่อง breakpoint, การ step และมุมมองตัวแปรได้ใน[การดีบัก](/th/guide/debugging)
+
+## ข้อจำกัด
+
+- ยังไม่สามารถดีบักการรัน `swift test` ได้
+- โปรเจกต์ Xcode จำเป็นต้องมีไฟล์ `buildServer.json` ที่คุณสร้างขึ้นเอง (ดู [โปรเจกต์ Xcode](#โปรเจกต์-xcode))
+- **Expand Macro** ยังไม่ทำงาน: sourcekit-lsp ส่งผลลัพธ์การขยายมาในเอกสารใหม่ ซึ่ง IDE ยังไม่ได้เปิดแสดง
+- ไม่มี SwiftUI Preview, Interface Builder, ตัวแก้ไข asset catalog หรือการเชื่อมต่อ Simulator ให้ใช้ Xcode สำหรับงานเหล่านั้น
+- IDE ไม่ได้ติดตั้ง sourcekit-lsp และ lldb-dap ให้โดยอัตโนมัติ
+- ผลการตรวจจาก SwiftLint ยังไม่มี quick fix ให้รัน `swiftlint --fix` ด้วยตัวเอง

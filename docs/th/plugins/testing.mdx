@@ -1,0 +1,92 @@
+---
+title: "การทดสอบและการดีบัก"
+description: "ทดสอบตรรกะของปลั๊กอินด้วยยูนิตเทสต์เทียบกับ mock host ของ SDK ตรวจสอบแพ็กเกจด้วย openidea-plugin check อ่านล็อกปลั๊กอิน และแก้ไขปัญหาที่พบบ่อย"
+---
+
+## ยูนิตเทสต์เทียบกับ mock host
+
+บน `wasm32-wasip2` ตัว Rust SDK จะเรียกไปยัง IDE แต่บนเครื่องของคุณ SDK จะเรียกไปยัง **mock host** ของ SDK เอง ทำให้ `cargo test` สามารถทดสอบตรรกะของปลั๊กอินได้โดยไม่ต้องใช้ IDE:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openidea_plugin::mock::MockHost;
+
+    #[test]
+    fn counts_and_shouts() {
+        let host = MockHost::install();
+        host.open_editor("/project/a.md", "markdown", "one two three", &[(0, 4, 0, 7)]);
+        WordTools.run_command("count", &host.invocation(), None).unwrap();
+        assert_eq!(host.notifications()[0].body, "3 words");
+        WordTools.run_command("shout", &host.invocation(), None).unwrap();
+        assert_eq!(host.editor_text(), "one TWO three");
+    }
+}
+```
+
+`MockHost::install()` จะตั้งค่า mock สำหรับเทสต์ปัจจุบัน โดยสามารถ:
+
+- บังคับใช้ความสามารถเหมือน IDE เมื่อคุณจำกัดสิทธิ์: `MockHost::install().with_capabilities(&["editor.read"])` จะทำให้การเรียกอื่นที่ต้องขอสิทธิ์คืนค่า `Error::Denied`
+- เก็บเอกสารของเอดิเตอร์แบบมีเวอร์ชัน: `type_in_editor` ทำให้การแก้ไขถัดไปของปลั๊กอินล้าสมัย เพื่อทดสอบการจัดการ `Error::Stale`
+- เก็บไฟล์โปรเจกต์ (`set_project_root`, `add_file`, `add_dir`), การตั้งค่า (`set_setting`), ภาษา UI (`set_locale`), สถานะ VCS, สัญลักษณ์ (symbols) และอื่นๆ
+- บันทึกสิ่งที่ปลั๊กอินทำ: `notifications()`, `status_items()`, `storage()`, `subscriptions()`, `tasks()`, `fetches()`, `logs()`, `diagnostics()`, ตำแหน่งที่เปิด, เทอร์มินัล, run targets
+- ให้คุณกำหนดคำตอบล่วงหน้า: `answer_next_prompt` สำหรับ picker และกล่องรับข้อความ, `on_fetch` สำหรับการตอบกลับ HTTP, `on_process` สำหรับเอาต์พุตของโปรแกรม
+
+รายการทั้งหมดอยู่ใน `cargo doc` ของ SDK ([`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)) เทสต์ฟิกซ์เจอร์หลายตัวใน `crates/ide-plugin/tests/fixtures/` (`hello`, `checkstyle`, `csv-editor`) มีเนทีฟเทสต์ให้ดูเป็นตัวอย่าง
+
+## ตรวจสอบความถูกต้องของแพ็กเกจ
+
+```sh
+openidea-plugin check                    # โฟลเดอร์ปัจจุบัน
+openidea-plugin check path/to/plugin
+openidea-plugin check acme.tools-1.0.0.oiplugin
+```
+
+`check` จะตรวจสอบโฟลเดอร์หรือไฟล์ `.oiplugin` เหมือนกับคำสั่ง **Install Plugin from Disk…**: ทั้ง manifest, contribution ทุกตัว, การ sanitize SVG, แค็ตตาล็อกการแปล และคอมโพเนนต์ สำหรับคอมโพเนนต์จะตรวจสอบว่าไม่มีการ import อะไรนอกจาก plugin API และ WASI ฟังก์ชันที่ import ทุกตัวมีอยู่ใน IDE นี้ด้วยซิกเนเจอร์เดียวกัน และ export plugin world ถูกต้อง จากนั้นจะพิมพ์ขนาดโค้ดและเวอร์ชัน API ของปลั๊กอิน, หมวดหมู่, activation events, contributions และความสามารถแต่ละอย่างพร้อมระดับความเสี่ยง และจบด้วย `ok`
+
+`openidea-plugin build` จะรัน `check` หลังการ build ทุกครั้ง ควรรันคำสั่งนี้กับแพ็กเกจใดๆ ที่คุณสร้างด้วย toolchain อื่น (`componentize-py`, `jco componentize`, TinyGo) ด้วย
+
+## ทดลองใช้งานใน IDE
+
+ลิงก์โฟลเดอร์ด้วย `openidea-plugin link` จากนั้นหลัง `openidea-plugin build` แต่ละครั้งให้คลิก **Reload from disk** ในรายละเอียดปลั๊กอินที่ **Settings › Plugins** (หรือรัน **Reload Plugins**) ดู [เริ่มต้นใช้งานอย่างรวดเร็ว](/th/plugins/quickstart#the-edit-loop)
+
+**Settings › Plugins** จะแสดงสถานะของปลั๊กอินแต่ละตัว สาเหตุที่ล้มเหลวหากเกิดปัญหา และสถิติการเรียกใช้งาน: ความหน่วงการเรียกล่าสุด (p95), จำนวนครั้งที่แครช, ผลลัพธ์ของเอดิเตอร์ที่มาช้าเกินไป และจำนวนครั้งที่ถูกเรียกคืนหน่วยความจำขณะไม่ได้ใช้งาน
+
+## การบันทึกล็อก
+
+- `host::log(level, message)` เขียนลงในล็อกของ IDE โดยติดแท็กด้วย id ของปลั๊กอิน
+- เอาต์พุตจาก `eprintln!` จะถูกบันทึกลงล็อกด้วย และข้อความของการ panic จะแสดงพร้อมกับการแครช
+- บรรทัดระดับ debug และ trace จะถูกเขียนต่อเมื่อเริ่ม IDE ด้วย `RUST_LOG=info,ide_plugin=trace`
+- เปิดโฟลเดอร์ล็อกด้วย **Help › Show Log in Finder** (macOS), **Show Log in Explorer** (Windows) หรือ **Show Log in Files** (Linux)
+
+สำหรับเอาต์พุตที่ต้องการให้ผู้ใช้เห็น ให้ใช้ Output channel (`host::output_append`, API 1.4) หรือการแจ้งเตือนแทน
+
+## การแก้ไขปัญหา
+
+| อาการ                                                                                    | สาเหตุและวิธีแก้                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engines.openidea "…" does not match this IDE's plugin API`                              | Manifest ต้องการ API ที่ IDE นี้ไม่มี ให้ลดเวอร์ชันที่ต้องการลงหรืออัปเดต IDE                                                                                                                        |
+| `… is new in plugin API 1.x: set engines.openidea to "^1.x"`                             | Manifest ใช้ฟีเจอร์ที่ IDE รุ่นเก่าจะปฏิเสธทั้งที่ยังยอมรับเวอร์ชันได้อยู่ ให้เพิ่ม `engines.openidea`                                                                                               |
+| `the component was built for plugin API 1.x, newer than this IDE's 1.y: update OpenIDEA` | คอมโพเนนต์ถูก build ด้วย SDK ที่ใหม่กว่าที่ IDE รองรับ เช่น จาก `main` ให้ build เทียบกับ tag ของ SDK รุ่นเก่าที่สุดที่คุณรองรับ หรืออัปเดต IDE ดู [เวอร์ชันของ API](/th/plugins/versioning)         |
+| การเรียกคืนค่า `Error::Denied("…")`                                                      | ไม่ได้ประกาศความสามารถ หรือผู้ใช้ปฏิเสธหรือเพิกถอนสิทธิ์ ให้ประกาศใน `[capabilities]` และรองรับกรณีที่ถูกปฏิเสธ                                                                                      |
+| การเรียกคืนค่า `Error::Stale`                                                            | เอกสารเปลี่ยนแปลงไปตั้งแต่คุณอ่านครั้งล่าสุด ให้อ่านใหม่แล้วลองอีกครั้ง `TextEditor::transform_selections` จะลองใหม่ให้คุณหนึ่งครั้งโดยอัตโนมัติ                                                     |
+| คำสั่งล้มเหลวหลังผ่านไป 5 วินาที                                                         | คำสั่งมีงบเวลา 5 วินาที ให้ทำงานที่ใช้เวลานานภายใน `host::begin_task` และรายงานความคืบหน้าอย่างต่อเนื่อง                                                                                             |
+| ผลลัพธ์ในเอดิเตอร์ไม่แสดง                                                                | Provider มีเวลา 50 ms ก่อนที่ผลลัพธ์จะถูกทิ้ง และจะถูกขัดจังหวะที่ 500 ms ทำให้ทำงานเร็วขึ้นหรือแคชงานไว้                                                                                            |
+| ปลั๊กอินแสดงสถานะ **Failed**                                                             | ปลั๊กอินแครชติดต่อกัน 3 ครั้ง สาเหตุจะแสดงอยู่ในรายละเอียด ให้แก้ไข คอมไพล์ใหม่ แล้วกด **Restart** หรือ **Reload from disk**                                                                         |
+| ปลั๊กอินที่ลิงก์ไว้ไม่ปรากฏ                                                              | เปิดหรือรีเฟรช **Settings › Plugins** (เมนูรูปเฟืองมี **Rescan Plugins**) ตรวจสอบ `openidea-plugin links` และดูว่า `OPENIDEA_PLUGINS_DIR` ชี้ไปยังไดเรกทอรีปลั๊กอินของ IDE ที่คุณกำลังรันอยู่หรือไม่ |
+| แสดงสถานะ **Needs permission**                                                           | คลิก **Review Permissions…** แล้วอนุญาต ปลั๊กอินระดับโปรเจกต์ยังต้องอยู่ในโปรเจกต์ที่เชื่อถือได้ด้วย                                                                                                 |
+| โปรแกรมใน `process:` ถูกปฏิเสธ                                                           | โปรแกรมมีการเปลี่ยนแปลงตั้งแต่ได้รับอนุมัติ หรือไม่ได้อยู่ใน `PATH` ของเครื่องโปรเจกต์ ให้อนุมัติอีกครั้งหรือเลือกไฟล์ปฏิบัติการใน **Settings › Plugins**                                            |
+
+## การทดสอบโฮสต์ (สำหรับผู้ร่วมพัฒนา)
+
+เมื่อคุณแก้ไข SDK, ไฟล์ WIT หรือเทสต์ฟิกซ์เจอร์ ให้คอมไพล์คอมโพเนนต์ที่เก็บไว้ในโค้ดใหม่แล้วรัน integration tests ของโฮสต์:
+
+```sh
+plugins/build.sh                                        # เทสต์ฟิกซ์เจอร์ทั้งหมด
+plugins/build.sh crates/ide-plugin/tests/fixtures/hello # เฉพาะตัวเดียว
+plugins/build.sh --check                                # สิ่งที่ CI รัน: ไม่มีของเก่าค้าง ทุกอย่าง build ผ่าน
+cargo test -p ide-host --test plugins
+```
+
+`crates/ide-host/tests/plugins.rs` จะโหลดคอมโพเนนต์ที่เก็บไว้ของฟิกซ์เจอร์ใน `crates/ide-plugin/tests/fixtures/` ดูเพิ่มเติมที่ [Plugin host](/th/contribute/architecture/plugin-host)

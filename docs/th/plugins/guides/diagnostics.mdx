@@ -1,0 +1,171 @@
+---
+title: "การวินิจฉัยและการตรวจสอบโค้ด"
+description: "รายงานปัญหาในตัวแก้ไขและหน้าต่างเครื่องมือ Problems ตรวจสอบข้อความที่ยังไม่ได้บันทึกขณะผู้ใช้พิมพ์ และเสนอ quick fix"
+---
+
+ปลั๊กอินสามารถรายงานปัญหาได้ 2 วิธี และทั้งสองวิธีจะแสดงเป็นเส้นหยักในตัวแก้ไขและในหน้าต่างเครื่องมือ **Problems** ถัดจากผลลัพธ์ของ language server:
+
+| วิธี                     | การใช้งาน                                                   | เมื่อใดควรใช้                                                                         |
+| ------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| **Publish**              | `host::publish_diagnostics(path, items)` จากโค้ดส่วนใดก็ได้ | ผลลัพธ์จากเครื่องมือภายนอก การบันทึกไฟล์ หรือการสแกนโปรเจกต์ ต้องใช้ `project.read`   |
+| **Provide while typing** | provider ชนิด `diagnostics` (API 1.3)                       | การตรวจสอบข้อความปัจจุบันที่ยังไม่ได้บันทึกอย่างรวดเร็ว ไม่ต้องใช้ความสามารถเพิ่มเติม |
+
+Quick fix สำหรับทั้งสองแบบมาจาก provider ชนิด `code-actions`
+
+## ข้อมูล record ของ diagnostic
+
+ทั้งสองวิธีใช้ record เดียวกัน (WIT `diagnostics.diagnostic` ใน `io.wit`; Rust `openidea_plugin::Diagnostic`):
+
+| ฟิลด์         | หมายเหตุ                                                                         |
+| ------------- | -------------------------------------------------------------------------------- |
+| `range`       | บรรทัดแบบ 0-based และคอลัมน์แบบ UTF-16                                           |
+| `severity`    | `Error`, `Warning`, `Info`, `Hint`                                               |
+| `message`     | สูงสุด 4 KiB สำหรับ provider                                                     |
+| `code`        | รหัสกฎหรือการตรวจสอบ (`LineLength`) สูงสุด 128 ไบต์สำหรับ provider               |
+| `source`      | เครื่องมือที่พบปัญหาเมื่อไม่ใช่ตัวปลั๊กอินเอง (`checkstyle`)                     |
+| `unnecessary` | แสดงแบบจางลง (WIT tag `unnecessary`)                                             |
+| `deprecated`  | แสดงแบบขีดฆ่า (WIT tag `deprecated`)                                             |
+| `related`     | ตำแหน่งอื่น ๆ ที่ใช้อธิบายเพิ่มเติม (`RelatedInformation { location, message }`) |
+
+```rust
+use openidea_plugin::{Diagnostic, Range, Severity};
+
+let d = Diagnostic::new(range, Severity::Warning, "Line is longer than 100 characters").code("LineLength");
+```
+
+## เผยแพร่ปัญหา
+
+`host::publish_diagnostics(path, &items)` จะแทนที่ปัญหาทั้งหมดของปลั๊กอินนี้สำหรับไฟล์หนึ่งไฟล์ (พาธสัมบูรณ์ในโปรเจกต์ที่เปิดอยู่) การส่งรายการว่างจะล้างปัญหาเหล่านั้นออก จำเป็นต้องใช้ `project.read`
+
+ตัวอย่างเช่น ปลั๊กอิน Checkstyle จะรันโปรแกรม `checkstyle` เมื่อเกิดอีเวนต์ `file-saved` ภายใน task ที่ยกเลิกได้ แยกวิเคราะห์รายงาน XML แล้วเผยแพร่ผลลัพธ์:
+
+```toml
+activation = ["on-event:file-saved", "on-command:*"]
+
+[capabilities]
+required = ["project.read", "events", "storage", "process:checkstyle"]
+
+[[contributes.providers]]
+kinds = ["code-actions"]
+languages = ["java"]
+```
+
+```rust
+fn check(&mut self, path: &str) -> Result<usize, Error> {
+    let project = host::project_of(path).ok_or_else(|| Error::NotFound(path.into()))?;
+    let task = host::begin_task("Checkstyle", true);
+    let args = vec!["-f".to_owned(), "xml".into(), "-c".into(), "/google_checks.xml".into(), path.to_owned()];
+    let out = project.run_process("checkstyle", &args, None)?;
+    if task.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let problems = parse_report(&out.stdout);
+    let text = project.read_file(path)?;
+    let diagnostics: Vec<Diagnostic> = problems.iter().map(|p| diagnostic(p, &text)).collect();
+    host::publish_diagnostics(path, &diagnostics)?;
+    self.problems.insert(path.to_owned(), problems); // เก็บไว้สำหรับ quick fix
+    Ok(diagnostics.len())
+}
+```
+
+ปลั๊กอินที่ตรวจสอบข้อความด้วยตนเองก็ทำแบบเดียวกันเมื่อเกิด `file-opened` และ `file-saved` โดยไม่ต้องใช้โปรแกรมภายนอก
+
+## ตรวจสอบข้อความที่ยังไม่ได้บันทึกขณะพิมพ์
+
+ชนิด `diagnostics` (API 1.3) จะถามปลั๊กอินเกี่ยวกับเอกสารปัจจุบัน รวมถึงการแก้ไขที่ยังไม่ได้บันทึก:
+
+```toml
+engines.openidea = "^1.3"
+
+[[contributes.providers]]
+kinds = ["diagnostics"]
+languages = ["text", "plaintext"]   # "*" ตรงกับทุกภาษา
+```
+
+```rust
+use openidea_plugin::diagnostics::{DiagnosticsProvider, Document};
+use openidea_plugin::{Diagnostic, Range, Severity, register_plugin, text};
+
+impl DiagnosticsProvider for MyPlugin {
+    fn diagnostics(&mut self, doc: &Document) -> Vec<Diagnostic> {
+        doc.text
+            .match_indices("BAD")
+            .map(|(offset, _)| {
+                let range = Range { start: text::position(&doc.text, offset), end: text::position(&doc.text, offset + 3) };
+                Diagnostic::new(range, Severity::Warning, "Avoid BAD").code("bad-word")
+            })
+            .collect()
+    }
+}
+
+register_plugin!(MyPlugin, diagnostics);
+```
+
+WIT export เสริมคือ `diagnostics-provider.diagnostics(document)` ในเวิลด์ `plugin-diagnostics` / `editor-diagnostics`
+
+วิธีที่โฮสต์เรียกใช้งาน:
+
+- ประมาณ **300 ms** หลังจากเปิดเอกสารหรือหลังการแก้ไขล่าสุด ภายใต้ editor provider budget (soft 50 ms, hard 500 ms) คำขอที่ถูกแทนที่จะถูกยกเลิกและเวอร์ชันเก่าจะถูกทิ้งไป
+- เอกสารที่มีขนาดเกิน 2 MiB และเอกสารไลบรารีเสมือนจะถูกข้าม
+- รายการที่ส่งกลับจะแทนที่สิ่งที่ provider นี้รายงานไว้สำหรับเอกสารนั้น รายการว่างจะลบออก มี diagnostic ได้สูงสุด 5,000 รายการต่อเอกสาร ข้อความถูกตัดที่ 4 KiB ส่วน `source` และ `code` ถูกตัดที่ 128 ไบต์
+- Provider ทำงานโดยไม่มี interactive invocation จึงไม่สามารถเปิดพรอมต์หรือเขียนลงในตัวแก้ไขได้
+
+ผลลัพธ์จาก provider และผลลัพธ์ที่เผยแพร่เป็นตัวผลิตแยกกัน (`plugin-provider:<plugin-id>` และ `plugin:<plugin-id>`) แต่ละแบบจะแทนที่เฉพาะส่วนของตนเองเท่านั้น การปิดเอกสารหรือโปรเจกต์ หรือการปิดใช้งาน โหลดซ้ำ หรือปลั๊กอินล้มเหลว จะล้างผลลัพธ์ของ provider ออก ผลลัพธ์จะผูกอยู่กับหน้าต่างและโปรเจกต์ที่ร้องขอ แม้ว่าหน้าต่างสองบานจะแก้ไขพาธเดียวกันต่างกันก็ตาม
+
+## Quick fix
+
+ประกาศชนิด `code-actions` และอิมพลีเมนต์ `Providers::code_actions` แอ็กชันเหล่านี้จะไปรวมกับของ language server ภายใต้ **Show Context Actions** (`⌥⏎` / `Alt+Enter`) โดย code action สามารถระบุการแก้ไขสำหรับไฟล์ใดก็ได้ และจะถูกนำไปใช้เป็นการเปลี่ยนแปลงที่เลิกทำ (undo) ได้ในครั้งเดียว
+
+```rust
+use openidea_plugin::providers::{CodeAction, Document, Providers};
+use openidea_plugin::{Position, Range, TextEdit};
+
+impl Providers for Checkstyle {
+    fn code_actions(&mut self, doc: &Document, selection: Range) -> Vec<CodeAction> {
+        let Some(problems) = self.problems.get(&doc.path) else { return vec![] };
+        let lines: Vec<&str> = doc.text.split('\n').collect();
+        problems
+            .iter()
+            .filter(|p| p.check == "FileTabCharacter" && (selection.start.line..=selection.end.line).contains(&p.line))
+            .filter_map(|p| {
+                let line = lines.get(p.line as usize)?;
+                let whole = Range::new(Position::new(p.line, 0), Position::new(p.line, line.encode_utf16().count() as u32));
+                Some(CodeAction {
+                    title: "Checkstyle: Replace tabs with spaces".into(),
+                    kind: Some("quickfix".into()),
+                    preferred: true,
+                    edits: vec![(doc.path.clone(), vec![TextEdit { range: whole, text: line.replace('\t', "    ") }])],
+                    data: None,
+                })
+            })
+            .collect()
+    }
+}
+```
+
+`code_actions` ทำงานภายใต้ editor budget 50 ms ซึ่งเป็นเหตุผลที่ Checkstyle ตอบกลับจากผลลัพธ์ของการตรวจสอบล่าสุดที่เก็บไว้ในหน่วยความจำ
+
+### คำนวณการแก้ไขในภายหลัง
+
+แอ็กชันสามารถเว้น `edits` ให้ว่างไว้แล้วตั้งค่า `data` (ค่าอ้างอิงของปลั๊กอินเอง) จากนั้นโฮสต์จะเรียก `resolve_code_action(doc, action)` เฉพาะเมื่อผู้ใช้เลือกแอ็กชันนั้น ภายใต้ command budget 5 วินาทีแทนที่จะเป็น 50 ms ระหว่างการ resolve ฟังก์ชัน `host::pick`, `pick_many`, `input` และ `confirm` จะถามในหน้าต่างของตัวแก้ไข และเวลาที่รอผู้ใช้จะไม่ถูกหักจาก budget การกดยกเลิกจะคืนค่า `None` (หรือ `false` สำหรับ `confirm`) ให้คืนค่า `Error::Cancelled` หรือแอ็กชันที่ไม่มีการแก้ไขเพื่อละทิ้งการแก้ไขนั้น แอ็กชันแบบ lazy จะไม่ถูก resolve สำหรับการแสดงตัวอย่าง intention หรือ Actions on Save ส่วน API อื่นที่ใช้ได้เฉพาะใน command จะยังคงใช้งานไม่ได้
+
+### การแก้ไขที่สร้าง เปลี่ยนชื่อ หรือลบไฟล์
+
+ให้อิมพลีเมนต์ `file_actions::FileActions` ควบคู่กันไป และลงทะเบียนทั้งสองอย่างด้วย `register_plugin!(MyPlugin, providers, file_actions)` ชนิด `code-actions` เดียวกันครอบคลุมทั้งคู่ ดูรายละเอียดเพิ่มเติมได้ที่ [File actions](/th/plugins/guides/file-actions)
+
+## การอ่านมุมมอง Problems
+
+`host::problems(path)` (API 1.4, WIT `diagnostics.problems`) จะคืนค่ารายงาน Problems ปัจจุบันของโปรเจกต์ในหน้าต่างที่เรียกใช้งาน โดยจัดกลุ่มตามไฟล์และแหล่งที่มา รวมถึง diagnostic จาก language server และปลั๊กอิน และสามารถระบุเฉพาะไฟล์เดียวได้ ต้องใช้ `project.read` และหน้าต่างที่เรียกใช้งาน และจะคืนค่ารายการว่างสำหรับโปรเจกต์ระยะไกล
+
+## การทดสอบ
+
+```rust
+use openidea_plugin::mock::MockHost;
+
+let mock = MockHost::install();
+mock.open_editor("/project/a.txt", "text", "a BAD word", &[]);
+mock.refresh_diagnostics(&mut MyPlugin::default());
+assert_eq!(mock.provider_diagnostics()["/project/a.txt"][0].code.as_deref(), Some("bad-word"));
+```
+
+`refresh_diagnostics` จะรัน provider กับเวอร์ชันปัจจุบันของตัวแก้ไขจำลอง `provider_diagnostics()` เก็บคำตอบของ provider ส่วน `diagnostics()` เก็บสิ่งที่ปลั๊กอินเผยแพร่ ทั้งนี้ debounce และการยกเลิกจะถูกทดสอบโดยโฮสต์จริงเท่านั้น ดูรายละเอียดเพิ่มเติมได้ที่ [การทดสอบ](/th/plugins/testing)

@@ -1,0 +1,26 @@
+---
+title: "Assembly"
+description: "รองรับภาษา Assembly ด้วย Language Server ของ asm-lsp สำหรับ Dialect ของ NASM, GAS และ Go"
+---
+
+OpenIDEA รองรับไฟล์ Assembly (`.asm` สำหรับ NASM, `.s` สำหรับ GAS โดยจับคู่แบบไม่สนตัวพิมพ์เล็ก-ใหญ่ จึงครอบคลุม `.S` ด้วย) และให้บริการ Code Intelligence ผ่าน [asm-lsp](https://github.com/bergercookie/asm-lsp) ได้แก่ เอกสาร Hover สำหรับคำสั่งและ Register, Completion, Go to Definition, References และ Diagnostics สำหรับ Dialect ของ NASM, GAS และ Go ทั้งนี้ยังไม่มี Tree-sitter Grammar ในตัว ไฟล์จึงใช้โหมดไฮไลต์แบบเดียวกับภาษา C สำหรับภาษาอื่น ๆ ดูได้ที่ [ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+## Language server
+
+| Server    | เมื่อใดที่ทำงาน                                                              |
+| --------- | ---------------------------------------------------------------------------- |
+| `asm-lsp` | ค่าเริ่มต้น ไม่มี Root marker: IDE จะใช้ Root ของโปรเจกต์เป็น Workspace root |
+
+IDE ไม่ได้ติดตั้ง `asm-lsp` ให้โดยอัตโนมัติ หากไม่พบใน `PATH` การแจ้งเตือนจะแนะนำคำสั่งติดตั้ง `cargo install asm-lsp` แทน หรือคุณสามารถชี้ไปยังไบนารีของคุณเองได้ใน **Settings › Languages & Frameworks › Language Servers**
+
+## การตั้งค่า
+
+`asm-lsp` จะอ่านไฟล์ `.asm-lsp.toml` และ `compile_flags.txt` (ซึ่งเป็นทางเลือก) จากโปรเจกต์เพื่อเลือก Instruction set และ Dialect ที่ให้บริการ ไฟล์เหล่านี้เป็นของ Server ไม่ใช่ของ OpenIDEA โปรดดูรูปแบบไฟล์ได้จาก README ของ asm-lsp
+
+นอกจากนี้ Server ยังคาดหวังให้โปรเจกต์เป็น Git Repository ดังนั้นโฟลเดอร์ชั่วคราวที่ไม่มี Git จะไม่ได้รับคำตอบจาก Server
+
+## ข้อจำกัด
+
+- ไม่มี Outline หรือ Folding เนื่องจากไม่มี Tree-sitter Grammar สำหรับ Assembly ในตัว
+- การ Hover บนป้าย `equ` ของ NASM จะตอบว่า "no information available" ซึ่งเป็นข้อจำกัดของ `asm-lsp`
+- ไม่มีคำสั่งสลับ Line Comment เพราะ `;` ใช้คอมเมนต์ใน NASM แต่ใช้คั่นคำสั่งใน x86 GAS และ `#` เป็นคำนำหน้า Immediate บน AArch64

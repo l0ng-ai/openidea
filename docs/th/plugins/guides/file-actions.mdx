@@ -1,0 +1,174 @@
+---
+title: "การจัดการไฟล์"
+description: "Quick fix ที่สร้าง เปลี่ยนชื่อ หรือลบไฟล์ การอ่านและเขียนไฟล์โปรเจกต์ และไฟล์ภายนอกโปรเจกต์"
+---
+
+หน้านี้ครอบคลุมวิธีที่ปลั๊กอินทำงานกับไฟล์:
+
+- **File actions** (`file-actions.wit`, API 1.3): quick fix และการปรับโครงสร้างโค้ด (refactoring) ที่สร้าง เปลี่ยนชื่อ หรือลบไฟล์ โดยนำไปใช้เป็นการแก้ไขระดับ workspace ที่เลิกทำ (undo) ได้ในครั้งเดียว
+- **ไฟล์โปรเจกต์** (`workspace.wit`): อ่าน เขียน ค้นหาไฟล์ และค้นหาข้อความภายในโปรเจกต์ที่เปิดอยู่
+- **ไฟล์อื่น ๆ** (`fs.wit`, API 1.3): ไฟล์ภายนอกโปรเจกต์ภายใต้สิทธิ์ที่ระบุชัดเจน และไดเรกทอรีส่วนตัวของปลั๊กอินเอง
+- **เทมเพลตไฟล์**: รายการในเมนู **File › New › File…** โดยไม่ต้องเขียนโค้ด
+
+## File actions
+
+File action คือ code action ที่มีผลลัพธ์เป็นการดำเนินการกับไฟล์ร่วมกับการแก้ไขข้อความ ให้ประกาศ provider ชนิด `code-actions` (ชนิดเดียวกับ quick fix สำหรับข้อความอย่างเดียว) อิมพลีเมนต์ `openidea_plugin::file_actions::FileActions` และลงทะเบียนร่วมกับ `providers`:
+
+```toml
+engines.openidea = "^1.3"
+wasm = "dist/plugin.wasm"
+
+[[contributes.providers]]
+kinds = ["code-actions"]
+languages = ["markdown"]
+```
+
+```rust
+use openidea_plugin::file_actions::{FileAction, FileActions, FileOperation};
+use openidea_plugin::providers::{Document, Providers};
+use openidea_plugin::{Error, Invocation, Plugin, Range, register_plugin};
+
+#[derive(Default)]
+struct Notes;
+
+impl Plugin for Notes {
+    fn run_command(&mut self, id: &str, _ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+        Err(Error::NotFound(id.into()))
+    }
+}
+
+impl Providers for Notes {}
+
+impl FileActions for Notes {
+    fn file_actions(&mut self, doc: &Document, _selection: Range) -> Vec<FileAction> {
+        let Some(stem) = doc.path.strip_suffix(".md") else { return vec![] };
+        let notes = format!("{stem}.notes.md");
+        vec![FileAction {
+            title: "Create a notes file".into(),
+            kind: Some("quickfix".into()),
+            operations: vec![FileOperation::Create { path: notes.clone(), text: "# Notes\n".into(), overwrite: false }],
+            open: Some(notes),
+            ..Default::default()
+        }]
+    }
+}
+
+register_plugin!(Notes, providers, file_actions);
+```
+
+แอ็กชันเหล่านี้จะแสดงร่วมกับ code action แบบข้อความล้วนภายใต้ **Show Context Actions** (`⌥⏎` / `Alt+Enter`) และมี editor budget 50 ms เท่ากัน
+
+### ข้อมูล record ของ `FileAction`
+
+| ฟิลด์        | หมายเหตุ                                                                                                               |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `title`      | แสดงในเมนู                                                                                                             |
+| `kind`       | `quickfix`, `refactor`, …                                                                                              |
+| `preferred`  | ทำเครื่องหมายว่าเป็นตัวแก้ไขที่แนะนำ                                                                                   |
+| `operations` | ดำเนินการก่อนตามลำดับ: `Create { path, text, overwrite }`, `Rename { from, to }`, `Delete { path }`                    |
+| `edits`      | `(path, Vec<TextEdit>)` ต่อไฟล์ นำไปใช้หลังจาก operations สามารถกำหนดเป้าหมายเป็นไฟล์ที่เพิ่งสร้างได้                  |
+| `open`       | ไฟล์ที่จะเปิดขึ้นเมื่อแอ็กชันถูกนำไปใช้แล้ว                                                                            |
+| `data`       | ค่าอ้างอิงของปลั๊กอินเอง เมื่อระบุค่านี้โดยไม่มี operations หรือ edits ระบบจะคำนวณเมื่อผู้ใช้เลือกแอ็กชัน (ดูด้านล่าง) |
+
+กฎการทำงาน:
+
+- Operations และ edits รวมเป็นการแก้ไข workspace เดียว: หากขั้นตอนใดล้มเหลวจะไม่มีการเปลี่ยนแปลงใดเกิดขึ้น และการกด Undo ครั้งเดียวจะย้อนกลับทั้งหมด การ Undo คำสั่ง `Delete` จะกู้คืนไฟล์กลับมา
+- `Create` จะล้มเหลวเมื่อมีไฟล์อยู่แล้ว เว้นแต่จะตั้ง `overwrite` โดยไดเรกทอรีแม่ที่ขาดอยู่จะถูกสร้างให้อัตโนมัติ
+- พาธสามารถเป็นแบบสัมบูรณ์หรือสัมพัทธ์กับรากของโปรเจกต์ และต้องอยู่ภายในโปรเจกต์เท่านั้น พาธที่อยู่นอกโปรเจกต์จะทำให้แอ็กชันถูกปิดใช้งาน
+
+### การ resolve เมื่อผู้ใช้เลือก
+
+ให้คืนค่าแอ็กชันที่มี `data` และเว้น `operations` กับ `edits` ให้ว่างเพื่อชะลอการทำงานไว้ก่อน เมื่อผู้ใช้เลือกแอ็กชันนั้น โฮสต์จะเรียก `resolve_file_action(doc, action)` ภายใต้ command budget 5 วินาทีแทนที่จะเป็น 50 ms เช่นเดียวกับ `resolve_code_action` ฟังก์ชัน `host::pick`, `pick_many`, `input` และ `confirm` จะถามในหน้าต่างของตัวแก้ไขและเวลาที่รอจะไม่ถูกนับรวม ให้คืนค่า `Error::Cancelled` หรือแอ็กชันที่ไม่มีอะไรต้องทำเพื่อละทิ้งการทำงาน
+
+```rust
+fn resolve_file_action(&mut self, _doc: &Document, mut action: FileAction) -> Result<FileAction, Error> {
+    let Some(name) = host::input("New file name", Some("notes.md"))? else { return Err(Error::Cancelled) };
+    action.operations = vec![FileOperation::Create { path: name.clone(), text: String::new(), overwrite: false }];
+    action.open = Some(name);
+    Ok(action)
+}
+```
+
+## ไฟล์โปรเจกต์
+
+ภายในโปรเจกต์ที่เปิดอยู่ ปลั๊กอินจะใช้ handle `Project` (`ctx.project()` ในคำสั่งและอีเวนต์, `host::project_of(path)` ใน provider, `host::projects()` สำหรับทุกโปรเจกต์ที่เปิดอยู่) เมธอดทั้งหมดนี้ต้องใช้ `project.read` ยกเว้น `write_file`:
+
+| เมธอด                            | หมายเหตุ                                                                                                                                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `root()`                         | พาธสัมบูรณ์ของรากโปรเจกต์                                                                                                                                                                  |
+| `read_file(path)`                | ข้อความ UTF-8 สูงสุด 16 MiB เนื้อหาในตัวแก้ไขที่ยังไม่ได้บันทึกจะมีลำดับความสำคัญเหนือไฟล์บนดิสก์ หากไม่พบจะคืนค่า `Error::NotFound`                                                       |
+| `write_file(path, text)`         | API 1.3 ต้องใช้ `project.write`: แทนที่หรือสร้างไฟล์ (และไดเรกทอรีที่ขาดอยู่) ในขั้นตอนเดียว โดยรักษาการเข้ารหัสและ BOM เดิมไว้ จะถูกปฏิเสธหากตัวแก้ไขมีการแก้ไขไฟล์นั้นที่ยังไม่ได้บันทึก |
+| `exists(path)`, `stat(path)`     | การมีอยู่ของไฟล์ (รวมถึงไฟล์ที่ซ่อนและไฟล์ที่ถูก ignore) พร้อมชนิด ขนาด และเวลาที่แก้ไข                                                                                                    |
+| `find_files(glob, limit)`        | glob แบบสัมพัทธ์กับรากโปรเจกต์ (`**/*Mapper.xml`) เคารพ `.gitignore` และการยกเว้น คืนค่าเป็นพาธสัมบูรณ์                                                                                    |
+| `search_text(&TextQuery, limit)` | API 1.4: Find in Files พร้อมเอกสารที่ยังไม่ได้บันทึกและการยกเว้นของโปรเจกต์ สูงสุด 10,000 รายการ `limit_hit` บอกว่าอาจมีผลลัพธ์เพิ่มเติม                                                   |
+| `symbols(query, limit)`          | API 1.3: การค้นหาแบบคลุมเครือ (fuzzy search) ใน symbol index บนหน่วยความจำ (ไม่ใช้ language server) อาจได้ผลลัพธ์ไม่ครบถ้วนขณะกำลังทำดัชนี                                                 |
+
+พาธเป็นแบบสัมบูรณ์หรือสัมพัทธ์กับรากโปรเจกต์ `..` และ symlink ที่ออกไปนอกรากโปรเจกต์จะถูกปฏิเสธ ในโปรเจกต์ระยะไกลเมธอดเหล่านี้จะทำงานบนเซิร์ฟเวอร์ข้าง ๆ ไฟล์
+
+มีคำสั่งที่เกี่ยวข้อง 2 คำสั่งที่ไม่ต้องใช้ความสามารถใด ๆ และทำงานได้เฉพาะจากคำสั่งหรืออีเวนต์ของหน้าต่างเท่านั้น: `host::pick_directory(title, initial)` (API 1.3) ใช้เปิดหน้าต่างเลือกโฟลเดอร์ของระบบ และ `host::open_project(path, new_window)` (API 1.3) ใช้รันขั้นตอน **File › Open…** ตามปกติ รวมถึงหน้าต่างยืนยันความเชื่อถือ (trust prompt) โดยพาธเหล่านี้เป็นของเครื่องฝั่ง UI
+
+## ไฟล์ภายนอกโปรเจกต์
+
+`host::fs` (WIT `fs.wit`, API 1.3) ใช้อ่านและเขียนไฟล์ภายนอกโปรเจกต์ที่เปิดอยู่ เช่น ไฟล์ตั้งค่าของเครื่องมือที่ปลั๊กอินเชื่อมต่อด้วย ไฟล์ใบอนุญาต หรือโปรแกรมที่ติดตั้งไว้ที่อื่น ทุกการเรียกจะถูกตรวจสอบกับสิทธิ์ (grant) ที่ได้รับ:
+
+```toml
+engines.openidea = "^1.3"
+
+[capabilities]
+optional = ["fs.read:~/.config/mytool", "fs.write:~/.config/mytool/state.json"]
+```
+
+```rust
+use openidea_plugin::host::{self, fs};
+use openidea_plugin::LogLevel;
+
+let config = fs::read_file("~/.config/mytool/config.toml")?;
+for entry in fs::read_dir("~/.config/mytool")? {
+    host::log(LogLevel::Info, &format!("{} ({:?})", entry.name, entry.kind));
+}
+fs::write_file("~/.config/mytool/state.json", "{}")?;
+```
+
+| ฟังก์ชัน                   | สิทธิ์            | หมายเหตุ                                                                                                                |
+| -------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `read_file(path)`          | `fs.read:<path>`  | ข้อความที่ถอดรหัสตามวิธีที่ตัวแก้ไขถอดรหัส สูงสุด 16 MiB เนื้อหาที่ยังไม่ได้บันทึกในตัวแก้ไขจะมีลำดับความสำคัญเหนือไฟล์ |
+| `read_bytes(path)`         | `fs.read:<path>`  | ไบต์ สูงสุด 16 MiB ไฟล์ที่ไม่ใช่ข้อความต้องอ่านด้วยวิธีนี้                                                              |
+| `stat(path)`               | `fs.read:<path>`  | ชนิด ขนาด และเวลาที่แก้ไข หากไม่พบจะคืนค่า `Error::NotFound`                                                            |
+| `read_dir(path)`           | `fs.read:<path>`  | รายการเรียงตามชื่อ สูงสุด 4096 รายการ                                                                                   |
+| `write_file(path, text)`   | `fs.write:<path>` | แทนที่หรือสร้างแบบ atomic รักษาการเข้ารหัสและ BOM (ไฟล์ใหม่เป็น UTF-8) สูงสุด 16 MiB                                    |
+| `write_bytes(path, bytes)` | `fs.write:<path>` | แบบเดียวกันสำหรับข้อมูลไบต์                                                                                             |
+| `plugin_dir()`             | ไม่มี             | ไดเรกทอรีส่วนตัวของปลั๊กอิน (ดูด้านล่าง)                                                                                |
+
+- พาธเป็นแบบสัมบูรณ์หรือขึ้นต้นด้วย `~/` สิทธิ์หนึ่งรายการจะครอบคลุมทั้งไดเรกทอรี (ลึกกี่ชั้นก็ได้) หรือไฟล์เดียว พาธจะถูกแปลงเป็นที่อยู่จริงก่อนเปรียบเทียบ ดังนั้น symlink ที่ชี้ออกนอกไดเรกทอรีที่ได้รับสิทธิ์จะถูกปฏิเสธ และ `/opt/see` จะไม่ครอบคลุม `/opt/seeyon`
+- การขอสิทธิ์ครอบคลุมทั้งระบบไฟล์ (`/`, `C:\`) จะถูกปฏิเสธขณะอ่าน manifest
+- `fs.write` ไม่ได้ให้สิทธิ์ `fs.read` โดยปริยาย การเขียนจะล้มเหลวด้วย `Error::Invalid` เมื่อไม่มีไดเรกทอรี ข้อความไม่สามารถเข้ารหัสได้ หรือมีตัวแก้ไขถือครองการแก้ไขที่ยังไม่ได้บันทึกสำหรับไฟล์นั้นอยู่
+- ทั้งสองอย่างเป็นความสามารถที่มีความเสี่ยงสูง หน้าติดตั้งจะแจ้งให้ผู้ใช้ทราบเรื่องนี้
+
+### ไดเรกทอรีส่วนตัว
+
+`host::fs::plugin_dir()` คืนค่าไดเรกทอรีที่เป็นของปลั๊กอินนี้เพียงผู้เดียว แยกต่างหากจากโค้ดที่ติดตั้งและ `storage` แบบ key-value การอ่านและเขียนภายในไดเรกทอรีนี้ไม่ต้องใช้สิทธิ์ `fs.*` หรือ `project.read` แม้แต่ในช่วง activation หรือการเรียก provider ที่ไม่มีโปรเจกต์ ไดเรกทอรีนี้ถูกสร้างแบบเฉพาะเจ้าของ (0700 บน Unix, owner-only ACL บน Windows) คงอยู่ข้ามการเรียกคืนหน่วยความจำเมื่อไม่ได้ใช้งาน (idle reclaim) การโหลดซ้ำ การอัปเดต และการรีสตาร์ต และจะถูกลบเมื่อถอนการติดตั้ง ใช้สำหรับเนื้อหาที่สร้างขึ้นหรือแคชที่มีขนาดใหญ่กว่า `storage` พาธภายในนี้ใช้งานร่วมกับ `host::open_location` และใช้เป็นอาร์กิวเมนต์สำหรับโปรเซสที่ได้รับอนุมัติได้
+
+## เทมเพลตไฟล์
+
+`[[contributes.fileTemplates]]` เพิ่มรายการลงในเมนู **File › New › File…** โดยไม่ต้องใช้โค้ดและไม่ได้ให้สิทธิ์เข้าถึงไฟล์ใด ๆ ไฟล์จะถูกสร้างขึ้นเมื่อผู้ใช้เรียกใช้เทมเพลตเท่านั้น ผ่านขั้นตอน New File ตามปกติของ IDE
+
+```toml
+[[contributes.fileTemplates]]
+id = "graph"
+name = "Graphviz Graph"
+extension = "dot"
+path = "templates/graph.dot"
+```
+
+เมื่อใช้ `engines.openidea = "^1.3"` ค่า `fileName` จะสร้างชื่อไฟล์แบบตรงตัว (รวมถึง dotfile ด้วย) โดยไม่ต้องถามชื่อ และ `variables` จะเพิ่มช่องข้อความที่จำเป็นในกล่องโต้ตอบสร้างไฟล์ใหม่ ซึ่งแทรกในเทมเพลตด้วย `$NAME$` หรือ `${NAME}`:
+
+```toml
+[[contributes.fileTemplates]]
+id = "ignore"
+name = "Docker ignore"
+fileName = ".dockerignore"
+path = "templates/dockerignore.txt"
+variables = [{ name = "OUTPUT", prompt = "Output folder" }]
+```
+
+ชื่อตัวแปรต้องเป็นตัวระบุ ASCII ที่ไม่ซ้ำกัน และไม่สามารถแทนที่ตัวแปรในตัว (`NAME`, `PACKAGE`, `END`, …) ได้ `$PACKAGE$` จะเป็นไปตามกฎในตัวสำหรับนามสกุลไฟล์นั้น ๆ (เช่น source root สำหรับ Java และ Kotlin, Composer PSR-4 สำหรับ PHP, …)
