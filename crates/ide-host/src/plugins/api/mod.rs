@@ -2475,8 +2475,8 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError> {
-        super::execution::label(&key, 128)?;
-        super::execution::label(&title, 256)?;
+        ide_plugin::validate_label(&key, 128)?;
+        ide_plugin::validate_label(&title, 256)?;
         let root =
             self.shared.project_of(client).ok_or_else(|| HostError::Invalid("no project in this window".into()))?;
         if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
@@ -2586,10 +2586,7 @@ impl HostApi for PluginApi {
         Ok(())
     }
     fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
-        super::execution::validate_file_diff(&diff)?;
-        if let Some(name) = &file_name {
-            super::execution::label(name, 256)?;
-        }
+        ide_plugin::validate_file_diff(&diff, file_name.as_deref())?;
         self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
         Ok(())
     }

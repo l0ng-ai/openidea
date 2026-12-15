@@ -113,6 +113,11 @@ impl UiStore {
         self.items.read().iter().map(|i| i.contribution.clone()).collect()
     }
 
+    /// Registration identities survive snapshot reads but change on re-registration.
+    pub fn snapshot_with_ids(&self) -> Vec<(u64, UiContribution)> {
+        self.items.read().iter().map(|i| (i.seq, i.contribution.clone())).collect()
+    }
+
     /// Items of one point, optionally of one plugin.
     pub fn items(&self, point: &str, plugin: Option<&str>) -> Vec<UiContribution> {
         self.items

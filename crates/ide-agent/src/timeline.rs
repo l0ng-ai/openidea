@@ -875,6 +875,7 @@ mod tests {
             recovery: None,
             retry_attempt: None,
             turn_tokens: None,
+            turn_diffs: Vec::new(),
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -899,6 +900,7 @@ mod tests {
             recovery: None,
             retry_attempt: None,
             turn_tokens: None,
+            turn_diffs: Vec::new(),
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
@@ -949,6 +951,7 @@ mod tests {
             recovery: None,
             retry_attempt: None,
             turn_tokens: None,
+            turn_diffs: Vec::new(),
         });
         t.apply(&serde_json::json!({
             "sessionUpdate": "tool_call",

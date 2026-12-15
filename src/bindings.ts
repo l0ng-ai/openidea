@@ -2072,6 +2072,7 @@ export const commands = {
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
 	pluginReload: (id: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_reload", { id })),
+	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
 	/**  Goes back to the version the last update of `id` replaced. */
@@ -4239,7 +4240,9 @@ recovery?: InterruptionReason | null;
 /**  One-based automatic retry number for this continuation. */
 retryAttempt?: number | null; 
 /**  Token counts reported for the turn this message started, when available. */
-turnTokens?: AgentTokens | null } | { type: "agent"; text: string } | 
+turnTokens?: AgentTokens | null; 
+/**  Checkout changes without an edit event, relative to this prompt's checkpoint. */
+turnDiffs?: AgentToolDiff[] } | { type: "agent"; text: string } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -6183,6 +6186,8 @@ export type AgentToolDiff = {
 	added: number,
 	removed: number,
 	preview?: AgentDiffPreview | null,
+	/**  Display position for an observed workspace change, not attribution to a tool. */
+	afterToolId?: string | null,
 };
 
 export type AgentToolStatus = "pending" | "running" | "completed" | "failed";
@@ -18518,6 +18523,38 @@ export type ResumeInterruptedPolicy =
 "window" | 
 /**  Settle quietly to Ready with no Interrupted markers or balloons. */
 "off";
+
+export type ReviewFile = {
+	name: string,
+	comparisonKey: string,
+	status: ReviewStatus,
+};
+
+export type ReviewModel = {
+	rows: ReviewRow[],
+	directory: boolean,
+	toolbar: ViewButton[],
+	status: string | null,
+};
+
+export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
+	diff: FileDiff,
+	name: string | null,
+} } | { kind: "done" };
+
+export type ReviewRequest = { kind: "open" } | { kind: "render" } | { kind: "preview"; value: ReviewTarget } | { kind: "activate"; value: ReviewTarget } | { kind: "tree"; value: ViewEvent } | { kind: "groupByDirectory"; value: boolean } | { kind: "expandAll" } | { kind: "collapseAll" } | { kind: "locate"; value: string } | { kind: "close" };
+
+export type ReviewRow = {
+	item: ViewTreeItem,
+	file: ReviewFile | null,
+};
+
+export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
+
+export type ReviewTarget = {
+	rowKey: string,
+	comparisonKey: string,
+};
 
 /**  A file changed across several commits: its content at `before` ↔ at `after`. */
 export type RevisionChange = {

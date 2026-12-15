@@ -446,6 +446,7 @@ pub struct PluginHost {
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
     endpoints: Mutex<endpoints::Endpoints>,
+    review_windows: Mutex<BTreeMap<String, ide_core::CancellationToken>>,
     web_ptys: Mutex<BTreeMap<String, Vec<web::WebPtySession>>>,
     diagnostic_projects: Mutex<Vec<diagnostics::ProjectState>>,
     /// Validated UI declarations of installed packages (start-up reuses them).
@@ -606,6 +607,7 @@ impl PluginHost {
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
+            review_windows: Mutex::default(),
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
@@ -970,8 +972,22 @@ impl PluginHost {
         let mut plugins: Vec<PluginInfo> =
             visible.iter().map(|p| self.info_for_scope(p, project_key, Some(&project_plan))).collect();
         let live_ids: BTreeSet<&str> = plugins.iter().filter(|p| p.status.is_live()).map(|p| p.id.as_str()).collect();
-        let ui: Vec<UiContribution> =
-            self.ui.snapshot().into_iter().filter(|c| live_ids.contains(c.plugin_id.as_str())).collect();
+        let activations: BTreeMap<_, _> = plugins.iter().map(|p| (p.id.as_str(), p.stats.activations)).collect();
+        let ui: Vec<UiContribution> = self
+            .ui
+            .snapshot_with_ids()
+            .into_iter()
+            .filter(|(_, c)| live_ids.contains(c.plugin_id.as_str()))
+            .filter_map(|(seq, mut c)| {
+                let generation = activations.get(c.plugin_id.as_str())?;
+                // The first Open may activate the plugin itself. Keep that mount,
+                // but replace it on either re-registration or a runtime restart.
+                if c.point == ui_points::VIEWS && c.decl["review"] == true {
+                    c.decl["reviewGeneration"] = format!("{seq}:{}", (*generation).max(1)).into();
+                }
+                Some(c)
+            })
+            .collect();
         let active_theme = self.active_theme().filter(|t| live_ids.contains(t.plugin_id.as_str()));
         plugins.sort_by_key(|p| p.name.to_lowercase());
         PluginsSnapshot { plugins, active_theme, ui }
@@ -2480,6 +2496,7 @@ impl PluginHost {
         self.queues.lock().retain(|(_, client), _| client.as_deref() != Some(label));
         self.shared.external_watches.remove_client(label);
         self.shared.forget_client(label);
+        self.close_reviews(label);
         self.forget_web_ptys(label);
     }
 
@@ -2488,6 +2505,7 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.close_reviews(window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -3902,12 +3920,11 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() {
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || !actor.try_stop_idle() {
                 return false;
             }
             *runtime = None;
         }
-        actor.stop(false);
         // Its handles go with its instance; an idle reclaim is one.
         self.shared.kill_processes(plugin.id());
         let mut meta = plugin.meta.lock();
@@ -4508,6 +4525,48 @@ impl ide_language::ExternalSyntax for PluginSyntax {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_mount_survives_idle_sweeps_and_changes_generation_on_restart() {
+        use ide_plugin::review::{ReviewReply, ReviewRequest};
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/change-review");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let plugin = host.get("change-review").unwrap();
+        let generation = || {
+            host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl
+                ["reviewGeneration"]
+                .clone()
+        };
+        let before = generation();
+        let (actor, _) = host.ensure_active(&plugin, None).unwrap();
+        let open = actor
+            .submit(None, |rt| {
+                rt.review(
+                    "changes",
+                    "",
+                    ReviewRequest::Open,
+                    Invocation { client: Some("main".into()), ..Default::default() },
+                )
+            })
+            .unwrap();
+        // Open can be queued, running, or already finished at the time of the sweep.
+        assert!(!host.reclaim(&plugin, &actor));
+        assert!(matches!(open.wait().unwrap(), ReviewReply::Mounted(_)));
+        assert!(!host.reclaim(&plugin, &actor));
+        assert_eq!(generation(), before);
+        let crash = actor.call(None, |_| Err::<(), _>(CallError::Trap(format!("{CANCELLED} interrupted"))));
+        assert!(matches!(crash, Err(ActorError::Call(CallError::Trap(_)))));
+        host.reap(&plugin, &actor, None);
+        let (fresh, _) = host.ensure_active(&plugin, None).unwrap();
+        let after = generation();
+        assert_ne!(after, before);
+        assert_eq!(generation(), after);
+        assert!(host.reclaim(&plugin, &fresh));
+        assert!(matches!(fresh.submit(None, |_| Ok(())), Err(ActorError::Stopped)));
+    }
 
     #[test]
     fn host_panics_stop_actor_and_reply_on_every_call_path() {
