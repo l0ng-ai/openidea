@@ -242,6 +242,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   "ChangesView.UnshelveSilently": "vcs.unshelveSilently",
   ShowUmlDiagram: "db.showDiagram",
   ShowUmlDiagramPopup: "db.showDiagramPopup",
+  "Vcs.CopyRevisionNumberAction": "vcs.log.copyRevision",
   "Vcs.CopyCommitSubjectAction": "vcs.log.copyCommitSubject",
   "Vcs.Log.MaximizeCommitMessage": "vcs.log.maximizeCommitMessage",
   "Vcs.Log.Refresh": "vcs.log.refresh",
