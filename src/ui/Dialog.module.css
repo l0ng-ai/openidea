@@ -38,6 +38,11 @@
   overflow: hidden;
   animation: rise var(--dur) var(--ease);
 }
+:global(:root[data-glass]) .dialog {
+  background: var(--glass-popup-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 /* macOS / Windows window: 10px corners, hairline frame, large soft window shadow. */
 .window {
   border-radius: var(--radius-dialog);

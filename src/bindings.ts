@@ -6502,6 +6502,8 @@ export type AppearanceSettings_Deserialize = {
 	mainToolbar?: MainToolbarSettings | null,
 	/**  Appearance › Background Image: an image shown through the IDE window. */
 	backgroundImage?: BackgroundImageSettings,
+	/**  Translucent, blurred surfaces over the background image. */
+	glass?: GlassSettings,
 	/**  Appearance › Presentation Assistant: the name and shortcut of each action run. */
 	presentationAssistant?: PresentationAssistantSettings,
 };
@@ -6596,6 +6598,8 @@ export type AppearanceSettings_Serialize = {
 	mainToolbar: MainToolbarSettings | null,
 	/**  Appearance › Background Image: an image shown through the IDE window. */
 	backgroundImage: BackgroundImageSettings,
+	/**  Translucent, blurred surfaces over the background image. */
+	glass: GlassSettings,
 	/**  Appearance › Presentation Assistant: the name and shortcut of each action run. */
 	presentationAssistant: PresentationAssistantSettings,
 };
@@ -12075,6 +12079,19 @@ export type GithubSettings = {
 	 *  Empty means automatic (`gh`'s own active account, with no `GH_TOKEN` injected).
 	 */
 	account?: string,
+};
+
+/**  Appearance › Glass: translucent, blurred surfaces that let the background image show. */
+export type GlassSettings = {
+	enabled?: boolean,
+	/**  Percent, 0–100: how opaque the workbench surfaces stay (100 is opaque). */
+	uiSolidity?: number,
+	/**  Percent, 0–100: how opaque menus, popups and dialogs stay. */
+	popupSolidity?: number,
+	/**  Blur radius in pixels, 0–40. */
+	blur?: number,
+	/**  Percent, 100–300. */
+	saturation?: number,
 };
 
 /**  The `global.json` `dotnet` reads for the project: the nearest one at or above its folder. */

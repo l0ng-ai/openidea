@@ -1485,8 +1485,31 @@ pub struct AppearanceSettings {
     pub main_toolbar: Option<MainToolbarSettings>,
     /// Appearance › Background Image: an image shown through the IDE window.
     pub background_image: BackgroundImageSettings,
+    /// Translucent, blurred surfaces over the background image.
+    pub glass: GlassSettings,
     /// Appearance › Presentation Assistant: the name and shortcut of each action run.
     pub presentation_assistant: PresentationAssistantSettings,
+}
+
+/// Appearance › Glass: translucent, blurred surfaces that let the background image show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GlassSettings {
+    pub enabled: bool,
+    /// Percent, 0–100: how opaque the workbench surfaces stay (100 is opaque).
+    pub ui_solidity: u8,
+    /// Percent, 0–100: how opaque menus, popups and dialogs stay.
+    pub popup_solidity: u8,
+    /// Blur radius in pixels, 0–40.
+    pub blur: u8,
+    /// Percent, 100–300.
+    pub saturation: u16,
+}
+
+impl Default for GlassSettings {
+    fn default() -> Self {
+        Self { enabled: false, ui_solidity: 30, popup_solidity: 50, blur: 24, saturation: 180 }
+    }
 }
 
 /// Appearance › Presentation Assistant: shows the name and shortcut of each action the user runs.
@@ -1626,6 +1649,7 @@ impl Default for AppearanceSettings {
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
             background_image: BackgroundImageSettings::default(),
+            glass: GlassSettings::default(),
             presentation_assistant: PresentationAssistantSettings::default(),
         }
     }

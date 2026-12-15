@@ -7456,5 +7456,11 @@
   "the expression before the dot,": "the expression before the dot,",
   "other variables (repeated ones are linked).": "other variables (repeated ones are linked).",
   "Only for an expression at the start of a statement": "Only for an expression at the start of a statement",
-  "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects": "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects"
+  "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects": "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects",
+  "Glass surfaces": "Glass surfaces",
+  "Tool windows, the editor, menus and dialogs let the image show through, blurred": "Tool windows, the editor, menus and dialogs let the image show through, blurred",
+  "Surface opacity": "Surface opacity",
+  "Popup opacity": "Popup opacity",
+  "Blur": "Blur",
+  "Saturation": "Saturation"
 }
