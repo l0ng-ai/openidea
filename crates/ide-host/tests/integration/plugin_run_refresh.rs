@@ -15,6 +15,9 @@ use std::{
     time::Duration,
 };
 
+/// A plugin event and the window it was sent to.
+type WindowEvent = (Option<String>, PluginEvent);
+
 const ID: &str = "test.run-refresh";
 
 fn fixture() -> PathBuf {
@@ -37,7 +40,7 @@ async fn plugin_refresh_run_configurations_end_to_end() {
     host.open_project("main", &root).unwrap();
     host.open_project("other", &other_root).unwrap();
 
-    let events: Arc<Mutex<Vec<(Option<String>, PluginEvent)>>> = Arc::default();
+    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::default();
     let sink = {
         let events = events.clone();
         Arc::new(move |client: Option<&str>, event: PluginEvent| {

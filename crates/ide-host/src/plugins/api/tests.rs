@@ -1,5 +1,8 @@
 use super::*;
 
+/// A plugin event and the window it was sent to.
+type WindowEvent = (Option<String>, PluginEvent);
+
 #[test]
 fn terminal_directories_stay_inside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1875,7 +1878,7 @@ fn refresh_run_configurations_enforces_api_trust_dev_root_markers_and_throttling
     std::fs::write(trusted_matching.join("Taskfile.yml"), "version: '3'\n").unwrap();
     std::fs::write(untrusted.join("Taskfile.yml"), "version: '3'\n").unwrap();
 
-    let events: Arc<Mutex<Vec<(Option<String>, PluginEvent)>>> = Arc::default();
+    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::default();
     let sink: Arc<dyn PluginEventSink> = {
         let events = events.clone();
         Arc::new(move |window: Option<&str>, event: PluginEvent| {

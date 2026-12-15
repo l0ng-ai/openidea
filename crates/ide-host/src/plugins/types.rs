@@ -476,6 +476,7 @@ impl PluginEvent {
             | Self::OutputChanged { plugin_id, .. }
             | Self::RevealOutput { plugin_id, .. }
             | Self::EndpointsChanged { plugin_id, .. }
+            | Self::RunConfigurationsChanged { plugin_id, .. }
             | Self::Notification { plugin_id, .. }
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
