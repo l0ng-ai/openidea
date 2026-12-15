@@ -314,6 +314,7 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
     let focused = h.json("get_current_file", json!({})).await;
     assert_eq!(focused["selectedText"], "ed");
     assert_eq!(focused["selection"]["startColumn"], 3);
+    assert_eq!(focused["visible"], true);
     let problems = h.json("get_file_problems", json!({"filePath":"src/a.txt","errorsOnly":false})).await;
     assert_eq!(problems["errors"][0]["description"], "reported warning");
     assert_eq!(h.json("get_project_problems", json!({})).await["files"], json!([]), "errors only by default");
@@ -343,11 +344,43 @@ async fn agent_tab_selection_is_current_only_in_its_window_and_does_not_claim_fo
     );
     let current = h.json("get_current_file", json!({})).await;
     assert_eq!(current["filePath"], "src/a.txt");
+    assert_eq!(current["visible"], false);
     assert_eq!(current["selectedText"], "ed");
     assert_eq!(current["selection"]["startColumn"], 3);
     assert_eq!(h.json("get_all_open_file_paths", json!({})).await["activeFilePath"], Value::Null);
     reports.set_focused_editor("other", None, true);
     assert_eq!(h.json("get_current_file", json!({})).await, json!({}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_tools_answer_for_the_window_of_the_project_used_last() {
+    let h = Harness::new();
+    h.host.open_project("twin", &h.root).unwrap();
+    let report = |window: &str, file: &str| {
+        h.host.mcp_reports.set_focused_editor(
+            window,
+            Some(FocusedEditor {
+                path: h.root.join(file).into(),
+                selection: Range::new(Pos::new(0, 0), Pos::new(0, 0)),
+                selected_text: String::new(),
+                agent_fallback: false,
+            }),
+            true,
+        );
+    };
+    report("main", "src/a.txt");
+    report("twin", "src/b.txt");
+    // The user moves on to another project's window; the project keeps its last window.
+    h.open_second();
+    h.focus("second");
+    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/b.txt");
+    report("main", "src/a.txt");
+    h.focus("second");
+    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/a.txt");
+    // Closing it hands over to the other window of the project.
+    h.host.close_project("main");
+    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/b.txt");
+    h.host.close_project("twin");
 }
 
 #[tokio::test(flavor = "multi_thread")]

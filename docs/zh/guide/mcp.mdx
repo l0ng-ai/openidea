@@ -111,6 +111,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `get_type_hierarchy` 默认列出 `filePath`、`line` 和 `column` 指定位置上类型的直接子类型（`subtypes`）。将 `direction` 设为 `supertypes` 可查询直接父类型。每一项包含类型名称、种类、可选的 `detail` 和名称范围（行列从 1 开始，列按 UTF-16 代码单元计算，不含结束位置）。如果文件可读，用该项的 `filePath`、`startLine` 和 `startColumn` 再调用一次即可继续查询一层。虚拟 URI 仅在没有 `paths` 过滤条件时显示，不能继续展开。没有相关类型时返回空列表。指定位置没有类型或语言服务器不支持类型层次结构时返回错误。索引期间结果可能会变化。
 - 列表类工具每次返回一页：从 `offset` 开始的 `limit` 项（默认 100；`search_symbol` 为 50，`list_runs` 为 10）。`total`（计数代价低的工具才有）、`more` 和 `nextOffset` 说明后面还有多少。`list_runs` 可按 `state` 过滤（`running`、`idle`、`error` 或某个具体状态），`get_run_configurations` 可按 `query` 过滤，`get_project_problems` 默认只列错误，`errorsOnly` 传 false 时也列警告。
 - 查询类工具（各搜索工具、`find_references`、`find_implementations`、`get_call_hierarchy`、`get_type_hierarchy`、`get_project_problems`、`git_status`、`get_all_open_file_paths`、`get_run_configurations`、`list_runs`）接受 `paths`：相对项目根目录的通配符（`src/**`、`!**/test/**`、`*.rs`），项目外的附加项目用绝对路径，只返回匹配的结果。搜索工具只遍历这些通配符所在的目录。
+- 项目有多个窗口时，编辑器工具回答你最近使用的那个窗口，即使此时焦点在其他项目的窗口或其他应用上。`get_current_file` 会返回 `visible`：该文件的标签页正在显示时为 `true`；显示的是其他标签页（例如智能体对话）、该文件是你最近使用的文本标签页时为 `false`。
 - `search_text`、`search_regex` 和 `search_file` 会跳过 `.gitignore` 忽略的和项目排除的内容，`paths` 指定的目录里也一样，`includeExcluded` 传 true 时才包括。
 - `list_directory_tree` 列出全部内容，`.gitignore` 忽略的标为 `[git-ignored]`，项目排除的标为 `[ide-excluded]`。
 - `get_file_problems` 和 `get_project_problems` 返回的是问题工具窗口当前显示的内容（已应用你的检查配置文件），而不是重新分析的结果。

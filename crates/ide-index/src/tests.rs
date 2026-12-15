@@ -780,13 +780,27 @@ fn css_selectors_are_found_by_exact_name() {
     ]);
     let idx = f.open();
     let found: Vec<(String, u32)> = idx
-        .symbols_named(".card", Some(SymbolKind::Class), 10)
+        .symbols_named(".card", Some(ide_language::CSS_CLASS), 10)
         .into_iter()
         .map(|m| (m.rel_path, m.range.start.line))
         .collect();
     assert_eq!(found, vec![("web/a.css".into(), 0), ("web/b.scss".into(), 0), ("web/index.html".into(), 0)]);
     assert_eq!(idx.symbols_named("--gap", None, 10).len(), 1);
     assert!(idx.symbols_named(".card", Some(SymbolKind::Field), 10).is_empty());
+}
+
+#[test]
+fn css_selectors_are_symbols_not_classes() {
+    let f = Fixture::new(&[
+        ("web/a.css", ".card {}\n"),
+        ("web/b.scss", ".list { .card { } }\n"),
+        ("web/index.html", "<style>.card{}</style>\n"),
+        ("src/Card.java", "class Card {}\n"),
+    ]);
+    let idx = f.open();
+    assert_eq!(symbols(&idx, "card", SymbolFilter::Types), ["Card"]);
+    assert_eq!(symbols(&idx, "card", SymbolFilter::All).iter().filter(|n| *n == ".card").count(), 3);
+    assert_eq!(idx.inheritance().into_iter().map(|c| c.name).collect::<Vec<_>>(), ["Card"]);
 }
 
 #[test]
