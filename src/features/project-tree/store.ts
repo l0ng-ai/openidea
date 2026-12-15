@@ -1551,15 +1551,26 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
   const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal";
   const beforeFolders = usesBeforeProject ? folders.filter((r) => r.beforeProject && r.path !== undefined) : [];
   // Registered archive roots by their `/`-separated form, which candidate paths use.
+  // JDK 9+ lists one root per module (`src.zip!/java.base`), not a single `src.zip!`.
   const archiveRoots = new Map(
-    folders.flatMap((r) => (r.path?.endsWith("!") ? [[ipcPath(r.path), r.path] as const] : [])),
+    folders.flatMap((r) => {
+      const path = r.path;
+      if (!path) return [];
+      const norm = ipcPath(path);
+      return norm.endsWith("!") || norm.includes("!/") ? [[norm, path] as const] : [];
+    }),
   );
-  const archives = [...archiveRoots.keys()];
+  // `libraryEntryPaths` only needs plain `<jar>!` roots to pair sources jars with binaries.
+  const archives = [...archiveRoots.keys()].filter((p) => p.endsWith("!"));
   const rootOf = (p: string): { root: string; beforeProject?: boolean } | null => {
-    const archive = p.indexOf("!/");
-    if (archive !== -1) {
-      const root = archiveRoots.get(ipcPath(p.slice(0, archive + 1))) ?? null;
-      return root ? { root } : null;
+    const norm = ipcPath(p);
+    if (norm.includes("!/")) {
+      // Longest prefix wins: a JDK module root must beat a parent `src.zip!` when both exist.
+      let best: string | null = null;
+      for (const key of archiveRoots.keys()) {
+        if ((norm === key || norm.startsWith(`${key}/`)) && (!best || key.length > best.length)) best = key;
+      }
+      return best ? { root: archiveRoots.get(best)! } : null;
     }
     let best: string | null = null;
     for (const r of beforeFolders)
@@ -1593,7 +1604,9 @@ function rankLibraryRoot(rawRoot: string, pkg: string): number {
   const isArchive = norm.endsWith("!");
   const isSources = base.endsWith("-sources.jar!");
   const isBinaryJar = base.endsWith(".jar!") && !isSources;
-  if (JDK_PACKAGE.test(pkg) && (base === "src.zip!" || base === "rt.jar!")) return 0;
+  // JDK roots are listed per module (`src.zip!/java.base`), not as one `src.zip!` root.
+  const isJdkSource = /(?:^|\/)src\.zip!\//i.test(norm) || /(?:^|\/)src\.zip!$/i.test(norm) || base === "rt.jar!";
+  if (JDK_PACKAGE.test(pkg) && isJdkSource) return 0;
   if (KOTLIN_PACKAGE.test(pkg) && isBinaryJar && base.includes("kotlin")) return 0;
   if (pkg && isBinaryJar) {
     const tokens = pkg

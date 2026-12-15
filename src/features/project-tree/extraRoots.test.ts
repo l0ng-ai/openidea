@@ -444,6 +444,52 @@ describe("library files in java-analyzer's cache", () => {
     expect(asked).not.toHaveBeenCalled();
   });
 
+  const registerJdkModuleRoot = () => {
+    const root = "/jdk21/lib/src.zip!/java.base";
+    unregister();
+    unregister = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [
+        {
+          label: "Libraries",
+          icon: "library",
+          children: [{ label: "java.base", icon: "library", path: root }],
+        },
+      ],
+    });
+    return root;
+  };
+
+  it("reveals a JDK module source from a jdt URI when src.zip is listed per module", () => {
+    const root = registerJdkModuleRoot();
+    const asked = answer(async () => null);
+    const uri =
+      "jdt://contents/java.base/java.lang/String.class?=p/%5C/jdk21%5C/lib%5C/jrt-fs.jar%3Cjava.lang%28String.class";
+    expect(revealPath(uri)).toBe(true);
+    expect(useProjectTree.getState().revealRequest?.path).toBe(`${root}/java/lang/String.java`);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("reveals a materialized JDK source when src.zip is listed per module", async () => {
+    const root = registerJdkModuleRoot();
+    const materialized = "/Users/me/Caches/java-analyzer/sources/src/abcdef0123456789/java/lang/String.java";
+    answer(async (p) =>
+      p === materialized
+        ? {
+            archive: "/jdk21/lib/src.zip",
+            entry: "java.base/java/lang/String.java",
+            binaryArchive: null,
+            decompiled: false,
+          }
+        : null,
+    );
+    expect(revealPath(materialized, true)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(`${root}/java/lang/String.java`));
+  });
+
   it("does not ask for virtual or untitled .java URIs", () => {
     const asked = answer(async () => null);
     expect(revealPath("jar:///elsewhere/unlisted.jar!/org/demo/Foo.java")).toBe(false);

@@ -70,4 +70,22 @@ describe("read-only badge on editor tabs", () => {
     expect(label).toContain("A.class");
     expect(label).not.toContain("A.java");
   });
+
+  it("keeps genuine JDK src.zip sources as .java in the tab", () => {
+    const JDK = "/jdk21/lib/src.zip!";
+    disposeRoots = setLibraryRoots("test", [JDK]);
+    const path = `${JDK}/java.base/java/lang/String.java`;
+    act(() => {
+      useTabs.setState({
+        layout: { kind: "pane", paneId: "p1" },
+        panes: { p1: { id: "p1", tabs: [tab("jdk", path)], active: "jdk", mru: ["jdk"] } },
+        activePane: "p1",
+        closed: [],
+      });
+    });
+    render(<EditorAreaView />);
+    const label = screen.getAllByRole("tab")[0]!.textContent ?? "";
+    expect(label).toContain("String.java");
+    expect(label).not.toContain("String.class");
+  });
 });

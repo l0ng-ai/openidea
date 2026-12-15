@@ -50,10 +50,23 @@ function archiveGroupName(uri: string, fallback: string): string {
   return `Maven: ${group}:${artifact}:${version}${classifier ? `:${classifier}` : ""}`;
 }
 
+/**
+ * A listed root covers its archive: JDK roots are per-module (`src.zip!/java.base`),
+ * so compare by archive prefix instead of exact equality with `src.zip!`.
+ */
+function coversArchive(groups: readonly LibraryGroup[], archive: string): boolean {
+  return groups.some((group) =>
+    group.roots.some((root) => {
+      const path = root.path;
+      return path === archive || path.startsWith(`${archive}/`);
+    }),
+  );
+}
+
 /** A class opened from a jar the build model has not listed yet; show its exact archive. */
 export function openedLibraryGroup(uri: string, groups: readonly LibraryGroup[]): LibraryGroup | null {
   const archive = libraryArchiveRoot(uri);
-  if (!archive || groups.some((group) => group.roots.some((root) => root.path === archive))) return null;
+  if (!archive || coversArchive(groups, archive)) return null;
   const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
   const name = archive.slice(separator + 1, -1) || archive;
   return { name: archiveGroupName(uri, name), kind: "classpath", roots: [{ name, path: archive }] };
@@ -65,7 +78,7 @@ export function openedOriginLibraryGroup(
   groups: readonly LibraryGroup[],
 ): LibraryGroup | null {
   const archive = sourceOriginArchiveRoot(origin);
-  if (!archive || groups.some((group) => group.roots.some((root) => root.path === archive))) return null;
+  if (!archive || coversArchive(groups, archive)) return null;
   const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
   const rootName = archive.slice(separator + 1, -1) || archive;
   return { name: sourceOriginArchiveName(origin), kind: "classpath", roots: [{ name: rootName, path: archive }] };

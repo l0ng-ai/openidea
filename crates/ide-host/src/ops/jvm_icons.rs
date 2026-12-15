@@ -12,7 +12,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 pub const PREFIX_BYTES: u64 = 64 * 1024;
@@ -40,8 +40,19 @@ struct Cached {
 }
 
 fn prefix(path: &Path) -> std::io::Result<String> {
-    let mut bytes = Vec::new();
-    File::open(path)?.take(PREFIX_BYTES).read_to_end(&mut bytes)?;
+    let bytes = match ide_vfs::split_archive_path(path) {
+        // JDK sources live in `src.zip!/java.base/...`: read the entry like a plain file.
+        Some((archive, entry)) => {
+            let (all, _) =
+                ide_vfs::read_archive_entry(&archive, &entry).map_err(|e| std::io::Error::other(e.to_string()))?;
+            all.into_iter().take(PREFIX_BYTES as usize).collect()
+        }
+        None => {
+            let mut bytes = Vec::new();
+            File::open(path)?.take(PREFIX_BYTES).read_to_end(&mut bytes)?;
+            bytes
+        }
+    };
     // A truncated final UTF-8 character must not invalidate the entire prefix.
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -76,12 +87,23 @@ fn declaration(structure: &StructureService, path: &Path) -> Option<Cached> {
         "kt" => LanguageId::new("kotlin"),
         _ => return None,
     };
-    let meta = path.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let modified = meta.modified().ok()?;
-    let size = meta.len();
+    // An archive entry has no fs metadata: its archive's mtime and the entry's size act as the
+    // cache key, so a reopened/rebuilt src.zip invalidates the cached presentation.
+    let (modified, size) = match ide_vfs::split_archive_path(path) {
+        Some((archive, entry)) => {
+            let (_, mtime_ms) = ide_vfs::read_archive_entry(&archive, &entry).ok()?;
+            let modified = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(mtime_ms as u64))?;
+            let size = ide_vfs::probe(path).ok()?.size;
+            (modified, size)
+        }
+        None => {
+            let meta = path.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            (meta.modified().ok()?, meta.len())
+        }
+    };
     if let Some(hit) = cache.lock().unwrap().get(path).filter(|c| c.modified == modified && c.size == size) {
         return Some(hit.clone());
     }
@@ -339,6 +361,40 @@ mod tests {
         let java = LanguageId::new("java");
         let (presentation, _) = read_presentation(&structure, &path, &java).unwrap();
         assert_eq!(presentation.kind, Some(ide_syntax::JvmTypeKind::Class));
+    }
+
+    #[test]
+    fn jdk_sources_in_src_zip_resolve_to_their_declared_kind() {
+        use ide_syntax::JvmTypeKind::{AbstractClass, Class, Interface};
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("src.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+        for (name, text) in [
+            ("java.base/java/lang/String.java", "package java.lang; public final class String {}"),
+            ("java.base/java/lang/CharSequence.java", "package java.lang; public interface CharSequence {}"),
+            ("java.base/java/lang/Enum.java", "package java.lang; public abstract class Enum<T> {}"),
+        ] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+
+        // The prefix is read from the archive entry, not from a file on disk.
+        let path = ide_vfs::archive_entry_path(&zip, "java.base/java/lang/CharSequence.java");
+        assert!(prefix(&path).unwrap().contains("interface CharSequence"));
+
+        let syntax = Arc::new(ide_language::Syntax::new());
+        let structure = StructureService::new(Arc::new(ide_language::SyntaxCache::new(syntax)));
+        for (entry, expected) in [
+            ("java.base/java/lang/String.java", Class),
+            ("java.base/java/lang/CharSequence.java", Interface),
+            ("java.base/java/lang/Enum.java", AbstractClass),
+        ] {
+            let path = ide_vfs::archive_entry_path(&zip, entry);
+            let cached = declaration(&structure, &path).unwrap_or_else(|| panic!("no presentation for {entry}"));
+            assert_eq!(cached.presentation.kind, Some(expected), "{entry}");
+        }
     }
 }
 

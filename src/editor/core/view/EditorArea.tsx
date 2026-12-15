@@ -382,7 +382,10 @@ function PaneView({ paneId }: { paneId: string }) {
       const rawName = names[i]!;
       // Library sources are real `.java` files on disk, but the tab shows the class they belong to.
       const isLibrary = !!origin || (t.input.kind === "file" && !!t.input.path && isLibraryPath(t.input.path));
-      const full = isLibrary ? rawName.replace(/\.java$/i, ".class") : rawName;
+      // JDK sources ship as genuine `.java` files in src.zip / rt.jar: the tree shows `.java`, so
+      // the tab must too. Only decompiled library classes (a class origin) are named `.class`.
+      const isJdkSource = t.input.kind === "file" && /(?:^|[\\/])(?:src\.zip|rt\.jar)!/i.test(t.input.path ?? "");
+      const full = isLibrary && !isJdkSource ? rawName.replace(/\.java$/i, ".class") : rawName;
       const dot = full.lastIndexOf(".");
       const kindTint = tabTint(t.input, kinds);
       const tint =

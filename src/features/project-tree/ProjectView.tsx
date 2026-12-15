@@ -111,6 +111,7 @@ import {
   visibleInfo,
   type ProjectNode,
 } from "./model";
+import { jdkSourceCoordinates, resolveJdkSource } from "./jdkSource";
 import {
   cancelEditing,
   checkEditingName,
@@ -220,6 +221,29 @@ export async function openClassRow(
     }
     await revealRange(node.path, { start: { line: 0, col: 0 } }, options);
     return;
+  }
+  // A JDK source row is a `src.zip!` virtual path with no language server attached. Resolve it
+  // to the document the Java server indexes so Go to Definition works across the whole JDK.
+  // First reuse the class-file resolution that already makes Maven library classes navigable:
+  // java-analyzer indexes JDK src.zip sources and answers `classFile` with a materialized
+  // source document. jdtls may reject a `.java` entry, so fall back to workspace symbols.
+  if (!node.member && jdkSourceCoordinates(node.path)) {
+    try {
+      const target = await call(commands.lspResolveClassFile(node.path));
+      const outline = await withDocument(target, (doc) => lspRequest(() => commands.docOutline(doc)));
+      const symbol = findOuterSymbol(outline, jdkSourceCoordinates(node.path)!.simple);
+      if (!isVirtualUri(target)) markLibraryFile(target);
+      await revealRange(target, { start: symbol?.selection_range.start ?? { line: 0, col: 0 } }, options);
+      return;
+    } catch {
+      // No class-file resolution (e.g. jdtls on a `.java` entry, or no server): try symbols.
+    }
+    const target = await resolveJdkSource(node.path);
+    if (target && target.path !== node.path) {
+      if (!isVirtualUri(target.path)) markLibraryFile(target.path);
+      await revealRange(target.path, { start: { line: target.line, col: target.col } }, options);
+      return;
+    }
   }
   if (node.member) await revealRange(node.path, { start: node.member.selection_range.start }, options);
   else await openFile(node.path, options);
