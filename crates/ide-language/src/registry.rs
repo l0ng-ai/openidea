@@ -1859,7 +1859,9 @@ mod tests {
                 other => other.unwrap(),
             };
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+            // PowerShell may expand a short Windows temp path (e.g. RUNNER~1).
+            let reported = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(std::fs::canonicalize(reported.trim()).unwrap(), bundle.canonicalize().unwrap());
         }
     }
 
