@@ -105,6 +105,14 @@ describe("Unity controls", () => {
     expect(isActionEnabled(getAction("unity.refresh")!)).toBe(false);
   });
 
+  it("register the project model tool window and action only for Unity projects", () => {
+    expect(useContributions.getState().toolWindows.has("unityProject")).toBe(true);
+    open("/App", false);
+    expect(isActionEnabled(getAction("unity.showProjectModel")!)).toBe(false);
+    open("/Game");
+    expect(isActionEnabled(getAction("unity.showProjectModel")!)).toBe(true);
+  });
+
   it("are off without a connection and say why", async () => {
     open("/Game");
     render(<UnityTitleItem />);
