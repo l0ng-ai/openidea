@@ -223,6 +223,16 @@ impl Capability {
     }
 }
 
+/// Whether `path` is absolute on Unix or on Windows (`C:\…`, `C:/…`, `\\server\share`),
+/// whatever the platform validating the manifest. A scope for another platform's paths
+/// grants nothing locally: the sandbox only matches bases this platform calls absolute.
+fn is_absolute_on_any_platform(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    drive || path.starts_with('/') || path.starts_with("\\\\") || std::path::Path::new(path).is_absolute()
+}
+
 /// `example.com` matches exactly; `*.example.com` matches any subdomain (not the apex).
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -398,7 +408,7 @@ impl FromStr for Capability {
                     Ok(Self::Ipc(arg.to_owned()))
                 }
                 "process" => {
-                    if arg.contains(['/', '\\']) && !std::path::Path::new(arg).is_absolute() {
+                    if arg.contains(['/', '\\']) && !is_absolute_on_any_platform(arg) {
                         return Err(format!("{s:?}: use a program name or an absolute path"));
                     }
                     Ok(Self::Process(arg.to_owned()))
@@ -410,7 +420,7 @@ impl FromStr for Capability {
                     Ok(Self::Lsp(arg.to_owned()))
                 }
                 "fs.read" | "fs.write" => {
-                    if !std::path::Path::new(arg).is_absolute() && !arg.starts_with('~') {
+                    if !is_absolute_on_any_platform(arg) && !arg.starts_with('~') {
                         return Err(format!("{s:?}: use an absolute path (or ~/…)"));
                     }
                     Ok(if kind == "fs.read" { Self::FsRead(arg.to_owned()) } else { Self::FsWrite(arg.to_owned()) })
@@ -582,6 +592,27 @@ mod tests {
         assert!(any_gh.covers(&"net:api.github.com".parse().unwrap()));
         assert!(Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etc/hosts".into())));
         assert!(!Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etcx".into())));
+    }
+
+    #[test]
+    fn path_scopes_of_every_platform_parse_everywhere() {
+        for scope in [
+            r"fs.read:C:\Program Files (x86)\IIS Express\config\applicationhost.config",
+            "fs.read:C:/Users/Public",
+            r"fs.write:\\server\share\out",
+            "fs.read:/etc/hosts",
+            "fs.read:~/.config",
+            r"process:C:\Windows\System32\cmd.exe",
+            "process:/usr/bin/git",
+        ] {
+            let parsed: Capability = scope.parse().unwrap_or_else(|e| panic!("{scope}: {e}"));
+            assert_eq!(parsed.to_string(), scope);
+        }
+        for scope in
+            ["fs.read:relative/dir", r"fs.read:C:relative", "fs.read:C:", r"process:bin\tool", "process:./tool"]
+        {
+            assert!(scope.parse::<Capability>().is_err(), "{scope}");
+        }
     }
 }
 
