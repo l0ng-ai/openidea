@@ -12,7 +12,6 @@ import {
   hasRunConfiguration,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import { activateSettingsPages } from "./settingsPages";
 import {
   insertLiveTemplate,
   saveAsLiveTemplate,
@@ -104,6 +103,7 @@ function newFileAction(t: FileTemplate): Action {
 // Generic templates (including JavaScript and TypeScript) and user or plugin templates
 // have no project type restriction.
 const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
+  vue: ["vite", "node"],
   svelte: ["vite", "node"],
   rust: ["cargo"],
   python: ["python"],
@@ -111,10 +111,12 @@ const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
   go: ["go"],
   "go-mod": ["go"],
   zig: ["zig"],
+  "cpp-source": ["cmake", "make", "unreal"],
+  "cpp-header": ["cmake", "make", "unreal"],
   php: ["php"],
   "php-class": ["php"],
-  java: ["maven", "gradle"],
-  kotlin: ["maven", "gradle"],
+  java: ["maven", "gradle", "android"],
+  kotlin: ["maven", "gradle", "android"],
 };
 
 /** New popup / New › entries: the enabled templates ("File" is the project view's own entry), then From Template…. */
@@ -283,7 +285,6 @@ export function activate(): () => void {
     ]),
     registerFileTemplateActions(),
     registerNewMenuGroups(),
-    activateSettingsPages(),
     syncTemplatesFromStorage(),
     watchTemplateProject(),
   ];

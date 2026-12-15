@@ -20,6 +20,7 @@ import { MessagesHost } from "@/workbench/messages";
 import {
   searchCategories,
   onEndpointsChanged,
+  onRunConfigurationsChanged,
   provideNotificationService,
   registerSettingsPage,
   searchEndpoints,
@@ -52,7 +53,7 @@ import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
 import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
-import { useI18n } from "@/platform/i18n";
+import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
   compareVersions,
@@ -567,6 +568,19 @@ describe("store", () => {
     setPluginsBackend(createMemoryPluginsBackend([], sampleCatalog()));
     expect(await installFromDisk("plugins/hello")).toBeNull();
     expect(usePlugins.getState().plugins).toEqual([]);
+  });
+
+  it.each([true, false])("releases the preview after the consent dialog closes (accepted: %s)", async (accepted) => {
+    const backend = createMemoryPluginsBackend([], sampleCatalog());
+    const releasePackagePreview = vi.fn(async () => {});
+    setPluginsBackend({ ...backend, releasePackagePreview });
+    setConsentPrompt(async () => {
+      expect(releasePackagePreview).not.toHaveBeenCalled();
+      return accepted ? { optional: [] } : null;
+    });
+
+    expect(await installFromDisk("plugins/hello")).toBe(accepted ? "hello" : null);
+    expect(releasePackagePreview).toHaveBeenCalledExactlyOnceWith("plugins/hello");
   });
 
   it("filters by name, id, author and contribution", () => {
@@ -1416,6 +1430,95 @@ describe("secrets", () => {
     await waitFor(() => expect(screen.getByText("Not set")).toBeInTheDocument());
     expect(await backend.secrets("ai")).toEqual([]);
   });
+  it("translates plugin headings, badges and permissions on locale changes, preserving plugin text", async () => {
+    const review = plugin({
+      id: "review",
+      name: "Settings",
+      status: "inactive",
+      depends: [{ id: "base", name: "Base", version: null, optional: false, state: "missing" }],
+      capabilities: [
+        {
+          id: "project.read",
+          risk: "low",
+          description: "Read files in the open project",
+          optional: false,
+          granted: true,
+        },
+        {
+          id: "editor.write",
+          risk: "medium",
+          description: "Change text in the editor",
+          optional: false,
+          granted: true,
+        },
+        {
+          id: "fs.read:Log",
+          risk: "high",
+          description: "Read files under Log, outside the project",
+          optional: false,
+          granted: true,
+        },
+      ],
+      contributions: [
+        { point: "secrets", label: "Token" },
+        { point: "languages", label: "Review" },
+        { point: "Log", label: "Refresh" },
+      ],
+    });
+    const ui = [{ pluginId: review.id, point: "secrets", key: "token", decl: { name: "token", label: "Token" } }];
+    setPluginsBackend({ ...backend, list: async () => ({ plugins: [review], activeTheme: null, ui }) });
+    render(<PluginsPage initialTab="installed" />);
+    expect(await screen.findByRole("heading", { name: "Secrets" })).toBeVisible();
+    try {
+      await act(() => setLocale("zh"));
+      const details = within(screen.getByLabelText("Settings 详细信息"));
+      for (const text of [
+        "已启用",
+        "未安装",
+        "低",
+        "中",
+        "高",
+        "读取当前项目中的文件",
+        "修改编辑器中的文本",
+        "读取项目外 Log 下的文件",
+      ]) {
+        expect(details.getByText(text)).toBeVisible();
+      }
+      for (const name of ["密钥", "权限", "语言", "Log"]) {
+        const region = screen.getByRole("region", { name });
+        expect(within(region).getByRole("heading", { name })).toBeVisible();
+      }
+      expect(screen.getByRole("list", { name: "密钥" })).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+      expect(screen.getByText("Refresh")).toBeVisible();
+      expect(within(screen.getByRole("list", { name: "已安装的插件" })).getByText("已安装")).toBeVisible();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+    expect(screen.getByText("Enabled")).toBeVisible();
+    expect(screen.getByText("Low")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Secrets" })).toBeVisible();
+  });
+
+  it("translates plugin permission templates without translating their arguments", async () => {
+    try {
+      await setLocale("zh");
+      for (const [id, expected] of [
+        ["net:Settings", "连接到 Settings（从项目所在的计算机）"],
+        ["net:setting:Settings", "连接到 `Settings` 设置中指定的主机（从项目所在的计算机）"],
+        ["net.http:setting:Settings", "通过未加密的 HTTP 连接到 `Settings` 设置中指定的主机（从项目所在的计算机）"],
+        ["process:Run", "运行 Run — 等同于在此计算机上运行任意代码"],
+        ["fs.write:Log", "修改项目外 Log 下的文件"],
+      ] as const) {
+        expect(capabilityDescription({ id, description: "", risk: "high", granted: false, optional: false })).toBe(
+          expected,
+        );
+      }
+    } finally {
+      await setLocale("en");
+    }
+  });
+
   it("shows a declared secret on the plugin's details page", async () => {
     const ai = plugin({ id: "ai", name: "AI Commit", contributions: [{ point: "secrets", label: "API key" }] });
     const snapshot = {
@@ -1788,7 +1891,7 @@ describe("marketplace", () => {
           capabilities: [
             {
               id: "net:api.example",
-              description: "Connect to api.example",
+              description: "Connect to api.example (from the machine the project is on)",
               risk: "medium",
               optional: true,
               granted: false,
@@ -1804,7 +1907,15 @@ describe("marketplace", () => {
       const done = installFromDisk("b");
       const reason = await screen.findByText("Fetches the schema you pick.");
       expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
-      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      expect(screen.getByText("Connect to api.example (from the machine the project is on)")).toBeInTheDocument();
+      try {
+        await act(() => setLocale("zh"));
+        expect(screen.getByText("连接到 api.example（从项目所在的计算机）")).toBeVisible();
+        expect(screen.getByText("中")).toBeVisible();
+        expect(screen.getByText("Fetches the schema you pick.")).toBeVisible();
+      } finally {
+        await act(() => setLocale("en"));
+      }
       // Only the capability that has one shows a reason.
       expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
       await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
@@ -2532,6 +2643,106 @@ it("asks the plugin for its routes once per plugin and again when they change", 
   expect(changed).toHaveBeenCalledTimes(1);
   stop();
 
+  const runChanged = vi.fn();
+  const stopRun = onRunConfigurationsChanged(runChanged);
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/other" });
+  expect(runChanged).not.toHaveBeenCalled();
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/p" });
+  expect(runChanged).toHaveBeenCalledTimes(1);
+  stopRun();
+
   syncUiContributions([], plugins);
   expect(await searchEndpoints("/p")).toEqual([]);
+});
+
+describe("per-project plugin enablement", () => {
+  it("supports Enable Only for This Project, Disable for This Project, checkbox toggle, and hides runtime chrome when disabled", async () => {
+    const user = userEvent.setup();
+    useProject.setState({ project: { root: "/proj/work", trusted: true } as ProjectInfo });
+    backend = createMemoryPluginsBackend([
+      plugin({
+        id: "slack",
+        name: "Slack",
+        enabled: true,
+        globalEnabled: true,
+        projectOverride: null,
+        status: "active",
+      }),
+    ]);
+    setPluginsBackend(backend);
+    await refreshPlugins();
+
+    const stopUi = startRuntimeUi();
+    try {
+      // Runtime status item from Slack is visible while enabled.
+      const statusItem = { text: "Slack", tooltip: "Connected", command: null, menu: [] };
+      act(() => handlePluginEvent({ type: "statusItemChanged", pluginId: "slack", id: "status", item: statusItem }));
+      expect(usePluginStatusItems.getState().items.get("slack/status")?.item.text).toBe("Slack");
+
+      render(
+        <>
+          <PluginsPage />
+          <ContextMenuHost />
+          <MessagesHost />
+        </>,
+      );
+
+      // Switch to Installed tab, then open scope menu -> "Enable Only for This Project".
+      await user.click(screen.getByRole("tab", { name: "Installed" }));
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable Only for This Project" }));
+
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(true);
+        expect(p?.globalEnabled).toBe(false);
+        expect(p?.projectOverride).toBe(true);
+      });
+      expect(screen.getByText("This project")).toBeInTheDocument();
+      expect(screen.getByText("Enabled for this project (disabled globally)")).toBeInTheDocument();
+
+      // Unchecking the row checkbox toggles the project override off (inheriting global disabled).
+      const checkbox = screen.getByRole("checkbox", { name: "Disable Slack" });
+      await user.click(checkbox);
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(false);
+        expect(p?.globalEnabled).toBe(false);
+        expect(p?.projectOverride).toBeNull();
+      });
+
+      // Broadcast notifications for Slack are ignored while disabled in this project window.
+      const notesBefore = notes.length;
+      act(() =>
+        handlePluginEvent({
+          type: "notification",
+          pluginId: "slack",
+          level: "info",
+          title: "New message",
+          body: "Should be suppressed",
+          actions: [],
+        }),
+      );
+      expect(notes.length).toBe(notesBefore);
+
+      // Re-enable globally, then Disable for This Project.
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable Globally" }));
+      await waitFor(() => expect(usePlugins.getState().plugins.find((x) => x.id === "slack")?.enabled).toBe(true));
+
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Disable for This Project" }));
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(false);
+        expect(p?.globalEnabled).toBe(true);
+        expect(p?.projectOverride).toBe(false);
+      });
+      expect(screen.getByText("Disabled for project")).toBeInTheDocument();
+      expect(screen.getByText("Disabled for this project (enabled globally)")).toBeInTheDocument();
+    } finally {
+      stopUi();
+      useProject.setState({ project: null });
+    }
+  });
 });

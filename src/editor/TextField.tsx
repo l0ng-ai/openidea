@@ -19,7 +19,7 @@ export const fieldEcho = Annotation.define<boolean>();
 
 /** Created once: every `EditorView.theme` call mounts new CSS rules into the document. */
 const FIELD_THEME = EditorView.theme({
-  "&": { height: "100%", backgroundColor: "transparent" },
+  "&": { height: "100%", backgroundColor: "transparent", "--cm-corner-inset": "0px" },
   ".cm-scroller": {
     backgroundColor: "transparent",
     fontFamily: "inherit",
@@ -30,7 +30,7 @@ const FIELD_THEME = EditorView.theme({
   // dark theme the caret (native, or drawn with Vim) did not show (#7433).
   ".cm-content": { padding: "6px var(--pad, 10px)", caretColor: "var(--caret, var(--fg-strong))" },
   ...caretStyles,
-  ".cm-line": { padding: "0" },
+  "> .cm-scroller > .cm-content > .cm-line": { padding: "0" },
   ".cm-placeholder": {
     color: "var(--fg-subtle)",
     fontFamily: "var(--font-ui)",
@@ -140,7 +140,6 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
           FIELD_THEME,
           history(),
           imeSyllableSpaces,
-          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
           readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
           Prec.highest(
@@ -186,6 +185,9 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               return false;
             },
           }),
+          // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
+          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
+          EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
           EditorView.contentAttributes.of({
             "aria-label": ariaLabel ?? "",
             "aria-multiline": "true",

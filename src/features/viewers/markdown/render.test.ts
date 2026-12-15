@@ -8,6 +8,7 @@ import {
   headingLine,
   isRenderedFence,
   joinPath,
+  parseMarkdownBlocks,
   previewLineAtOffset,
   previewOffsetForLine,
   renderMarkdown,
@@ -363,6 +364,18 @@ describe("markdown preview rendering", () => {
     expect(slugify("Hello, World! v2")).toBe("hello-world-v2");
   });
 
+  it("reserves literal and generated heading anchors in document order", () => {
+    const titles = ["Setup", "Setup-1", "Setup", "Setup-2", "Setup"];
+    const text = titles.map((title) => "## " + title).join("\n\n");
+    const slugs = ["setup", "setup-1", "setup-2", "setup-2-1", "setup-3"];
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(text);
+    expect([...root.querySelectorAll("h2")].map((heading) => heading.id)).toEqual(
+      slugs.map((slug) => "user-content-" + slug),
+    );
+    expect(slugs.map((slug) => headingLine(text, slug))).toEqual([0, 2, 4, 6, 8]);
+  });
+
   it("finds the source line of a heading anchor, as a link from another file opens there", () => {
     const text = [
       "---",
@@ -549,9 +562,14 @@ describe("markdown preview re-rendering", () => {
     ] as const) {
       const render = createMarkdownRenderer();
       same(render, readme);
+      // Byte offsets can land inside a large fence as the README grows. Edit small
+      // paragraph blocks so the budget measures cache reuse, not the fixture's block size.
+      const paragraphs = parseMarkdownBlocks(readme).filter((b) => b.html.startsWith("<p>") && b.html.length < 500);
+      const lines = readme.split("\n");
+      expect(paragraphs.length).toBeGreaterThan(3);
       for (const at of [0.1, 0.5, 0.9]) {
-        const from = Math.floor(readme.length * at);
-        const i = from + readme.slice(from).search(/\n\n[A-Z][a-z]/) + 2;
+        const line = paragraphs[Math.floor(paragraphs.length * at)]!.line;
+        const i = lines.slice(0, line).reduce((offset, text) => offset + text.length + 1, 0);
         const edited = `${readme.slice(0, i)}Typed ${readme.slice(i)}`;
         const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
         const html = render(edited);

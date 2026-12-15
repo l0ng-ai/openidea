@@ -10,13 +10,15 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a>
+  <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>下载</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh/zh">文档</a>
+  <a href="https://openidea.sh/zh">官网</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/zh/introduction">文档</a>
   &nbsp;·&nbsp;
   <a href="#性能对比">性能对比</a>
   &nbsp;·&nbsp;
@@ -85,7 +87,7 @@ WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 - 微信群，扫码加入：
 
-  <img src=".github/assets/wechat-group-6.png" alt="微信群二维码" width="200">
+  <img src=".github/assets/wechat-group-7.png" alt="微信群二维码" width="200">
 
 - 参与贡献：参见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[贡献者文档](https://openidea.sh/zh/contribute/setup)。
 

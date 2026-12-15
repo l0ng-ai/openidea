@@ -9,6 +9,7 @@ mod backend;
 mod cli;
 mod ops;
 mod shelf;
+mod unversioned;
 mod workspace;
 mod xml;
 

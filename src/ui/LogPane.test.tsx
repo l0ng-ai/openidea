@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { LogPane, type LogLine } from "./LogPane";
+import { PopupDocument } from "./popupDocument";
 
 type Push = (l: LogLine) => void;
 
@@ -109,6 +110,37 @@ describe("LogPane", () => {
     const setData = vi.fn();
     fireEvent.copy(log, { clipboardData: { setData } });
     expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
+  });
+
+  it("selects and copies the whole buffer after the pane moves into a detached window's document", () => {
+    usePlatform.setState({ os: "macos" });
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const s = source();
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+      runFrames();
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      log.focus();
+      // macOS Edit › Select All asks the body with `selectstart` first.
+      const selectStart = new Event("selectstart", { bubbles: true, cancelable: true });
+      doc.body.dispatchEvent(selectStart);
+      expect(selectStart.defaultPrevented).toBe(true);
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
+    } finally {
+      frame.remove();
+    }
   });
 
   it("restarts the source when a toggle flips", () => {

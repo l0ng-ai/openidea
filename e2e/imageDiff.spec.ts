@@ -21,6 +21,10 @@ async function pngVersions(page: Page) {
   });
 }
 
+function modeButton(page: Page, name: "Side by side" | "Swipe" | "Onion skin" | "Difference") {
+  return page.getByRole("toolbar", { name: "Image diff" }).getByRole("radio", { name });
+}
+
 async function expectCount(page: Page, count: number) {
   await expect(
     page.getByRole("status").filter({ hasText: new RegExp(`^${count} changed pixels?$`, "i") }),
@@ -53,9 +57,7 @@ test("Commit Changes renders a PNG and highlights one alpha-only change", async 
   );
   await page.keyboard.press("Meta+k");
   await page.getByRole("tree", { name: "Changes" }).getByText(file, { exact: true }).dblclick();
-  const toolbar = page.getByRole("toolbar", { name: "Image diff" });
-  const highlight = toolbar.getByRole("button", { name: "Highlight changed pixels" });
-  await highlight.click();
+  await modeButton(page, "Difference").click();
   await expectCount(page, 1);
   const mask = page.getByLabel("Pixel difference mask");
   await expect(mask).toBeVisible();
@@ -67,7 +69,7 @@ test("Commit Changes renders a PNG and highlights one alpha-only change", async 
   expect(pixels).toHaveLength(12);
   expect(pixels.filter((pixel) => pixel !== pixels[0])).toEqual([pixels[6]]);
   expect(pixels[6]).not.toBe(pixels[0]);
-  await highlight.click();
+  await modeButton(page, "Side by side").click();
   await expect(mask).toBeHidden();
   expect(await ipcCalls(page, "vcs_image_at")).toContainEqual({ path, rev: "HEAD" });
   expect(await ipcCalls(page, "fs_read_image")).toContainEqual({ path });
@@ -94,10 +96,9 @@ test("staged and unstaged PNG diffs compare the index with the specified side", 
       },
       { side, root: ROOT },
     );
-    const highlight = page.getByRole("button", { name: "Highlight changed pixels" });
-    await highlight.click();
+    await modeButton(page, "Difference").click();
     await expectCount(page, count);
-    await highlight.click();
+    await modeButton(page, "Side by side").click();
   }
 });
 
@@ -119,7 +120,7 @@ test("the three-way PNG diff labels each revision and compares all three pairs",
     await expect(page.getByRole("img", { name: label, exact: true })).toHaveAttribute("src", url);
   }
   const toolbar = page.getByRole("toolbar", { name: "Image diff" });
-  await toolbar.getByRole("button", { name: "Highlight changed pixels" }).click();
+  await modeButton(page, "Difference").click();
   await expectCount(page, 1);
   for (const [pair, count] of [
     ["Staged (index) ↔ Local Version", 2],
@@ -180,7 +181,7 @@ for (const ext of ["jpg", "jpeg", "webp", "svg"] as const) {
       { path, oldPath, ext },
     );
     const toolbar = page.getByRole("toolbar", { name: "Image diff" });
-    await toolbar.getByRole("button", { name: "Highlight changed pixels" }).click();
+    await modeButton(page, "Difference").click();
     await expectCount(page, ext === "svg" ? 0 : 48);
     expect(await ipcCalls(page, "fs_read_image")).toEqual([]);
     if (ext === "svg") {
@@ -233,8 +234,13 @@ for (const [scenario, count] of [
       await expect(page.getByRole("img", { name: rev })).toBeVisible();
       const reads = await ipcCalls(page, "vcs_image_at");
       expect(new Set(reads.map((call) => call.rev))).toEqual(new Set([rev]));
+      for (const stacked of ["Swipe", "Onion skin"] as const) {
+        await modeButton(page, stacked).click();
+        await expect(page.getByText(missing + ": No image on this side", { exact: true })).toBeVisible();
+        await expect(page.getByRole("img", { name: rev })).toBeVisible();
+      }
     }
-    await page.getByRole("button", { name: "Highlight changed pixels" }).click();
+    await modeButton(page, "Difference").click();
     await expectCount(page, count);
     if (scenario === "cropped") {
       const changed = await page.getByLabel("Pixel difference mask").evaluate((element) => {
@@ -246,3 +252,119 @@ for (const [scenario, count] of [
     }
   });
 }
+
+test("remembers the comparison mode across image diffs and restarts", async ({ workbench: page }) => {
+  const open = async () => {
+    await stubDesktop(page);
+    await page.evaluate(async (png) => {
+      const input = "/src/features/vcs/diffInput.ts";
+      const { openDiff, commitFileDiffData } = await import(/* @vite-ignore */ input);
+      window.__ipc.handlers.vcs_image_at = () => "data:image/png;base64," + png;
+      await openDiff(
+        commitFileDiffData(
+          { id: "22222222", shortId: "22222222", parents: ["11111111"], repo: "/dev/acme-api" },
+          { path: "snapshot.png", kind: "modified" },
+        ),
+      );
+    }, originalPng);
+    return modeButton(page, "Difference");
+  };
+  const difference = await open();
+  await expect(modeButton(page, "Side by side")).toHaveAttribute("aria-checked", "true");
+  await difference.click();
+  await expectCount(page, 0);
+
+  await page.reload();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.locator("#splash")).toHaveCount(0);
+  const restored = await open();
+  await expect(restored).toHaveAttribute("aria-checked", "true");
+  await expectCount(page, 0);
+  await expect(page.getByRole("button", { name: "Fit to Window" })).toHaveAttribute("aria-pressed", "true");
+  await modeButton(page, "Side by side").click();
+
+  await page.reload();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.locator("#splash")).toHaveCount(0);
+  await expect(await open()).toHaveAttribute("aria-checked", "false");
+});
+
+async function openTwoColourDiff(page: Page) {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const paint = (colour: string) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 200;
+      canvas.height = 100;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = colour;
+      ctx.fillRect(0, 0, 200, 100);
+      return canvas.toDataURL();
+    };
+    const before = paint("teal");
+    const after = paint("orange");
+    window.__ipc.handlers.vcs_image_at = ({ rev }) => (rev === "11111111" ? before : after);
+    const input = "/src/features/vcs/diffInput.ts";
+    const { openDiff, commitFileDiffData } = await import(/* @vite-ignore */ input);
+    await openDiff(
+      commitFileDiffData(
+        { id: "22222222", shortId: "22222222", parents: ["11111111"], repo: "/dev/acme-api" },
+        { path: "banner.png", kind: "modified" },
+      ),
+    );
+  });
+}
+
+test("Swipe stacks both revisions behind a divider moved by drag and keyboard", async ({ workbench: page }) => {
+  await openTwoColourDiff(page);
+  await modeButton(page, "Swipe").click();
+  const pane = page.getByRole("region", { name: "11111111 ↔ 22222222" });
+  const before = pane.getByRole("img", { name: "11111111" });
+  const after = pane.getByRole("img", { name: "22222222" });
+  const divider = page.getByRole("slider", { name: "Swipe divider" });
+  await expect(divider).toHaveAttribute("aria-valuenow", "50");
+
+  for (const size of ["Actual Size", "Fit to Window"]) {
+    await page.getByRole("button", { name: size }).click();
+    const [beforeBox, afterBox] = [await before.boundingBox(), await after.boundingBox()];
+    expect(afterBox).toEqual(beforeBox);
+  }
+
+  const box = (await before.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(divider).toHaveAttribute("aria-valuenow", "25");
+  await expect(divider).toBeFocused();
+  const clip = () => after.locator("..").evaluate((element) => getComputedStyle(element).clipPath);
+  expect(await clip()).toBe("inset(0px 0px 0px 25%)");
+
+  await page.keyboard.press("ArrowRight");
+  await expect(divider).toHaveAttribute("aria-valuenow", "26");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(divider).toHaveAttribute("aria-valuetext", "16%");
+  await page.keyboard.press("Home");
+  expect(await clip()).toBe("inset(0px 0px 0px 0%)");
+});
+
+test("Onion skin fades the after revision over the before one", async ({ workbench: page }) => {
+  await openTwoColourDiff(page);
+  await modeButton(page, "Onion skin").click();
+  const pane = page.getByRole("region", { name: "11111111 ↔ 22222222" });
+  const before = pane.getByRole("img", { name: "11111111" });
+  const after = pane.getByRole("img", { name: "22222222" });
+  const opacity = pane.getByRole("slider", { name: "After opacity" });
+  await expect(opacity).toHaveValue("50");
+  const layerOpacity = () => after.locator("..").evaluate((element) => getComputedStyle(element).opacity);
+  expect(await layerOpacity()).toBe("0.5");
+  for (const size of ["Actual Size", "Fit to Window"]) {
+    await page.getByRole("button", { name: size }).click();
+    expect(await after.boundingBox()).toEqual(await before.boundingBox());
+  }
+  await opacity.focus();
+  await page.keyboard.press("End");
+  expect(await layerOpacity()).toBe("1");
+  await page.keyboard.press("Home");
+  expect(await layerOpacity()).toBe("0");
+});

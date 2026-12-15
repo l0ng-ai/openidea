@@ -17,6 +17,7 @@ import {
   type DbOptions,
   type DbProperty,
   type DbSnowflake,
+  type DbAuth,
   type DbSnowflakeAuth,
   type DbSsh,
   type SshAuth,
@@ -28,7 +29,9 @@ import { executeAction } from "@/platform/actions";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import { tx, txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { hostSupports } from "@/platform/hostCommands";
+import { hasMachineRoute } from "@/platform/tauriCore";
+import { hostOs, useRemote } from "@/platform/remote";
 import { sshLabel as configLabel } from "@/platform/remoteSettings";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, IconButton, Input, Select, Tabs, T, type SelectOption } from "@/ui";
@@ -102,6 +105,11 @@ const SSH_AUTH: Array<SelectOption<SshAuth>> = [
   { value: "openSsh", label: "OpenSSH config and authentication agent" },
   { value: "password", label: "Password" },
   { value: "keyPair", label: "Key pair" },
+];
+
+const SQL_SERVER_AUTH: Array<SelectOption<DbAuth>> = [
+  { value: "userPassword", label: "User & Password" },
+  { value: "windows", label: "Windows credentials" },
 ];
 
 const SNOWFLAKE_AUTH: Array<SelectOption<DbSnowflakeAuth>> = [
@@ -211,7 +219,9 @@ const parseSecs = (v: string) => {
 };
 
 const windowsAbsolutePath = /^(?:[A-Za-z]:[/\\]|[/\\]{2})/;
-const jdbcUrlPlaceholder = /<[^>]+>|\{(?:host|port|database|file)\}/;
+// `{name:pattern:default}`: the pattern is ignored, the default runs to the closing brace.
+const jdbcTemplatePlaceholder = /\{(host|port|database|file)(?::[^:}]*(?::([^}]*))?)?\}/g;
+const jdbcUrlPlaceholder = /<[^>]+>|\{(?:host|port|database|file)(?::[^}]*)?\}/;
 
 function absoluteDatabaseFile(path: string, root: string | undefined): boolean {
   return root && windowsAbsolutePath.test(root)
@@ -649,7 +659,8 @@ export function SourceDialog({
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
   // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
-  const externalAvailable = !sqlite && !snowflake && !jdbc && isTauri() && !remote && !s.pluginOwner;
+  const externalAvailable =
+    !sqlite && !snowflake && !jdbc && isTauri() && !remote && !hasMachineRoute() && !s.pluginOwner;
   const sf: DbSnowflake = { ...blankSnowflake(), ...s.snowflake };
   const urlOnly = !sqlite && !jdbc && !!s.urlOnly;
   const parsedUrl = urlOnly ? parseSourceUrl(s.url ?? "") : null;
@@ -659,6 +670,9 @@ export function SourceDialog({
     setS((x) => ({ ...x, snowflake: { ...blankSnowflake(), ...x.snowflake, ...patch } }));
   };
   const browserSignIn = snowflake && snowflakeAuth === "browser";
+  // SQL Server integrated security runs where the connection is made: offered on a Windows host.
+  const sqlServerAuth = s.driver === "sqlServer" && (hostOs() === "windows" || s.auth === "windows");
+  const windowsAuth = sqlServerAuth && s.auth === "windows";
   const urlValid = !!parsedUrl && parsedUrl.source.driver === s.driver;
   const host = urlOnly ? (parsedUrl?.source.host ?? "") : (s.host ?? "");
   const database = urlOnly ? (parsedUrl?.source.database ?? "") : (s.database ?? "");
@@ -691,10 +705,12 @@ export function SourceDialog({
           : null
     : null;
   const template = jdbcProfile?.urlTemplate ?? "";
-  const templateFields = (["host", "port", "database", "file"] as const).filter((key) => template.includes(`{${key}}`));
+  const templateKeys = new Set([...template.matchAll(jdbcTemplatePlaceholder)].map((match) => match[1]));
+  const templateFields = (["host", "port", "database", "file"] as const).filter((key) => templateKeys.has(key));
   const renderedUrl = template.replace(
-    /\{(host|port|database|file)\}/g,
-    (token, key: "host" | "port" | "database" | "file") => String(s[key] || token),
+    jdbcTemplatePlaceholder,
+    (token, key: "host" | "port" | "database" | "file", fallback: string | undefined) =>
+      String(s[key] || (fallback ?? token)),
   );
   const fromTemplate = !duckdb && !!templateFields.length && (s.url === template || s.url === renderedUrl);
   const duckDbFile = duckdb && duckDbMode === "file" ? jdbcDatabaseFile(s.file, projectRoot) : null;
@@ -798,6 +814,7 @@ export function SourceDialog({
   /** What is saved / tested: a preset's port when the field was left empty. */
   const effective = (): DataSource => ({
     ...s,
+    ...(windowsAuth ? { user: "", savePassword: false } : { auth: undefined }),
     name,
     port: s.port ?? (s.vendor ? vendor.port : null),
     ...(externalTunnel ? { ssh: null } : {}),
@@ -972,8 +989,8 @@ export function SourceDialog({
       } else {
         const v = await call(
           request === null
-            ? commands.dbTest(source, lakeMode ? null : (password ?? null), secret)
-            : commands.dbTestExternalTunnel(request, source, password ?? null),
+            ? commands.dbTest(source, lakeMode || windowsAuth ? null : (password ?? null), secret)
+            : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
       }
@@ -1008,12 +1025,14 @@ export function SourceDialog({
     try {
       const source = { ...draft, properties: draft.properties?.filter((p) => p.name?.trim()) ?? [] };
       // An older host can discard DuckLake settings when saving a regular source.
+      if (source.duckLake && !hostSupports("db_approve_ducklake_source"))
+        throw new Error(tx("Update the remote OpenIDEA server to save DuckLake data sources."));
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
       await saveSource(
         source,
-        lakeMode ? null : sqlite || password === undefined ? undefined : password || null,
+        lakeMode || windowsAuth ? null : sqlite || password === undefined ? undefined : password || null,
         !sshOn || sshSecret === undefined || sshUsed.auth === "openSsh" ? undefined : sshSecret || null,
       );
       if (useDatabase.getState().dialog === dialog) closeDialog();
@@ -1444,15 +1463,32 @@ export function SourceDialog({
               <span className={styles.formHint}>{tx`Reached from the SSH host ${sshLabel({ ssh: sshUsed })}.`}</span>
             </>
           )}
-          <label className={styles.formLabel} htmlFor="db-user">
-            <T>User:</T>
-          </label>
-          <Input
-            id="db-user"
-            value={s.user ?? ""}
-            placeholder={urlOnly ? "from the URL" : ""}
-            onChange={(e) => set({ user: e.target.value })}
-          />
+          {sqlServerAuth && (
+            <>
+              <span className={styles.formLabel}>
+                <T>Authentication:</T>
+              </span>
+              <Select
+                aria-label="SQL Server authentication"
+                value={s.auth ?? "userPassword"}
+                options={SQL_SERVER_AUTH}
+                onChange={(auth) => set({ auth })}
+              />
+            </>
+          )}
+          {!windowsAuth && (
+            <>
+              <label className={styles.formLabel} htmlFor="db-user">
+                <T>User:</T>
+              </label>
+              <Input
+                id="db-user"
+                value={s.user ?? ""}
+                placeholder={urlOnly ? "from the URL" : ""}
+                onChange={(e) => set({ user: e.target.value })}
+              />
+            </>
+          )}
           {snowflake && (
             <>
               <span className={styles.formLabel}>
@@ -1484,10 +1520,10 @@ export function SourceDialog({
               </span>
             </>
           )}
-          <label className={styles.formLabel} htmlFor="db-password" hidden={browserSignIn}>
+          <label className={styles.formLabel} htmlFor="db-password" hidden={browserSignIn || windowsAuth}>
             {tx(snowflake ? snowflakeSecretLabel(snowflakeAuth) : "Password:")}
           </label>
-          <div className={styles.formRow} hidden={browserSignIn}>
+          <div className={styles.formRow} hidden={browserSignIn || windowsAuth}>
             <Input
               id="db-password"
               className={styles.fill}

@@ -6,6 +6,7 @@ const results: LibraryGroup[][] = [];
 const streamed: LibraryGroup[][] = [];
 /** The next request never answers (discovery still running). */
 let hang = false;
+let refreshLsp: ((event: { kind: string }) => void) | undefined;
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -27,7 +28,12 @@ vi.mock("@/platform/ipc", () => ({
   isCancelled: () => false,
   isTauri: () => true,
   nextRequestId: () => 1,
-  onIdeEvent: () => () => {},
+  onIdeEvent: (kind: string, listener: typeof refreshLsp) => {
+    if (kind === "lspRefresh") refreshLsp = listener;
+    return () => {
+      if (kind === "lspRefresh") refreshLsp = undefined;
+    };
+  },
 }));
 
 const { activate } = await import("./index");
@@ -48,6 +54,26 @@ describe("External Libraries refresh", () => {
     streamed.length = 0;
     hang = false;
     useEditorRegistry.setState({ active: null });
+  });
+
+  it("reloads resolved libraries when the Java import finishes", async () => {
+    useProject.setState({
+      project: { root: "/p", trusted: true } as ReturnType<typeof useProject.getState>["project"],
+    });
+    results.push([]);
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(results).toHaveLength(0));
+      results.push([{ name: "Gradle: g:lib:1", kind: "gradle", roots: [{ name: "lib-1.jar", path: "/lib-1.jar" }] }]);
+      refreshLsp?.({ kind: "javaClasspath" });
+      await vi.waitFor(() =>
+        expect(useProjectViewRoots.getState().roots.get("externalLibraries")?.children?.[0]?.label).toBe(
+          "Gradle: g:lib:1",
+        ),
+      );
+    } finally {
+      dispose();
+    }
   });
 
   it("replaces the node in place when the libraries change", async () => {
@@ -77,6 +103,22 @@ describe("External Libraries refresh", () => {
     stop();
     dispose();
     expect(useProjectViewRoots.getState().roots.has("externalLibraries")).toBe(false);
+  });
+
+  it("lists the libraries again when the excluded files change", async () => {
+    type State = ReturnType<typeof useProject.getState>;
+    // Project Structure changes arrive as projectRootsChanged; files.exclude changes don't.
+    const settings = (exclude: string[]) => ({ files: { exclude } }) as unknown as State["settings"];
+    useProject.setState({ project: { root: "/p", trusted: true } as State["project"], settings: settings([]) });
+    results.push([rust("1.0.19")]);
+    const dispose = activate();
+    const label = () =>
+      useProjectViewRoots.getState().roots.get("externalLibraries")?.children?.[0]?.children?.[0]?.label;
+    await vi.waitFor(() => expect(label()).toBe("itoa 1.0.19"));
+    results.push([rust("0.8.0")]);
+    useProject.setState({ settings: settings(["**/scratch"]) });
+    await vi.waitFor(() => expect(label()).toBe("itoa 0.8.0"));
+    dispose();
   });
 
   it("drops the previous project's libraries while the next project's are discovered", async () => {

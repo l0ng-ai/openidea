@@ -1,4 +1,5 @@
 /** An agent task as an editor tab: the conversation and a composer. */
+import { firstEntry } from "./historyPage";
 import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
@@ -6,7 +7,16 @@ import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
 import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import styles from "./Session.module.css";
 import autoStyles from "./Automations.module.css";
@@ -34,6 +44,7 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
+import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
   focusedSession,
   registerReachableSession,
@@ -63,13 +74,22 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
   });
 }
 
+// Subscribe at the two consumers so streamed text doesn't render the composer or question forms.
+function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
+  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(session) ?? 0);
+  return <Stream {...props} revision={revision} />;
+}
+
+function LiveHeader(props: Omit<ComponentProps<typeof SessionHeader>, "entriesRevision">) {
+  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(props.task.id) ?? 0);
+  return <SessionHeader {...props} entriesRevision={revision} />;
+}
+
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
-  // Streamed text grows `entries` in place: the revision says to read it again.
-  const entriesRevision = useAgentsWhileShown(shown, (s) => s.entryRevisions.get(id) ?? 0);
   const { changes, commits } = useTaskChanges(id);
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
@@ -81,7 +101,6 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [path, setPath] = useState<string[]>([]);
   const view = path.at(-1) ?? null;
   const viewEntries = useAgentsWhileShown(shown, (s) => s.entries.get(entriesKey(id, view)));
-  const viewRevision = useAgentsWhileShown(shown, (s) => s.entryRevisions.get(entriesKey(id, view)) ?? 0);
   const loadError = useAgents((s) => s.entryLoads.get(entriesKey(id, view))?.error);
   // Each subagent's card, from its parent's conversation.
   const cards = useAgentsWhileShown(
@@ -109,6 +128,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
   const [finding, setFinding] = useState(false);
   const [findFocus, setFindFocus] = useState(0);
+  const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
@@ -121,6 +141,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
+      openTurns: () => setTurnsRequest((n) => n + 1),
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
     [canFocusInput, id],
@@ -138,6 +159,15 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
+  const jump = useObservabilityUi((s) => (s.jump?.task === id ? s.jump : undefined));
+  if (shown && jump) {
+    if (typeof jump.target === "string") {
+      if (path.length !== 1 || view !== jump.target) setPath([jump.target]);
+    } else if (view) setPath([]);
+  }
+  useLayoutEffect(() => {
+    if (shown && typeof jump?.target === "string") useObservabilityUi.setState({ jump: undefined });
+  }, [shown, jump]);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
@@ -153,10 +183,9 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     >
       <div className={styles.conversation}>
         {!view && (
-          <SessionHeader
+          <LiveHeader
             task={task}
             entries={entries ?? null}
-            entriesRevision={entriesRevision}
             head={head}
             onFocusComposer={() => setInputFocus((n) => n + 1)}
           />
@@ -165,17 +194,19 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
         <FoldedContent.Provider value={finding && shown}>
-          <Stream
+          <SessionStream
             key={view ?? ""}
             task={task}
             entries={viewEntries ?? null}
-            revision={viewRevision}
+            session={entriesKey(id, view)}
             loadError={loadError}
             subagent={view ? (cards.at(-1) ?? null) : null}
-            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
+            rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
+            traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
             finding={finding}
             findFocus={findFocus}
+            turnsRequest={turnsRequest}
             fontZoom={fontZoom}
             onCloseFind={() => setFinding(false)}
             drafts={drafts}
@@ -197,6 +228,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
               commits={commits}
               onOpenChanges={() => openTaskChanges(id)}
               onOpenSubagent={openSubagent}
+              onOpenUsageFacet={(facet) => openSessionUsage(id, facet)}
             />
           </>
         )}

@@ -146,7 +146,7 @@ describe("ExportTestResultsDialog", () => {
     messages.confirm.mockResolvedValueOnce(true);
     press("OK");
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(commands.fsDelete).toHaveBeenCalledWith("/work/app/out.html");
+    expect(commands.fsDelete).toHaveBeenCalledWith("/work/app/out.html", false);
     expect(written.map((w) => w.path)).toEqual(["/work/app/out.html"]);
   });
 

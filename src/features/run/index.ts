@@ -4,6 +4,7 @@
  */
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
+import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
@@ -34,6 +35,7 @@ import {
   registerTitleItem,
   registerToolWindow,
   onBuildCompleted,
+  onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
@@ -62,6 +64,8 @@ import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
+import { androidDebugRefused, debugAndroidRun } from "./androidDebug";
+import { ANDROID_KIND } from "./androidType";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
@@ -75,6 +79,7 @@ import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
+import { invalidateCargoTargets } from "./cargoTargets";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
@@ -108,9 +113,20 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
+import {
+  avdOf,
+  chosenAndroidDevice,
+  initAndroidDeviceProvider,
+  launchAvd,
+  refreshAndroidDevices,
+  stopEmulator,
+} from "./androidDevices";
+import { openAndroidPairDialog } from "./AndroidPairDialog";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
+import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -119,6 +135,7 @@ import { markdownCommandGutter } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateThreadDumps } from "./threadDump/actions";
+import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
 import {
   adoptTemporary,
@@ -153,7 +170,8 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
-import { onDevice } from "./devices";
+import { withChosenVariant } from "./androidVariantRun";
+import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
 
@@ -217,7 +235,7 @@ async function runSelected(arg?: unknown) {
   // otherwise it restarts the running one.
   const target = config.allowParallel
     ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions);
+    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
   if (target) {
     target.rerun?.();
     return;
@@ -238,13 +256,18 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
 }
 
 async function debugLaunch(config: RunConfig, chain: readonly string[], show?: boolean): Promise<void> {
+  // An Android App is refused (remote development, no debugger) before an emulator is started for it.
+  const android = config.kind === ANDROID_KIND;
+  if (android && (await androidDebugRefused(config, show))) return;
+  config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);
   } catch (e) {
     return notifyCwdError(config, e);
   }
   try {
-    config = await onDevice(config, "debug");
+    // An Android App's run gets the device ready itself, where Stop can end the wait for an emulator.
+    if (!android) config = await onDevice(config, "debug");
   } catch (e) {
     notifications().notify({
       group: "run",
@@ -291,6 +314,11 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // A plugin configuration whose debugger attaches to a process the run starts.
   if (attachesToChild(config) && getAction("debug.attach")) {
     await debugAttachingToChild(config, { show, prepared: true, typePrepared });
+    return;
+  }
+  // An Android App: started with `am start -D` on the chosen device, the JDWP debugger attaches to it.
+  if (android && getAction("debug.androidApp")) {
+    await debugAndroidRun(config, show);
     return;
   }
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
@@ -384,7 +412,7 @@ async function runContext(debug: boolean, arg?: unknown) {
 
 /** "Current File" stays selected after running the file's context (which adopts a temporary configuration). */
 async function runCurrentFile(debug: boolean) {
-  await runContext(debug);
+  await runContext(debug, CURRENT_FILE);
   selectConfig(CURRENT_FILE);
 }
 
@@ -483,16 +511,18 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved, select } = arg as {
+    const { config, temporary, saved, select, mavenGoal } = arg as {
       config: RunConfig;
       temporary?: boolean;
       saved?: boolean;
       select?: boolean;
+      mavenGoal?: boolean;
     };
-    // `saved`: a rerun launches the configuration as saved now, edited since it started.
-    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
+    // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
+    if (saved)
+      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
-    return temporary ? adoptTemporary(config, select) : config;
+    return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
   return arg as RunConfig;
 }
@@ -585,10 +615,21 @@ function useRunningCount(): number | null {
 const CONFIG_FILES =
   /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
+const RELOAD_DEBOUNCE_MS = 300;
+const RELOAD_MAX_WAIT_MS = 1000;
 let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+let reloadFirstAt: number | undefined;
 function scheduleReload() {
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => void loadConfigs(), 300);
+  const now = Date.now();
+  reloadFirstAt ??= now;
+  const remaining = Math.max(0, RELOAD_MAX_WAIT_MS - (now - reloadFirstAt));
+  const delay = Math.min(RELOAD_DEBOUNCE_MS, remaining);
+  reloadTimer = setTimeout(() => {
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
+    void loadConfigs();
+  }, delay);
 }
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
@@ -750,6 +791,7 @@ export function activate(): () => void {
     registerExternalTools(),
     activateStackTrace(),
     activateThreadDumps(),
+    activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
     installBuildTomcatSync(),
     trackRecentConfigurations(),
@@ -765,6 +807,7 @@ export function activate(): () => void {
       for (const root of before) if (!after.includes(root)) void cleanupRemovedProject(root);
     }),
     registerEditorContribution({ id: "run.targets", order: 55, extensions: runGutter }),
+    registerEditorContribution({ id: "run.makeTargets", order: 58, extensions: makeGutter }),
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
@@ -882,6 +925,76 @@ export function activate(): () => void {
             notifications().notify({ level: "error", title: "Cannot select the CMake profile", body: String(e) });
           }
         },
+      },
+      {
+        id: "run.androidChooseVariant",
+        title: "Select Build Variant…",
+        category: "Build",
+        keywords: ["android", "build variant", "flavor", "build type", "debug", "release"],
+        when: "projectOpen && androidProject",
+        run: () => toggleAndroidVariants(),
+      },
+      {
+        id: "run.androidSelectVariant",
+        title: "Use Build Variant",
+        category: "Build",
+        hidden: true,
+        run: async ({ arg }) => {
+          const { module, variant } = (arg ?? {}) as { module?: string | null; variant?: string };
+          if (typeof variant !== "string" || !variant) return;
+          try {
+            await selectAndroidVariant(module ?? null, variant);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidLaunchAvd",
+        title: "Launch Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "virtual device", "start"],
+        when: "projectOpen && androidProject",
+        run: ({ arg }) => void startAvd(arg, false),
+      },
+      {
+        id: "run.androidColdBootAvd",
+        title: "Cold Boot Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "snapshot", "no-snapshot-load"],
+        when: "projectOpen && androidProject",
+        run: ({ arg }) => void startAvd(arg, true),
+      },
+      {
+        id: "run.androidStopEmulator",
+        title: "Stop Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "kill", "shut down"],
+        when: "projectOpen && androidProject",
+        run: async ({ arg }) => {
+          const id = typeof arg === "string" && arg ? arg : chosenAndroidDevice()?.id;
+          if (!id) return;
+          try {
+            await stopEmulator(id);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot stop the emulator"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidPairWifi",
+        title: "Pair Devices Using Wi-Fi…",
+        category: "Run",
+        keywords: ["android", "adb", "wireless", "wifi", "pair", "connect"],
+        when: "projectOpen && androidProject",
+        run: () => openAndroidPairDialog(() => void refreshAndroidDevices()),
+      },
+      {
+        id: "run.androidSdkSettings",
+        title: "Android SDK Settings…",
+        category: "Build",
+        keywords: ["android", "sdk", "android_home", "sdkmanager"],
+        run: () => void executeAction("file.settings", "languages.android"),
       },
       {
         id: "run.cmakeSettings",
@@ -1144,6 +1257,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => {
           clearRuntimeCache();
+          invalidateCargoTargets();
           return loadConfigs();
         },
       },
@@ -1345,7 +1459,7 @@ export function activate(): () => void {
           }
           await ensureConfigs();
           if (config === undefined && currentFileSelected()) {
-            if (!(await executeContext(executor, undefined))) nothingToRun();
+            if (!(await executeContext(executor, CURRENT_FILE))) nothingToRun();
             return;
           }
           const target = config !== undefined ? configFromArg(config) : selectedConfig();
@@ -1377,7 +1491,10 @@ export function activate(): () => void {
       },
     ]),
     onIdeEvent("runExited", (e) => onRunExited(e.run, e.code)),
-    onIdeEvent("projectRootsChanged", scheduleReload),
+    onIdeEvent("projectRootsChanged", () => {
+      invalidateCargoTargets();
+      scheduleReload();
+    }),
     // Lets other title items follow the selected configuration (e.g. Build targets the selected run configuration).
     (() => {
       const syncBuildTarget = () => {
@@ -1426,10 +1543,15 @@ export function activate(): () => void {
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
+        invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
+        void loadDeviceProviders();
         if (s.project) void loadConfigs();
       });
     })(),
+    // Here, not in the title bar: runs use the chosen device with the toolbar hidden too.
+    initAndroidModules(),
+    initAndroidDeviceProvider(),
   ];
 
   setBeforeLaunchRunner(runBeforeLaunch);
@@ -1450,6 +1572,7 @@ export function activate(): () => void {
     });
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
+  void loadDeviceProviders();
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());
@@ -1460,10 +1583,16 @@ export function activate(): () => void {
       const paths = [...e.created, ...e.modified, ...e.removed];
       // A file that moved or was deleted leaves its context configuration behind.
       dropStaleContextConfigs(e.removed);
+      if (
+        paths.some((p) => /(?:^|\/)(?:Cargo\.toml|rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(p)) ||
+        [...e.created, ...e.removed].some((p) => p.endsWith(".rs"))
+      )
+        invalidateCargoTargets();
       if (paths.some((p) => /(?:^|\/)go\.(?:mod|work)$/.test(p))) invalidateGoModules();
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();
     }),
+    onRunConfigurationsChanged(() => scheduleReload()),
     useContextKeys.subscribe((s, prev) => {
       if (prev["build.running"] && !s["build.running"]) scheduleReload();
     }),
@@ -1500,7 +1629,20 @@ export function activate(): () => void {
 
   return () => {
     clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
     disposers.reverse().forEach((d) => d());
     resetRuns();
   };
+}
+
+/** Starts AVD `arg` (else the chosen one) and chooses it once it is online. */
+async function startAvd(arg: unknown, cold: boolean): Promise<void> {
+  const name = typeof arg === "string" && arg ? arg : avdOf(chosenAndroidDevice()?.id ?? "");
+  if (!name) return;
+  try {
+    await launchAvd(name, cold);
+  } catch (e) {
+    notifications().notify({ level: "error", title: tx`Cannot start ${name}`, body: String(e) });
+  }
 }

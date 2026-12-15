@@ -555,6 +555,42 @@ test("Docker Compose container Jump to Source opens the Compose file at the comm
   await tree.getByRole("treeitem", { name: /postgres/ }).click();
   await page.keyboard.press("F4");
   await expect(editor.locator(".cm-activeLine")).toHaveText("  postgres:");
+
+  const eclipse = (overrides: Record<string, string[]>) =>
+    page.evaluate(async (changes) => {
+      const keymap = "/src/platform/keymap.ts";
+      (await import(/* @vite-ignore */ keymap)).applyKeymapSettings("eclipse-macos", changes);
+    }, overrides);
+  const runner = tree.getByRole("treeitem", { name: /github-runner/ });
+  const db = tree.getByRole("treeitem", { name: /postgres/ });
+  const jump = page.getByRole("menuitem", { name: /^Jump to Source/ });
+  await eclipse({});
+  await runner.click({ button: "right" });
+  await expect(jump).toContainText("F4");
+  await page.keyboard.press("Escape");
+  await runner.click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await expect(editor.locator(".cm-activeLine")).toHaveText("  github-runner:");
+
+  await eclipse({ "view.jumpToSource": ["F10"] });
+  await db.click({ button: "right" });
+  await expect(jump).toContainText("F10");
+  await page.keyboard.press("Escape");
+  await db.click();
+  await page.keyboard.press("F4");
+  await expect(tree).toBeFocused();
+  await page.keyboard.press("F10");
+  await expect(editor.locator(".cm-activeLine")).toHaveText("  postgres:");
+
+  await eclipse({ "view.jumpToSource": ["F10"], "docker.jumpToSource": [] });
+  await runner.click({ button: "right" });
+  await expect(jump).toHaveText("Jump to Source");
+  await page.keyboard.press("Escape");
+  await runner.click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.press("F10");
+  await expect(tree).toBeFocused();
+  await expect(editor.locator(".cm-activeLine")).toHaveText("  postgres:");
 });
 
 test("Docker Compose dashboard shows per-service resource usage and named project volumes", async ({

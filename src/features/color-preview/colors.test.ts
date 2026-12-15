@@ -41,7 +41,7 @@ describe("findColors", () => {
       "axaml",
       isName,
     );
-    expect([wide!.argb, short!.argb, opaque!.argb]).toEqual([true, true, undefined]);
+    expect([wide!.argb, short!.argb, opaque!.argb]).toEqual([true, true, true]);
     expect([cssColor(wide!), cssColor(short!), cssColor(opaque!)]).toEqual(["#2B5797FF", "#F008", "#1b766c"]);
     // Elsewhere an eight-digit hex is CSS's #RRGGBBAA.
     const [css] = findColors('const c = "#FF2B5797";', "typescript", isName);
@@ -111,6 +111,22 @@ describe("formatColor", () => {
     expect(formatColor([18, 52, 86, 1], match("#1B766C", "hex"))).toBe("#123456".toUpperCase());
     expect(formatColor([18, 52, 86, 0.5], match("#1b766c80", "hex"))).toBe("#12345680");
     expect(formatColor([18, 52, 86, 1], match("red", "name"))).toBe("#123456");
+  });
+
+  it("adds alpha in the language's hex order when the original is opaque", () => {
+    for (const input of ["#112233", "#123"]) {
+      for (const [language, expected] of [
+        ["axaml", "#80112233"],
+        ["css", "#11223380"],
+      ] as const) {
+        const [original] = findColors('Fill="' + input + '"', language, isName);
+        expect(cssColor(original!)).toBe(input);
+        const written = formatColor([17, 34, 51, 0.5], original!);
+        expect(written).toBe(expected);
+        const [reopened] = findColors('Fill="' + written + '"', language, isName);
+        expect(cssColor(reopened!)).toBe("#11223380");
+      }
+    }
   });
 
   it("writes an alpha-first hex back with the alpha first", () => {

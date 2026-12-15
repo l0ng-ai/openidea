@@ -81,9 +81,11 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
 ## 静态分析与格式化
 
 - **PHPStan**：项目中有 `vendor/bin/phpstan` 时，保存的文件会交给它检查，结果显示为诊断。**PHPStan › 配置文件** 用于指定配置；留空则使用项目根目录下的 `phpstan.neon`、`phpstan.neon.dist` 或 `phpstan.dist.neon`。
-- **在 Docker 或 Compose 运行目标中**：当 **在目标中运行** 选的是这类目标时，PHPStan 和 PHP-CS-Fixer 使用目标的 PHP 运行，每次都在一个新容器中，结束后删除；PHPStan 的结果会打开本机上的文件。容器不发布端口，跳过镜像的 entrypoint，也不启动服务的依赖。`vendor` 和配置文件必须位于容器挂载的文件夹中。PHPStan 默认把结果缓存放在容器的临时目录里，会随容器一起消失：在 `phpstan.neon` 中把 `tmpDir` 设为项目内的文件夹，可以在多次检查之间保留缓存。
+- **在 Docker 或 Compose 运行目标中**：当 **在目标中运行** 选的是这类目标时，PHPStan、PHP-CS-Fixer 和 Laravel Pint 使用目标的 PHP 运行，每次都在一个新容器中，结束后删除；PHPStan 的结果会打开本机上的文件。容器不发布端口，跳过镜像的 entrypoint，也不启动服务的依赖。`vendor` 和配置文件必须位于容器挂载的文件夹中。PHPStan 默认把结果缓存放在容器的临时目录里，会随容器一起消失：在 `phpstan.neon` 中把 `tmpDir` 设为项目内的文件夹，可以在多次检查之间保留缓存。
 - **PHP-CS-Fixer**：当文件上层目录中有 `.php-cs-fixer.php` 或 `.php-cs-fixer.dist.php`，且项目有 `vendor/bin/php-cs-fixer` 时，**重新格式化代码**（`⌥⌘L` / `Ctrl+Alt+L`）改用 PHP-CS-Fixer，而不是语言服务器。
-- **对齐**：**设置 › 编辑器 › 代码样式 › PHP › 对齐** 提供与 PhpStorm 相同的 **对齐键值对**（多行数组中的 `=>`）和 **对齐连续赋值**（相邻行赋值语句中的 `=`），默认都关闭。它们在语言服务器或 PHP-CS-Fixer 格式化之后生效，保存时格式化也一样；格式化选区时只作用于选中的行。空行、注释行、其他语句或跨多行的值会开始新的一组，嵌套数组单独对齐。
+- **Laravel Pint**：当项目有 `vendor/bin/pint`，且 `vendor` 文件夹旁有 `pint.json` 时，**重新格式化代码**使用 Pint 和该配置格式化 PHP 文件，与 `vendor/bin/pint <file>` 的做法一致。Pint 格式化的是编辑器文本的副本，因此依赖文件位置的规则（例如带 `dir` 的 `psr_autoloading`）不会生效。**Laravel Pint › 配置文件** 设置可以指定其他配置。Pint 总是格式化整个文件，选区也一样，需要 Pint 1.15 或更高版本。Pint 不格式化 Blade 模板。
+- **重新格式化工具**：这个设置选择 PHP 文件的格式化工具。**自动**（默认）在项目有 PHP-CS-Fixer 时使用它，否则在项目有 `vendor/bin/pint` 以及 `pint.json` 或 **Laravel Pint › 配置文件** 中设置的文件时使用 Laravel Pint，否则使用语言服务器。**PHP-CS-Fixer** 和 **Laravel Pint** 总是使用对应的工具，项目没有配置好时会说明缺少什么。**语言服务器** 保持语言服务器的格式化。
+- **对齐**：**设置 › 编辑器 › 代码样式 › PHP › 对齐** 提供与 PhpStorm 相同的 **对齐键值对**（多行数组中的 `=>`）和 **对齐连续赋值**（相邻行赋值语句中的 `=`），默认都关闭。它们在语言服务器、PHP-CS-Fixer 或 Laravel Pint 格式化之后生效，保存时格式化也一样；格式化选区时只作用于选中的行。空行、注释行、其他语句或跨多行的值会开始新的一组，嵌套数组单独对齐。
 
 ## 运行与测试
 
@@ -95,7 +97,11 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
 
 PHPUnit 运行配置类型包含 **目标**、**配置文件**、**测试过滤器** 和 **PHPUnit 选项** 等字段。
 
-**运行上下文配置**（`⌃⇧R` / `Ctrl+Shift+F10`）对 `*Test.php` 文件走 PHPUnit 配置，对其他 PHP 文件用所选解释器直接运行。在 `*Test.php` 文件以及 `test/`、`tests/` 下的文件中，边栏图标可以单独运行某个测试类、测试方法或 Pest 测试。结果显示在测试树中，支持 **重新运行失败的测试**。详见[测试](/zh/guide/testing)。
+**运行上下文配置**（`⌃⇧R` / `Ctrl+Shift+F10`）对 `*Test.php` 文件走 PHPUnit 配置，对其他 PHP 文件用所选解释器直接运行。在 `*Test.php` 文件以及 `test/`、`tests/` 下的文件中，边栏图标可以单独运行某个测试类、测试方法或 Pest 测试。智能体通过 [MCP 服务器](/zh/guide/mcp) 也能使用这些测试：`get_run_configurations` 传入文件的 `filePath` 即可列出它们，`execute_run_configuration` 按行号运行其中一个。结果显示在测试树中，支持 **重新运行失败的测试**。详见[测试](/zh/guide/testing)。
+
+要[使用覆盖率运行](/zh/guide/coverage)，请在本地 PHP 解释器中启用 Xdebug 或 PCOV。在 `phpunit.xml` 的 `<source>` 中指定要统计的源码目录，或在 **PHPUnit 选项** 中添加 `--coverage-filter src`。
+
+可以直接运行 `phpunit` 或 `pest`（包括 `vendor/bin` 下的命令、`.bat` 和 `.phar` 文件），也可以将运行器作为 `php` 的第一个参数。IDE 仅为本次运行设置 `XDEBUG_MODE=coverage`，并通过 `--coverage-cobertura` 指定新的报告路径。请先移除已有的 `--coverage-cobertura` 或 `--no-coverage` 选项。即使测试失败，IDE 仍会读取报告。
 
 ## 调试
 
@@ -148,6 +154,7 @@ PHPUnit 运行配置类型包含 **目标**、**配置文件**、**测试过滤�
 ## 已知限制
 
 - 使用 Intelephense、Phpactor 或 DEVSENSE 时，Blade 视图和 Twig 模板只有语法高亮，没有针对模板的代码智能（Blade 视图被当作 PHP 读取）；使用 PHPantom 或 Phoxite 时则有。
-- PHPUnit 不支持使用覆盖率运行。
+- PHPUnit 和 Pest 仅在本地运行目标上支持覆盖率统计，不支持 Composer 脚本或自定义包装脚本。
 - 调试需要 PHP 已安装 Xdebug 扩展，IDE 不负责安装。
 - **在目标中运行** 设为 Docker 或 Compose 目标时，语言服务器仍在本机运行并读取挂载的文件；Phpactor 仍需要本机的 `php`。
+- 格式化一个文件超过 30 秒时，PHP-CS-Fixer 和 Laravel Pint 会停止并报错，非常大的文件可能出现这种情况。

@@ -8,6 +8,7 @@ import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { EDITOR_READY, installAuxCloseGuard, type EditorReadyResult } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
+import { logError } from "@/platform/errorLog";
 import { t, tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { commands, type EditorLaunch } from "@/platform/ipc";
@@ -52,11 +53,19 @@ async function reportReady(parent: string, result: Omit<EditorReadyResult, "labe
  * window keeps its processes and any copy of the same file it still has open.
  */
 async function settleUnsaved(models: DocModel[], project: string | null): Promise<boolean> {
-  const dirty = models.filter((model) => model.getMeta().dirty);
+  let dirty = models.filter((model) => model.getMeta().dirty);
   if (dirty.length === 0) return true;
   if (useProject.getState().settings?.files?.autoSave !== false) {
-    await Promise.all(dirty.map((model) => model.save("auto")));
-    return true;
+    // A failed write must not take the whole close down with it: the model that threw stays
+    // dirty and the unsaved prompt below stays reachable for the other files (like the
+    // manager's own autosave, which logs the failure the same way).
+    await Promise.all(
+      dirty.map((model) => model.save("auto").catch((e) => logError(`autosave of ${model.path} failed`, e))),
+    );
+    // Autosave refuses to overwrite a file changed on disk (and untitled drafts have no file to
+    // write to): whatever stayed dirty asks before the close, like with autosave off.
+    dirty = models.filter((model) => model.getMeta().dirty);
+    if (dirty.length === 0) return true;
   }
   const answer = await ask({
     title: t("app.unsaved.title"),
@@ -67,8 +76,13 @@ async function settleUnsaved(models: DocModel[], project: string | null): Promis
     ],
     icon: "warning",
   });
-  if (answer.button === "save") await Promise.all(dirty.map((model) => model.save("explicit")));
-  return answer.button === "save" || answer.button === "discard";
+  if (answer.button === "save") {
+    await Promise.all(dirty.map((model) => model.save("explicit")));
+    // A save the document refused (its file turned read-only, or newer text was typed while it
+    // ran) leaves it dirty: the window stays open instead of dropping the edit.
+    return models.every((model) => !model.getMeta().dirty);
+  }
+  return answer.button === "discard";
 }
 
 /** Loads the launch's file or tab into this window's editor. */
@@ -108,9 +122,11 @@ export function activateEditorWindow(parent: string): () => void {
   window.addEventListener("keydown", onCloseShortcut, true);
   void (async () => {
     let path = "";
+    let request: string | undefined;
     try {
       await restoreRemote();
       const launch = (await commands.windowTakeLaunch())?.editor as EditorLaunch | null | undefined;
+      request = launch?.request ?? undefined;
       let input = launch?.input ? (JSON.parse(launch.input) as EditorInput) : null;
       path = launch?.path ?? input?.key ?? "";
       if (!launch || !path) throw new Error(tx("Missing editor request"));
@@ -142,11 +158,12 @@ export function activateEditorWindow(parent: string): () => void {
       requestAnimationFrame(() => {
         if (!disposed) editorService().focus?.();
       });
-      await reportReady(parent, { path, ok: true });
+      const doc = input ? undefined : editorController().manager.get(path)?.doc;
+      await reportReady(parent, { path, request, ok: true, ...(doc === undefined ? {} : { doc }) });
     } catch (error) {
       const message = String(error);
       useEditorWindow.setState({ error: message });
-      await reportReady(parent, { path, ok: false, error: message });
+      await reportReady(parent, { path, request, ok: false, error: message });
     }
   })();
   return () => {

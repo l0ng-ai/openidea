@@ -2,14 +2,15 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
-use ide_syntax::{JvmPresentation, Snapshot, StructureService, jvm_type_header};
+use ide_index::ProjectIndex;
+use ide_syntax::{JvmPresentation, JvmTypeKind, JvmTypeNames, Snapshot, StructureService, jvm_type_header};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{
     collections::HashMap,
     fs::File,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
 };
@@ -17,12 +18,17 @@ use std::{
 pub const PREFIX_BYTES: u64 = 64 * 1024;
 const MAX_BATCH: usize = 64;
 const MAX_CACHE: usize = 4096;
+const MAX_BASES: usize = 12;
+const MAX_CANDIDATES: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct JvmFilePresentation {
     pub path: PathBuf,
     pub presentation: JvmPresentation,
+    /// Simple names to invalidate on a change, including a missing immediate base.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -30,9 +36,10 @@ struct Cached {
     modified: SystemTime,
     size: u64,
     presentation: JvmPresentation,
+    names: JvmTypeNames,
 }
 
-fn prefix(path: &PathBuf) -> std::io::Result<String> {
+fn prefix(path: &Path) -> std::io::Result<String> {
     let mut bytes = Vec::new();
     File::open(path)?.take(PREFIX_BYTES).read_to_end(&mut bytes)?;
     // A truncated final UTF-8 character must not invalidate the entire prefix.
@@ -42,22 +49,115 @@ fn prefix(path: &PathBuf) -> std::io::Result<String> {
 /// The presentation of the file at `path` from its first [`PREFIX_BYTES`].
 fn read_presentation(
     structure: &StructureService,
-    path: &PathBuf,
+    path: &Path,
     language: &LanguageId,
-) -> IdeResult<JvmPresentation> {
+) -> IdeResult<(JvmPresentation, JvmTypeNames)> {
     let source = prefix(path)?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let present =
-        |source: &str| structure.jvm_presentation(&Snapshot::text(language, source), stem, &CancellationToken::new());
+        |source: &str| structure.jvm_declaration(&Snapshot::text(language, source), stem, &CancellationToken::new());
     let presentation = present(&source)?;
     // Cut off inside its body, a large file doesn't parse as a declaration: its header does.
-    if presentation.kind.is_none()
+    if presentation.0.kind.is_none()
         && source.len() as u64 >= PREFIX_BYTES
         && let Some(header) = jvm_type_header(&source)
     {
         return Ok(present(&format!("{header}}}"))?);
     }
     Ok(presentation)
+}
+
+// Cache only syntax for one file. Resolved ancestry belongs to this project's current index.
+fn declaration(structure: &StructureService, path: &Path) -> Option<Cached> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let language = match path.extension()?.to_str()? {
+        "java" => LanguageId::new("java"),
+        "kt" => LanguageId::new("kotlin"),
+        _ => return None,
+    };
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let size = meta.len();
+    if let Some(hit) = cache.lock().unwrap().get(path).filter(|c| c.modified == modified && c.size == size) {
+        return Some(hit.clone());
+    }
+    let (presentation, names) = read_presentation(structure, path, &language).ok()?;
+    let entry = Cached { modified, size, presentation, names };
+    let mut cache = cache.lock().unwrap();
+    if cache.len() >= MAX_CACHE {
+        cache.clear();
+    }
+    cache.insert(path.to_owned(), entry.clone());
+    Some(entry)
+}
+
+struct Batch<'a> {
+    index: &'a ProjectIndex,
+    structure: &'a StructureService,
+    files: HashMap<PathBuf, Option<Cached>>,
+}
+
+impl Batch<'_> {
+    fn load(&mut self, path: PathBuf) -> Option<Cached> {
+        self.files.entry(path).or_insert_with_key(|p| declaration(self.structure, p)).clone()
+    }
+
+    fn throwable(&mut self, mut names: JvmTypeNames, bases: &mut Vec<String>) -> bool {
+        let mut seen = Vec::new();
+        let mut budget = MAX_BASES;
+        while let Some(base) = names.qualified_base() {
+            if seen.len() == MAX_BASES || seen.contains(&base) {
+                return false;
+            }
+            let stem = base.rsplit('.').next().unwrap();
+            bases.push(stem.to_owned());
+            let mut exact = Vec::new();
+            let mut wildcard = Vec::new();
+            for ext in ["java", "kt"] {
+                let Some(paths) = self.index.source_candidates(&format!("{stem}.{ext}"), MAX_CANDIDATES.min(budget))
+                else {
+                    return false;
+                };
+                budget -= paths.len();
+                for path in paths {
+                    let Some(file) = self.load(path) else { continue };
+                    let Some(name) = file.names.name.as_deref() else { continue };
+                    if name == base {
+                        exact.push(file);
+                    } else if names.imported_base(name) {
+                        wildcard.push(file);
+                    }
+                }
+            }
+            // A current-package or explicitly imported type takes precedence over wildcard imports.
+            let mut matches = if exact.is_empty() { wildcard } else { exact };
+            let Some(parent) = matches.pop() else { return names.extends_exception() };
+            if !matches.is_empty()
+                || !matches!(parent.presentation.kind, Some(JvmTypeKind::Class | JvmTypeKind::AbstractClass))
+            {
+                return false;
+            }
+            seen.push(base);
+            names = parent.names;
+        }
+        false
+    }
+
+    fn resolve(&mut self, path: PathBuf) -> Option<JvmFilePresentation> {
+        let Cached { mut presentation, names, .. } = self.load(path.clone())?;
+        let mut bases = Vec::new();
+        if path.extension().is_some_and(|ext| ext == "java")
+            && matches!(presentation.kind, Some(JvmTypeKind::Class | JvmTypeKind::AbstractClass))
+            && self.throwable(names, &mut bases)
+        {
+            presentation.kind = Some(JvmTypeKind::Exception);
+        }
+        Some(JvmFilePresentation { path, presentation, bases })
+    }
 }
 
 #[command(trust = always)]
@@ -71,36 +171,8 @@ pub async fn jvm_file_presentations(
     }
     let project = host.project(window)?;
     host.blocking(move || {
-        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(Default::default);
-        let mut results = Vec::new();
-        for path in paths {
-            let language = match path.extension().and_then(|e| e.to_str()) {
-                Some("java") => LanguageId::new("java"),
-                Some("kt") => LanguageId::new("kotlin"),
-                _ => continue,
-            };
-            let Ok(meta) = path.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let Ok(modified) = meta.modified() else { continue };
-            let hit =
-                cache.lock().unwrap().get(&path).filter(|c| c.modified == modified && c.size == meta.len()).cloned();
-            let presentation = if let Some(hit) = hit {
-                hit.presentation
-            } else {
-                let Ok(presentation) = read_presentation(&project.structure, &path, &language) else { continue };
-                let mut cache = cache.lock().unwrap();
-                if cache.len() >= MAX_CACHE {
-                    cache.clear();
-                }
-                cache.insert(path.clone(), Cached { modified, size: meta.len(), presentation: presentation.clone() });
-                presentation
-            };
-            results.push(JvmFilePresentation { path, presentation });
-        }
-        Ok(results)
+        let mut batch = Batch { index: &project.index, structure: &project.structure, files: HashMap::new() };
+        Ok(paths.into_iter().filter_map(|path| batch.resolve(path)).collect())
     })
     .await
 }
@@ -108,6 +180,78 @@ pub async fn jvm_file_presentations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn hierarchy_uses_only_unambiguous_indexed_classes_and_stops_at_cycles() {
+        use JvmTypeKind::*;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sources");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (path, text) in [
+            ("a/Leaf.java", "package a; abstract class Leaf extends @Mark Mid {}"),
+            ("a/Mid.java", "package a; import b.*; class Mid extends Parent {}"),
+            ("b/Parent.kt", "package b\nabstract class Parent : java.lang.Throwable()"),
+            ("c/Parent.java", "package c; class Parent {}"),
+            ("c/Other.java", "package c; class Other extends Parent {}"),
+            ("a/Problem.java", "package a; public class Problem extends Exception {}"),
+            ("b/Problem.java", "package b; public class Problem {}"),
+            ("a/Local.java", "package a; import b.*; class Local extends Problem {}"),
+            ("b/Plain.java", "package b; import a.*; class Plain extends Problem {}"),
+            ("d/Clash.java", "package d; import a.*; import b.*; class Clash extends Problem {}"),
+            // Java candidates are visited before Kotlin, so both wildcard hits precede this exact match.
+            ("c/Problem.kt", "package c\nopen class Problem : Exception()"),
+            ("c/Local.java", "package c; import a.*; import b.*; class Local extends Problem {}"),
+            ("Cycle.java", "class Cycle extends Loop {}"),
+            ("Loop.java", "class Loop extends Cycle {}"),
+            ("Fake.java", "class Fake extends vendor.UnknownError {}"),
+            ("Shadow.java", "class Shadow extends Exception {}"),
+            ("Exception.java", "class Exception {}"),
+            ("Real.java", "class Real extends java.lang.Exception {}"),
+            ("first/Base.java", "package shared; class Base extends Error {}"),
+            ("second/Base.java", "package shared; class Base {}"),
+            ("Ambiguous.java", "class Ambiguous extends shared.Base {}"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let syntax = Arc::new(ide_language::Syntax::new());
+        let index = ProjectIndex::open(
+            &root,
+            &dir.path().join("cache"),
+            Vec::new(),
+            vec![],
+            Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            syntax.clone(),
+            Arc::new(ide_core::NullSink),
+        )
+        .unwrap();
+        assert!(index.wait_idle(Duration::from_secs(30)));
+        let structure = StructureService::new(Arc::new(ide_language::SyntaxCache::new(syntax)));
+        let mut batch = Batch { index: &index, structure: &structure, files: HashMap::new() };
+        let leaf = batch.resolve(root.join("a/Leaf.java")).unwrap();
+        assert_eq!(leaf.presentation.kind, Some(Exception));
+        assert_eq!(leaf.bases, ["Mid", "Parent", "Throwable"]);
+        for (path, expected) in [
+            ("c/Other.java", Class),
+            ("a/Local.java", Exception),
+            ("b/Plain.java", Class),
+            ("d/Clash.java", Class),
+            ("c/Local.java", Exception),
+            ("b/Parent.kt", AbstractClass),
+            ("a/Mid.java", Exception),
+            ("Cycle.java", Class),
+            ("Fake.java", Class),
+            ("Shadow.java", Class),
+            ("Real.java", Exception),
+            ("Ambiguous.java", Class),
+        ] {
+            assert_eq!(batch.resolve(root.join(path)).unwrap().presentation.kind, Some(expected), "{path}");
+        }
+    }
+
     #[test]
     fn huge_files_read_only_a_prefix() {
         let path = std::env::temp_dir().join(format!("openidea-icon-prefix-{}.java", std::process::id()));
@@ -130,7 +274,7 @@ mod tests {
         let syntax = std::sync::Arc::new(ide_language::Syntax::new());
         let structure = StructureService::new(std::sync::Arc::new(ide_language::SyntaxCache::new(syntax)));
         let java = LanguageId::new("java");
-        let presentation = read_presentation(&structure, &path, &java).unwrap();
+        let (presentation, _) = read_presentation(&structure, &path, &java).unwrap();
         assert_eq!(presentation.kind, Some(ide_syntax::JvmTypeKind::Class));
     }
 }

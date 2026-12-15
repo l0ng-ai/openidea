@@ -51,7 +51,7 @@ export function clipboardDiffData(path: string, clipboard: string, selection: st
     path,
     swappable: true,
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
-    left: { type: "text", text: clipboard, label: tx("From Clipboard") },
+    left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
       selection !== null
         ? { type: "text", text: selection, label, labelDetail }
@@ -237,8 +237,11 @@ export function registerCompareActions(): () => void {
       description: "Swaps the left and right sides of the diff",
       category: "Diff",
       icon: "swap-panels",
-      when: "diffEditorFocus",
-      run: () => void focusedDiffNavigator()?.swapSides(),
+      when: "diffEditorFocus || vcsCompareFocus",
+      run: async ({ ctx }) => {
+        if (ctx.vcsCompareFocus && !ctx.diffEditorFocus) (await import("./compareTool")).swapComparisonSides();
+        else focusedDiffNavigator()?.swapSides();
+      },
     },
     {
       id: "diff.showInExternalTool",
@@ -304,8 +307,19 @@ export function registerCompareActions(): () => void {
       title: "Jump to Source",
       category: "Diff",
       icon: "external-link",
-      when: "diffEditorFocus",
-      run: () => focusedDiffNavigator()?.jumpToSource(),
+      when: "diffEditorFocus || vcsCompareFocus",
+      run: async ({ ctx }) => {
+        if (ctx.vcsCompareFocus && !ctx.diffEditorFocus) (await import("./compareTool")).jumpToComparisonSource();
+        else focusedDiffNavigator()?.jumpToSource();
+      },
+    },
+    {
+      id: "vcs.compare.refresh",
+      title: "Refresh Comparison",
+      category: "Git",
+      icon: "refresh",
+      when: "vcsCompareOpen",
+      run: async () => (await import("./compareTool")).useCompareTool.getState().refresh(),
     },
     {
       id: "diff.compareWith",
@@ -362,9 +376,12 @@ export function registerCompareActions(): () => void {
       when: "projectOpen",
       run: async ({ arg }) => {
         const paths = (arg === undefined ? projectViewSelection() : argPaths(arg)).filter((p) => !p.endsWith("/"));
-        if (paths.length !== 2 || (await isDirectory(paths[0]!)) || (await isDirectory(paths[1]!)))
-          return info("Select two files to compare");
-        await openVcsDiff({ ...compareFilesData(paths[0]!, paths[1]!), swappable: true });
+        const dirs = await Promise.all(paths.map(isDirectory));
+        if ((paths.length !== 2 && paths.length !== 3) || dirs.some(Boolean))
+          return info("Select two or three files to compare");
+        // Three files: the middle one is the base, as in IDEA.
+        if (paths.length === 3) await openVcsDiff(compareFilesData(paths[0]!, paths[2]!, paths[1]!));
+        else await openVcsDiff({ ...compareFilesData(paths[0]!, paths[1]!), swappable: true });
       },
     },
     {

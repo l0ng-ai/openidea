@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::{defs, parse};
+use crate::catalog::{def, defs, parse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -125,7 +125,7 @@ fn command_lines() {
 fn package_steps_use_the_chosen_runner() {
     let def = def("vite").unwrap();
     let step = &def.steps[0];
-    let mut values = with_defaults(def, "web", &Values::new());
+    let mut values = with_defaults(&def, "web", &Values::new());
     assert_eq!(argv(step, &values)[..3], ["npx", "--yes", "create-vite@latest"]);
     values.insert("pm".into(), "pnpm".into());
     assert_eq!(argv(step, &values)[..3], ["pnpm", "dlx", "create-vite@latest"]);
@@ -136,7 +136,7 @@ fn package_steps_use_the_chosen_runner() {
 #[test]
 fn create_vue_runs_without_prompting() {
     let def = def("vue").unwrap();
-    let mut values = with_defaults(def, "My App", &Values::new());
+    let mut values = with_defaults(&def, "My App", &Values::new());
     // A valid package name, or create-vue asks for one.
     assert_eq!(argv(&def.steps[0], &values)[2..], ["create-vue@latest", "my-app", "--ts"]);
     values.insert("ts".into(), "false".into());
@@ -150,7 +150,7 @@ fn create_vue_runs_without_prompting() {
 #[test]
 fn hono_and_elysia_run_without_prompting() {
     let hono = def("hono").unwrap();
-    let mut values = with_defaults(hono, "api", &Values::new());
+    let mut values = with_defaults(&hono, "api", &Values::new());
     assert_eq!(
         argv(&hono.steps[0], &values),
         ["npx", "--yes", "create-hono@latest", "api", "--template", "nodejs", "--pm", "npm", "--install"]
@@ -163,7 +163,7 @@ fn hono_and_elysia_run_without_prompting() {
     );
 
     let elysia = def("elysia").unwrap();
-    let mut values = with_defaults(elysia, "api", &Values::new());
+    let mut values = with_defaults(&elysia, "api", &Values::new());
     assert_eq!(argv(&elysia.steps[0], &values), ["bun", "create", "--no-install", "--no-git", "elysia", "api"]);
     assert!(elysia.after[0].applies(&values));
     values.insert("install".into(), "false".into());
@@ -173,7 +173,7 @@ fn hono_and_elysia_run_without_prompting() {
 #[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();
-    let mut values = with_defaults(def, "app", &Values::new());
+    let mut values = with_defaults(&def, "app", &Values::new());
     assert!(!argv(&def.steps[0], &values).contains(&"--python".to_owned()));
     values.insert("python".into(), "3.13".into());
     assert!(argv(&def.steps[0], &values).ends_with(&["--python".to_owned(), "3.13".to_owned()]));
@@ -185,9 +185,9 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert!(def.steps.is_empty(), "dotnet commands must run after writing global.json");
     let render = |pairs: &[(&str, &str)]| {
         let given = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let values = with_defaults(def, "Shop", &given);
+        let values = with_defaults(&def, "Shop", &given);
         let project = tempfile::tempdir().unwrap();
-        write_files(def, &values, project.path()).unwrap();
+        write_files(&def, &values, project.path()).unwrap();
         let pin = std::fs::read_to_string(project.path().join("global.json"))
             .ok()
             .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap());
@@ -233,7 +233,7 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     // Rider and Visual Studio; without a solution `solution-name` isn't sent and it is the project's.
     let folder = |pairs: &[(&str, &str)]| {
         let given = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        project_folder(def, "Shop", &with_defaults(def, "Shop", &given))
+        project_folder(&def, "Shop", &with_defaults(&def, "Shop", &given))
     };
     assert_eq!(folder(&[("solution-name", "Store")]), "Store");
     assert_eq!(folder(&[]), "Shop");
@@ -286,11 +286,14 @@ fn a_failing_version_command_does_not_meet_a_minimum() {
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let search = Toolchain { search: bin.path().as_os_str().to_owned(), goroot: None };
     let def = |min: &str| -> RequireDef { toml::from_str(&format!("program = \"fake-dotnet\"\n{min}")).unwrap() };
-    let req = requirement(&def(r#"min = "8.0""#), &Values::new(), &search);
+    let (req, denied) = check_requirement(&def(r#"min = "8.0""#), &Values::new(), &search, None);
     assert!(!req.satisfied);
     assert_eq!(req.found, None);
+    assert_eq!(denied, None);
     // Only a minimum asks for a usable version; the program alone is found.
-    assert!(requirement(&def(""), &Values::new(), &search).satisfied);
+    let (req, denied) = check_requirement(&def(""), &Values::new(), &search, None);
+    assert!(req.satisfied);
+    assert_eq!(denied, None);
 }
 
 fn failing_def(steps: &str) -> Def {

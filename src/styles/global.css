@@ -6,6 +6,8 @@
    every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
+  --safe-area-left: env(safe-area-inset-left);
+  --safe-area-right: env(safe-area-inset-right);
   font-variant-ligatures: none;
 }
 
@@ -53,6 +55,25 @@ body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* On rotation WKWebView can keep the portrait top inset and report zero on both sides.
+   Reserve that space beside the camera as well, including for sheets and popup placement. */
+@media (orientation: landscape) {
+  :root[data-form-factor="phone"] {
+    --safe-area-left: max(env(safe-area-inset-left), env(safe-area-inset-top));
+    --safe-area-right: max(env(safe-area-inset-right), env(safe-area-inset-top));
+  }
+}
+
+/* Glass windows without a workbench frame (Settings and other auxiliary windows) blur the
+   wallpaper on the page itself, so their panels have something to sit on. */
+:root[data-glass][data-theme] body {
+  background-image: var(--background-image, none);
+  background-size: var(--background-image-size, cover);
+  background-repeat: var(--background-image-repeat, no-repeat);
+  background-position: var(--background-image-position, center);
+  background-attachment: fixed;
 }
 
 /* The page never scrolls: `clip` on the body leaves the viewport nothing to scroll into view. */
@@ -323,6 +344,27 @@ a:hover {
   -webkit-font-smoothing: none;
 }
 
+/* Appearance › Glass: alpha follows the solidity settings (0 = translucent, 1 = solid). */
+:root[data-glass] {
+  --glass-ui-alpha: calc(0.48 + var(--glass-ui-solidity, 0.3) * 0.52);
+  --glass-popup-alpha: calc(0.4 + var(--glass-popup-solidity, 0.5) * 0.6);
+  --glass-ui-tint: color-mix(in srgb, var(--bg-island) calc(var(--glass-ui-alpha) * 100%), transparent);
+  --glass-popup-tint: color-mix(in srgb, var(--bg-popup) calc(var(--glass-popup-alpha) * 100%), transparent);
+  --glass-frame-alpha: var(--glass-ui-alpha);
+  --glass-frame-tint: color-mix(in srgb, var(--bg-frame) calc(var(--glass-frame-alpha) * 100%), transparent);
+}
+:root[data-theme="light"][data-glass] {
+  --glass-ui-alpha: calc(0.72 + var(--glass-ui-solidity, 0.3) * 0.28);
+  --glass-popup-alpha: calc(0.32 + var(--glass-popup-solidity, 0.5) * 0.68);
+}
+:root[data-glass][data-contrast="high"],
+:root[data-glass][data-theme="dark-hc"],
+:root[data-glass][data-reduce-motion] {
+  --glass-ui-alpha: 1;
+  --glass-popup-alpha: 1;
+  --glass-frame-alpha: 1;
+  --glass-filter: none;
+}
 /* Hints for keys (↑ ↓ Navigate, ↵ Insert, Esc Close) mean nothing without a keyboard. */
 :root[data-touch] [data-keyboard-hints] {
   display: none;

@@ -11,6 +11,7 @@ import {
   gradleRunConfigs,
   gradleProjectKey,
   gradleTaskConfig,
+  gradleTaskGroups,
   isRunnable,
   mavenChildren,
   mavenGoalConfig,
@@ -150,8 +151,11 @@ describe("Maven tree", () => {
       "site",
       "deploy",
     ]);
-    expect(nodeIcon(top[2]!)).toBe("maven-module");
+    expect(nodeIcon(top[2]!)).toBe("maven-project");
     expect(nodeIcon(roots[1]!)).toBe("maven-project");
+    // Lifecycle stays a folder; each phase is a gear.
+    expect(nodeIcon(top[0]!)).toBe("folder");
+    expect(nodeIcon(children(top[0]!)[0]!)).toBe("build-task");
   });
 
   it("sorts Maven profiles by ID ignoring case while preserving the order used for Maven arguments", () => {
@@ -179,6 +183,7 @@ describe("Maven tree", () => {
     const goals = children(plugin);
     expect(labels(goals)).toEqual(["surefire:help", "surefire:test"]);
     expect(isRunnable(goals[1]!)).toBe(true);
+    expect(nodeIcon(goals[1]!)).toBe("maven-plugin-goal");
     const deps = children(kids[2]!);
     expect(labels(deps)).toEqual(["org.junit.jupiter:junit-jupiter:5.10.2"]);
     expect(labels(children(deps[0]!))).toEqual(["org.junit.jupiter:junit-jupiter-api:5.10.2"]);
@@ -195,7 +200,11 @@ describe("Maven tree", () => {
     expect(labels(top)).toEqual(["Lifecycle", "Plugins", "Run Configurations", "core", "Demo App"]);
     expect(labels(mavenChildren(top[2]!, maven, configs)!)).toEqual(["root"]);
     const runs = mavenChildren(top[3]!, maven, configs)!.find((n) => n.kind === "runConfigs")!;
-    expect(labels(mavenChildren(runs, maven, configs)!)).toEqual(["core [test]"]);
+    const runItems = mavenChildren(runs, maven, configs)!;
+    expect(labels(runItems)).toEqual(["core [test]"]);
+    expect(nodeIcon(top[2]!)).toBe("build-task");
+    expect(nodeIcon(runs)).toBe("build-task");
+    expect(nodeIcon(runItems[0]!)).toBe("file-maven");
   });
 
   it("expand all opens folders but not dependency subtrees", () => {
@@ -451,11 +460,66 @@ describe("Gradle tree and runs", () => {
     const roots = gradleRoots([gradle]);
     expect(labels(roots)).toEqual(["gradle-demo"]);
     expect(labels(kids(roots[0]!))).toEqual(["Tasks", "Run Configurations", "app", "core"]);
+    const runs = kids(roots[0]!)[1]!;
+    expect(nodeIcon(runs)).toBe("folder");
+    expect(nodeIcon(kids(runs)[0]!)).toBe("build-task");
     const app = kids(roots[0]!)[2]!;
     const groups = kids(kids(app)[0]!);
     expect(labels(groups)).toEqual(["application", "build", "verification", "other"]);
-    expect(labels(kids(kids(kids(roots[0]!)[0]!)[0]!))).toEqual(["init", "wrapper"]);
+    const rootTasks = kids(kids(roots[0]!)[0]!);
+    expect(labels(rootTasks)).toEqual(["application", "build", "build setup", "verification", "other"]);
+    expect(labels(kids(rootTasks[2]!))).toEqual(["init", "wrapper"]);
     expect(nodeIcon(groups[0]!)).toBe("build-task-group");
+  });
+
+  it("lists each task of the whole build once at the root and runs it by plain name", () => {
+    const dupes: GradleModel = {
+      ...gradle,
+      projects: [
+        ...gradle.projects,
+        {
+          path: ":libs:dup",
+          name: "dup",
+          dir: "libs/dup",
+          buildFile: null,
+          tasks: [
+            { name: "build", group: "build", description: "Assembles and tests this project again." },
+            { name: "clean", group: "build", description: "Deletes the build directory." },
+          ],
+        },
+      ],
+    };
+    const root = gradleRoots([dupes])[0]!;
+    const tasksNode = gradleChildren(root, [dupes], [])![0]!;
+    const build = gradleChildren(tasksNode, [dupes], [])!.find(
+      (n) => n.kind === "taskGroup" && n.group === "build",
+    ) as Extract<BuildNode, { kind: "taskGroup" }>;
+    const tasks = gradleChildren(build, [dupes], []) as Extract<BuildNode, { kind: "task" }>[];
+    // `build` exists in :app and :libs:dup; the root shows it once (IDEA semantics) and every
+    // aggregated task belongs to the root, whose plain names run in every project that has it.
+    expect(tasks.map((n) => n.task.name)).toEqual(["build", "clean"]);
+    expect(tasks.every((n) => n.project.path === ":")).toBe(true);
+    expect(tasks[0]!.task.description).toBeNull();
+    const config = gradleTaskConfig(dupes, dupes.projects[0]!, ["clean"], { offline: false, skipTests: false });
+    expect(config.args).toEqual(["clean"]);
+    expect(config.cwd).toBeNull();
+  });
+
+  it("keeps included-build tasks out of the main root and runs them by qualified path", () => {
+    const tools = {
+      path: ":tools",
+      build: ":tools",
+      name: "tools",
+      dir: "tools",
+      buildFile: null,
+      tasks: [{ name: "publishPlugin", group: "publishing", description: null }],
+    };
+    const composite = { ...gradle, projects: [...gradle.projects, tools] };
+    const tasks = gradleTaskGroups(gradle.projects[0]!, composite).flatMap((group) => group.tasks);
+    expect(tasks.map((task) => task.name)).not.toContain("publishPlugin");
+    expect(gradleTaskGroups(tools, composite)).toEqual([{ group: "publishing", tasks: tools.tasks }]);
+    const config = gradleTaskConfig(composite, tools, ["publishPlugin"], { offline: false, skipTests: false });
+    expect(config.args).toEqual([":tools:publishPlugin"]);
   });
 
   it("runs tasks by path from the build directory", () => {
@@ -478,6 +542,17 @@ describe("Gradle tree and runs", () => {
       ":lib:jar",
       "--info",
     ]);
+  });
+
+  it("runs an Android module's unit test task as a test run", () => {
+    const android = { ...gradle, projects: gradle.projects.map((p, i) => ({ ...p, android: i === 1 })) };
+    const isTest = (task: string, model = android) =>
+      gradleTaskConfig(model, model.projects[1]!, [task], { offline: false, skipTests: false }).isTest;
+    expect(isTest("testFreeDebugUnitTest")).toBe(true);
+    expect(isTest(":app:testDebugUnitTest")).toBe(true);
+    // Compiles the tests only.
+    expect(isTest("compileDebugUnitTestKotlin")).toBe(false);
+    expect(isTest("testFastUnitTest", gradle as typeof android)).toBe(false);
   });
 
   it("appends -x test to task runs when Skip Tests is on", () => {

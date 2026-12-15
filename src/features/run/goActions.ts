@@ -1,12 +1,7 @@
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import type { RunConfig } from "@/platform/ipc";
-import {
-  registerMenuGroup,
-  maybeEditorService,
-  type ContextMenuId,
-  type MenuGroupContext,
-} from "@/workbench/contributions";
+import { registerMenuGroup, maybeEditorService, type MenuGroupContext } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { goGenerateConfig, goGenerateMenu } from "./goGenerate";
 import { invalidateGoModules, loadGoModules } from "./goModules";
@@ -39,13 +34,11 @@ export function goModuleCommand(operation: GoModuleOperation, path: string, dire
   };
 }
 
-/** In the project view, Download Go Modules is the shared install item (`run.installDependencies`). */
-export function goModuleMenu(ctx: MenuGroupContext, menu?: ContextMenuId) {
+/** Download Go Modules is the shared install item (`run.installDependencies`). */
+export function goModuleMenu(ctx: MenuGroupContext) {
   const path = ctx.paths.length === 1 ? ctx.paths[0]! : "";
   const operations: GoModuleOperation[] = path.endsWith("/go.mod")
-    ? menu === "projectView"
-      ? ["tidy"]
-      : ["tidy", "download"]
+    ? ["tidy"]
     : path.endsWith("/go.work")
       ? ["sync", "use"]
       : [];
@@ -111,7 +104,7 @@ export function registerGoActions(): () => void {
   const menu = registerMenuGroup({
     id: "go.modules",
     menus: ["projectView", "editorTab", "editor"],
-    items: (menu, ctx) => [...goModuleMenu(ctx, menu), ...goGenerateMenu(ctx)],
+    items: (_menu, ctx) => [...goModuleMenu(ctx), ...goGenerateMenu(ctx)],
   });
   return () => {
     menu();

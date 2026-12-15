@@ -81,6 +81,12 @@
   flex-direction: column;
   gap: var(--space-0-5);
 }
+.top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
 .name {
   font-size: var(--fs-ui);
 }
@@ -111,4 +117,27 @@
 .empty {
   padding: 6px 16px;
   color: var(--fg-faint);
+}
+.close {
+  flex: none;
+  align-self: center;
+}
+
+.phoneSearch {
+  flex: none;
+  margin: var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .inner {
+  /* Let long lists scroll instead of shrinking rows below their metadata. */
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+:global(:root[data-form-factor="phone"]) .row {
+  min-height: var(--h-button);
+}
+:global(:root[data-form-factor="phone"]) .close {
+  width: var(--h-button);
+  height: var(--h-button);
 }

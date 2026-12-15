@@ -1,4 +1,5 @@
 /** Pure helpers: task grouping, entry updates, labels. */
+import { firstTurn } from "./historyPage";
 import type {
   AgentEntry,
   AgentStatus,
@@ -15,6 +16,8 @@ export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
 export const AUTOMATIONS_KEY = "agent:automations";
+export const OBSERVABILITY_KIND = "agent-observability";
+export const OBSERVABILITY_KEY = "agent:observability";
 export const TOOL_WINDOW = "agents";
 /** MIME of a dragged agent task (a tree row or the docked conversation bar): the payload is the task id. */
 export const TASK_DRAG = "application/x-openidea-agent-task";
@@ -38,6 +41,8 @@ export const SKILLS_PAGE = "agents.skills";
 export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
+/** Settings › Agents › Observability: local usage index, dead-weight thresholds, and OTLP export. */
+export const OBSERVABILITY_PAGE = "agents.observability";
 /** Settings › Agents › Command Rules. */
 export const SWARM_PAGE = "agents.swarm";
 
@@ -46,6 +51,8 @@ export const POLICY_PAGE = "agents.policy";
 export const sessionKey = (task: string) => `agent:${task}`;
 export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
+export const USAGE_KIND = "agent-usage";
+export const usageKey = (task: string) => `agent-usage:${task}`;
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
 
@@ -393,8 +400,9 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
 /** Index of each turn-starting message in `entries`: its turn's number (messages steered into a running turn don't start one). */
 export function turnNumbers(entries: AgentEntry[]): Map<number, number> {
   const out = new Map<number, number>();
+  const offset = firstTurn(entries);
   entries.forEach((e, i) => {
-    if (e.type === "user" && !e.steered) out.set(i, out.size);
+    if (e.type === "user" && !e.steered) out.set(i, offset + out.size);
   });
   return out;
 }
@@ -430,7 +438,7 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   const out = new Map<number, ReplyTurn>();
   let current: ReplyTurn | null = null;
   let previous: number | null = null;
-  let turn = 0;
+  let turn = firstTurn(entries);
   entries.forEach((entry, i) => {
     if (entry.type === "user") {
       if (!entry.steered) {
@@ -446,7 +454,11 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints">;
+
+export function fileCheckpointExpired(task: Pick<AgentTask, "expiredCheckpoints">, turn: number): boolean {
+  return turn < (task.expiredCheckpoints?.turns ?? 0);
+}
 
 /** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
 export function canForkTask(task: ForkTask): boolean {
@@ -472,6 +484,7 @@ export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, tu
       idle &&
       latest &&
       rollback &&
+      !fileCheckpointExpired(task, reply.turn) &&
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),

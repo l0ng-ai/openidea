@@ -468,6 +468,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The chosen run device is no longer connected. */
+.widgetName[data-disconnected] {
+  color: var(--fg-muted);
+}
 .widgetIcon {
   color: var(--fg-subtle);
   flex: none;
@@ -658,10 +662,18 @@
   flex-direction: column;
 }
 .editBody {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   height: min(520px, calc(100vh - 200px));
   min-height: 0;
+}
+.editFloatingToast {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 3;
+  max-width: min(360px, calc(100% - 24px));
 }
 .editSplit {
   flex: 1;
@@ -705,6 +717,22 @@
 }
 .editItem:hover {
   background: var(--bg-hover);
+}
+.editItemDragging {
+  opacity: 0.55;
+}
+.editItemDropTarget,
+.editItemDropTarget:hover {
+  background: var(--bg-tree-selected);
+  color: var(--fg-strong);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.editDisclosure {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
 }
 .editItemSelected,
 .editItemSelected:hover {
@@ -773,6 +801,16 @@
 }
 .formHeader > .field {
   grid-column: 1 / -1;
+}
+/* WebKit lays a scrolling subgrid's items on the parent's tracks without taking its scrollbar
+   off them, so the scrollbar (10px, global.css) covered the controls at the end of each row
+   (#10433). The options reach into a gutter the parent keeps free, and the scrollbar takes it;
+   engines that follow the spec count the gutter as the edge items' margin, to the same effect. */
+html[data-os="macos"] .configFields:not(.configFieldsTomcat) {
+  padding-inline-end: 10px;
+}
+html[data-os="macos"] .configFields:not(.configFieldsTomcat) > .formSettings {
+  margin-inline-end: -10px;
 }
 /* WebKitGTK shifts the tracks of a scrolling subgrid as the dialog resizes (#7469): on Linux the
    header and the options share a fixed label column instead. */
@@ -1887,4 +1925,26 @@ html[data-os="linux"] .formSettings {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+:global(:root[data-form-factor="phone"]) .chooserViewport {
+  flex: 1;
+}
+:global(:root[data-form-factor="phone"]) .chooserShortcut,
+:global(:root[data-form-factor="phone"]) .chooserMnemonic {
+  display: none;
+}
+
+/* Pair Devices Using Wi-Fi: a label above each field. */
+.pairField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.pairHint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pairError {
+  color: var(--danger);
+  white-space: pre-wrap;
 }

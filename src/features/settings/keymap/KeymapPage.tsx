@@ -6,10 +6,12 @@
  * remove or reset shortcuts. Edits are staged as the `keymap`, `keymapOverrides`
  * (bundled keymaps) and `customKeymaps` (user keymaps) settings, global scope.
  */
-import { useMemo, useRef, useState, type MouseEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { allActions, useActions, type Action } from "@/platform/actions";
 import { defaultPreset, formatBinding, type Keymap, PRESET_TITLES, PRESETS } from "@/platform/keymap";
+import { shortcutParent } from "@/platform/keymaps/shortcutInheritance";
 import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
 import { notifications } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
@@ -25,6 +27,7 @@ import {
   wordMatch,
   type MenuItem,
   type SelectOption,
+  type TreeHandle,
   T,
 } from "@/ui";
 import { useSetting } from "../components/context";
@@ -50,6 +53,7 @@ import {
   resolveBindings,
   switchPreset,
   validateKeymapName,
+  withBindings,
   withCustomOverrides,
   type CustomKeymaps,
   type KeymapDraft,
@@ -167,6 +171,7 @@ function groupKeys(nodes: readonly KNode[], out: string[] = []): string[] {
 type NameDialog = { mode: "duplicate" | "rename"; initial: string } | null;
 
 export function KeymapPage() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [selected, setSelected] = useSetting<string>("keymap", "global");
   const [overrides, setOverrides] = useSetting<Keymap>("keymapOverrides", "global");
   const [customsRaw, setCustoms] = useSetting<CustomKeymaps | undefined>("customKeymaps", "global");
@@ -195,6 +200,8 @@ export function KeymapPage() {
   const [recordMouse, setRecordMouse] = useState(false);
   const [nameDialog, setNameDialog] = useState<NameDialog>(null);
   const gearRef = useRef<HTMLButtonElement>(null);
+  const treeRef = useRef<TreeHandle>(null);
+  const pendingParent = useRef<string | null>(null);
 
   const roots = useMemo(
     () => buildKeymapTree(actions, draft, query.trim(), byShortcut ? shortcut : ""),
@@ -206,6 +213,52 @@ export function KeymapPage() {
     () => new Set(allGroups.filter((k) => filtering || !collapsed.has(k))),
     [allGroups, collapsed, filtering],
   );
+
+  useLayoutEffect(() => {
+    if (!pendingParent.current) return;
+    treeRef.current?.reveal(pendingParent.current);
+    treeRef.current?.focus();
+    pendingParent.current = null;
+  }, [expanded]);
+
+  const showParent = (parent: Action) => {
+    if (treeRef.current?.reveal(parent.id)) {
+      treeRef.current.focus();
+      return;
+    }
+    // Clear filters only when they hide the parent, then reveal it in the expanded tree.
+    pendingParent.current = parent.id;
+    setQuery("");
+    setShortcut("");
+    const path = groupPath(parent);
+    const next = new Set(collapsed);
+    for (let i = 1; i <= path.length; i++) next.delete(groupKey(path.slice(0, i)));
+    setCollapsed(next);
+  };
+
+  const inheritedLink = (id: string, lead: boolean) => {
+    const parentId = shortcutParent(id, draft.overrides);
+    const parent = parentId && actionMap.get(parentId);
+    if (!parent) return null;
+    const label = tx`Inherited from ${parent.title}`;
+    return (
+      <button
+        type="button"
+        className={styles.inherited}
+        title={label}
+        tabIndex={lead ? 0 : -1}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          showParent(parent);
+        }}
+      >
+        {label}
+      </button>
+    );
+  };
 
   const overrideCount = Object.keys(draft.overrides).length;
 
@@ -367,6 +420,9 @@ export function KeymapPage() {
           }))
         : [{ label: "Remove", disabled: true }]),
       { kind: "separator" },
+      ...(shortcutParent(action.id, draft.overrides)
+        ? [{ label: "Stop Inheriting Shortcuts", run: () => change(withBindings(draft, action.id, bindings)) }]
+        : []),
       {
         label: "Reset Shortcuts",
         icon: "undo",
@@ -473,8 +529,11 @@ export function KeymapPage() {
 
       <div className={styles.treeWrap}>
         <Tree<KNode>
+          handleRef={treeRef}
           aria-label="Actions"
-          horizontalScroll
+          horizontalScroll={!phone}
+          indent={phone ? 12 : undefined}
+          rowHeight={phone ? 48 : undefined}
           roots={roots}
           getKey={(n) => n.key}
           getLabel={(n) => (n.kind === "group" ? n.name : n.action.title)}
@@ -528,6 +587,7 @@ export function KeymapPage() {
                   tone={state.selected ? "accent" : "strong"}
                 />
                 <span className={styles.bindings}>
+                  {inheritedLink(n.key, state.lead)}
                   {n.bindings.map((b) => (
                     <Kbd key={b} binding={b} />
                   ))}

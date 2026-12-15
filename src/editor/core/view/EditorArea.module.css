@@ -107,6 +107,7 @@
   visibility: hidden;
 }
 .host {
+  composes: editor from "../../../styles/BackgroundImage.module.css";
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -612,9 +613,36 @@
 .codeCrumbs .crumbButton[aria-current="location"] {
   background: var(--bg-tree-selected-inactive);
 }
+:global(:root[data-glass]) .codeCrumbs {
+  background: transparent;
+}
 .codeCrumbsTop {
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
 }
 .codeCrumbsBottom {
   border-top: 1px solid var(--border-editor-tabs, var(--border));
+}
+
+:global(:root[data-form-factor="phone"]) :is(.tabActions, .find) {
+  --size-icon-button-small: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .findContainer {
+  max-height: 65%;
+  overflow-y: auto;
+}
+:global(:root[data-form-factor="phone"]) .find {
+  padding: var(--space-1);
+}
+:global(:root[data-form-factor="phone"]) .findExpand {
+  margin-block-start: 0;
+}
+:global(:root[data-form-factor="phone"]) :is(.findButtons, .replaceButtons) {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+:global(:root[data-form-factor="phone"]) .findCount {
+  margin-inline-end: auto;
+}
+:global(:root[data-form-factor="phone"]) .replaceButtons > button {
+  min-height: var(--h-list-row);
 }

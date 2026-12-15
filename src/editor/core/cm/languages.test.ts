@@ -152,6 +152,38 @@ describe("language modes", () => {
     expect(updateState.sliceDoc(subquery.from, subquery.to)).toBe("SELECT id\n  FROM s");
   });
 
+  it("colours PHP attribute names as Metadata and leaves their arguments alone", async () => {
+    const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
+    const source = "<?php #[ORM\\Column(length: 50), Id] class A {}";
+    const found: Array<[string, string]> = [];
+    highlightTree(
+      support!.language.parser.parse(source),
+      tagHighlighter([
+        { tag: t.annotation, class: "meta" },
+        { tag: t.namespace, class: "namespace" },
+        { tag: t.number, class: "number" },
+        { tag: [t.punctuation, t.operator], class: "punct" },
+      ]),
+      // A tag set twice (inherited and own) repeats its class.
+      (from, to, style) => found.push([source.slice(from, to), [...new Set(style.split(" "))].join(" ")]),
+    );
+    expect(found).toEqual([
+      ["#[", "meta"],
+      ["ORM", "meta"],
+      ["\\", "meta"],
+      ["Column", "meta"],
+      ["(", "punct"],
+      [":", "punct"],
+      ["50", "number"],
+      [")", "punct"],
+      [",", "punct"],
+      ["Id", "meta"],
+      ["]", "meta"],
+      ["{", "punct"],
+      ["}", "punct"],
+    ]);
+  });
+
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
     const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
     const source = "<?php class Palette extends BasePalette { var $name; function example() {} }";
@@ -917,6 +949,37 @@ describe("language modes", () => {
     );
     expect(found.filter((f) => f.endsWith(":emphasis"))).toEqual(["_it_:emphasis"]);
     expect(found).not.toContain("yes:keyword");
+  });
+});
+
+describe("JSON comment tokens", () => {
+  it.each([
+    ["package.json", true],
+    ["settings.JSON", true],
+    ["events.jsonl", false],
+    ["events.ndjson", false],
+    ["bundle.json.map", false],
+    ["composer.lock", false],
+  ])("scopes the comment commands for %s", async (basename, allowsComments) => {
+    const path = `/p/${basename}`;
+    const support = await loadSupport(findLanguageDescription("JSON", path)!);
+    const tokens = commentTokens(
+      {
+        id: "json",
+        name: "JSON",
+        extensions: ["json"],
+        uiMode: "JSON",
+        lineComment: "//",
+        blockComment: ["/*", "*/"],
+        indent: { tabSize: 2, insertSpaces: true },
+      },
+      "json",
+      path,
+    );
+    const state = EditorState.create({ doc: "{}", extensions: [support!, tokens] });
+    expect(state.languageDataAt("commentTokens", 0)).toEqual(
+      allowsComments ? [{ line: "//", block: { open: "/*", close: "*/" } }] : [],
+    );
   });
 });
 

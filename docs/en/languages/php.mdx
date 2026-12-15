@@ -81,9 +81,11 @@ In a Composer project without `vendor/`, or whose installed packages differ from
 ## Static analysis and formatting
 
 - **PHPStan**: when the project has `vendor/bin/phpstan`, saved files are checked with it and its findings appear as diagnostics. The **PHPStan › Configuration file** setting picks the config; empty uses `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` in the project root.
-- **In a Docker or Compose run target**: when **Run in target** is such a target, PHPStan and PHP-CS-Fixer run with the target's PHP, each in a new container that is removed when it ends, and PHPStan's findings open the files here. The container gets no published ports, skips the image's entrypoint and does not start the service's dependencies. `vendor` and the configuration files must be in a folder the container mounts. PHPStan keeps its result cache in the container's temporary folder by default, which is gone with the container: set `tmpDir` in `phpstan.neon` to a folder of the project to keep it between checks.
+- **In a Docker or Compose run target**: when **Run in target** is such a target, PHPStan, PHP-CS-Fixer and Laravel Pint run with the target's PHP, each in a new container that is removed when it ends, and PHPStan's findings open the files here. The container gets no published ports, skips the image's entrypoint and does not start the service's dependencies. `vendor` and the configuration files must be in a folder the container mounts. PHPStan keeps its result cache in the container's temporary folder by default, which is gone with the container: set `tmpDir` in `phpstan.neon` to a folder of the project to keep it between checks.
 - **PHP-CS-Fixer**: when a folder above the file has `.php-cs-fixer.php` or `.php-cs-fixer.dist.php` and the project has `vendor/bin/php-cs-fixer`, **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) uses PHP-CS-Fixer instead of the language server.
-- **Alignment**: **Settings › Editor › Code Style › PHP › Alignment** has PhpStorm's **Align key-value pairs** (`=>` in multi-line arrays) and **Align consecutive assignments** (`=` in assignment statements on consecutive lines), both off by default. They apply after the language server or PHP-CS-Fixer formats, on save too; for a selection, only to its lines. A blank line, a comment line, another statement or a value spanning several lines starts a new group, and nested arrays align on their own.
+- **Laravel Pint**: when the project has `vendor/bin/pint` and a `pint.json` next to its `vendor` folder, **Reformat Code** formats PHP files with Pint and that configuration, as `vendor/bin/pint <file>` does. Pint formats a copy of the editor's text, so rules that depend on the file's location (such as `psr_autoloading` with `dir`) are not applied. The **Laravel Pint › Configuration file** setting picks another configuration. Pint formats the whole file, also for a selection, and needs Pint 1.15 or later. Pint does not format Blade templates.
+- **Reformat with**: this setting chooses the formatter of PHP files. **Auto** (the default) uses PHP-CS-Fixer when the project has it, else Laravel Pint when the project has `vendor/bin/pint` and `pint.json` or the file set in **Laravel Pint › Configuration file**, else the language server. **PHP-CS-Fixer** and **Laravel Pint** always use that tool and say what the project lacks when it is not set up. **Language server** keeps the language server's formatting.
+- **Alignment**: **Settings › Editor › Code Style › PHP › Alignment** has PhpStorm's **Align key-value pairs** (`=>` in multi-line arrays) and **Align consecutive assignments** (`=` in assignment statements on consecutive lines), both off by default. They apply after the language server, PHP-CS-Fixer or Laravel Pint formats, on save too; for a selection, only to its lines. A blank line, a comment line, another statement or a value spanning several lines starts a new group, and nested arrays align on their own.
 
 ## Run and test
 
@@ -95,7 +97,11 @@ Detected when the project has `composer.json` or a PHPUnit configuration:
 
 The PHPUnit run configuration type has **Target**, **Configuration file**, **Test filter** and **PHPUnit options** fields.
 
-**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) runs a `*Test.php` file through the PHPUnit configuration, and any other PHP file with the selected interpreter. In `*Test.php` files and files under `test/` or `tests/`, gutter icons run a single test class or method, or a Pest test. Results appear in the test tree with **Rerun Failed Tests**. See [Testing](/en/guide/testing).
+**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) runs a `*Test.php` file through the PHPUnit configuration, and any other PHP file with the selected interpreter. In `*Test.php` files and files under `test/` or `tests/`, gutter icons run a single test class or method, or a Pest test. Coding agents reach the same tests through the [MCP server](/en/guide/mcp): `get_run_configurations` with the file's `filePath` lists them, and `execute_run_configuration` runs one by its line. Results appear in the test tree with **Rerun Failed Tests**. See [Testing](/en/guide/testing).
+
+For [Run with Coverage](/en/guide/coverage), enable Xdebug or PCOV in the local PHP interpreter. Choose the source directories to measure in the `<source>` section of `phpunit.xml` or add `--coverage-filter src` to **PHPUnit options**.
+
+Run `phpunit` or `pest` directly (including `vendor/bin`, `.bat` and `.phar`), or pass the runner as the first argument to `php`. The IDE sets `XDEBUG_MODE=coverage` for this run and adds `--coverage-cobertura` with a fresh report path. Remove any existing `--coverage-cobertura` or `--no-coverage` option first. If a test fails, the IDE still reads the report.
 
 ## Debugging
 
@@ -148,6 +154,7 @@ With PHPantom: completion, hover, navigation and problems inside `.view.php` tem
 ## Limitations
 
 - With Intelephense, Phpactor or DEVSENSE, Blade views and Twig templates are highlighted but get no code insight of their own (a Blade view is read as PHP); with PHPantom or Phoxite they do.
-- Run with Coverage is not available for PHPUnit.
+- PHPUnit and Pest coverage requires a local run target. Composer scripts and custom wrappers are unsupported.
 - Debugging needs the Xdebug extension in your PHP; the IDE does not install it.
 - With **Run in target** set to a Docker or Compose target, the language servers still run on this machine and read the mounted files; Phpactor still needs a local `php`.
+- PHP-CS-Fixer and Laravel Pint stop with an error when formatting a file takes longer than 30 seconds, which a very large file can.

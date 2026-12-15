@@ -22,6 +22,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     return [
       { kind: "action", action: "vcs.log.copyRevision", arg: c },
       { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: selection },
+      { kind: "action", action: "vcs.log.copyCommitMessage", arg: c },
       { kind: "separator" },
       { label: "Show Repository at Revision", run: () => browseRepositoryAt(c) },
       ...(fileHistoryTarget
@@ -99,6 +100,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   return [
     { kind: "action", action: "vcs.log.copyRevision", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
+    { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
     {
       kind: "action",

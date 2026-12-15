@@ -16,6 +16,8 @@ mod debugpy;
 mod disassembly;
 mod dotnet_symbols;
 mod exception_classes;
+mod frame_source;
+mod java_evaluate;
 pub mod jdwp;
 mod js_cdp;
 mod js_debug;
@@ -284,6 +286,10 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub module: Option<String>,
+    /// The adapter supplied this file through DAP `source`. Open it read-only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub adapter_source: bool,
     /// `path` is C# ILSpy decompiled from `module` (a read-only cache file).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
@@ -708,6 +714,7 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .map(str::to_owned),
         source_url: None,
         missing_source: None,
+        adapter_source: false,
         decompiled: false,
         module: None,
     }
@@ -939,6 +946,28 @@ async fn session_variables(session: &Session, reference: i64) -> IdeResult<Vec<V
         .and_then(Value::as_array)
         .map(|v| v.iter().map(variable_from).collect())
         .unwrap_or_default())
+}
+
+async fn evaluate_request(
+    session: &Session,
+    frame_id: Option<i64>,
+    expression: &str,
+    context: &str,
+) -> IdeResult<Variable> {
+    let mut args = json!({ "expression": expression, "context": context });
+    if let Some(frame) = frame_id {
+        args["frameId"] = frame.into();
+    }
+    let body = session.conn.request_timeout("evaluate", args, REQUEST_TIMEOUT).await?;
+    Ok(Variable {
+        name: expression.to_owned(),
+        value: body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        type_name: body.get("type").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned),
+        variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
+        evaluate_name: Some(expression.to_owned()),
+        lazy: body.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
+        memory_reference: memory_reference(&body),
+    })
 }
 
 async fn resolve_in(session: &Session, variable: Variable) -> IdeResult<Variable> {
@@ -1515,9 +1544,17 @@ impl DebugManager {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| s.spec.cwd.clone());
-            let mirror = tokio::task::spawn_blocking(move || kotlin::SourceMirror::create(&project))
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))??;
+            // `sourceRoots` (an Android variant's source folders) replaces scanning the project.
+            let roots: Option<Vec<PathBuf>> = arguments
+                .get("sourceRoots")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect());
+            let mirror = tokio::task::spawn_blocking(move || match roots {
+                Some(roots) => kotlin::SourceMirror::for_source_roots(&project, &roots),
+                None => kotlin::SourceMirror::create(&project),
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))??;
             arguments["projectRoot"] = json!(mirror.root());
             *s.kotlin_mirror.lock() = Some(mirror);
         }
@@ -2057,6 +2094,7 @@ impl DebugManager {
         const MAX_FRAMES: u64 = 400;
         let session = self.session(s)?;
         session.check_thread(thread_id)?;
+        let stop = session.suspended.thread_ticket(thread_id);
         let request = |start: u64, levels: u64| {
             session.conn.request_timeout(
                 "stackTrace",
@@ -2099,6 +2137,14 @@ impl DebugManager {
             frame
         };
         let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
+        if let Some(top) = frames.first_mut() {
+            session.frame_sources.resolve(&session, thread_id, stop, top, &raw[0]["source"]).await;
+        }
+        if session.adapter == adapter::JAVA_ANALYZER
+            && let Some(stop) = stop
+        {
+            session.java_evaluate_frames.lock().stack(&session, thread_id, stop, frames.iter().map(|f| f.id));
+        }
         if session.adapter == dotnet_symbols::ADAPTER {
             // Reads PDBs from disk the first time a module shows up.
             let s = session.clone();
@@ -2163,24 +2209,118 @@ impl DebugManager {
         if context == "hover" && !session.supports("supportsEvaluateForHovers") {
             context = "watch".into();
         }
-        let mut args = json!({ "expression": expression, "context": context });
-        if let Some(f) = frame_id {
-            args["frameId"] = f.into();
+        if session.adapter == adapter::JAVA_ANALYZER
+            && context == "repl"
+            && session.supports("supportsSetVariable")
+            && let Some(frame) = frame_id
+        {
+            let origin = session.java_evaluate_frames.lock().get(frame);
+            let input = expression.clone();
+            let statements = tokio::task::spawn_blocking(move || java_evaluate::statements(&input))
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+            if let Some(statements) = statements {
+                let origin = origin.ok_or_else(java_evaluate::stale_frame)?;
+                let mut result = None;
+                for statement in statements {
+                    let evaluated = if let Err(error) = origin.check(&session, false) {
+                        Err(error)
+                    } else {
+                        match statement {
+                            java_evaluate::Statement::Evaluate(expr) => {
+                                evaluate_request(&session, Some(frame), &expr, "repl").await
+                            }
+                            java_evaluate::Statement::Assign { expression, target, value } => {
+                                self.java_assign(&session, frame, origin, &expression, target, &value).await
+                            }
+                        }
+                    };
+                    if evaluated.is_err() {
+                        session.emit(ide_core::event::DebugEvent::Invalidated { areas: vec!["variables".into()] });
+                    }
+                    result = Some(evaluated?);
+                }
+                if let Some(mut result) = result {
+                    session.emit(ide_core::event::DebugEvent::Invalidated { areas: vec!["variables".into()] });
+                    result.name = expression;
+                    result.evaluate_name = None;
+                    return Ok(result);
+                }
+            }
         }
-        let body = session.conn.request_timeout("evaluate", args, REQUEST_TIMEOUT).await?;
-        let result = Variable {
-            name: expression.clone(),
-            value: body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            type_name: body.get("type").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned),
-            variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
-            evaluate_name: Some(expression),
-            lazy: body.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
-            memory_reference: memory_reference(&body),
-        };
+        let result = evaluate_request(&session, frame_id, &expression, &context).await?;
         if !session.spec.resolve_lazy_variables {
             return Ok(result);
         }
         Ok(resolve_lazy(&session, result).await)
+    }
+
+    async fn java_assign(
+        &self,
+        session: &Arc<Session>,
+        frame_id: i64,
+        origin: java_evaluate::Frame,
+        expression: &str,
+        target: java_evaluate::Target,
+        value: &str,
+    ) -> IdeResult<Variable> {
+        use java_evaluate::Target;
+
+        let (container, name, frame_local) = match target {
+            Target::Local(name) => {
+                let mut reference = None;
+                let mut this = None;
+                // java-analyzer returns locals first, then static fields. Only the locals
+                // reference carries its frame into setVariable's RHS evaluator.
+                for (index, scope) in self.scopes(session.id, frame_id).await?.into_iter().enumerate() {
+                    origin.check(session, false)?;
+                    let variables = self.variables(session.id, scope.variables_reference).await?;
+                    if variables.iter().any(|v| v.name == name) {
+                        reference = Some((scope.variables_reference, index == 0));
+                        break;
+                    }
+                    this = this.or_else(|| variables.iter().find(|v| v.name == "this").map(|v| v.variables_reference));
+                }
+                origin.check(session, false)?;
+                if reference.is_none()
+                    && let Some(this) = this
+                    && self.variables(session.id, this).await?.iter().any(|v| v.name == name)
+                {
+                    reference = Some((this, false));
+                }
+                let (reference, local) = reference.ok_or_else(|| {
+                    IdeError::unavailable(format!("Cannot find writable variable `{name}` in this frame"))
+                })?;
+                (reference, name, local)
+            }
+            Target::Field { container, name } => {
+                origin.check(session, true)?;
+                let variable = evaluate_request(session, Some(frame_id), &container, "repl").await?;
+                if variable.variables_reference == 0 {
+                    return Err(IdeError::unavailable(format!("`{container}` is not a writable object")));
+                }
+                (variable.variables_reference, name, false)
+            }
+            Target::Element { container, index } => {
+                origin.check(session, true)?;
+                let variable = evaluate_request(session, Some(frame_id), &container, "repl").await?;
+                if variable.variables_reference == 0 {
+                    return Err(IdeError::unavailable(format!("`{container}` is not a writable array")));
+                }
+                let index = if index.parse::<usize>().is_ok() {
+                    index
+                } else {
+                    origin.check(session, true)?;
+                    evaluate_request(session, Some(frame_id), &index, "repl").await?.value
+                };
+                (variable.variables_reference, index, false)
+            }
+        };
+        origin.check(session, !frame_local)?;
+        let mut result = self.set_variable(session.id, container, name, None, Some(frame_id), value.to_owned()).await?;
+        result.name = expression.to_owned();
+        result.evaluate_name = None;
+        Ok(result)
     }
 
     /// Completions for `text` at `line` / `column` (0-based, UTF-16) in the frame's scope; none
@@ -2540,6 +2680,13 @@ impl DebugManager {
     ) -> IdeResult<JvmHeapOutcome> {
         let session = self.session(s)?;
         jvm_memory::session_heap_dump(session, dir, cancel).await
+    }
+
+    /// The program session `s` debugs, from the adapter's `process` event; `None` before it
+    /// came or when the program ran elsewhere.
+    pub fn debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
+        let session = self.session(s)?;
+        Ok(u32::try_from(session.debuggee_pid.load(Ordering::Acquire)).ok().filter(|&p| p > 0))
     }
 
     /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK

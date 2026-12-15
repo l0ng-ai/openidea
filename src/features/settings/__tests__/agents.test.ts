@@ -51,7 +51,13 @@ describe("agent chat settings", () => {
         autoCleanWorktrees: true,
         maxDirtyWorktrees: 5,
       },
-      swarm: { machines: {}, memberModels: {} },
+      swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+      observability: {
+        enabled: true,
+        deadWeightMinSessions: 3,
+        otlpEndpoint: "",
+        otlpHeaders: {},
+      },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
@@ -147,6 +153,7 @@ describe("swarm settings", () => {
             b1: { parallel: 2, excludedAgents: ["gemini", 3], remoteRepoPath: " /srv/repos/app " },
           },
           memberModels: { codex: " gpt-5 ", claude: "" },
+          memberEfforts: { codex: " high ", claude: "" },
         },
       },
     }).agents;
@@ -157,6 +164,23 @@ describe("swarm settings", () => {
         b1: { enabled: false, parallel: 2, excludedAgents: ["gemini"], remoteRepoPath: "/srv/repos/app" },
       },
       memberModels: { codex: "gpt-5" },
+      memberEfforts: { codex: "high" },
     });
+  });
+
+  it("strips secret-bearing header names from observability.otlpHeaders", () => {
+    const { observability } = validateSettings({
+      agents: {
+        observability: {
+          otlpEndpoint: "http://127.0.0.1:4318/v1/traces",
+          otlpHeaders: {
+            Authorization: "Bearer secret",
+            "X-API-Key": "k",
+            "X-Tenant": "acme",
+          },
+        },
+      },
+    }).agents;
+    expect(observability.otlpHeaders).toEqual({ "X-Tenant": "acme" });
   });
 });

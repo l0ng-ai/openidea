@@ -1,11 +1,13 @@
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { hostOs } from "@/platform/remote";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
-import { prepareDotnetTest } from "@/platform/dotnet";
+import { dotnetLaunchArgs, prepareDotnetTest } from "@/platform/dotnet";
 
 function profile(p: Readonly<Record<string, string>>): {
+  commandName?: string;
   applicationUrl?: string;
   environmentVariables?: Record<string, string>;
 } {
@@ -148,6 +150,7 @@ export const dotnetProjectType: RunConfigTypeContribution = {
       label: "Run with dotnet watch",
       control: "checkbox",
       hint: "Applies saved changes with hot reload or restarts the app. Debug runs without it",
+      visible: (p) => profile(p).commandName !== "Executable",
     },
     {
       key: "applicationUrl",
@@ -172,7 +175,8 @@ export const dotnetProjectType: RunConfigTypeContribution = {
     const resolved = await call(commands.runDotnetResolve(config, false));
     const p = resolved.params ?? {};
     // Materialize the profile so explicit environment/cwd edits also apply on older SDKs.
-    const args = parseArgs(p.programArgs?.trim() ? p.programArgs : p.profileArgs || "");
+    const args = dotnetLaunchArgs(p, hostOs() === "windows");
+    if (p.profileExecutable) return { ...resolved, command: p.profileExecutable, args };
     return {
       ...resolved,
       // With a piped stdin, dotnet watch outlives Stop's interrupt once an ASP.NET Core app has

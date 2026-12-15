@@ -2,6 +2,7 @@
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import {
   flutterDeviceFor,
+  flutterRunOptions,
   parseFlutterRun,
   pinnedFlutterDevice,
   usableFlutterDevices,
@@ -9,6 +10,7 @@ import {
 } from "@/workbench/flutterDevices";
 import { commandName } from "./commandName";
 import { formatArgs, parseArgs } from "./configs";
+import { isFlutterMachineRun } from "./flutterMachine";
 
 const DEFAULT_ENTRY = "lib/main.dart";
 const MODES = new Set(["--debug", "--profile", "--release"]);
@@ -76,12 +78,12 @@ export const flutterType: RunConfigTypeContribution = {
     let mode = "";
     let flavor = "";
     const other: string[] = [];
-    for (let i = 0; i < rest.length; i++) {
-      const arg = rest[i]!;
+    for (const option of flutterRunOptions(rest)) {
+      const [arg, value] = option;
       if (MODES.has(arg)) mode = arg === "--debug" ? "" : arg.slice(2);
-      else if (arg === "--flavor") flavor = rest[++i] ?? "";
+      else if (arg === "--flavor") flavor = value ?? "";
       else if (arg.startsWith("--flavor=")) flavor = arg.slice("--flavor=".length);
-      else other.push(arg);
+      else other.push(...option);
     }
     return {
       entry: entry ?? DEFAULT_ENTRY,
@@ -96,7 +98,7 @@ export const flutterType: RunConfigTypeContribution = {
     warnPinnedFlutterDevice(config);
     const device = pinnedFlutterDevice(config) ? null : flutterDeviceFor(config);
     // As the Flutter plugin runs apps: hot reload and DevTools go through the JSON protocol.
-    const machine = config.args[0] === "run" && !config.args.includes("--machine") ? ["--machine"] : [];
+    const machine = config.args[0] === "run" && !isFlutterMachineRun(config) ? ["--machine"] : [];
     return { ...config, args: [...config.args, ...(device ? ["-d", device] : []), ...machine] };
   },
 };

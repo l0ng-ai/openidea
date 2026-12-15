@@ -2,6 +2,7 @@
  * A task's Changes editor tab: its changed files in a tree beside one scrolling diff of
  * them all, with the actions on the task's work (accept, rollback).
  */
+import { firstTurn } from "../historyPage";
 import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
@@ -31,7 +32,7 @@ import compareStyles from "../ParallelComparison.module.css";
 import { setChangesOptions, useChangesOptions, type ChangesScope } from "../changesOptions";
 import { attemptDisplayLabel } from "../compareModel";
 import { formatSentAt } from "../conversation";
-import { branchLabel, CHANGES_KIND, changesKey, isBusy } from "../model";
+import { branchLabel, CHANGES_KIND, changesKey, isBusy, turnNumbers } from "../model";
 import {
   acceptChanges,
   refreshChanges,
@@ -229,6 +230,13 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const { grouped: groupedView, changes: taskChanges, commits: taskCommits } = useTaskChanges(task.id);
   const scope = useChangesOptions((s) => s.scope);
   const lastTurn = useAgents((s) => s.turnChanges.get(task.id));
+  const entries = useAgents((s) => s.entries.get(task.id));
+  const expired = task.expiredCheckpoints;
+  const turnCount = useMemo(
+    () => (expired && entries ? firstTurn(entries) + turnNumbers(entries).size : 0),
+    [entries, expired],
+  );
+  const rollbackExpired = scope === "turn" ? !!expired?.turns && turnCount <= expired.turns : !!expired?.baseline;
   const project = useProject((s) => s.project);
   const head = useLocalHead(
     task.isolation === "local" ? task.status : null,
@@ -266,7 +274,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
   const rollback = async () => {
     const count = picked.length || changes?.length || 0;
-    if (!count) return;
+    if (!count || rollbackExpired) return;
     const ok = await confirm({
       title: "Rollback Changes",
       message: (
@@ -575,8 +583,14 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
             <IconButton
               size="small"
               icon="revert"
-              title={picked.length ? "Rollback Selected Changes…" : "Rollback All Changes…"}
-              disabled={!changes?.length || busy}
+              title={
+                rollbackExpired
+                  ? "File rollback is unavailable because this checkpoint expired."
+                  : picked.length
+                    ? "Rollback Selected Changes…"
+                    : "Rollback All Changes…"
+              }
+              disabled={rollbackExpired || !changes?.length || busy}
               onClick={() => void rollback()}
             />
             <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges(task.id)} />
@@ -699,14 +713,19 @@ async function changeDiffData(
   const right = task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree";
   // A file the task added or deleted has one side only, shown alone.
   const added = kind === "added" || kind === "untracked";
-  const base = added
-    ? null
-    : await call(commands.agentBaseText(task.id, path, scope === "turn" ? "lastTurn" : null)).catch(() => null);
+  let left: DiffData["left"];
+  if (added) {
+    left = { type: "text", text: "", label: baseLabel, absent: true };
+  } else if (scope === "turn") {
+    // The last turn can change while the diff is open. Keep its snapshot for the whole chain.
+    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).catch(() => null);
+    left = { type: "text", text: base ?? "", label: baseLabel };
+  } else {
+    left = { type: "agentBase", task: task.id, label: baseLabel };
+  }
   return {
     path,
-    left: added
-      ? { type: "text", text: "", label: baseLabel, absent: true }
-      : { type: "text", text: base ?? "", label: baseLabel },
+    left,
     right:
       kind === "deleted"
         ? { type: "text", text: "", label: right, absent: true }

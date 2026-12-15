@@ -28,6 +28,22 @@ const query = (value: string) => fireEvent.change(screen.getByRole("textbox"), {
 const key = (key: string, target = list()) => fireEvent.keyDown(target, { key });
 
 describe("Select", () => {
+  it("lists names containing the query before loose subsequence matches, then picks the first with Enter (#10304)", () => {
+    const branches = [
+      "origin/feature-a-20240830-15615",
+      "origin/feature-b-25916-20830",
+      "origin/feature-c-20260814-25030",
+    ].map((name) => ({ value: name, label: name }));
+    const changed = setup(true, branches);
+    query("20830");
+    expect(labels()).toEqual([
+      "origin/feature-b-25916-20830",
+      "origin/feature-a-20240830-15615",
+      "origin/feature-c-20260814-25030",
+    ]);
+    key("Enter", screen.getByRole("textbox"));
+    expect(changed).toHaveBeenCalledExactlyOnceWith("origin/feature-b-25916-20830");
+  });
   it("focuses the search input when opened", async () => {
     setup();
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());

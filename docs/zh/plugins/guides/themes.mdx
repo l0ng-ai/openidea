@@ -69,6 +69,41 @@ editor-scheme = "themes/harbor-night.scheme.json"   # 可选
 - 尺寸（`--fs-*`、`--h-*`、`--radius-*`）和字体（`--font-ui`、`--font-mono`）也能覆盖，但主题通常不动它们，
   以免影响紧凑模式和用户的字体设置。
 
+### 背景图片与毛玻璃表面
+
+主题可以自带背景图片和毛玻璃表面：工作台、编辑器、工具窗口、菜单和对话框变为半透明，并模糊透出背景图片。
+
+```jsonc
+{
+  "id": "harbor-glass",
+  "name": "Harbor Glass",
+  "kind": "dark",
+  "tokens": { "--bg-island": "#14171c" },
+  "backgroundImage": {
+    "path": "images/harbor.jpg", // 插件包内的图片；png、jpg、gif、webp、svg、bmp 或 avif，最大 8 MiB
+    "opacity": 40, // 不透明度，百分比（默认 15）
+    "fill": "scale", // "scale" | "plain" | "tile"（默认 "scale"）
+    "anchor": "center", // "center"、"top-left"、"top" … "bottom-right"（默认 "center"）
+  },
+  "glass": {
+    "uiSolidity": 20, // 工作台表面的不透明度，百分比，100 为完全不透明（默认 30）
+    "popupSolidity": 40, // 菜单、弹出层和对话框的不透明度，百分比（默认 50）
+    "blur": 28, // 模糊半径，像素，0–40（默认 24）
+    "saturation": 160, // 饱和度，百分比，100–300（默认 180）
+  },
+}
+```
+
+- `backgroundImage.path` 相对于插件包目录，不能指向包外。主题被选中、且用户没有设置自己的背景图片时显示这张图；
+  用户在 _设置 › 外观 › 背景图片_ 中选了图片就改用用户的。
+- 声明 `glass` 即开启；写 `"enabled": false` 则只声明数值、不开启。除图片路径外所有字段都可省略，无效的值会被拒绝。
+- 毛玻璃的色调取自主题的 `--bg-island`、`--bg-popup` 和 `--bg-frame`。
+- 毛玻璃的数值同样是默认值：用户没有在 _设置 › 外观 › 背景图片_ 中自己设置毛玻璃时才生效；
+  在那里点 _使用主题默认值_ 可以恢复为主题的设置。
+- 毛玻璃需要背景图片：主题和用户都没有图片时，表面保持不透明。
+- 高对比度和 _减少动画_ 下表面保持不透明。
+- 插件 API 1.24 新增；更早版本的 OpenIDEA 会忽略这两个字段。
+
 ### 编辑器配色方案文件
 
 ```jsonc

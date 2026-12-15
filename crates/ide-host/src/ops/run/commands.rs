@@ -543,11 +543,23 @@ pub async fn run_tomcat_sync(
         let module = dunce::canonicalize(project.root.join(module))?;
         let class_paths: Vec<_> =
             class_paths.iter().filter_map(|p| dunce::canonicalize(project.root.join(p)).ok()).collect();
+        let cached_output = if let Ok(cache) = dunce::canonicalize(project.build_cache_dir())
+            && class_paths.iter().any(|p| p.starts_with(&cache))
+        {
+            let scope = crate::ops::build::workspace::scope_for(&project, &module)?;
+            let model = crate::ops::build::load_synced(&scope.root, &scope.cache, &scope.settings);
+            ide_build::jbuild::recorded_main_output(&scope.root, &scope.cache, &model, &module)
+                .and_then(|dir| dunce::canonicalize(dir).ok())
+                .filter(|dir| class_paths.contains(dir))
+        } else {
+            None
+        };
         let base = ide_run::tomcat::effective_base_dir(&project.root, &project.cache_dir, &config)?;
         ide_run::tomcat::sync_outputs(
             &ide_run::tomcat::state_dir(&base, &config),
             &module,
             &class_paths,
+            cached_output.as_deref(),
             resources_only,
         )
     })

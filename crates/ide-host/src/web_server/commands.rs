@@ -8,9 +8,8 @@
 use crate::Host;
 use crate::catalogue::TrustClass::{self, Always, Trusted};
 use crate::menu;
-use crate::ops::project::ProjectInfo;
+use crate::ops::project::{LightEditInfo, ProjectInfo};
 use crate::rpc::Dispatcher;
-use ide_core::settings::Settings;
 use ide_core::{IdeError, IpcPath};
 use ide_language::LanguageInfo;
 use ide_workspace::{RecentProject, RecentProjectGroup, RecentProjects};
@@ -87,6 +86,7 @@ struct AppInfo {
     config_dir: IpcPath,
     data_dir: IpcPath,
     wayland: bool,
+    webkit_version: Option<String>,
     window_buttons: ide_core::platform::WindowButtonLayout,
 }
 
@@ -159,9 +159,9 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         let s = s.clone();
         async move {
             let path: PathBuf = c.arg("path")?;
-            let project = crate::ops::project::open(&c.host, &c.window, &path).await?;
-            s.record_project(&project);
-            Ok(crate::ops::project::info(&project))
+            let opened = crate::ops::project::open_with_untitled(&c.host, &c.window, &path).await?;
+            s.record_project(&opened.project);
+            Ok(crate::ops::project::opened_info(opened))
         }
     });
 
@@ -174,6 +174,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             config_dir: c.host.config_dir.clone().into(),
             data_dir: c.host.data_dir.clone().into(),
             wayland: false,
+            webkit_version: None,
             window_buttons: ide_core::platform::WindowButtonLayout { left: vec![], right: vec![] },
         })
     });
@@ -265,14 +266,14 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     dispatcher.add("light_edit_open", TrustClass::Always, |c| async move {
         let path: PathBuf = c.arg("path")?;
         let (host, window) = (c.host.clone(), c.window.clone());
-        let project = c.host.blocking(move || host.open_light(&window, &path)).await?;
-        Ok::<Settings, IdeError>(project.settings.effective())
+        let opened = c.host.blocking(move || host.open_light_with_untitled(&window, Some(&path))).await?;
+        Ok::<LightEditInfo, IdeError>(opened.into())
     });
 
     dispatcher.add("light_edit_open_untitled", TrustClass::Always, |c| async move {
         let (host, window) = (c.host.clone(), c.window.clone());
-        let project = c.host.blocking(move || host.open_light_empty(&window)).await?;
-        Ok::<Settings, IdeError>(project.settings.effective())
+        let opened = c.host.blocking(move || host.open_light_with_untitled(&window, None)).await?;
+        Ok::<LightEditInfo, IdeError>(opened.into())
     });
 
     // Project rename & trust locations.
@@ -373,6 +374,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("file_dialog_needs_gtk", Always),
         ("clipboard_has_files", Always),
         ("clipboard_has_image", Always),
+        ("clipboard_has_text", Always),
     ] {
         dispatcher.add(noop_false, trust, |_| async move { Ok(false) });
     }
@@ -470,7 +472,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
         let text: String = c.arg("text")?;
-        Ok(ide_http::parse::requests(&text))
+        ide_http::parse::requests(&text)
     });
 
     dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {

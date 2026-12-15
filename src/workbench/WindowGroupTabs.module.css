@@ -26,6 +26,11 @@
   touch-action: none;
   user-select: none;
 }
+/* Appearance › "Size project tabs to their names". */
+:global(html[data-project-tabs="fit"]) .item {
+  flex: 0 1 auto;
+  max-width: 240px;
+}
 .close {
   position: absolute;
   left: 6px;

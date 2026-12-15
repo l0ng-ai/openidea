@@ -8,6 +8,8 @@
 import { intellijMacos } from "./intellij-macos";
 
 export const intellijClassicMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "code.commentBlock": ["Ctrl+Shift+/", "Ctrl+Shift+NumpadDivide", "Shift+Meta+/", "Shift+Meta+NumpadDivide"],
   "code.cutLineEnd": [],
@@ -24,6 +26,8 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "editor.codeBlockStart": ["Meta+["],
   "editor.codeBlockStartWithSelection": ["Shift+Meta+["],
   "editor.decreaseFontSizeAll": ["Alt+Shift+,"],
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "editor.increaseFontSizeAll": ["Alt+Shift+."],
   "editor.matchBrace": ["Shift+Meta+M"],
   "editor.nextTab": ["Ctrl+Right"],
@@ -53,6 +57,7 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "navigate.showBookmarks": ["Shift+F11"],
   "navigate.toggleBookmark": ["F11"],
   "navigate.typeDeclaration": ["Ctrl+Shift+B", "Shift+Meta+Button1"],
+  "project.newFile": ["Ctrl+N", "Ctrl+Enter"],
   "refactor.thisMenu": ["Alt+Shift+Meta+T"],
   "run.chooseConfig": ["Alt+Shift+F10"],
   "run.debug": ["Shift+F9"],

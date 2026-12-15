@@ -16,6 +16,30 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(fromSwingStroke("hyper A")).toBeNull();
   });
 
+  it("imports EditSource once, keeping explicit child overrides in either order", () => {
+    const parent = '<action id="EditSource"><keyboard-shortcut first-keystroke="ctrl F8"/></action>';
+    const child = '<action id="Diff.OpenInEditor"/>';
+    for (const actions of [parent, parent + child, child + parent]) {
+      const k = parseIdeaKeymap(`<keymap name="Source" parent="$default">${actions}</keymap>`);
+      expect(k.unknownActions).toEqual([]);
+      expect(k.applied).toBe(actions === parent ? 1 : 2);
+      expect(k.overrides).toEqual({
+        "view.jumpToSource": ["Ctrl+F8"],
+        ...(actions === parent ? {} : { "diff.jumpToSource": [] }),
+      });
+    }
+  });
+
+  it("keeps explicit child shortcuts equal to the original preset when EditSource is cleared", () => {
+    const k = parseIdeaKeymap(`<keymap name="Source" parent="$default">
+      <action id="ProjectViewEditSource"><keyboard-shortcut first-keystroke="F4"/></action>
+      <action id="EditSource"/>
+      <action id="XDebugger.JumpToSource"><keyboard-shortcut first-keystroke="ctrl F9"/></action>
+    </keymap>`);
+    expect(k.unknownActions).toEqual([]);
+    expect(k.overrides).toEqual({ "project.open": ["F4"], "view.jumpToSource": [], "debug.jumpToSource": ["Ctrl+F9"] });
+  });
+
   it("maps listed actions over the parent preset", () => {
     const k = parseIdeaKeymap(`<?xml version="1.0"?>
       <keymap version="1" name="My Mac" parent="Mac OS X 10.5+">

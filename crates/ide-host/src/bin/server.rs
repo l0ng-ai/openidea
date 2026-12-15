@@ -13,20 +13,23 @@ use ide_host::rpc::{self, Dispatcher};
 use ide_host::web_server::{self, WebServerConfig};
 use ide_host::{Host, HostConfig};
 use ide_language::LanguageRegistry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 enum Mode {
     Stdio,
     Scheduler,
     #[cfg(unix)]
-    Daemon(PathBuf, ide_host::daemon::BuildId),
+    Daemon(PathBuf, ide_host::daemon::BuildId, bool),
 }
 
 fn print_usage() {
     eprintln!(
         "\
 usage:
+  openidea-server --serve [--replace]
+  openidea-server pair [--timeout <sec>] [--no-qr]
+  openidea-server devices [list | revoke <device-id>]
   openidea-server --web [options] [<project>]
   openidea-server --stdio
   openidea-server --attach <project-path>
@@ -57,13 +60,13 @@ fn env_truthy(name: &str) -> bool {
     std::env::var(name).ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
-    let mut host = std::env::var("OPENIDEA_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let mut port: u16 = match std::env::var("OPENIDEA_PORT") {
+fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs, String> {
+    let mut host = std::env::var("OPENIDEA_HOST").ok().filter(|s| !s.trim().is_empty());
+    let mut port: Option<u16> = match std::env::var("OPENIDEA_PORT") {
         Ok(raw) if !raw.trim().is_empty() => {
-            raw.trim().parse::<u16>().map_err(|_| format!("invalid OPENIDEA_PORT value: {raw}"))?
+            Some(raw.trim().parse::<u16>().map_err(|_| format!("invalid OPENIDEA_PORT value: {raw}"))?)
         }
-        _ => 8080,
+        _ => None,
     };
     let mut base_path = std::env::var("OPENIDEA_BASE_PATH").ok().filter(|s| !s.trim().is_empty());
     let mut web_dir = web_server::default_web_dir();
@@ -73,7 +76,11 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         .map(PathBuf::from);
     let mut trust_project = true;
     let mut no_auth = env_truthy("OPENIDEA_WEB_NO_AUTH");
-    let mut auth_token = std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty());
+    // `--no-auth` (or `OPENIDEA_WEB_NO_AUTH`) turns token auth off entirely: a token supplied
+    // through the environment must not silently turn it back on, so it is only read when
+    // auth is on. A later `--token` still re-enables it.
+    let mut auth_token =
+        if no_auth { None } else { std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty()) };
     let mut home_override: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -87,14 +94,14 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
             i += 1;
             continue;
         } else if arg == "--host" {
-            host = next_val(&mut i, "--host")?;
+            host = Some(next_val(&mut i, "--host")?);
         } else if let Some(v) = arg.strip_prefix("--host=") {
-            host = v.to_owned();
+            host = Some(v.to_owned());
         } else if arg == "--port" || arg == "-p" {
             let v = next_val(&mut i, arg)?;
-            port = v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?;
+            port = Some(v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?);
         } else if let Some(v) = arg.strip_prefix("--port=") {
-            port = v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?;
+            port = Some(v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?);
         } else if arg == "--base-path" {
             base_path = Some(next_val(&mut i, "--base-path")?);
         } else if let Some(v) = arg.strip_prefix("--base-path=") {
@@ -132,19 +139,37 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         i += 1;
     }
 
-    if no_auth {
-        auth_token = None;
-    } else if auth_token.is_none() || auth_token.as_deref() == Some("auto") {
-        auth_token = Some(web_server::generate_token());
+    let config_dir = home_override.as_deref().unwrap_or(default_home).join("config");
+    let web_settings = ide_workspace::SettingsStore::load(&config_dir, project.as_deref()).effective().web_server;
+    let port = port.unwrap_or_else(|| web_settings.port_or_default());
+    let host = host.unwrap_or_else(|| web_settings.host_or_default().to_owned());
+
+    // Settings only apply when nothing stronger supplied a token; `auto` remains the fallback.
+    if !no_auth {
+        if auth_token.as_deref() == Some("auto") {
+            auth_token = None;
+        }
+        if auth_token.is_none() && !web_settings.token.is_empty() {
+            auth_token = Some(web_settings.token.clone());
+        }
+        if auth_token.is_none() {
+            auth_token = Some(web_server::generate_token());
+        }
     }
+    let credentials =
+        web_settings.credentials().map(|(username, password)| web_server::WebCredentials { username, password });
 
     Ok(ParsedWebArgs {
-        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token },
+        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token, credentials },
         home_override,
     })
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = ide_run::run_interrupt_helper() {
+        std::process::exit(code);
+    }
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some(ide_mcp::SWARM_STDIO_FLAG) {
         std::process::exit(ide_mcp::stdio::run_swarm());
@@ -179,6 +204,18 @@ fn main() {
 
     let base = server_home();
     #[cfg(unix)]
+    if args.first().is_some_and(|a| a == "pair" || a == "--pair") {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+        let code = runtime.block_on(run_pair_cli(&base, &args[1..]));
+        std::process::exit(code);
+    }
+    #[cfg(unix)]
+    if args.first().is_some_and(|a| a == "devices") {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+        let code = runtime.block_on(run_devices_cli(&base, &args[1..]));
+        std::process::exit(code);
+    }
+    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "--attach") {
         let Some(project_path) = args.get(1).filter(|p| !p.is_empty()) else {
             eprintln!("usage: openidea-server --attach <project-path> [--replace]");
@@ -187,25 +224,19 @@ fn main() {
         // `--replace`: stop another build's backend that still holds the project.
         let replace = args.get(2).is_some_and(|a| a == "--replace");
         let home = dirs::home_dir().unwrap_or_default();
-        let code = match ide_host::daemon::attach(
-            &base,
-            &home,
-            project_path,
-            replace,
-            std::io::stdin(),
-            std::io::stdout().lock(),
-        ) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        };
+        let code =
+            match ide_host::daemon::attach(&base, &home, project_path, replace, std::io::stdin(), std::io::stdout()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
         std::process::exit(code);
     }
 
     if args.iter().any(|a| a == "--web") {
-        let parsed = match parse_web_args(&args) {
+        let parsed = match parse_web_args(&args, &base) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -234,7 +265,18 @@ fn main() {
                 eprintln!("invalid daemon build identifier");
                 std::process::exit(2);
             };
-            Mode::Daemon(PathBuf::from(sock), build)
+            Mode::Daemon(PathBuf::from(sock), build, false)
+        }
+        #[cfg(unix)]
+        _ if args.first().is_some_and(|a| a == "--serve") => {
+            let replace = args.iter().any(|a| a == "--replace");
+            match ide_host::daemon::prepare_foreground_socket(&base, replace) {
+                Ok((sock, build)) => Mode::Daemon(sock, build, true),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         #[cfg(not(unix))]
         [flag, _] if flag == "--attach" => Mode::Stdio,
@@ -258,6 +300,7 @@ fn init_tracing() {
         .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OPENIDEA_LOG").unwrap_or_else(|_| "info".into()))
         .init();
+    ide_core::process::raise_open_file_limit();
 }
 
 fn init_process_env(base: &std::path::Path) {
@@ -311,7 +354,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     project_environment: true,
                 })
                 // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false),
+                .with_subversion(false)
+                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
             );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
@@ -381,11 +425,14 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             0
         }
         #[cfg(unix)]
-        Mode::Daemon(socket, build) => {
+        Mode::Daemon(socket, build, serve_mode) => {
             let clients = Arc::new(ide_host::clients::Clients::default());
             let sink_clients = clients.clone();
             let plugins_data = data_dir.clone();
             let phones = ide_host::phones::HostPhones::new(&config_dir, &data_dir);
+            if serve_mode {
+                phones.enable_serve_mode();
+            }
             let recent = Arc::new(ide_workspace::RecentProjects::load(&config_dir));
             let host = Arc::new(
                 Host::new(HostConfig {
@@ -400,7 +447,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     project_environment: true,
                 })
                 // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false),
+                .with_subversion(false)
+                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
             );
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
@@ -409,6 +457,22 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
             add_daemon_commands(&mut dispatcher, &phones, &recent);
             let shutdown = ide_core::CancellationToken::new();
+            if serve_mode {
+                let stop = shutdown.clone();
+                tokio::spawn(async move {
+                    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = async {
+                            match &mut sigterm {
+                                Some(s) => { s.recv().await; }
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {}
+                    }
+                    stop.cancel();
+                });
+            }
             phones.serve(&host, dispatcher.clone(), clients.clone(), shutdown.clone(), ide_host::daemon::idle_policy());
             let result = ide_host::daemon::serve(
                 &socket,
@@ -431,8 +495,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
     }
 }
 
-/// What a daemon answers besides the project commands: the projects opened on this host, and
-/// the paired phones a desktop lets connect here directly.
+/// What a daemon answers besides the project commands: the projects opened on this host,
+/// remote directory browsing, and iroh P2P peer pairing / device management.
 #[cfg(unix)]
 fn add_daemon_commands(
     dispatcher: &mut Dispatcher,
@@ -465,6 +529,60 @@ fn add_daemon_commands(
             phones.revoke(&device)
         }
     });
+    let pairing = phones.clone();
+    dispatcher.add("pair_start", TrustClass::Always, move |c| {
+        let phones = pairing.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let secs = c.args.get("timeoutSecs").and_then(|v| v.as_u64()).unwrap_or(300).clamp(30, 900);
+            phones.start_pairing(std::time::Duration::from_secs(secs)).await
+        }
+    });
+    let results = phones.clone();
+    dispatcher.add("pair_result", TrustClass::Always, move |c| {
+        let phones = results.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            Ok(phones.paired_device(c.arg("requestId")?))
+        }
+    });
+    let cancelling = phones.clone();
+    dispatcher.add("pair_cancel", TrustClass::Always, move |c| {
+        let phones = cancelling.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            phones.cancel_pairing();
+            Ok(())
+        }
+    });
+    let peer_list = phones.clone();
+    dispatcher.add("pair_devices", TrustClass::Always, move |c| {
+        let phones = peer_list.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            Ok(phones.devices())
+        }
+    });
+    dispatcher.add("host_list_dir", TrustClass::Always, move |c| async move {
+        let path: String = c.arg("path").unwrap_or_else(|_| "~".into());
+        let home = dirs::home_dir().unwrap_or_default();
+        tokio::task::spawn_blocking(move || ide_host::phones::list_host_dir(&path, &home))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    });
+    let instance = uuid::Uuid::new_v4().to_string();
+    dispatcher.add("host_instance", TrustClass::Always, move |_| {
+        let instance = instance.clone();
+        async move { Ok(instance) }
+    });
     let listing = recent.clone();
     dispatcher.add("recent_projects", TrustClass::Always, move |_| {
         let recent = listing.clone();
@@ -485,6 +603,238 @@ fn add_daemon_commands(
         dispatcher.add("languages", TrustClass::Always, |c| async move {
             Ok(c.host.languages.all().iter().map(ide_language::LanguageInfo::from).collect::<Vec<_>>())
         });
+    }
+}
+
+#[cfg(unix)]
+struct CliPeerHandler;
+
+#[cfg(unix)]
+impl ide_jsonrpc::Handler for CliPeerHandler {
+    fn on_notification(&self, _: &str, _: serde_json::Value) {}
+    fn on_request(&self, method: &str, _: serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+        Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("cli does not handle {method}")))
+    }
+}
+
+#[cfg(unix)]
+async fn connect_daemon_rpc(stream: std::os::unix::net::UnixStream, client: &str) -> Result<ide_jsonrpc::Peer, String> {
+    stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let unix = tokio::net::UnixStream::from_std(stream).map_err(|e| e.to_string())?;
+    let (r, w) = unix.into_split();
+    let peer = ide_jsonrpc::Peer::connect(r, w, Arc::new(CliPeerHandler));
+    let _: serde_json::Value = peer
+        .request(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
+            None,
+        )
+        .await
+        .map_err(|e| format!("daemon handshake failed: {e}"))?;
+    Ok(peer)
+}
+
+#[cfg(unix)]
+async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
+    let mut timeout_secs: u64 = 300;
+    let mut show_qr = true;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--timeout" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<u64>() {
+                    timeout_secs = v.clamp(30, 900);
+                }
+                i += 2;
+            }
+            "--no-qr" => {
+                show_qr = false;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let stream = match ide_host::daemon::connect_or_spawn_host(base, false) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let peer = match connect_daemon_rpc(stream, "cli-pair").await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let ticket: ide_host::phones::HostPairingTicket = match peer
+        .request(
+            "invoke",
+            serde_json::json!({ "window": "cli", "cmd": "pair_start", "args": { "timeoutSecs": timeout_secs } }),
+            None,
+        )
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error starting pairing: {e}");
+            return 1;
+        }
+    };
+
+    println!("Host:        {}", ticket.host);
+    println!("Endpoint ID: {}", ticket.endpoint_id);
+    println!("Expires in:  {}s (one-time code)\n", ticket.expires_in_secs);
+    if show_qr && let Some(qr) = ide_host::phones::render_terminal_qr(&ticket.ticket) {
+        println!("{qr}");
+    }
+    println!("Pairing code (paste in OpenIDEA Desktop › Remote Development › P2P, or scan on Mobile):\n");
+    println!("{}\n", ticket.ticket);
+    println!(
+        "Note: paired desktops receive IDE access and TCP port forwarding to any host:port reachable from this machine (like SSH)."
+    );
+    println!("Waiting for a device to pair (Ctrl+C to cancel)...");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(ticket.expires_in_secs);
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                let _ = peer
+                    .request::<_, serde_json::Value>(
+                        "invoke",
+                        serde_json::json!({ "window": "cli", "cmd": "pair_cancel", "args": {} }),
+                        None,
+                    )
+                    .await;
+                println!("\nPairing cancelled.");
+                peer.kill();
+                return 130;
+            }
+            _ = tick.tick() => {
+                let result = peer.request::<_, Option<ide_pair::Device>>("invoke", serde_json::json!({
+                    "window": "cli", "cmd": "pair_result", "args": { "requestId": ticket.request_id }
+                }), None).await;
+                let current = match result {
+                    Ok(device) => device,
+                    Err(error) => {
+                        eprintln!("error waiting for pairing: {error:?}");
+                        return 1;
+                    }
+                };
+                if let Some(new_dev) = current {
+                    println!("Paired '{}' ({:?}, id: {}).", new_dev.name, new_dev.role, new_dev.id);
+                    peer.kill();
+                    return 0;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    println!("Pairing code expired.");
+                    peer.kill();
+                    return 1;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    let devices_file = base.join("config").join("mobile-devices.json");
+    match sub {
+        "list" => {
+            let list: Vec<ide_host::phones::PairedPeerInfo> = match ide_host::daemon::connect_existing_host(base) {
+                Ok(Some(stream)) => match connect_daemon_rpc(stream, "cli-devices").await {
+                    Ok(peer) => {
+                        let out = peer
+                            .request(
+                                "invoke",
+                                serde_json::json!({ "window": "cli", "cmd": "pair_devices", "args": {} }),
+                                None,
+                            )
+                            .await
+                            .unwrap_or_default();
+                        peer.kill();
+                        out
+                    }
+                    Err(_) => Vec::new(),
+                },
+                _ => ide_pair::DeviceStore::load(&devices_file)
+                    .list()
+                    .into_iter()
+                    .map(|d| ide_host::phones::PairedPeerInfo {
+                        id: d.id,
+                        name: d.name,
+                        role: d.role,
+                        paired_at: d.paired_at,
+                        online: false,
+                    })
+                    .collect(),
+            };
+            if list.is_empty() {
+                println!("No paired P2P devices.");
+            } else {
+                for d in list {
+                    let status = if d.online { "online" } else { "offline" };
+                    println!("{}\t{:?}\t{}\t{}", d.id, d.role, status, d.name);
+                }
+            }
+            0
+        }
+        "revoke" => {
+            let Some(id) = args.get(1).filter(|s| !s.is_empty()) else {
+                eprintln!("usage: openidea-server devices revoke <device-id>");
+                return 2;
+            };
+            let removed = match ide_host::daemon::connect_existing_host(base) {
+                Ok(Some(stream)) => match connect_daemon_rpc(stream, "cli-devices").await {
+                    Ok(peer) => {
+                        let res: Result<bool, _> = peer
+                            .request(
+                                "invoke",
+                                serde_json::json!({ "window": "cli", "cmd": "phone_revoke", "args": { "device": id } }),
+                                None,
+                            )
+                            .await;
+                        peer.kill();
+                        match res {
+                            Ok(removed) => removed,
+                            Err(e) => {
+                                eprintln!("error: live daemon failed to revoke device {id}: {e}");
+                                return 1;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("error: cannot communicate with running daemon to revoke device {id}: {e}");
+                        return 1;
+                    }
+                },
+                Ok(None) => match ide_pair::DeviceStore::load(&devices_file).remove(id) {
+                    Ok(removed) => removed,
+                    Err(e) => {
+                        eprintln!("error: failed to update paired device store: {e}");
+                        return 1;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: cannot reach running openidea-server daemon to revoke device {id}: {e}");
+                    return 1;
+                }
+            };
+            if removed {
+                println!("Revoked device {id}.");
+                0
+            } else {
+                eprintln!("Device {id} not found.");
+                1
+            }
+        }
+        _ => {
+            eprintln!("usage: openidea-server devices [list | revoke <device-id>]");
+            2
+        }
     }
 }
 
@@ -538,4 +888,50 @@ async fn shutdown_all(host: &Host, plugins: Option<&Arc<RemotePlugins>>) {
         plugins.host().shutdown();
     }
     host.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn web_port_host_precedence_cli_env_settings_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let default_home = tmp.path().join("home");
+
+        // No CLI, no env, no settings: built-in defaults.
+        std::fs::create_dir_all(default_home.join("config")).unwrap();
+        let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
+        assert_eq!(parsed.config.port, 8080);
+        assert_eq!(parsed.config.host, "127.0.0.1");
+
+        // Settings apply when CLI and env are absent.
+        std::fs::write(
+            default_home.join("config").join("settings.toml"),
+            "[webServer]\nport = 9091\nhost = \"0.0.0.0\"\n",
+        )
+        .unwrap();
+        let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
+        assert_eq!(parsed.config.port, 9091);
+        assert_eq!(parsed.config.host, "0.0.0.0");
+
+        // The CLI flag beats settings.
+        let parsed = parse_web_args(&args(&["--web", "--port", "9099"]), &default_home).unwrap();
+        assert_eq!(parsed.config.port, 9099);
+    }
+
+    #[test]
+    fn web_settings_token_applies_on_default_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let default_home = tmp.path().join("home");
+        std::fs::create_dir_all(default_home.join("config")).unwrap();
+        std::fs::write(default_home.join("config").join("settings.toml"), "[webServer]\ntoken = \"fixed-token\"\n")
+            .unwrap();
+        let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
+        assert_eq!(parsed.config.auth_token.as_deref(), Some("fixed-token"));
+    }
 }

@@ -5,9 +5,11 @@ import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
 import { installKeyboardDispatcher } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { clampZoom } from "@/platform/zoom";
 import { tx } from "@/platform/i18n";
+import { installFullscreenEscapeGuard } from "../fullscreenEscape";
 import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
@@ -99,7 +101,9 @@ export function ToolWindowSurface({
     popup.current = child;
     let dispose: (() => void) | undefined;
     const close = () => {
-      if (live) hideToolWindow(id);
+      if (!live) return;
+      if (dispose) hideToolWindow(id);
+      else failed();
     };
     const focus = () =>
       notifyFocusElement(
@@ -131,13 +135,25 @@ export function ToolWindowSurface({
         return;
       }
       if (dispose) return;
-      const root = child.document.getElementById("tool-window");
+      // A WebView2 error page has a different origin. Reading its document
+      // throws before the normal timeout can return the panel to the dock.
+      let docRoot: Document;
+      try {
+        docRoot = child.document;
+      } catch {
+        window.clearInterval(timer);
+        if (live) {
+          live = false;
+          failed();
+        }
+        return;
+      }
+      const root = docRoot.getElementById("tool-window");
       if (!root) {
         if (Date.now() - started > 10000) failed();
         return;
       }
       window.clearInterval(timer);
-      const docRoot = child.document;
       if (label) {
         void Webview.getByLabel(label)
           .then((w) => {
@@ -147,12 +163,33 @@ export function ToolWindowSurface({
       }
       const stopStyles = shareStyles(docRoot);
       const unregister = registerPopupDocument(docRoot);
+      // macOS only, as the guard is. Its own tracking would ask about the project window that runs this script.
+      let stopEscape = () => {};
+      let stopResized: Promise<(() => void) | undefined> = Promise.resolve(undefined);
+      if (usePlatform.getState().os === "macos") {
+        // It opens windowed, even beside a full-screen project window; entering full screen resizes it.
+        let fullscreen = false;
+        let generation = 0;
+        const syncFullscreen = () => {
+          const gen = ++generation;
+          void native
+            .then((w) => w?.isFullscreen())
+            .then((on) => {
+              if (gen === generation) fullscreen = on === true;
+            })
+            .catch(() => {});
+        };
+        stopResized = native.then((w) => (live && w ? w.onResized(syncFullscreen) : undefined));
+        syncFullscreen();
+        // Before the dispatcher: it wraps the Escape the dispatcher sees.
+        stopEscape = installFullscreenEscapeGuard(child, () => fullscreen);
+      }
       const stopKeys = installKeyboardDispatcher(child);
       root.className = styles.detached!;
       root.append(surface);
-      setDoc(child.document);
+      setDoc(docRoot);
       child.addEventListener("focus", focus);
-      child.document.addEventListener("focusin", focus);
+      docRoot.addEventListener("focusin", focus);
       child.addEventListener("pagehide", close);
       surface.querySelector<HTMLElement>("[data-toolwindow]")?.focus();
       focus();
@@ -161,6 +198,8 @@ export function ToolWindowSurface({
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
+        stopEscape();
+        void stopResized.then((stop) => stop?.()).catch(() => {});
         unregister();
         stopStyles();
       };
@@ -182,8 +221,9 @@ export function ToolWindowSurface({
     };
   }, [id, mode, scope, surface]);
   useLayoutEffect(() => {
-    const child = popup.current;
-    if (child && !child.closed && child.document === doc) child.document.title = title;
+    if (doc === document) return;
+    const element = doc.querySelector("title");
+    if (element) element.textContent = title;
   }, [doc, title]);
   useLayoutEffect(() => {
     if (request?.id === id) popup.current?.focus();

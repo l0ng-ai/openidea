@@ -36,7 +36,10 @@ export function useTreeReorder<T>(
     let pointer: { key: string; x: number; y: number } | null = null;
     const targetAt = (key: string, x: number, y: number) => {
       const rowEl = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-row]");
-      if (!rowEl || !el.contains(rowEl)) return null;
+      // A sticky row copies a real row elsewhere in the list; reordering targets real rows only.
+      if (!rowEl || !el.contains(rowEl) || rowEl.hasAttribute("data-sticky")) {
+        return null;
+      }
       const { rows, reorder } = latest.current;
       const source = rows.find((r) => r.key === key);
       const target = rows[Number(rowEl.dataset.row)];

@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, Prec, StateEffect } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
-import { searchPanelOpen, setSearchQuery } from "@codemirror/search";
+import { getSearchQuery, searchPanelOpen, setSearchQuery } from "@codemirror/search";
 import { StreamLanguage } from "@codemirror/language";
 import { literalKindAt } from "./literals";
 import { selectionMarks } from "./selectionMarks";
@@ -126,6 +126,60 @@ describe("without a usable query", () => {
       expect(v.dom.querySelector(".cm-search")).toBeNull();
       expect(v.state.doc.toString()).toBe("abc abc");
     }
+  });
+});
+
+describe("whole-file regex navigation", () => {
+  it("does not invent a line end when a new search wraps at the caret", () => {
+    const v = make("foobar", { search: "(?=o$)", regexp: true });
+    v.dispatch({ selection: EditorSelection.cursor(3) });
+    expect(countMatches(v.state).total).toBe(0);
+    expect(findNext(v, { includeCurrent: true })).toBe(false);
+    expect(sel(v)).toEqual([3, 3]);
+  });
+
+  it("steps over a surrogate pair before looking for another empty match", () => {
+    const v = make("𠮷x", { search: "(?=.)", regexp: true });
+    expect(findNext(v)).toBe(true);
+    expect(sel(v)).toEqual([2, 2]);
+    expect(findPrevious(v)).toBe(true);
+    expect(sel(v)).toEqual([0, 0]);
+  });
+
+  it.each([
+    ["^", 0, 2, 4],
+    ["$", 1, 3, 5],
+    ["(?=.)", 0, 2, 4],
+  ] as const)("moves past the current %s match and wraps in both directions", (search, a, b, c) => {
+    const v = make("a\nb\nc", { search, regexp: true });
+    v.dispatch({ selection: EditorSelection.cursor(a) });
+    for (const pos of [b, c, a]) {
+      expect(findNext(v)).toBe(true);
+      expect(sel(v)).toEqual([pos, pos]);
+    }
+    for (const pos of [c, b, a]) {
+      expect(findPrevious(v)).toBe(true);
+      expect(sel(v)).toEqual([pos, pos]);
+    }
+  });
+
+  it("stops as soon as the previous match ends at the caret", () => {
+    const v = make("foo\nbar", { search: "foo|bar", regexp: true });
+    v.dispatch({ selection: EditorSelection.cursor(3) });
+    const query = getSearchQuery(v.state);
+    const cursor = query.getCursor(v.state);
+    const next = vi.spyOn(cursor, "next");
+    vi.spyOn(query, "getCursor").mockReturnValueOnce(cursor);
+    expect(findPrevious(v)).toBe(true);
+    expect(sel(v)).toEqual([0, 3]);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat the caret as a line end when looking backwards", () => {
+    const v = make("foobar\nfoo", { search: "foo$|bar", regexp: true });
+    v.dispatch({ selection: EditorSelection.range(3, 6) });
+    expect(findPrevious(v)).toBe(true);
+    expect(sel(v)).toEqual([7, 10]);
   });
 });
 
@@ -284,6 +338,23 @@ describe("find in selection", () => {
       expect(sel(v)).toEqual([4, 4]);
       findPrevious(v);
       expect(sel(v)).toEqual([2, 2]);
+    });
+
+    it("whole-file replace next advances past a zero-width match at a line start", () => {
+      const v = make("a\nb\nc", { search: "^", regexp: true, replace: "> " });
+      v.dispatch({ selection: EditorSelection.cursor(0) });
+      expect(replaceNext(v)).toBe(true);
+      expect(replaceNext(v)).toBe(true);
+      expect(replaceNext(v)).toBe(true);
+      expect(v.state.doc.toString()).toBe("> a\n> b\n> c");
+      // Wraps to the first line's `^`.
+      expect(sel(v)).toEqual([0, 0]);
+
+      const ends = make("a\nb\nc", { search: "$", regexp: true, replace: ";" });
+      ends.dispatch({ selection: EditorSelection.cursor(0) });
+      // The caret starts off a match, so the first click only selects one.
+      for (let i = 0; i < 4; i++) expect(replaceNext(ends)).toBe(true);
+      expect(ends.state.doc.toString()).toBe("a;\nb;\nc;");
     });
 
     it("replace next inserts at the caret's match and moves to the next one", () => {

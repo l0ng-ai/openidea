@@ -124,6 +124,73 @@ fn warmed_clicks_never_read_or_parse_files() {
     assert!(f.host.navigation_at(&f.root, &mapping, 1, reference_pos(), None, |_| None).is_none());
 }
 
+/// The fixture's manifest for API 1.24 with `filenames` next to its `extensions`.
+fn with_filenames(filenames: &str) -> impl FnOnce(&Path) {
+    let filenames = filenames.to_owned();
+    move |pkg: &Path| {
+        let manifest = pkg.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("^1.2\"", "^1.24\"")
+            .replace("extensions = [\"idx\"]", &format!("extensions = [\"idx\"]\nfilenames = {filenames}"));
+        std::fs::write(manifest, text).unwrap();
+    }
+}
+
+#[test]
+fn files_are_indexed_by_name_and_glob_as_well_as_by_extension() {
+    let f = Fixture::with_manifest(with_filenames(r#"["BUILD", ".bazelrc", "*.bzl.template"]"#));
+    let files = f.host.navigation_files(&f.root);
+    assert_eq!(files.filenames, ["BUILD", ".bazelrc", "*.bzl.template"]);
+    for (path, indexed) in [
+        ("pkg/sub/BUILD", true),
+        (".bazelrc", true),
+        ("tools/x.bzl.template", true),
+        ("src/a.idx", true),
+        ("x.template", false),
+        ("BUILD.bazel", false),
+        ("build", false),
+    ] {
+        assert_eq!(files.matches(&f.root.join(path)), indexed, "{path}");
+    }
+    // An extensionless `BUILD` and a dotfile reach each other through the graph.
+    let build = f.index("pkg/sub/BUILD", SOURCE, &[method()], Some(1), "app");
+    let bazelrc = f.index(".bazelrc", MAPPING, &[], Some(1), "app");
+    let result = f.host.navigation_at(&f.root, &bazelrc, 1, reference_pos(), None, |_| None).unwrap();
+    assert_eq!(result.targets[0].path.0, build);
+    let reverse = f.host.navigation_at(&f.root, &build, 1, reference_pos(), None, |_| None).unwrap();
+    assert_eq!(reverse.targets[0].path.0, bazelrc);
+    // A file no key matches is not given to the plugin.
+    let other = f.index("x.template", MAPPING, &[], Some(1), "app");
+    assert!(f.host.navigation_at(&f.root, &other, 1, reference_pos(), None, |_| None).is_none());
+}
+
+#[test]
+fn file_names_need_api_1_24_and_must_be_names() {
+    let install = |engine: &str, filenames: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/indexer");
+        let pkg = tmp.path().join("pkg");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        std::fs::copy(fixture.join("dist/plugin.wasm"), pkg.join("dist/plugin.wasm")).unwrap();
+        let manifest = std::fs::read_to_string(fixture.join("plugin.toml"))
+            .unwrap()
+            .replace("^1.2\"", &format!("{engine}\""))
+            .replace("extensions = [\"idx\"]", filenames);
+        std::fs::write(pkg.join("plugin.toml"), manifest).unwrap();
+        host.install_from_dir(&pkg, &Consent::all()).map(|_| ()).map_err(|e| e.message)
+    };
+    let older = install("^1.23", "filenames = [\"BUILD\"]").unwrap_err();
+    assert!(older.contains("new in plugin API 1.24"), "{older}");
+    install("^1.24", "filenames = [\"BUILD\"]").unwrap();
+    install("^1.24", "extensions = [\"idx\"]").unwrap();
+    for bad in ["filenames = [\"pkg/BUILD\"]", "filenames = [\"..\"]", "filenames = []", "filenames = [\"\"]"] {
+        assert!(install("^1.24", bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn permissions_and_paths_are_checked_before_indexing() {
     let f = Fixture::new();
@@ -138,7 +205,7 @@ fn permissions_and_paths_are_checked_before_indexing() {
             .is_err()
     );
     f.host.set_project_policy(Arc::new(|_| false));
-    assert!(f.host.navigation_extensions(&f.root).is_empty());
+    assert!(f.host.navigation_files(&f.root).is_empty());
     assert!(
         f.host
             .index_navigation(

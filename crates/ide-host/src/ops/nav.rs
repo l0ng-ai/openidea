@@ -92,6 +92,12 @@ pub fn index_status(host: &Host, window: &str) -> IdeResult<IndexStatus> {
 }
 
 #[command(trust = always)]
+pub fn index_set_paused(host: &Host, window: &str, id: ide_core::TaskId, paused: bool) -> IdeResult<()> {
+    host.project(window)?.index.set_scan_paused(id, paused);
+    Ok(())
+}
+
+#[command(trust = always)]
 pub fn index_file_extensions(host: &Host, window: &str) -> IdeResult<Vec<ExtensionCount>> {
     // Most common first.
     Ok(host.project(window)?.index.file_extensions())
@@ -743,6 +749,7 @@ ide_command::domain!(
     fs_resolve_reference,
     index_file_extensions,
     index_status,
+    index_set_paused,
     mark_recent,
     nav_document_file,
     nav_index_definitions,

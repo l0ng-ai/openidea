@@ -9,6 +9,103 @@ function files(text: string) {
 }
 
 describe("findOutputLinks", () => {
+  it.each([":10", ":10:2"])(
+    "keeps the narrow path when a message looks like a directory with spaces (%s)",
+    (suffix) => {
+      expect(files("Compiling /proj/lib in src/foo.rs" + suffix)).toMatchObject([
+        { path: "/proj/lib in src/foo.rs", fallbackPath: "src/foo.rs", line: 10 },
+      ]);
+    },
+  );
+
+  it.each([
+    ["error in ", "/workspace/Shipping App/tests/Shipping/TariffTableTest.php", ":15", undefined],
+    ["at ", "C:\\Shipping App\\src\\Order Test.cs", "(15,3)", 3],
+    ["at file://", "/workspace/Shipping App/main.js", ":15:3", 3],
+    ["[ERROR] ", "./Shipping App/src/Main.java", ":[15,3]", 3],
+    ["  --> ", "../Shipping App/src/main.rs", ":15:3", 3],
+    ["in ", "~/Shipping App/main.go", ":15", undefined],
+  ] as const)("keeps spaces in %s%s%s", (prefix, path, suffix, col) => {
+    const location = path + suffix;
+    expect(files(prefix + location + "\r\n")).toEqual([
+      {
+        path,
+        fallbackPath: path.split(" ").at(-1),
+        line: 15,
+        col,
+        resolve: "path",
+        text: (prefix.endsWith("file://") ? "file://" : "") + location,
+      },
+    ]);
+  });
+
+  it.each([
+    ["  at tests/Shipping Rates/OrderTest.php:15", "tests/Shipping Rates/OrderTest.php"],
+    ["src/Shipping Rates/Order Test.go:15", "src/Shipping Rates/Order Test.go"],
+    ["at run (src\\Shipping Rates\\order.ts:15:2)", "src\\Shipping Rates\\order.ts"],
+  ])("recognizes a relative path in %s", (text, path) => {
+    expect(files(text)).toMatchObject([{ path, line: 15, resolve: "path" }]);
+  });
+
+  it("keeps prose and earlier links out of the next path", () => {
+    const text = "https://example.org/log at tests/Shipping Rates/OrderTest.php:15 then src/main.ts:2:3";
+    expect(findOutputLinks(text).map(({ start, end }) => text.slice(start, end))).toEqual([
+      "https://example.org/log",
+      "tests/Shipping Rates/OrderTest.php:15",
+      "src/main.ts:2:3",
+    ]);
+    expect(files("/usr/bin/tool failed at src/main.rs:12")).toMatchObject([{ path: "src/main.rs" }]);
+    expect(files("warning in Shipping Rates/OrderTest.php:15")).toMatchObject([{ path: "Rates/OrderTest.php" }]);
+  });
+
+  it("keeps the file URL and a directory containing ordinary words", () => {
+    expect(files("file:///Users/Shipping App/tests/foo.php:15")).toEqual([
+      {
+        path: "/Users/Shipping App/tests/foo.php",
+        fallbackPath: "App/tests/foo.php",
+        text: "file:///Users/Shipping App/tests/foo.php:15",
+        resolve: "path",
+        line: 15,
+      },
+    ]);
+    expect(files("/Users/Work in Progress/test.php:15")).toMatchObject([{ path: "/Users/Work in Progress/test.php" }]);
+  });
+
+  it("stops at earlier file names and URLs without coordinates", () => {
+    expect(files("MyApp/src/main.ts failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
+    expect(files("https://example.org/log failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
+  });
+
+  it.each([":3", ":3:4"])("keeps a diagnostic prefix out of a POSIX path with %s", (suffix) => {
+    expect(files("Error:/srv/my app/x.php" + suffix)).toMatchObject([{ path: "/srv/my app/x.php" }]);
+  });
+
+  it.each([":5", ":5:2"])("keeps a file link after a URL containing a path with %s", (suffix) => {
+    const url = "https://example.org/api?key=/tmp/first";
+    expect(findOutputLinks(url + " next.ts" + suffix)).toMatchObject([
+      { kind: "url", url },
+      { kind: "file", target: { path: "next.ts" } },
+    ]);
+  });
+
+  it("distinguishes a dotted directory from an earlier file in a message", () => {
+    expect(files("/Users/Next.js App/src/x.ts:1:2")).toMatchObject([{ path: "/Users/Next.js App/src/x.ts" }]);
+    expect(files("/tmp/build.log failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
+  });
+
+  it("keeps a stack frame or diagnostic separate from an earlier command", () => {
+    expect(files("/usr/bin/node error src/index.ts:42:2")).toMatchObject([{ path: "src/index.ts" }]);
+    expect(files("got /dev/null while reading src/lib.rs:9:2")).toMatchObject([{ path: "src/lib.rs" }]);
+    expect(files("/Users/Look at This/x.php:15")).toMatchObject([{ path: "This/x.php" }]);
+  });
+
+  it("keeps the console line limit for long spaced paths", () => {
+    const text = "/src/" + "a ".repeat(1994) + "x.go:12";
+    expect(text).toHaveLength(4000);
+    expect(files(text)).toMatchObject([{ text }]);
+    expect(findOutputLinks(text + " ")).toEqual([]);
+  });
+
   it("rust diagnostics and panics", () => {
     expect(files("  --> src/main.rs:10:5")).toEqual([
       { path: "src/main.rs", line: 10, col: 5, resolve: "path", text: "src/main.rs:10:5" },

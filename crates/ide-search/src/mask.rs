@@ -2,6 +2,72 @@
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ide_core::{IdeError, IdeResult};
+use std::path::{Component, Path};
+
+impl crate::SearchScope {
+    /// Only a directory scope can lift its containing project marks, never user-supplied masks.
+    pub fn project_path_masks(&self, root: &Path, folders: &[String]) -> Vec<String> {
+        let mut paths: Vec<_> = folders.iter().map(|d| Path::new(d.trim_start_matches('/'))).collect();
+        let selected = match self {
+            Self::Directory { path } => Some(root.join(path)),
+            _ => None,
+        };
+        let mut aliases = Vec::new();
+        if let Some(selected) = selected.as_ref().and_then(|p| p.strip_prefix(root).ok())
+            && paths.iter().any(|mark| selected.starts_with(mark))
+            && let Some(target) = directory_target(root, selected)
+        {
+            paths.retain(|mark| !selected.starts_with(mark));
+            // A selected link is walked under its own name. Independent marks at its target
+            // still apply to the same files through that name.
+            if target != selected {
+                for mark in &paths {
+                    if target.starts_with(mark) {
+                        aliases.push(selected.to_owned());
+                    } else if let Ok(rest) = mark.strip_prefix(&target) {
+                        aliases.push(selected.join(rest));
+                    }
+                }
+            }
+        }
+        paths
+            .into_iter()
+            .chain(aliases.iter().map(|p| p.as_path()))
+            .flat_map(|d| {
+                let d = d.to_string_lossy().replace('\\', "/");
+                [format!("{d}/**"), format!("/{d}")]
+            })
+            .collect()
+    }
+}
+
+/// The walker follows an explicitly supplied root even though it skips links below it.
+fn directory_target(root: &Path, selected: &Path) -> Option<std::path::PathBuf> {
+    let safe =
+        |p: &Path| p.components().all(|c| matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")));
+    if !safe(selected) {
+        return None;
+    }
+    let real_root = root.canonicalize().ok()?;
+    let real = root.join(selected).canonicalize().ok()?;
+    if let Ok(target) = real.strip_prefix(real_root) {
+        return safe(target).then(|| target.to_owned());
+    }
+    if real.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    // The first link, not the nearest exclusion, bounds the external tree. A directory
+    // below it may be marked independently, but a second link must not escape that tree.
+    let mut link = root.to_owned();
+    for part in selected {
+        link.push(part);
+        if link.is_symlink() {
+            let relative = real.strip_prefix(link.canonicalize().ok()?).ok()?;
+            return Some(link.strip_prefix(root).ok()?.join(relative));
+        }
+    }
+    None
+}
 
 /// Masks without a `/` match the file name; masks with one match the path
 /// relative to the project root (`src/**/*.ts`).

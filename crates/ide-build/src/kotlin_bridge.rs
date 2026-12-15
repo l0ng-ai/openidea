@@ -51,11 +51,24 @@ pub struct Outcome {
     pub projects: Vec<ProjectLibraries>,
     pub messages: Vec<BuildMessage>,
     pub success: bool,
+    /// The reactor POM when the build identified a Kotlin failure in a specific Maven step.
+    pub failed_pom: Option<PathBuf>,
 }
 
-/// Only linked Maven modules contribute sources to the bridge.
-pub fn has_kotlin(root: &Path, model: &BuildModel) -> bool {
-    model.maven.iter().flat_map(|m| &m.projects).any(|p| has_kotlin_sources(&root.join(&p.dir)))
+/// POMs of linked Maven reactors that contain Kotlin sources.
+pub fn reactor_poms<'a>(root: &'a Path, model: &'a BuildModel) -> impl Iterator<Item = PathBuf> + 'a {
+    model.maven.iter().flat_map(move |maven| {
+        maven
+            .projects
+            .iter()
+            .filter(|project| !project.aggregated)
+            .filter(move |project| {
+                crate::maven::reactor_projects(maven, project)
+                    .iter()
+                    .any(|module| has_kotlin_sources(&root.join(&module.dir)))
+            })
+            .map(move |project| root.join(&project.pom))
+    })
 }
 
 fn has_kotlin_sources(root: &Path) -> bool {
@@ -122,8 +135,9 @@ pub fn build(
         step.args.push(format!("-Dopenidea.kotlin.staging={}", directory.join("staging").display()));
     }
     let mut messages = Vec::new();
+    let mut failed_step = None;
     // Independent linked reactors must still run after another reactor's javac fails.
-    for step in &plan.steps {
+    for (index, step) in plan.steps.iter().enumerate() {
         let mut reactor = plan.clone();
         reactor.steps = vec![step.clone()];
         let result = compile::run(root, &reactor, cancel, &|event| match event {
@@ -131,21 +145,34 @@ pub fn build(
             BuildEvent::Progress { message, fraction } => on_progress(&message, fraction),
             _ => {}
         })?;
-        messages.extend(result.messages);
+        // javac diagnostics belong to JDT, including when a Kotlin target was skipped.
+        let start = messages.len();
+        messages.extend(result.messages.into_iter().filter(|message| {
+            message.path.as_ref().is_some_and(|path| PathBuf::from(path.clone()).extension().is_some_and(|e| e == "kt"))
+        }));
+        if messages[start..].iter().any(|message| message.severity == ide_core::Severity::Error) {
+            failed_step.get_or_insert(index);
+        }
     }
-    // javac diagnostics belong to JDT, including when a Kotlin target was skipped.
-    messages.retain(|message| {
-        message.path.as_ref().is_some_and(|path| PathBuf::from(path.clone()).extension().is_some_and(|e| e == "kt"))
-    });
     let mut modules = Vec::new();
-    for manifest in manifests {
+    for (index, manifest) in manifests.into_iter().enumerate() {
         let parsed: Vec<Module> = serde_json::from_slice(&std::fs::read(manifest)?)
             .map_err(|e| IdeError::internal(format!("Kotlin module manifest: {e}")))?;
+        let failures = kotlin_failures(&parsed);
+        if !failures.is_empty() {
+            failed_step.get_or_insert(index);
+        }
+        messages.extend(failures);
         modules.extend(parsed);
     }
-    messages.extend(kotlin_failures(&modules));
-    if messages.iter().any(|message| message.severity == ide_core::Severity::Error) {
-        return Ok(Outcome { projects: Vec::new(), messages, success: false });
+    if let Some(index) = failed_step {
+        let failed_pom = model
+            .maven
+            .iter()
+            .flat_map(|maven| &maven.projects)
+            .find(|project| !project.aggregated && root.join(&project.dir) == plan.steps[index].cwd)
+            .map(|project| root.join(&project.pom));
+        return Ok(Outcome { projects: Vec::new(), messages, success: false, failed_pom });
     }
     let pending = generation.join("libraries.pending");
     let published = generation.join("libraries");
@@ -168,7 +195,7 @@ pub fn build(
         libraries.insert(module.key.clone(), outputs);
     }
     publish(&pending, &published, cancel)?;
-    Ok(Outcome { projects: consumers(&modules, &libraries), messages, success: true })
+    Ok(Outcome { projects: consumers(&modules, &libraries), messages, success: true, failed_pom: None })
 }
 
 fn kotlin_failures(modules: &[Module]) -> Vec<BuildMessage> {
@@ -465,6 +492,65 @@ mod tests {
         assert_eq!(error.message, "Kotlin bridge requires a Maven build root");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn outcome_names_the_reactor_that_reported_the_kotlin_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut model = BuildModel { maven: Some(crate::MavenModel::default()), ..Default::default() };
+        for name in ["first", "failed"] {
+            let reactor = root.join(name);
+            std::fs::create_dir(&reactor).unwrap();
+            std::fs::write(reactor.join("pom.xml"), "<project/>").unwrap();
+            std::fs::write(reactor.join("K.kt"), "class K").unwrap();
+            let wrapper = reactor.join("mvnw");
+            std::fs::write(
+                &wrapper,
+                r#"#!/bin/sh
+for a; do
+  case "$a" in
+    -Dopenidea.kotlin.staging=*) cp manifest.json "$(dirname "${a#*=}")/modules.json";;
+  esac
+done
+if [ -f compile-error ]; then
+  printf '[ERROR] %s: (2, 3): Unresolved reference\n' "$PWD/K.kt"
+fi
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            model.maven.as_mut().unwrap().projects.push(crate::MavenProject {
+                dir: name.into(),
+                pom: format!("{name}/pom.xml"),
+                command: wrapper.to_string_lossy().into_owned(),
+                ..Default::default()
+            });
+            std::fs::write(reactor.join("manifest.json"), "[]").unwrap();
+        }
+        let failed = root.join("failed");
+        assert_eq!(reactor_poms(root, &model).next(), Some(root.join("first/pom.xml")));
+        std::fs::write(
+            failed.join("manifest.json"),
+            r#"[{"key":"failed","projectUri":"unused","output":"unused","dependencies":[],"hasKotlin":true,"kotlinGoals":[{"execution":"main:compile","status":"failed"}]}]"#,
+        )
+        .unwrap();
+        let build_at = |name| {
+            build(root, &model, Path::new("unused.jar"), &root.join(name), &CancellationToken::new(), &|_, _| {})
+                .unwrap()
+        };
+        let manifest_failure = build_at("manifest-failure");
+        assert!(!manifest_failure.success);
+        assert_eq!(manifest_failure.failed_pom, Some(failed.join("pom.xml")));
+        std::fs::write(failed.join("manifest.json"), "[]").unwrap();
+        std::fs::write(failed.join("compile-error"), "").unwrap();
+        let compiler_failure = build_at("compiler-failure");
+        assert!(!compiler_failure.success);
+        assert_eq!(compiler_failure.failed_pom, Some(failed.join("pom.xml")));
+        assert_eq!(compiler_failure.messages[0].path.as_deref(), Some(failed.join("K.kt").as_path()));
+    }
+
     #[test]
     fn kotlin_sources_belong_to_linked_maven_modules() {
         let dir = tempfile::tempdir().unwrap();
@@ -488,21 +574,28 @@ mod tests {
         }
         let mut model = BuildModel {
             maven: Some(crate::MavenModel {
-                projects: vec![crate::MavenProject { dir: "java".into(), ..Default::default() }],
+                projects: vec![crate::MavenProject {
+                    dir: "java".into(),
+                    pom: "java/pom.xml".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             }),
             ..Default::default()
         };
-        assert!(!has_kotlin(root, &model));
-        model.maven.as_mut().unwrap().projects.push(crate::MavenProject {
+        assert_eq!(reactor_poms(root, &model).next(), None);
+        let projects = &mut model.maven.as_mut().unwrap().projects;
+        projects[0].modules.push("java/linked/pom.xml".into());
+        projects.push(crate::MavenProject {
             dir: "java/linked".into(),
+            pom: "java/linked/pom.xml".into(),
             aggregated: true,
             ..Default::default()
         });
-        assert!(has_kotlin(root, &model));
+        assert_eq!(reactor_poms(root, &model).collect::<Vec<_>>(), [root.join("java/pom.xml")]);
         model.maven.as_mut().unwrap().projects.clear();
-        assert!(!has_kotlin(root, &model));
-        assert!(!has_kotlin(root, &BuildModel::default()));
+        assert_eq!(reactor_poms(root, &model).next(), None);
+        assert_eq!(reactor_poms(root, &BuildModel::default()).next(), None);
     }
 
     #[test]
@@ -517,6 +610,7 @@ mod tests {
                 std::fs::create_dir_all(&module).unwrap();
                 model.maven.as_mut().unwrap().projects.push(crate::MavenProject {
                     dir: name.into(),
+                    pom: format!("{name}/pom.xml"),
                     command: format!("{name}-mvnw"),
                     options: vec!["-o".into(), "-Peditor".into()],
                     env: BTreeMap::from([("JAVA_HOME".into(), "/jdk".into())]),
@@ -524,7 +618,7 @@ mod tests {
                 });
             }
             std::fs::write(root.join("kotlin/App.kt"), "class App").unwrap();
-            assert!(has_kotlin(root, &model), "{marker}");
+            assert_eq!(reactor_poms(root, &model).next(), Some(root.join("kotlin/pom.xml")), "{marker}");
             let plan = plan(root, &model, &CancellationToken::new()).unwrap();
             assert_eq!(plan.system, compile::BuildSystem::Maven);
             assert_eq!(plan.steps.len(), 2);
@@ -557,6 +651,7 @@ mod tests {
             maven: Some(crate::MavenModel {
                 projects: vec![crate::MavenProject {
                     dir: external.path().to_string_lossy().into_owned(),
+                    pom: external.path().join("pom.xml").to_string_lossy().into_owned(),
                     command: "mvn".into(),
                     ..Default::default()
                 }],
@@ -564,7 +659,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(has_kotlin(workspace.path(), &model));
+        assert_eq!(reactor_poms(workspace.path(), &model).next(), Some(external.path().join("pom.xml")));
         assert_eq!(plan(workspace.path(), &model, &CancellationToken::new()).unwrap().steps[0].cwd, external.path());
     }
 

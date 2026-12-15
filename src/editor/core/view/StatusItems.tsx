@@ -25,11 +25,14 @@ import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
+  bytecodeOf,
+  bytecodePackage,
   gitRevisionOf,
   isUntitledUri,
   isVirtualUri,
   invalidateVirtualDocument,
   untitledTitle,
+  virtualName,
 } from "@/platform/virtualDocs";
 import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
@@ -73,7 +76,8 @@ function useCaretSymbols(path: string | null, outline: readonly OutlineItem[] | 
   return useEditorStatus(
     useShallow((s) => {
       const st = s.status;
-      if (!st || st.path !== path) return null;
+      // The active editor may show the file under another spelling of its path (a symlink).
+      if (!st || (st.path !== path && (!path || useDocMeta.getState()[path]?.doc !== st.doc))) return null;
       return outline ? symbolChain(outline, st.line, st.col) : NO_SYMBOLS;
     }),
   );
@@ -122,6 +126,16 @@ function pathCrumbs(
         return { label, icon: "folder", title: parts.slice(0, i + 1).join("/"), nav: { kind: "dir", path: at, label } };
       }),
       { label: file, icon: fileIconName(file), title: revision.path },
+    ];
+  }
+  // Show Bytecode's javap output: the class's package, then the document.
+  const bytecode = bytecodeOf(path);
+  if (bytecode) {
+    const pkg = bytecodePackage(bytecode.binaryName);
+    const file = virtualName(path);
+    return [
+      ...(pkg ? [{ label: pkg, icon: "package", title: pkg }] : []),
+      { label: file, icon: fileIconName(file), title: bytecode.classFile },
     ];
   }
   const target = dir ? path : dirname(path);
@@ -400,7 +414,8 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
-  let chain = useCaretSymbols(path, outline);
+  const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
+  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();

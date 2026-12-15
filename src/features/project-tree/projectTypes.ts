@@ -1,7 +1,15 @@
 /** Bounded, read-only detection for project roots, including collapsed workspace members. */
+import { initAndroidModules, useAndroidModules } from "@/platform/android";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
-import { detectProjectType, hasDotnetMarker, isProjectMarker } from "@/ui/projectType";
+import { isSameOrInside } from "@/platform/paths";
+import { detectProjectType, hasDotnetMarker, isProjectMarker, type ProjectType } from "@/ui/projectType";
 import { useProjectTree } from "./store";
+
+/** A Gradle root holding an Android module of the last sync is an Android project. */
+function refine(root: string, type: ProjectType | null): ProjectType | null {
+  if (type !== "gradle") return type;
+  return useAndroidModules.getState().modules.some((m) => isSameOrInside(m.dir, root)) ? "android" : type;
+}
 
 async function detect(root: string) {
   const entries = await call(commands.fsReadDir(root));
@@ -11,7 +19,7 @@ async function detect(root: string) {
       return kind === "file" ? [e.name] : kind === "dir" ? [`${e.name}/`] : [];
     }),
   );
-  return { type: detectProjectType(files), dotnet: hasDotnetMarker(files) };
+  return { type: refine(root, detectProjectType(files)), dotnet: hasDotnetMarker(files) };
 }
 
 export function initProjectTypes(): () => void {
@@ -80,9 +88,15 @@ export function initProjectTypes(): () => void {
   const project = useProjectTree.subscribe((s, prev) => {
     if (s.root !== prev.root || s.members !== prev.members) load();
   });
+  const android = initAndroidModules();
+  const synced = useAndroidModules.subscribe((s, prev) => {
+    if (s.modules !== prev.modules) load();
+  });
   load();
   return () => {
     project();
+    synced();
+    android();
     reset?.();
   };
 }

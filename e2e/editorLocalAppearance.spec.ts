@@ -58,7 +58,12 @@ async function toggled(page: Page, id: string) {
 
 async function rendered(pane: Locator): Promise<Appearance> {
   return {
-    lineNumbers: (await pane.locator(".cm-lineNumbers").count()) > 0,
+    // Line numbers off keeps the gutter for breakpoint markers (#8982), so count visible digits.
+    lineNumbers: await pane
+      .locator(".cm-lineNumbers .cm-gutterElement")
+      .evaluateAll((els) =>
+        els.some((e) => (e as HTMLElement).style.visibility !== "hidden" && /\d/.test(e.textContent ?? "")),
+      ),
     whitespaces: (await pane.locator(".cm-highlightSpace").count()) > 0,
     gutterIcons: await pane.locator(".cm-openidea-bookmark").isVisible(),
     indentGuides: (await pane.locator(".cm-openidea-guides").count()) > 0,

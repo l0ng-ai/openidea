@@ -715,7 +715,7 @@ function useInstalledAgents(): AgentProvider[] {
 type ModelCatalog = Pick<AgentModelCatalog, "config" | "thoughtLevels">;
 
 /** The models `agent` offers, from its catalog; asks the agent for it once when it hasn't reported one. */
-function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
+export function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
   const [catalog, setCatalog] = useState<{ provider: string } & ModelCatalog>();
   const id = agent?.id;
   useEffect(() => {
@@ -1194,7 +1194,14 @@ export const VCS_PAGES: PageSpec[] = [
           {
             kind: "toggle",
             key: "vcs.git.showBranchInProjectView",
-            label: "Show branch and incoming/outgoing commits in the Project view",
+            label: "Show the current branch beside repository roots in the Project view",
+            hint: "Only applies to projects with several Git repositories.",
+          },
+          {
+            kind: "toggle",
+            key: "vcs.git.showSyncDetailsInProjectView",
+            label: "Also show incoming/outgoing commits and local changes in the Project view",
+            hint: "Only applies to projects with several Git repositories and when the branch is shown.",
           },
           {
             kind: "toggle",

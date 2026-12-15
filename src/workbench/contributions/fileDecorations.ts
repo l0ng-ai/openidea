@@ -17,11 +17,13 @@ export interface DecorationSegment {
   fontWeight?: string;
   fontStyle?: string;
   textDecoration?: string;
+  textDecorationThickness?: string;
 }
 
 export interface FileDecoration {
   /** CSS colour, normally a token like `var(--vcs-modified)`. */
   color?: string;
+  /** Muted text after the name. The IDE's own part (a repository root's branch) and a plugin's note are concatenated, the IDE's first. */
   suffix?: readonly DecorationSegment[];
   suffixColor?: string;
   /** CSS colour tinting the editor tab (a data source's colour on its console). */
@@ -71,8 +73,11 @@ export function setFileDecorations(provider: string, decorations: Map<string, Fi
     if (!d.propagate) continue;
     for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
       const dir = path.slice(0, i);
-      const prev = folders.get(dir);
-      folders.set(dir, { color: prev?.color ?? d.color, error: prev?.error || d.error });
+      // An absent field must not overwrite another provider's decoration when merged.
+      const folder = folders.get(dir) ?? {};
+      if (d.color !== undefined) folder.color ??= d.color;
+      if (d.error) folder.error = true;
+      folders.set(dir, folder);
     }
   }
   useFileDecorations.setState((s) => ({
@@ -92,14 +97,52 @@ function inherited(path: string, subtrees: Map<string, FileDecoration> | undefin
   return undefined;
 }
 
+/**
+ * `head` followed by `tail`, reusing the same array for the same two inputs: the
+ * decoration is compared shallowly, so a fresh array on every call would make
+ * every subscriber re-render forever.
+ */
+const joinedSuffixes = new WeakMap<
+  readonly DecorationSegment[],
+  WeakMap<readonly DecorationSegment[], DecorationSegment[]>
+>();
+
+function joinSuffix(head: readonly DecorationSegment[], tail: readonly DecorationSegment[]): DecorationSegment[] {
+  let byTail = joinedSuffixes.get(head);
+  if (!byTail) {
+    byTail = new WeakMap();
+    joinedSuffixes.set(head, byTail);
+  }
+  let joined = byTail.get(tail);
+  if (!joined) {
+    joined = [...head, ...tail];
+    byTail.set(tail, joined);
+  }
+  return joined;
+}
+
 function merged(path: string, s: FileDecorationsState): FileDecoration | undefined {
   let out: FileDecoration | undefined;
+  // A row has one suffix slot and two owners want it: the IDE puts a repository
+  // root's branch there (`vcs-root-sync`) and a plugin puts its own note there.
+  // Keep both - the IDE's part first, a plugin note after it - so a plugin's
+  // note adds to the branch name instead of being hidden by it.
+  let ideSuffix: readonly DecorationSegment[] | undefined;
+  let pluginSuffix: readonly DecorationSegment[] | undefined;
   const ids = [...s.providers.keys()].sort((a, b) => providerOrder.indexOf(a) - providerOrder.indexOf(b));
   for (const id of ids) {
     const d = s.providers.get(id)?.get(path) ?? s.folders.get(id)?.get(path) ?? inherited(path, s.subtrees.get(id));
-    if (d) out = { ...out, ...d };
+    if (!d) continue;
+    const { suffix, ...rest } = d;
+    out = { ...out, ...rest };
+    if (!suffix?.length) continue;
+    if (id.startsWith("plugin:")) pluginSuffix = pluginSuffix ? joinSuffix(pluginSuffix, suffix) : suffix;
+    else ideSuffix = ideSuffix ? joinSuffix(ideSuffix, suffix) : suffix;
   }
-  return out;
+  if (!out) return undefined;
+  if (ideSuffix && pluginSuffix) return { ...out, suffix: joinSuffix(ideSuffix, pluginSuffix) };
+  const suffix = ideSuffix ?? pluginSuffix;
+  return suffix ? { ...out, suffix } : out;
 }
 
 export function getFileDecoration(path: string): FileDecoration | undefined {

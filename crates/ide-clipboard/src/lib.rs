@@ -66,6 +66,12 @@ pub fn text() -> Option<String> {
     imp::text()
 }
 
+/// Whether plain text is advertised, without requesting it from the clipboard
+/// owner. Call on the main thread on macOS and Linux.
+pub fn has_text() -> bool {
+    imp::has_text()
+}
+
 /// The clipboard's image as PNG bytes, None when it holds none. Call on the main
 /// thread on macOS.
 #[cfg(any(windows, target_os = "macos"))]
@@ -195,11 +201,14 @@ pub fn request_files(done: impl FnOnce(Vec<PathBuf>) + 'static) {
 }
 
 /// `DROPFILES` for `paths`, in the wide form so names outside the ANSI code
-/// page survive. Empty paths are skipped.
+/// page survive. Empty paths are skipped. The entries are Windows paths, so
+/// `/` separators — the form paths cross the IPC boundary with — become `\`
+/// before they are written (#9538). The Windows `set_files` is the only
+/// production caller of `encode` in this crate.
 pub fn encode(paths: &[PathBuf]) -> Vec<u8> {
     let mut units: Vec<u16> = Vec::new();
     for path in paths {
-        let path = path.to_string_lossy();
+        let path = path.to_string_lossy().replace('/', "\\");
         if path.is_empty() {
             continue;
         }
@@ -417,10 +426,14 @@ mod imp {
         image
     }
 
+    pub fn has_text() -> bool {
+        unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 }
+    }
+
     pub fn text() -> Option<String> {
         let _clipboard = lock();
         // Empty rather than None: a None falls back to the WebView, which prompts the user.
-        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
+        if !has_text() {
             return Some(String::new());
         }
         if !open() {
@@ -754,6 +767,15 @@ mod imp {
         })
     }
 
+    pub fn has_text() -> bool {
+        debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
+        autoreleasepool(|_| {
+            // SAFETY: the type is an AppKit constant, valid for the process' lifetime.
+            let types = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
+            NSPasteboard::generalPasteboard().availableTypeFromArray(&types).is_some()
+        })
+    }
+
     pub fn text() -> Option<String> {
         debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
         autoreleasepool(|_| {
@@ -864,6 +886,17 @@ mod imp {
                     name == URI_LIST || name == GNOME_COPIED
                 })
             })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    pub fn has_text() -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).wait_is_text_available()
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1067,7 +1100,7 @@ mod tests {
 
     #[test]
     fn a_written_list_reads_back_unchanged() {
-        let list = paths(&["C:/work/project/a.txt", "C:/work/project/sub"]);
+        let list = paths(&[r"C:\work\project\a.txt", r"C:\work\project\sub"]);
         assert_eq!(decode(&encode(&list)), list);
     }
 
@@ -1084,8 +1117,18 @@ mod tests {
 
     #[test]
     fn names_outside_the_ansi_code_page_survive() {
-        let list = paths(&["C:/工作/文档/测试.txt", "C:/a/"]);
+        let list = paths(&[r"C:\工作\文档\测试.txt", r"C:\a\"]);
         assert_eq!(decode(&encode(&list)), list);
+    }
+
+    /// `CF_HDROP` entries are Windows paths, so a strict paste target (Xftp and
+    /// other Win32 consumers) rejects the `/`-separated form paths cross the IPC
+    /// boundary with; Explorer never writes forward slashes either (#9538).
+    #[test]
+    fn written_windows_paths_use_backslashes() {
+        let expected = paths(&[r"C:\work\project\app.jar", r"D:\a\b", r"E:\plain\name.dll"]);
+        let written = paths(&["C:/work/project/app.jar", "D:/a/b", r"E:\plain\name.dll"]);
+        assert_eq!(decode(&encode(&written)), expected);
     }
 
     #[test]

@@ -16,7 +16,19 @@ pub(crate) fn prepare(
     if !program.is_absolute() {
         return Ok(());
     }
-    let Some(package) = package_bin(program) else { return Ok(()) };
+    #[cfg(windows)]
+    let entry = ide_core::process::resolve_mise_program(program, cwd, env, None).and_then(|resolved| {
+        let entry = resolved.prefix_args.last().map(PathBuf::from);
+        *program = resolved.prepend_to(args);
+        entry
+    });
+    #[cfg(not(windows))]
+    let entry: Option<PathBuf> = None;
+    let package = match &entry {
+        Some(entry) => manifest_for(entry, None, false, Vec::new()),
+        None => package_bin(program),
+    };
+    let Some(package) = package else { return Ok(()) };
     let Some(requirements) = parse_range(&package.range) else { return Ok(()) };
     let matches = |version: &Version| requirements.iter().any(|range| range.matches(version));
     let path_key = |key: &str| key == "PATH" || cfg!(windows) && key.eq_ignore_ascii_case("PATH");
@@ -28,11 +40,14 @@ pub(crate) fn prepare(
         let version = ide_sdk::node_version(node, Some(cwd), env)?;
         Version::parse(&version).ok()
     };
+    if entry.is_some() && version_of(program).as_ref().is_some_and(matches) {
+        return Ok(());
+    }
     let current = node_on_path.as_deref().and_then(&version_of);
     let adjacent = program.with_file_name("node.exe");
     let adjacent = (package.shim && adjacent.is_file()).then_some(adjacent);
     let node = if let Some(node) = node_on_path.as_ref().filter(|_| current.as_ref().is_some_and(matches)) {
-        if adjacent.as_deref().is_none_or(|node| version_of(node).as_ref().is_some_and(matches)) {
+        if entry.is_none() && adjacent.as_deref().is_none_or(|node| version_of(node).as_ref().is_some_and(matches)) {
             return Ok(());
         }
         node.clone()
@@ -72,7 +87,9 @@ pub(crate) fn prepare(
     env.retain(|(key, _)| !path_key(key));
     env.push(("PATH".into(), path));
 
-    if package.shim {
+    if entry.is_some() {
+        *program = node;
+    } else if package.shim {
         let mut prefix = package.node_args;
         prefix.push(package.entry.to_string_lossy().into_owned());
         args.splice(0..0, prefix);
@@ -110,7 +127,7 @@ fn package_bin(program: &Path) -> Option<PackageBin> {
         let text = String::from_utf8_lossy(&bytes);
         let bin = program.file_stem()?.to_str()?;
         let dir = program.parent()?;
-        let (target, node_args) = cmd_shim_invocation(&text)?;
+        let (target, node_args) = ide_core::process::npm_cmd_shim(&text)?;
         return manifest_for(&dir.join(target), Some(bin), true, node_args);
     }
     let shebang = std::str::from_utf8(bytes.split(|byte| *byte == b'\n').next()?).ok()?;
@@ -123,25 +140,6 @@ fn package_bin(program: &Path) -> Option<PackageBin> {
         return None;
     }
     manifest_for(program, None, false, Vec::new())
-}
-
-fn cmd_shim_invocation(text: &str) -> Option<(PathBuf, Vec<String>)> {
-    let lower = text.to_ascii_lowercase();
-    if !lower.contains("set \"_prog=node\"") || !lower.contains("if exist \"%dp0%\\node.exe\"") {
-        return None;
-    }
-    let (_, launch) = text.rsplit_once("\"%_prog%\"")?;
-    let (flags, target) = launch.split_once('"')?;
-    let (target, tail) = target.split_once('"')?;
-    let target = target.strip_prefix("%dp0%\\")?.replace('\\', "/");
-    let target = PathBuf::from(target);
-    let literal_flags = flags.split_whitespace().all(|flag| {
-        flag.starts_with('-') && flag.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.=/,:".contains(&byte))
-    });
-    if tail.trim() != "%*" || target.has_root() || !literal_flags {
-        return None;
-    }
-    Some((target, flags.split_whitespace().map(str::to_owned).collect()))
 }
 
 fn manifest_for(entry: &Path, bin: Option<&str>, shim: bool, node_args: Vec<String>) -> Option<PackageBin> {

@@ -48,6 +48,7 @@ import {
   syncTool,
   useBuild,
 } from "./store";
+import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -58,6 +59,8 @@ export function MavenView() {
 export function GradleView() {
   return <BuildToolView tool="gradle" />;
 }
+
+const isMavenGoal = (node: BuildNode | undefined) => node?.kind === "phase" || node?.kind === "goal";
 
 /** The run configuration a runnable node (or several of one project) starts. */
 export function nodeConfig(
@@ -182,9 +185,10 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
     observer.observe(node);
     return () => observer.disconnect();
   }, [tool]);
-  const config = model && nodeConfig(selection.filter(isRunnable), model);
+  const runnable = selection.filter(isRunnable);
+  const config = model && nodeConfig(runnable, model);
   const runSelected = () => {
-    if (config) runConfig(config, "run");
+    if (config) runConfig(config, "run", isMavenGoal(runnable[0]));
   };
   const maven = tool === "maven";
   const projectActions: ToolbarItem[] = [
@@ -392,7 +396,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
 
   const run = (nodes: BuildNode[], mode: "run" | "debug") => {
     const config = model && nodeConfig(nodes, model);
-    if (config) runConfig(config, mode);
+    if (config) runConfig(config, mode, isMavenGoal(nodes[0]));
   };
 
   const contextMenu = (node: BuildNode | null, keys: Set<string>, e: MouseEvent) => {
@@ -400,11 +404,13 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     e.preventDefault();
     const nodes = keys.has(node.key) ? nodesByKey(keys) : [node];
     const items: MenuItem[] = [];
-    const config = isRunnable(node) && model ? nodeConfig(nodes.filter(isRunnable), model) : null;
+    const runnable = nodes.filter(isRunnable);
+    const config = isRunnable(node) && model ? nodeConfig(runnable, model) : null;
     if (config) {
+      const mavenGoal = isMavenGoal(runnable[0]);
       items.push(
-        { label: tx`Run '${config.name}'`, icon: "run", run: () => runConfig(config, "run") },
-        { label: tx`Debug '${config.name}'`, icon: "debug", run: () => runConfig(config, "debug") },
+        { label: tx`Run '${config.name}'`, icon: "run", run: () => runConfig(config, "run", mavenGoal) },
+        { label: tx`Debug '${config.name}'`, icon: "debug", run: () => runConfig(config, "debug", mavenGoal) },
         { kind: "separator" },
       );
       if (node.kind === "runConfig")
@@ -485,6 +491,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     <div className={styles.view}>
       <Toolbar tool={tool} selection={selection} />
       <Banner tool={tool} />
+      <SyncOutput tool={tool} />
       <div className={styles.body}>
         <Tree<BuildNode>
           roots={roots}

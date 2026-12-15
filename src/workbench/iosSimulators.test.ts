@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { IosSimulator, RunConfig } from "@/platform/ipc";
-import { currentIosSimulator, iosSimulatorFor, refreshIosSimulators, useIosSimulators } from "./iosSimulators";
+import {
+  currentIosSimulator,
+  iosSimulatorFor,
+  refreshIosSimulators,
+  togglePinnedIosSimulator,
+  useIosSimulators,
+  watchIosSimulators,
+} from "./iosSimulators";
 
 vi.mock("./contributions", () => ({ notifications: () => ({ notify: vi.fn() }) }));
 
@@ -79,5 +86,50 @@ describe("refreshIosSimulators", () => {
     iosSimulators.mockResolvedValueOnce({ status: "error", error: { kind: "unavailable", message: "simctl failed" } });
     await refreshIosSimulators();
     expect(useIosSimulators.getState()).toMatchObject({ list: [sim("A")], error: "simctl failed" });
+  });
+});
+
+describe("watchIosSimulators", () => {
+  it("keeps the listing while another mounted copy of the chooser unmounts", async () => {
+    iosSimulators.mockResolvedValue({ status: "ok", data: [sim("A")] });
+    const first = watchIosSimulators("/app");
+    const second = watchIosSimulators("/app");
+    first();
+    await vi.waitFor(() => expect(useIosSimulators.getState().list).toEqual([sim("A")]));
+    expect(useIosSimulators.getState().root).toBe("/app");
+    second();
+    expect(useIosSimulators.getState()).toMatchObject({ list: null, root: null });
+  });
+});
+
+describe("togglePinnedIosSimulator", () => {
+  it("keeps pins in pin order, per project, across a reload", () => {
+    localStorage.clear();
+    iosSimulators.mockResolvedValue({ status: "ok", data: [] });
+    const stop = watchIosSimulators("/a");
+    togglePinnedIosSimulator(sim("B"));
+    togglePinnedIosSimulator(sim("A"));
+    expect(useIosSimulators.getState().pinned.map((p) => p.udid)).toEqual(["B", "A"]);
+    togglePinnedIosSimulator(sim("B"));
+    expect(useIosSimulators.getState().pinned.map((p) => p.udid)).toEqual(["A"]);
+    stop();
+
+    const again = watchIosSimulators("/a");
+    expect(useIosSimulators.getState().pinned).toEqual([{ udid: "A", name: "A", runtime: "iOS 27.0" }]);
+    again();
+    const other = watchIosSimulators("/b");
+    expect(useIosSimulators.getState().pinned).toEqual([]);
+    other();
+  });
+
+  it("ignores damaged stored pins", () => {
+    localStorage.setItem(
+      "openidea.ios.pinned:/c",
+      JSON.stringify([{ udid: 1 }, null, { udid: "X", name: "X", runtime: "r" }]),
+    );
+    iosSimulators.mockResolvedValue({ status: "ok", data: [] });
+    const stop = watchIosSimulators("/c");
+    expect(useIosSimulators.getState().pinned).toEqual([{ udid: "X", name: "X", runtime: "r" }]);
+    stop();
   });
 });

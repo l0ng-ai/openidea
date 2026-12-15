@@ -15,6 +15,7 @@ import {
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
 import { followLaunchBuild } from "@/workbench/contributions";
+import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -608,6 +609,27 @@ export function registerDebugActions(): () => void {
 
   return registerActions([
     {
+      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      id: "debug.androidApp",
+      title: "Debug Android App",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const a = arg as { request: AndroidDebugRequest; config?: RunConfig; show?: boolean; retry?: () => void };
+        try {
+          await debugAndroidApp(a.request, a.config, { show: a.show, retry: a.retry });
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            title: tx`Cannot debug ${a.request.applicationId}`,
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
+    {
       id: "debug.pluginStart",
       title: "Debug Plugin Configuration",
       category: "Debug",
@@ -818,10 +840,12 @@ export function registerDebugActions(): () => void {
       description:
         "Whether the debugger for a build tool's JVMs is installed, offering the install when not (arg: { module, retry, done(ready) })",
       run: ({ arg }) => {
-        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void };
+        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void; android?: boolean };
         const root = useProject.getState().project?.root;
         if (!root) return a.done(true);
-        void jvmAttachDebuggerReady(a.module, root, a.retry).then(a.done, () => a.done(true));
+        // `android`: an Android app's debugger, needed whatever its sources are.
+        const reason = a.android ? androidDebuggerReason() : undefined;
+        void jvmAttachDebuggerReady(a.module, root, a.retry, reason).then(a.done, () => a.done(true));
       },
     },
     {
@@ -843,18 +867,22 @@ export function registerDebugActions(): () => void {
       icon: "refresh",
       keywords: ["hotswap", "hot swap", "hot code replace"],
       when: "debugCanHotSwap",
-      run: ({ arg }) =>
-        reloadChangedClasses(
-          true,
-          typeof arg === "object" && arg !== null && "configId" in arg && typeof arg.configId === "string"
-            ? arg.configId
-            : undefined,
-          typeof arg === "object" && arg !== null && "allowBuildErrors" in arg && arg.allowBuildErrors === true,
-          typeof arg === "object" && arg !== null && "built" in arg && arg.built === true,
-          typeof arg === "object" && arg !== null && "classFiles" in arg && Array.isArray(arg.classFiles)
-            ? arg.classFiles.filter((file): file is string => typeof file === "string")
-            : undefined,
-        ),
+      run: ({ arg }) => {
+        if (!arg || typeof arg !== "object") return reloadChangedClasses();
+        const strings = (v: unknown) =>
+          Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined;
+        return reloadChangedClasses(true, {
+          configId: "configId" in arg && typeof arg.configId === "string" ? arg.configId : undefined,
+          allowBuildErrors: "allowBuildErrors" in arg && arg.allowBuildErrors === true,
+          built: "built" in arg && arg.built === true,
+          classFiles: "classFiles" in arg ? strings(arg.classFiles) : undefined,
+          outputDirs: "outputDirs" in arg ? strings(arg.outputDirs) : undefined,
+          onStructuralChange:
+            "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
+              ? (arg.onStructuralChange as () => Promise<void>)
+              : undefined,
+        });
+      },
     },
     {
       id: "debug.memory.refresh",
@@ -898,6 +926,37 @@ export function registerDebugActions(): () => void {
           title: tx`Threads: ${name}`,
           source: { session },
           take: () => call(commands.debugJvmThreadDump(session)),
+        });
+      },
+    },
+    {
+      id: "debug.dotnetCounters",
+      title: "Show .NET Counters",
+      category: "Debug",
+      icon: "counters",
+      keywords: ["dotnet-counters", "counters", "cpu", "gc", "memory"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetCounters", { target: { kind: "debug", session: root.id }, name: root.name });
+      },
+    },
+    {
+      id: "debug.dotnetHeapSnapshot",
+      title: "Capture .NET Heap Snapshot",
+      category: "Debug",
+      icon: "heap-snapshot",
+      keywords: ["dotnet-gcdump", "gcdump", "memory", "heap", "snapshot"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetHeapSnapshot", {
+          target: { kind: "debug", session: root.id },
+          name: root.name,
         });
       },
     },
@@ -967,6 +1026,7 @@ export function registerDebugActions(): () => void {
       icon: "edit-source",
       keywords: ["memory", "class", "instances"],
       when: "projectOpen",
+      sharedKeyWhen: "debugMemoryFocus",
       run: ({ arg }) => {
         const s = activeSession();
         const name =

@@ -19,7 +19,8 @@ Use this tool to explore current open editors.",
         .param(paths_param()),
         Tool::new(
             "get_current_file",
-            "Returns the focused editor's file and selection reported by the IDE.
+            "Returns the focused editor's file and selection. When an agent tab is active, uses the last active text tab in the same window if still open.
+`visible` is true when the file's tab is shown and false when that last text tab is returned instead.
 Selection lines and UTF-16 columns are 1-based, end exclusive.
 Selected text is limited to 65536 UTF-16 units.",
             current_file,
@@ -62,7 +63,7 @@ fn problems_reported_by_a_window(call: &Call) -> IdeResult<()> {
 async fn open_editors(call: Call) -> IdeResult<Output> {
     call.needs_window()?;
     let paths = PathScope::of(&call)?;
-    let windows = call.host.mcp_windows(call.root());
+    let windows = call.host.windows_for_root(call.root());
     let open = call.host.mcp_reports.editors(&windows);
     let active = call.host.mcp_reports.focused(call.window()).filter(|e| paths.matches_path(&e.path.0));
     Output::json(json!({
@@ -73,11 +74,11 @@ async fn open_editors(call: Call) -> IdeResult<Output> {
 
 async fn current_file(call: Call) -> IdeResult<Output> {
     call.needs_window()?;
-    let editor = call.host.mcp_reports.focused(call.window());
+    let editor = call.host.mcp_reports.current(call.window());
     Output::json(match editor {
         None => json!({}),
         Some(e) => json!({
-            "filePath": call.display(&e.path.0), "selectedText": e.selected_text,
+            "filePath": call.display(&e.path.0), "visible": !e.agent_fallback, "selectedText": e.selected_text,
             "selection": {
                 "startLine": e.selection.start.line + 1, "startColumn": e.selection.start.col + 1,
                 "endLine": e.selection.end.line + 1, "endColumn": e.selection.end.col + 1,
@@ -98,7 +99,7 @@ async fn file_problems(call: Call) -> IdeResult<Output> {
     problems_reported_by_a_window(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let errors_only = call.flag("errorsOnly", true)?;
-    let files = call.host.mcp_reports.problems(&call.host.mcp_windows(call.root()));
+    let files = call.host.mcp_reports.problems(&call.host.windows_for_root(call.root()));
     let (project, file) = (call.project.clone(), path.clone());
     let text = call.host.blocking(move || project.text_of(&file)).await.unwrap_or_default();
     let errors: Vec<_> = files
@@ -116,7 +117,7 @@ async fn project_problems(call: Call) -> IdeResult<Output> {
     let page = Page::of(&call, PROBLEMS_LIMIT)?;
     let errors_only = call.flag("errorsOnly", true)?;
     let paths = PathScope::of(&call)?;
-    let files = call.host.mcp_reports.problems(&call.host.mcp_windows(call.root()));
+    let files = call.host.mcp_reports.problems(&call.host.windows_for_root(call.root()));
     let problems: Vec<(String, Value)> = files
         .into_iter()
         .filter(|f| paths.matches_path(&f.path.0))

@@ -1,7 +1,9 @@
-//! Quick Documentation through the project's language services.
+//! Symbol information and navigation through the project's language services.
 use super::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::error::ErrorKind;
-use ide_core::{DocId, IdeError, IdeResult, OutlineItem, Pos, Range, RequestId, SymbolKind};
+use ide_core::{
+    CancellationToken, DocId, IdeError, IdeResult, Location, OutlineItem, Pos, Range, RequestId, SymbolKind,
+};
 use ide_lsp::types::{CallHierarchy, GotoKind, HierarchyDirection, HierarchyItem, ReferencesIncomplete};
 use serde::Serialize;
 use serde_json::json;
@@ -321,6 +323,201 @@ async fn race<T>(
     }
 }
 
+pub fn find_implementations() -> Tool {
+    Tool::new(
+        "find_implementations",
+        "Find implementations of the type or method at a position using Go to Implementation. \
+         Each item gives the provider's range (1-based UTF-16, exclusive end) and, when readable, \
+         a snippet of the first line. Results can change while indexing.",
+        implementations,
+    )
+    .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
+    .param(Param::required("line", ParamType::Integer, "1-based line"))
+    .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
+    .param(super::search::paths_param())
+    .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
+    .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+}
+
+async fn implementations(call: Call) -> IdeResult<Output> {
+    let page = super::page::Page::of(&call, 100)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let opened = open_at(&call, path).await?;
+    let request = super::tool::request_id();
+    let work = crate::ops::lsp::lsp_goto_implementation(
+        &call.host,
+        &call.window,
+        request,
+        opened.doc,
+        opened.pos,
+        crate::ops::Channel::new(|_| {}),
+    );
+    let found = race(&call, request, work, "implementation search timed out. Retry when analysis finishes.").await?;
+    drop(opened);
+    let (call, mut items, mut out) = call
+        .host
+        .clone()
+        .blocking(move || {
+            let in_scope = |l: &Location| paths.is_all() || (l.uri.is_none() && paths.matches_path(&l.path.0));
+            let places = implementation_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            Ok((call, page.take(places, &mut out), out))
+        })
+        .await?;
+    fill_implementation_lines(&call, &mut items).await?;
+    out.insert("items".into(), json!(items));
+    Output::json(out)
+}
+
+async fn fill_implementation_lines(call: &Call, items: &mut [Place]) -> IdeResult<()> {
+    // A provider may return a location outside the roots the client can read.
+    for group in items.chunk_by_mut(|a, b| a.file == b.file) {
+        if call.cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Some(file) = group[0].file.as_deref().and_then(Path::to_str) else { continue };
+        let Ok(path) = call.resolve_readable(file).await else { continue };
+        let project = call.project.clone();
+        let cancel = call.cancel.clone();
+        let positions: Vec<_> = group.iter().map(|p| (p.start_line - 1, p.start_column - 1)).collect();
+        let snippets = call
+            .host
+            .blocking(move || {
+                let Ok(text) = project.text_of(&path) else { return Ok(Vec::new()) };
+                let mut lines = text.split('\n').enumerate().peekable();
+                let mut snippets = Vec::with_capacity(positions.len());
+                for (row, col) in positions {
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    while lines.next_if(|(n, _)| *n < row as usize).is_some() {}
+                    let Some((_, line)) = lines.peek() else { break };
+                    // Even a range spanning an entire line only needs context around its start.
+                    snippets.push(super::search::snippet(line.trim_end_matches('\r'), col as usize, col as usize));
+                }
+                Ok(snippets)
+            })
+            .await?;
+        for (place, snippet) in group.iter_mut().zip(snippets) {
+            place.line_text = Some(snippet);
+        }
+    }
+    Ok(())
+}
+
+fn implementation_items(
+    locations: impl IntoIterator<Item = Location>,
+    mut in_scope: impl FnMut(&Location) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<Place>> {
+    let mut sorted = std::collections::BTreeMap::new();
+    for location in locations {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&location) {
+            continue;
+        }
+        let Range { start, end } = location.range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("implementation position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&location.path.0, location.uri.as_ref(), &display);
+        sorted.insert((shown, location.range), file);
+    }
+    Ok(sorted.into_iter().map(|((shown, r), file)| place((file, shown), r)).collect())
+}
+
+pub fn get_type_hierarchy() -> Tool {
+    Tool::new(
+        "get_type_hierarchy",
+        "List direct subtypes or supertypes of the type at the position. Each item gives the name's \
+         range (1-based UTF-16, exclusive end). For another level, call again with a readable item's \
+         filePath, startLine and startColumn. Virtual URIs cannot be expanded. Results depend on \
+         language server support and can change during indexing.",
+        type_hierarchy,
+    )
+    .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
+    .param(Param::required("line", ParamType::Integer, "1-based line"))
+    .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
+    .param(Param::optional("direction", ParamType::String, "subtypes (default) or supertypes"))
+    .param(super::search::paths_param())
+    .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
+    .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+}
+
+#[derive(Serialize, Debug)]
+struct TypeItem {
+    name: String,
+    kind: SymbolKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(flatten)]
+    at: Place,
+}
+
+async fn type_hierarchy(call: Call) -> IdeResult<Output> {
+    let direction = match call.opt_str("direction")?.as_deref() {
+        None | Some("subtypes") => HierarchyDirection::Outgoing,
+        Some("supertypes") => HierarchyDirection::Incoming,
+        Some(_) => return Err(IdeError::invalid("direction must be subtypes or supertypes")),
+    };
+    let page = super::page::Page::of(&call, 100)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let opened = open_at(&call, path).await?;
+    let request = super::tool::request_id();
+    let work =
+        crate::ops::lsp::lsp_type_hierarchy(&call.host, &call.window, request, opened.doc, opened.pos, direction);
+    let found = race(&call, request, work, "type hierarchy timed out. Retry when analysis finishes.").await?;
+    drop(opened);
+    call.host
+        .clone()
+        .blocking(move || {
+            let in_scope = |i: &HierarchyItem| paths.is_all() || (i.uri.is_none() && paths.matches_path(&i.path.0));
+            let items = type_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            let items = page.take(items, &mut out);
+            out.insert("items".into(), json!(items));
+            Output::json(out)
+        })
+        .await
+}
+
+fn type_items(
+    items: impl IntoIterator<Item = HierarchyItem>,
+    mut in_scope: impl FnMut(&HierarchyItem) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<TypeItem>> {
+    let mut sorted = std::collections::BTreeMap::new();
+    for item in items {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&item) {
+            continue;
+        }
+        let Range { start, end } = item.selection_range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("type position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&item.path.0, item.uri.as_ref(), &display);
+        sorted.entry((shown, item.selection_range, item.name)).or_insert((file, item.kind, item.detail));
+    }
+    Ok(sorted
+        .into_iter()
+        .map(|((shown, range, name), (file, kind, detail))| TypeItem {
+            name,
+            kind,
+            detail,
+            at: place((file, shown), range),
+        })
+        .collect())
+}
+
 pub fn get_call_hierarchy() -> Tool {
     Tool::new(
         "get_call_hierarchy",
@@ -449,16 +646,15 @@ struct Place {
     file: Option<PathBuf>,
 }
 
-/// The root and the items of `h`, sorted by file and position, with call sites in source
-/// order, at most [`MAX_CALL_SITES`] per item. Library items show their URI.
-fn call_items(h: CallHierarchy, display: impl Fn(&Path) -> String) -> (Option<CallItem>, Vec<CallItem>) {
-    let CallHierarchy { root, items, .. } = h;
-    // A file path, or the URI of a virtual document, which has no lines to read here.
-    let target = |path: &Path, uri: Option<&String>| match uri {
+fn target(path: &Path, uri: Option<&String>, display: impl Fn(&Path) -> String) -> (Option<PathBuf>, String) {
+    match uri {
         Some(uri) => (None, uri.clone()),
         None => (Some(path.to_path_buf()), display(path)),
-    };
-    let place = |(file, file_path): (Option<PathBuf>, String), r: Range| Place {
+    }
+}
+
+fn place((file, file_path): (Option<PathBuf>, String), r: Range) -> Place {
+    Place {
         file_path,
         start_line: r.start.line + 1,
         start_column: r.start.col + 1,
@@ -466,13 +662,19 @@ fn call_items(h: CallHierarchy, display: impl Fn(&Path) -> String) -> (Option<Ca
         end_column: r.end.col + 1,
         line_text: None,
         file,
-    };
+    }
+}
+
+/// The root and the items of `h`, sorted by file and position, with call sites in source
+/// order, at most [`MAX_CALL_SITES`] per item. Library items show their URI.
+fn call_items(h: CallHierarchy, display: impl Fn(&Path) -> String) -> (Option<CallItem>, Vec<CallItem>) {
+    let CallHierarchy { root, items, .. } = h;
     let convert = |i: HierarchyItem| {
-        let at = target(&i.path.0, i.uri.as_ref());
+        let at = target(&i.path.0, i.uri.as_ref(), &display);
         let sites_in = match &i.from_path {
             Some(p) => {
                 let shown = p.0.to_string_lossy();
-                target(&p.0, ide_core::is_virtual_uri(&shown).then(|| shown.into_owned()).as_ref())
+                target(&p.0, ide_core::is_virtual_uri(&shown).then(|| shown.into_owned()).as_ref(), &display)
             }
             None => at.clone(),
         };
@@ -556,6 +758,68 @@ mod tests {
 
     fn shown(path: &Path) -> String {
         path.strip_prefix("/p").unwrap_or(path).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn type_hierarchy_checks_cancellation_before_filtering_each_item() {
+        let cancel = CancellationToken::new();
+        let mut visited = 0;
+        let items = (0..3).map(|line| item("Rate", "/p/rates.rs", line, vec![]));
+        let result = type_items(
+            items,
+            |_| {
+                visited += 1;
+                cancel.cancel();
+                false
+            },
+            shown,
+            &cancel,
+        );
+        assert_eq!(visited, 1);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn type_hierarchy_rejects_unrepresentable_name_positions() {
+        let max = u32::MAX;
+        for selection_range in [range(max, 0, 0, 0), range(0, max, 0, 0), range(0, 0, max, 0), range(0, 0, 0, max)] {
+            let mut ty = item("Rate", "/p/rates.rs", 0, vec![]);
+            ty.selection_range = selection_range;
+            let result = type_items([ty], |_| true, shown, &CancellationToken::new());
+            assert_eq!(result.unwrap_err().message, "type position exceeds the 1-based range");
+        }
+    }
+
+    #[test]
+    fn implementations_stop_filtering_when_cancelled_even_if_nothing_matches() {
+        let cancel = CancellationToken::new();
+        let locations = (0..3).map(|line| Location::file("/p/lib.rs".into(), Range::point(Pos::new(line, 0))));
+        let mut visited = 0;
+        let in_scope = |_: &Location| {
+            visited += 1;
+            cancel.cancel();
+            false
+        };
+        let result = implementation_items(locations, in_scope, shown, &cancel);
+        assert_eq!(visited, 1);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn implementations_compare_entire_ranges_and_reject_unrepresentable_positions() {
+        let items = |ranges: Vec<Range>| {
+            let locations = ranges.into_iter().map(|r| Location::file("/p/lib.rs".into(), r));
+            implementation_items(locations, |_| true, shown, &CancellationToken::new())
+        };
+        let short = range(0, 1, 0, 2);
+        let long = range(0, 1, 0, 3);
+        let places = items(vec![long, short, long]).unwrap();
+        assert_eq!(places.iter().map(|p| p.end_column).collect::<Vec<_>>(), [3, 4]);
+        let max = u32::MAX;
+        assert_eq!(items(vec![range(0, 0, 0, max - 1)]).unwrap()[0].end_column, max);
+        for bad in [range(max, 0, max, 0), range(0, max, 1, 0), range(0, 0, max, 0), range(0, 0, 0, max)] {
+            assert_eq!(items(vec![bad]).unwrap_err().kind, ErrorKind::InvalidInput);
+        }
     }
 
     fn hierarchy(root: HierarchyItem, items: Vec<HierarchyItem>) -> CallHierarchy {

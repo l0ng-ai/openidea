@@ -30,6 +30,13 @@ export const UI_KEYS: Record<string, string[]> = {
   "--bg-input": ["TextField.background"],
   "--bg-field": ["TextField.background"],
   "--bg-dialog": ["Dialog.background", "Panel.background"],
+  "--bg-message-dialog": ["AlertDialog.background", "Popup.background", "Dialog.background", "Panel.background"],
+  "--bg-message-dialog-primary": [
+    "Button.default.startBackground",
+    "Button.default.endBackground",
+    "Button.default.background",
+    "Component.focusColor",
+  ],
   "--border": ["Borders.color"],
   "--border-popup": ["Popup.borderColor", "Popup.Border.color"],
   "--border-strong": ["Component.borderColor", "Borders.ContrastBorderColor"],

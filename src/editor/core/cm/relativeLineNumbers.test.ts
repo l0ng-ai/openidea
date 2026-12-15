@@ -55,6 +55,29 @@ describe("line number modes", () => {
     parent.remove();
   });
 
+  // IDEA keeps breakpoints in the gutter with line numbers off.
+  it("hidden line numbers keep their markers and show no numbers", () => {
+    const marker = new (class extends GutterMarker {
+      override elementClass = "marked";
+    })();
+    const settings = { appearance: { lineNumbers: false, lineNumberMode: "absolute" } } as unknown as EditorSettings;
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: "a\nb\nc",
+        extensions: [lineNumbersExtension(settings), lineNumberMarkers.of(RangeSet.of([marker.range(2)]))],
+      }),
+    });
+    const elements = [...view.dom.querySelectorAll<HTMLElement>(".cm-lineNumbers .cm-gutterElement")].filter(
+      (e) => e.style.visibility !== "hidden",
+    );
+    expect(elements.map((e) => [e.classList.contains("marked"), e.textContent])).toEqual([[true, ""]]);
+    view.destroy();
+    parent.remove();
+  });
+
   it.each(["absolute", "relative", "hybrid"])("%s numbers give way to a marker that draws its own content", (mode) => {
     const marker = new (class extends GutterMarker {
       override toDOM() {

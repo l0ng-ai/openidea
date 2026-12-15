@@ -75,7 +75,7 @@ export function ProjectButton() {
   const remoteTarget = useRemote((s) => s.session?.target ?? null);
   const location =
     openingPath ?? (remoteTarget && projectRoot ? remoteLocation(remoteTarget, projectRoot) : projectRoot);
-  const remote = Boolean(location && parseRemoteLocation(location));
+  const remote = location ? parseRemoteLocation(location) : null;
   const tooltip = location ? openingDisplayPath(location) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -108,9 +108,10 @@ export function ProjectButton() {
           aria-hidden="true"
           data-project-widget-icon=""
           data-remote-badge={remote ? "" : undefined}
+          data-remote-kind={remote?.target.kind}
         >
           <ProjectAvatar name={label} root={location} />
-          {remote && <RemoteProjectCorner className={styles.remoteCorner} />}
+          {remote && <RemoteProjectCorner kind={remote.target.kind} className={styles.remoteCorner} />}
         </span>
         <span className={styles.widgetText} data-toolbar-label="">
           {label}
@@ -191,7 +192,7 @@ export function customizeToolbarItems(
 }
 
 /**
- * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, quick switches,
+ * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, mobile pairing, quick switches,
  * toolbar customization, updates. With `preview`, a theme under the pointer shows as in Quick Switch.
  */
 export function gearMenuItems(
@@ -208,6 +209,7 @@ export function gearMenuItems(
     { kind: "action", action: "file.projectStructure" },
     { kind: "action", action: "file.settings" },
     { kind: "action", action: "plugins.settings" },
+    { kind: "action", action: "mobile.pair" },
     { kind: "separator" },
     {
       id: "gear.theme",
@@ -321,7 +323,7 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
 function CompactTitle({ title }: { title?: string }) {
   const documentTitle = useDocumentTitle();
   return (
-    <span className={styles.compactTitle} {...windowDragRegion}>
+    <span className={styles.compactTitle} {...windowDragRegion} data-toolbar-spacer="">
       {title ?? documentTitle}
     </span>
   );
@@ -387,7 +389,11 @@ export function TitleBar({
       >
         {frameless && <WindowControls side="left" />}
         {showMainMenu && <MainMenu />}
-        {compact ? <CompactTitle title={title} /> : frameless && <div className={styles.drag} {...windowDragRegion} />}
+        {compact ? (
+          <CompactTitle title={title} />
+        ) : (
+          frameless && <div className={styles.drag} {...windowDragRegion} data-toolbar-spacer="" />
+        )}
         {frameless && <WindowControls side="right" />}
       </header>
     );

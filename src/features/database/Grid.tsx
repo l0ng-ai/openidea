@@ -19,7 +19,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -43,6 +43,7 @@ import type { DbDriver } from "@/platform/ipc";
 export interface GridColumn {
   name: string;
   type: string;
+  comment?: string | null;
   primaryKey?: boolean;
   foreignKey?: boolean;
   /** Whether the column accepts SQL NULL (`undefined`: unknown — the editor assumes it does). */
@@ -245,6 +246,7 @@ export function Grid(props: GridProps) {
     text: string;
     json: boolean;
     dialog: boolean;
+    readOnly: boolean;
   } | null>(null);
   /** The inline editor is being replaced or closed: its blur must not commit again. */
   const skipBlurCommit = useRef(false);
@@ -442,9 +444,21 @@ export function Grid(props: GridProps) {
     scrollRef.current?.focus();
   };
 
-  /** `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use. */
+  /**
+   * `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use.
+   * A read-only grid opens JSON values only, in the value window.
+   */
+  /** A read-only grid opens JSON values only; a cut value counts when its column is JSON. */
+  const opensReadOnly = (row: number, col: number) => {
+    const type = columns[col]?.type ?? "";
+    if (props.truncated?.(row, col) != null) return isJsonColumn(type);
+    const cell = value(row, col);
+    return cell !== null && isJsonValue(type, cell);
+  };
+
   const startEdit = (row: number, col: number, maximized = false) => {
-    if (!editable || props.rowState?.(row) === "deleted") return;
+    if (props.rowState?.(row) === "deleted") return;
+    if (!editable && !opensReadOnly(row, col)) return;
     // A cut value is read whole first: editing its start would write that back.
     if (props.truncated?.(row, col) != null) {
       void props.loadFull?.([{ row, col }]).then((full) => full && openEditor(row, col, full[0]!, maximized));
@@ -457,7 +471,15 @@ export function Grid(props: GridProps) {
     const text = cell ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(columns[col]?.type ?? "", cell);
-    setEditing({ row, col, text, json, dialog: maximized || text.length > CELL_PREVIEW_LIMIT || hasLineBreak(text) });
+    if (!editable && (!json || cell === null)) return;
+    setEditing({
+      row,
+      col,
+      text,
+      json,
+      dialog: !editable || maximized || text.length > CELL_PREVIEW_LIMIT || hasLineBreak(text),
+      readOnly: !editable,
+    });
   };
 
   /** The select editor's pick: values are final, so it commits at once (Escape still cancels). */
@@ -594,7 +616,7 @@ export function Grid(props: GridProps) {
       return;
     }
     if (!sel) return;
-    if ((e.key === "Enter" || e.key === "F2") && editable) {
+    if ((e.key === "Enter" || e.key === "F2") && (editable || opensReadOnly(sel.r1, sel.c1))) {
       e.preventDefault();
       startEdit(sel.r1, sel.c1, e.key === "Enter" && e.shiftKey);
       return;
@@ -659,8 +681,8 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const rows = parseDelimited(text, "\t");
-    const { top, left } = norm(sel);
+    const { top, left, right: selectionRight } = norm(sel);
+    const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>
@@ -800,7 +822,8 @@ export function Grid(props: GridProps) {
     >
       {editing?.dialog && editing.json && (
         <JsonValueWindow
-          title={tx`Edit ${columns[editing.col]!.name}`}
+          title={editing.readOnly ? tx`Value of ${columns[editing.col]!.name}` : tx`Edit ${columns[editing.col]!.name}`}
+          readOnly={editing.readOnly}
           initial={jsonWindowChanged ? editing.text : initialJsonText(editing.text)}
           baseline={jsonWindowChanged ? (value(editing.row, editing.col) ?? "") : undefined}
           validate={isJsonColumn(columns[editing.col]!.type)}
@@ -872,6 +895,7 @@ export function Grid(props: GridProps) {
                 )}
                 title={
                   `${c.name}: ${c.type}` +
+                  (c.comment?.trim() ? `\n${c.comment}` : "") +
                   (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
                   (movable ? "\nDrag onto another header to move the column before it" : "")
                 }

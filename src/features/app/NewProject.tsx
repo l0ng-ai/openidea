@@ -34,6 +34,7 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import {
   Checkbox,
+  DependencyPicker,
   Dialog,
   type DialogButton,
   Icon,
@@ -55,7 +56,7 @@ import {
   versionAtLeast,
   type Values,
 } from "./newProjectTemplate";
-import { defaultProjectDirectory, openProjectInWindow } from "./windows";
+import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
 
 const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
@@ -78,7 +79,7 @@ export function openCreatedProject(dir: string) {
   void getCurrentWebviewWindow()
     .setFocus()
     .catch(() => {});
-  return openProjectInWindow(dir, useProject.getState().project !== null);
+  return openProjectWithPolicy(dir);
 }
 
 export function NewProjectOverlay() {
@@ -571,7 +572,7 @@ export function NewProjectDialog({
         return;
       }
       onClose();
-      await openProjectInWindow(dir, useProject.getState().project !== null);
+      await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
       else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
@@ -633,7 +634,19 @@ export function NewProjectDialog({
                     : setSelected(g.id)
                 }
               >
-                {g.id === XCODE_ENTRY ? <XcodeIcon /> : <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />}
+                {g.id === XCODE_ENTRY ? (
+                  <XcodeIcon />
+                ) : g.iconSvg ? (
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(g.iconSvg)}`}
+                    width={16}
+                    height={16}
+                    alt=""
+                    className={styles.appIcon}
+                  />
+                ) : (
+                  <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                )}
                 <span>{tx(g.name)}</span>
               </button>
             ))}
@@ -969,7 +982,14 @@ function FieldRow({
       />
     );
   } else if (kind.type === "dependencies")
-    control = <DependencyPicker id={id} groups={kind.groups} value={value} onChange={onChange} />;
+    control = (
+      <DependencyPicker
+        id={id}
+        groups={kind.groups}
+        chosen={value.split(",").filter(Boolean)}
+        onChange={(ids) => onChange(ids.join(","))}
+      />
+    );
   else
     control = (
       <Input
@@ -990,66 +1010,6 @@ function FieldRow({
         {hint}
       </div>
     </>
-  );
-}
-
-/** Ids picked out of grouped items (Spring starters, Quarkus extensions); the value is comma-separated. */
-function DependencyPicker({
-  id,
-  groups,
-  value,
-  onChange,
-}: {
-  id: string;
-  groups: { name: string; items: { id: string; name: string; description: string }[] }[];
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const tx = useTx();
-  const [filter, setFilter] = useState("");
-  const chosen = value.split(",").filter(Boolean);
-  const toggle = (dep: string) =>
-    onChange((chosen.includes(dep) ? chosen.filter((d) => d !== dep) : [...chosen, dep]).join(","));
-  const names = new Map(groups.flatMap((g) => g.items.map((i) => [i.id, i.name] as const)));
-  const q = filter.trim().toLowerCase();
-  const shown = groups
-    .map((g) => ({
-      ...g,
-      items: g.items.filter((i) => !q || i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)),
-    }))
-    .filter((g) => g.items.length);
-  return (
-    <div className={styles.dependencies}>
-      {chosen.length > 0 && (
-        <div className={styles.chips}>
-          {chosen.map((d) => (
-            <button
-              key={d}
-              type="button"
-              className={styles.chip}
-              onClick={() => toggle(d)}
-              aria-label={tx`Remove ${names.get(d) ?? d}`}
-            >
-              {names.get(d) ?? d}
-              <Icon name="close" size={12} />
-            </button>
-          ))}
-        </div>
-      )}
-      <Input id={id} value={filter} placeholder="Search" onChange={(e) => setFilter(e.target.value)} />
-      <div className={styles.depList}>
-        {shown.map((g) => (
-          <div key={g.name}>
-            <div className={styles.groupLabel}>{g.name}</div>
-            {g.items.map((i) => (
-              <div key={i.id} className={styles.depItem} title={i.description}>
-                <Checkbox checked={chosen.includes(i.id)} onChange={() => toggle(i.id)} label={i.name} />
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
 

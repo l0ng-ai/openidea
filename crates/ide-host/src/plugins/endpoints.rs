@@ -163,7 +163,7 @@ impl PluginHost {
 
     fn endpoint_eligible(&self, plugin: &super::LoadedPlugin, root: &Path) -> bool {
         plugin.status().is_live()
-            && plugin.dev_root.as_deref().is_none_or(|r| r == root)
+            && self.enabled_for_project(plugin, Some(root))
             && !self.ui.items(POINT, Some(plugin.id())).is_empty()
             && {
                 let meta = plugin.meta.lock();

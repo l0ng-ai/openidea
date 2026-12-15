@@ -55,8 +55,12 @@ fn check_rev(rev: &str) -> IdeResult<()> {
 pub(crate) fn parse_remotes(text: &str) -> Vec<Remote> {
     let mut out: Vec<Remote> = Vec::new();
     for line in text.lines() {
-        let Some((name, url)) = line.split_once('\t') else { continue };
-        let Some(url) = url.strip_suffix(" (fetch)") else { continue };
+        let Some((name, entry)) = line.split_once('\t') else { continue };
+        let Some((url, suffix)) = entry.rsplit_once(" (fetch)") else { continue };
+        // In a partial clone, Git appends the filter after `(fetch)`, e.g. `[blob:none]`.
+        if !suffix.is_empty() && (!suffix.starts_with(" [") || !suffix.ends_with(']')) {
+            continue;
+        }
         if out.iter().any(|r| r.name == name) {
             continue;
         }
@@ -329,6 +333,26 @@ mod tests {
                 Remote { name: "upstream/test".into(), url: "C:/Git Remote/app.git".into(), resolved_url: None },
             ]
         );
+    }
+
+    #[test]
+    fn remotes_keep_fetch_urls_with_partial_clone_filters() {
+        let text = "origin\tgit@example.org:me/repo.git (fetch) [blob:none]\n\
+                    origin\tgit@example.org:me/fork.git (push)\n\
+                    mirror\tC:/Git (fetch) [cache]/app.git (fetch) [tree:0]\n\
+                    mirror\tC:/Git (fetch) [cache]/app.git (push)\n";
+        assert_eq!(
+            parse_remotes(text),
+            [
+                Remote { name: "origin".into(), url: "git@example.org:me/repo.git".into(), resolved_url: None },
+                Remote { name: "mirror".into(), url: "C:/Git (fetch) [cache]/app.git".into(), resolved_url: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn remotes_ignore_fetch_markers_in_push_urls() {
+        assert!(parse_remotes("mirror\tC:/Git (fetch) [cache]/app.git (push)\n").is_empty());
     }
 
     #[test]

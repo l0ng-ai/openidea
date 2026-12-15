@@ -200,6 +200,19 @@
   max-width: 40%;
   flex: none;
 }
+:root[data-form-factor="phone"] .outputStrip {
+  flex-wrap: wrap;
+  padding-inline: var(--space-2);
+}
+:root[data-form-factor="phone"] .outputClient {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+:root[data-form-factor="phone"] .outputStrip .resultTabs {
+  flex: 0 0 100%;
+  padding-inline: 0;
+}
 .toolbar {
   display: flex;
   align-items: center;
@@ -370,6 +383,7 @@
   flex-direction: column;
 }
 .dbToolbar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   min-height: 32px;
   flex: none;
   display: flex;
@@ -377,6 +391,10 @@
   align-items: center;
   gap: var(--space-0-5);
   padding: var(--space-0-5) var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .dbToolbar .textTool {
+  min-width: var(--size-icon-button-small);
+  height: var(--size-icon-button-small);
 }
 .dbToolbarSep {
   flex: none;
@@ -944,6 +962,12 @@
 :global(.cm-openidea-db-param-current) {
   font-weight: 700;
   color: var(--fg-strong);
+}
+:global(.cm-openidea-db-insert-peer) {
+  background-color: var(--bg-identifier-under-caret, color-mix(in srgb, var(--accent) 18%, transparent));
+}
+:global(.cm-openidea-db-insert-target) {
+  background-color: var(--bg-identifier-under-caret-write, var(--bg-identifier-under-caret));
 }
 .dialogTabs {
   padding: 0 10px;
@@ -1962,4 +1986,34 @@
   gap: var(--space-1);
   max-height: 160px;
   overflow: auto;
+}
+.historyRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.historyRow > [role="option"] {
+  flex: 1;
+  min-width: 0;
+}
+.historyRow > [role="option"] span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.historyEmpty {
+  padding: 4px 8px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.historyClear {
+  width: 100%;
+  margin-top: 4px;
+  padding: 4px 8px;
+  text-align: left;
+  color: var(--fg-secondary);
+  border-top: 1px solid var(--border);
+}
+.historyClear:hover {
+  background: var(--bg-toolbar-selected);
 }
