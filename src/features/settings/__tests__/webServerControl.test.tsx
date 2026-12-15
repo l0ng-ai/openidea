@@ -23,7 +23,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       webServerStatus: () => calls.status(),
       webServerStart: () => calls.start(),
       webServerStop: () => calls.stop(),
-      webOpen: (...a: unknown[]) => calls.open(...a),
+      webServerOpen: (...a: unknown[]) => calls.open(...a),
     },
   };
 });
@@ -31,12 +31,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { WEB_SERVER_PAGE } from "../pages/webServer";
 import { Section } from "../components/Form";
 
-const stopped: WebServerStatus = { running: false, host: null, port: null, url: null, error: null };
+const stopped: WebServerStatus = { running: false, url: null, error: null };
 let current: WebServerStatus;
 
 function section() {
   const option = WEB_SERVER_PAGE.sections!.find((s) => s.title === "Server")!.options.find(
-    (o) => o.kind === "custom" && o.label === "Web UI server",
+    (o) => o.kind === "custom" && o.label === "Status",
   );
   if (!option || option.kind !== "custom") throw new Error("Server section missing");
   render(
@@ -67,33 +67,37 @@ it("shows the stopped state and starts the server from the button", async () => 
   current = { ...stopped };
   calls.status.mockImplementation(async () => ok(current));
   calls.start.mockImplementation(async () => {
-    current = { running: true, host: "127.0.0.1", port: 8787, url: "http://127.0.0.1:8787/", error: null };
+    current = { running: true, url: "http://127.0.0.1:8787/", error: null };
     return ok(current);
   });
   const group = await section();
-  expect(await within(group).findByText("Stopped")).toBeTruthy();
+  expect(await within(group).findByText("Not running")).toBeTruthy();
   expect(within(group).queryByRole("button", { name: "Open in Browser" })).toBeNull();
 
   await userEvent.click(within(group).getByRole("button", { name: "Start Web Server" }));
   expect(calls.start).toHaveBeenCalledTimes(1);
-  expect(await within(group).findByText("Running on http://127.0.0.1:8787/")).toBeTruthy();
+  expect(await within(group).findByText("Running")).toBeTruthy();
+  expect(within(group).getByRole("textbox", { name: "URL" })).toHaveValue("http://127.0.0.1:8787/");
   expect(within(group).getByRole("button", { name: "Stop Web Server" })).toBeTruthy();
   expect(within(group).getByRole("button", { name: "Open in Browser" })).toBeTruthy();
 });
 
-it("shows the failure message when a start is refused", async () => {
+it("shows why a start failed", async () => {
   current = { ...stopped };
   calls.status.mockImplementation(async () => ok(current));
-  calls.start.mockRejectedValue(new Error("cannot bind 127.0.0.1:8787"));
+  calls.start.mockImplementation(async () => {
+    current = { ...stopped, error: "cannot bind 127.0.0.1:8787" };
+    throw new Error("cannot bind 127.0.0.1:8787");
+  });
   const group = await section();
 
   await userEvent.click(within(group).getByRole("button", { name: "Start Web Server" }));
-  expect(await within(group).findByRole("alert")).toHaveTextContent("cannot bind 127.0.0.1:8787");
-  expect(await within(group).findByText("Stopped")).toBeTruthy();
+  expect(await within(group).findByText("Failed to start: cannot bind 127.0.0.1:8787")).toBeTruthy();
+  expect(within(group).queryByRole("alert")).toBeNull();
 });
 
 it("opens the running server in the browser and stops it", async () => {
-  current = { running: true, host: "127.0.0.1", port: 8787, url: "http://127.0.0.1:8787/", error: null };
+  current = { running: true, url: "http://127.0.0.1:8787/", error: null };
   calls.status.mockImplementation(async () => ok(current));
   calls.stop.mockImplementation(async () => {
     current = { ...stopped };
@@ -101,13 +105,13 @@ it("opens the running server in the browser and stops it", async () => {
   });
   calls.open.mockImplementation(async () => ok(null));
   const group = await section();
-  await within(group).findByText("Running on http://127.0.0.1:8787/");
+  await within(group).findByText("Running");
 
   await userEvent.click(within(group).getByRole("button", { name: "Open in Browser" }));
-  expect(calls.open).toHaveBeenCalledWith("http://127.0.0.1:8787/", null);
+  expect(calls.open).toHaveBeenCalledWith(null);
 
   await userEvent.click(within(group).getByRole("button", { name: "Stop Web Server" }));
   expect(calls.stop).toHaveBeenCalledTimes(1);
-  expect(await within(group).findByText("Stopped")).toBeTruthy();
+  expect(await within(group).findByText("Not running")).toBeTruthy();
   expect(within(group).queryByRole("button", { name: "Open in Browser" })).toBeNull();
 });

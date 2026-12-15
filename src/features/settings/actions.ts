@@ -67,24 +67,26 @@ export function settingsActions(open: (page?: string, newProjects?: boolean) => 
       keywords: ["theme", "accent", "font size"],
       run: () => open("appearance"),
     },
-    // The embedded web server's Start/Stop: the buttons in Settings › Tools › Web Server
-    // call these, so the operations are bindable and findable in Find Action like any other.
+    // Settings › Tools › Web Server's Start/Stop buttons run these. The browser workbench
+    // of `openidea-server --web` has no server of its own to start.
     {
       id: "webServer.start",
       title: "Start Web Server",
       category: "Tools",
-      keywords: ["web ide", "server", "share"],
+      keywords: ["web ide", "browser", "server"],
+      hidden: !isTauri(),
       run: async () => {
-        if (isTauri()) await call(commands.webServerStart());
+        await call(commands.webServerStart());
       },
     },
     {
       id: "webServer.stop",
       title: "Stop Web Server",
       category: "Tools",
-      keywords: ["web ide", "server", "share"],
+      keywords: ["web ide", "browser", "server"],
+      hidden: !isTauri(),
       run: async () => {
-        if (isTauri()) await call(commands.webServerStop());
+        await call(commands.webServerStop());
       },
     },
   ];

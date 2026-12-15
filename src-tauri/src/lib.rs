@@ -352,8 +352,10 @@ pub fn run() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         let keep_for_web = state.web_server.is_running();
+                        // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
+                        let keep_for_dock = cfg!(target_os = "macos") && settings.general.close_without_welcome;
                         w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations || keep_for_web,
+                            keep_for_dock || keep_for_automations || keep_for_web,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }

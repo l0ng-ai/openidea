@@ -1,5 +1,5 @@
 //! Web browsers: the built-in server's URLs, `/api/file` confirmations, and launching browsers.
-//! The embedded web IDE server's start/stop and status live here too.
+//! The web IDE server the app starts lives here too.
 
 use crate::state::AppState;
 use ide_command::desktop_command;
@@ -7,7 +7,7 @@ use ide_core::settings::WebServerStatus;
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_host::ops::blocking;
 use ide_web::Browser;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 /// The browsers installed on this machine.
 #[desktop_command(trust = always)]
@@ -47,12 +47,13 @@ ide_command::desktop_domain!(
     web_file_api_confirm,
     web_open,
     web_serves_page,
+    web_server_open,
     web_server_start,
     web_server_status,
     web_server_stop
 );
 
-/// Whether the embedded web IDE server runs, and where.
+/// Whether the web IDE server the app started runs, and where.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -60,50 +61,44 @@ pub fn web_server_status(state: State<'_, AppState>) -> IdeResult<WebServerStatu
     Ok(state.web_server.status())
 }
 
-/// Starts the embedded web IDE server (Settings › Tools › Web Server).
+/// Starts the web IDE server (Settings › Tools › Web Server) with a profile of its own in
+/// this app's data directory.
 #[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn web_server_start(app: AppHandle, state: State<'_, AppState>) -> IdeResult<WebServerStatus> {
     let settings = state.host.global_settings.effective().web_server;
-    let identifier = app.config().identifier.clone();
-    let config_dir = ide_host::data_dirs::config_dir(&identifier).map_err(IdeError::invalid)?;
-    let data_dir = ide_host::data_dirs::data_dir(&identifier).map_err(IdeError::invalid)?;
-    // The embedded server shares this app's identifier-scoped profile: config and data
-    // come from the same layout as the desktop app, so two builds with different
-    // identifiers never share one server profile.
-    let (config_root, data_root) = (config_dir.parent(), data_dir.parent());
-    if let (Some(config_root), Some(data_root)) = (config_root, data_root)
-        && config_root == data_root
-    {
-        let base = config_root.to_owned();
-        let resources = app.path().resource_dir().ok();
-        let status =
-            state.web_server.start_with_dirs(&settings, &base, &config_dir, &data_dir, resources.as_deref()).await?;
-        state.sink.emit(IdeEvent::WebServerStatusChanged);
-        crate::tray::sync(&app);
-        return Ok(status);
-    }
-    tracing::warn!(
-        "embedded web server uses the config-side layout: config {} and data {} do not share a parent",
-        config_dir.display(),
-        data_dir.display()
-    );
-    let base = config_dir.parent().unwrap_or(&config_dir).to_owned();
-    let resources = app.path().resource_dir().ok();
-    let status = state.web_server.start(&settings, &base, resources.as_deref()).await?;
+    let profile =
+        ide_host::data_dirs::data_dir(&app.config().identifier).map_err(IdeError::invalid)?.join("web-server");
+    let unpack = {
+        let (app, profile) = (app.clone(), profile.clone());
+        blocking(move || crate::web_server::web_dir(&profile, app.asset_resolver().iter()))
+    };
+    let result = match unpack.await {
+        Ok(web_dir) => state.web_server.start(&settings, &profile, &web_dir).await,
+        Err(error) => Err(state.web_server.fail(error)),
+    };
     state.sink.emit(IdeEvent::WebServerStatusChanged);
     crate::tray::sync(&app);
-    Ok(status)
+    result
 }
 
-/// Stops the embedded web IDE server.
+/// Stops the web IDE server.
 #[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn web_server_stop(app: AppHandle, state: State<'_, AppState>) -> IdeResult<()> {
-    state.web_server.stop().await?;
+    let result = state.web_server.stop().await;
     state.sink.emit(IdeEvent::WebServerStatusChanged);
     crate::tray::sync(&app);
-    Ok(())
+    result
+}
+
+/// Opens the running web IDE server in a browser, signed in with this run's access token.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn web_server_open(state: State<'_, AppState>, browser: Option<String>) -> IdeResult<()> {
+    let url = state.web_server.access_url().ok_or_else(|| IdeError::invalid("the web server is not running"))?;
+    blocking(move || ide_web::open(&url, browser.as_deref())).await
 }

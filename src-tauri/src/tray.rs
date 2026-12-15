@@ -1,7 +1,7 @@
-//! Tray icon shown while the app keeps running in the background (no project windows open).
+//! Windows and Linux: the tray icon shown while the app keeps running without project
+//! windows (the web server, local automations). macOS keeps its Dock icon instead.
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-#[cfg(not(target_os = "macos"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
@@ -33,11 +33,12 @@ fn tray_label(locale: &str, key: &str) -> String {
         .unwrap_or_else(|| key.to_owned())
 }
 
-/// Shows the tray icon while background mode is active (any window-closing policy that
-/// keeps the host alive: automations, the web server), hides it otherwise. Safe to call
-/// often. `keep_alive` already folds in the web server on last-window-close, so no
-/// separate `is_running` check is needed: while windows exist the tray stays hidden.
+/// Shows the tray icon while the app runs on without project windows (`keep_alive`), hides
+/// it otherwise. Safe to call often.
 pub fn sync(app: &AppHandle) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let Some(state) = app.try_state::<crate::windows::WindowsState>() else { return };
     let background = !state.quitting()
         && crate::windows::project_window_labels(app).is_empty()
@@ -47,7 +48,13 @@ pub fn sync(app: &AppHandle) {
             let _ = tray.set_visible(background);
         }
         None if background => {
-            let _ = build(app);
+            // Linux loads libappindicator at run time; a desktop without it must not take
+            // the app down when the last window closes.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(app))) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "cannot show the tray icon"),
+                Err(_) => tracing::warn!("cannot show the tray icon"),
+            }
         }
         None => {}
     }
@@ -68,26 +75,14 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
-        // Menu bar convention: monochrome glyph adapting to light and dark mode.
-        #[cfg(target_os = "macos")]
-        {
-            builder = builder.icon_templated(icon.clone());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            builder = builder.icon(icon.clone());
-        }
+        builder = builder.icon(icon.clone());
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Left click opens the app; the menu stays on the right click. macOS shows the menu
-        // on click already, so it keeps the default.
-        builder = builder.show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                open_app(tray.app_handle());
-            }
-        });
-    }
+    // Left click opens the app; the menu stays on the right click.
+    builder = builder.show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            open_app(tray.app_handle());
+        }
+    });
     builder.build(app)?;
     Ok(())
 }

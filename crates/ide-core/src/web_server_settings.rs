@@ -1,50 +1,38 @@
-//! Settings › Web Server: credentials and bind options for `openidea-server --web`.
+//! Settings › Tools › Web Server: sign-in and listener options of the web IDE server
+//! (`openidea-server --web` and the server the desktop app starts).
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WebServerSettings {
-    /// Web sign-in username. `user` by default.
+    /// Sign-in username; `user` when empty.
     pub username: String,
-    /// Web sign-in password. `user` by default.
+    /// Sign-in password. Empty turns password sign-in off: only the access token
+    /// (`?token=` links, the Bearer header) gets in.
     pub password: String,
-    /// Fixed access token accepted in addition to sign-in (`?token=` links,
-    /// Bearer header). Empty means the login form is the only way in.
+    /// Fixed access token. Empty means a new random token for every start.
     pub token: String,
-    /// Listen port used when neither `--port`/`OPENIDEA_PORT` nor a CLI flag is given.
+    /// Listen port; [`Self::DEFAULT_PORT`] when unset.
     pub port: Option<u16>,
-    /// Bind address used when neither `--host`/`OPENIDEA_HOST` nor a CLI flag is given.
+    /// Bind address; [`Self::DEFAULT_HOST`] when unset.
     pub host: Option<String>,
-}
-
-impl Default for WebServerSettings {
-    fn default() -> Self {
-        Self {
-            username: Self::DEFAULT_USERNAME.into(),
-            password: Self::DEFAULT_PASSWORD.into(),
-            token: String::new(),
-            port: None,
-            host: None,
-        }
-    }
 }
 
 impl WebServerSettings {
     pub const DEFAULT_USERNAME: &'static str = "user";
-    pub const DEFAULT_PASSWORD: &'static str = "user";
-    /// The `--web` server's built-in listen port (when nothing configured one).
-    pub const DEFAULT_PORT: u16 = 8787;
-    /// The `--web` server's built-in bind address (loopback only by default).
+    pub const DEFAULT_PORT: u16 = 8080;
+    /// Loopback only by default.
     pub const DEFAULT_HOST: &'static str = "127.0.0.1";
 
-    pub fn username_or_default(&self) -> &str {
-        if self.username.is_empty() { Self::DEFAULT_USERNAME } else { &self.username }
-    }
-
-    pub fn password_or_default(&self) -> &str {
-        if self.password.is_empty() { Self::DEFAULT_PASSWORD } else { &self.password }
+    /// The username and password the sign-in form accepts, `None` while no password is set.
+    pub fn credentials(&self) -> Option<(String, String)> {
+        if self.password.is_empty() {
+            return None;
+        }
+        let username = if self.username.trim().is_empty() { Self::DEFAULT_USERNAME } else { self.username.trim() };
+        Some((username.to_owned(), self.password.clone()))
     }
 
     pub fn port_or_default(&self) -> u16 {
@@ -52,41 +40,43 @@ impl WebServerSettings {
     }
 
     pub fn host_or_default(&self) -> &str {
-        self.host.as_deref().unwrap_or(Self::DEFAULT_HOST)
-    }
-
-    /// Bind address with `OPENIDEA_HOST` overriding the setting, like `bin/server.rs`.
-    /// Invalid values fall back to the setting (the standalone server owns validation).
-    pub fn host_effective(&self) -> String {
-        std::env::var("OPENIDEA_HOST")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| self.host_or_default().to_owned())
-    }
-
-    /// Listen port with `OPENIDEA_PORT` overriding the setting, like `bin/server.rs`.
-    /// Unparseable values fall back to the setting (the standalone server owns validation).
-    pub fn port_effective(&self) -> u16 {
-        std::env::var("OPENIDEA_PORT")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .and_then(|v| v.trim().parse::<u16>().ok())
-            .unwrap_or_else(|| self.port_or_default())
+        self.host.as_deref().map(str::trim).filter(|h| !h.is_empty()).unwrap_or(Self::DEFAULT_HOST)
     }
 }
 
-/// Whether the embedded web IDE server runs, and where it listens.
+/// Whether the web server the desktop app started runs, and where it listens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WebServerStatus {
-    /// Whether the server is running in this process.
     pub running: bool,
-    /// Bind address of the running server, when it runs.
-    pub host: Option<String>,
-    /// Listen port of the running server, when it runs.
-    pub port: Option<u16>,
-    /// Browser URL of the running server, when it runs.
+    /// Browser URL of the running server (without the access token).
     pub url: Option<String>,
-    /// The last start failure, shown in Settings › Tools › Web Server.
+    /// The last start failure.
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_sign_in_needs_a_password() {
+        let mut s = WebServerSettings::default();
+        assert_eq!(s.credentials(), None);
+        s.password = "secret".into();
+        assert_eq!(s.credentials(), Some(("user".into(), "secret".into())));
+        s.username = " alice ".into();
+        assert_eq!(s.credentials(), Some(("alice".into(), "secret".into())));
+    }
+
+    #[test]
+    fn listener_defaults() {
+        let mut s = WebServerSettings::default();
+        assert_eq!((s.host_or_default(), s.port_or_default()), ("127.0.0.1", 8080));
+        s.host = Some(" ".into());
+        assert_eq!(s.host_or_default(), "127.0.0.1");
+        s.host = Some("0.0.0.0".into());
+        s.port = Some(9000);
+        assert_eq!((s.host_or_default(), s.port_or_default()), ("0.0.0.0", 9000));
+    }
 }

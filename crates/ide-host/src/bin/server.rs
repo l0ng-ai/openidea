@@ -40,7 +40,7 @@ usage:
 
 web mode options:
   --host <addr>           Bind address (default: $OPENIDEA_HOST or 127.0.0.1)
-  --port <port>           Listen port (default: $OPENIDEA_PORT or 8787)
+  --port <port>           Listen port (default: $OPENIDEA_PORT or 8080)
   --base-path <prefix>    Optional reverse-proxy URL prefix (default: $OPENIDEA_BASE_PATH)
   --web-dir <dir>         Built frontend directory (default: $OPENIDEA_WEB_DIR or auto-detected dist/)
   --project <path>        Workspace directory to open on startup (default: $OPENIDEA_WORKSPACE_DIR)
@@ -141,10 +141,8 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 
     let config_dir = home_override.as_deref().unwrap_or(default_home).join("config");
     let web_settings = ide_workspace::SettingsStore::load(&config_dir, project.as_deref()).effective().web_server;
-    let port = port.or(web_settings.port).unwrap_or(ide_core::settings::WebServerSettings::DEFAULT_PORT);
-    let host = host
-        .or(web_settings.host.clone())
-        .unwrap_or_else(|| ide_core::settings::WebServerSettings::DEFAULT_HOST.to_owned());
+    let port = port.unwrap_or_else(|| web_settings.port_or_default());
+    let host = host.unwrap_or_else(|| web_settings.host_or_default().to_owned());
 
     // Settings only apply when nothing stronger supplied a token; `auto` remains the fallback.
     if !no_auth {
@@ -158,10 +156,8 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
             auth_token = Some(web_server::generate_token());
         }
     }
-    let credentials = web_server::WebCredentials {
-        username: web_settings.username_or_default().to_owned(),
-        password: web_settings.password_or_default().to_owned(),
-    };
+    let credentials =
+        web_settings.credentials().map(|(username, password)| web_server::WebCredentials { username, password });
 
     Ok(ParsedWebArgs {
         config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token, credentials },
@@ -906,7 +902,7 @@ mod tests {
         // No CLI, no env, no settings: built-in defaults.
         std::fs::create_dir_all(default_home.join("config")).unwrap();
         let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
-        assert_eq!(parsed.config.port, 8787);
+        assert_eq!(parsed.config.port, 8080);
         assert_eq!(parsed.config.host, "127.0.0.1");
 
         // Settings apply when CLI and env are absent.

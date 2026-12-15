@@ -74,11 +74,14 @@ ide-android = { path = "../crates/ide-android" }
 
 # The RPM update package is written to a private temporary folder before `pkexec rpm` installs it.
 tempfile.workspace = true
+# Unpacks the embedded (Brotli-compressed) frontend for the web IDE server.
+brotli-decompressor = "6"
 
 [dev-dependencies]
 # The updater's version order (tauri-plugin-updater compares with semver).
 semver = "1"
 ide-pair = { workspace = true, features = ["testing"] }
+brotli = "9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

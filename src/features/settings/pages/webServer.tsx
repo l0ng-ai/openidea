@@ -1,10 +1,9 @@
 /**
- * Web Server: sign-in credentials and bind options for `openidea-server --web`,
- * plus the desktop-embedded server's status and Start/Stop buttons.
- * Global only; the server reads them from the global settings.toml on startup.
+ * Tools › Web Server: start the web IDE server from the desktop app, plus the sign-in and
+ * listener options it (and `openidea-server --web`) reads from the global settings.
  */
 import { useEffect, useId, useState } from "react";
-import { executeActionOrThrow, getAction } from "@/platform/actions";
+import { executeActionOrThrow } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type WebServerStatus } from "@/platform/ipc";
 import { Button, Input, T } from "@/ui";
@@ -26,16 +25,10 @@ function useStatus(): [WebServerStatus | null, () => void] {
         () => undefined,
       );
     load();
-    // Start/Stop and settings Apply both report a new status; a webServer key
-    // change (port, host, credentials) reloads the row too.
-    const offStatus = onIdeEvent("webServerStatusChanged", load);
-    const offSettings = onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || e.key.startsWith("webServer")) load();
-    });
+    const off = onIdeEvent("webServerStatusChanged", load);
     return () => {
       live = false;
-      offStatus();
-      offSettings();
+      off();
     };
   }, [loads]);
   return [status, () => setLoads((n) => n + 1)];
@@ -45,74 +38,51 @@ function ServerControl() {
   const tx = useTx();
   const [status, reload] = useStatus();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  // The browser workbench of `openidea-server --web` has no server of its own to start.
   if (!status) return null;
-  const running = status.running;
-  // Binding keeps the narrowing for the callbacks below.
-  const url = status.url;
+  const { running, url } = status;
   const toggle = () => {
     setPending(true);
-    setError(null);
-    const done = () => {
-      setPending(false);
-      reload();
-    };
-    // The throwing variant surfaces the backend's rejection (a failed start
-    // shows its message instead of a silent "Stopped"); a missing action
-    // (the feature that registers it is absent) keeps its own message.
-    const id = running ? "webServer.stop" : "webServer.start";
-    if (!getAction(id)) {
-      setError(running ? tx("Stop Web Server is unavailable") : tx("Start Web Server is unavailable"));
-      setPending(false);
-      return;
-    }
-    void executeActionOrThrow(id)
-      .then(done)
-      .catch((e: unknown) => {
-        setError(e instanceof Error ? e.message : String(e));
+    setFailure(null);
+    void executeActionOrThrow(running ? "webServer.stop" : "webServer.start")
+      .catch((e: unknown) => setFailure(e instanceof Error ? e.message : String(e)))
+      .finally(() => {
         setPending(false);
         reload();
       });
   };
+  const state = running ? tx("Running") : status.error ? tx`Failed to start: ${status.error}` : tx("Not running");
   return (
     <>
       <Row label="Status">
-        <span className={status.error ? styles.error : styles.status}>
-          {status.error
-            ? tx`Failed to start: ${status.error}`
-            : running
-              ? tx`Running on ${status.url ?? ""}`
-              : tx("Stopped")}
-        </span>
-      </Row>
-      <Row label="">
-        <Button variant={running ? undefined : "primary"} size="small" disabled={pending} onClick={toggle}>
-          <T>{running ? "Stop Web Server" : "Start Web Server"}</T>
-        </Button>
-        {error && (
-          <span className={styles.error} role="alert">
-            {error}
-          </span>
-        )}
-      </Row>
-      {running && url && (
-        <Row label="URL">
-          <Input mono readOnly className={styles.url} value={url} aria-label="URL" />
-          <Button size="small" onClick={() => void call(commands.webOpen(url, null)).catch(() => undefined)}>
-            <T>Open in Browser</T>
+        <div className={styles.buttons}>
+          <span className={!running && status.error ? styles.error : styles.status}>{state}</span>
+          <Button variant={running ? undefined : "primary"} size="small" disabled={pending} onClick={toggle}>
+            <T>{running ? "Stop Web Server" : "Start Web Server"}</T>
           </Button>
+        </div>
+      </Row>
+      {failure && failure !== status.error && (
+        <p role="alert" className={styles.error}>
+          {failure}
+        </p>
+      )}
+      {running && url && (
+        <Row label="URL" hint="Open in Browser signs in with this run's access token.">
+          <div className={styles.buttons}>
+            <Input mono readOnly className={styles.url} value={url} aria-label={tx("URL")} />
+            <Button size="small" onClick={() => void call(commands.webServerOpen(null)).catch(() => undefined)}>
+              <T>Open in Browser</T>
+            </Button>
+          </div>
         </Row>
       )}
       {running && (
         <p role="note" className={styles.note}>
-          <T>Settings changes take effect the next time the server starts.</T>
-        </p>
-      )}
-      {running && (
-        <p role="note" className={styles.note}>
           <T>
-            While the server runs, the app keeps running in the background with a tray icon, even with all windows
-            closed
+            Changes below take effect the next time the server starts. While the server runs, OpenIDEA keeps running
+            after its last window closes.
           </T>
         </p>
       )}
@@ -122,16 +92,15 @@ function ServerControl() {
 
 function PasswordRow() {
   const id = useId();
-  const tx = useTx();
   const [password, setPassword] = useSetting<string>("webServer.password", "global");
   const [draft, setDraft] = useState<string | null>(null);
-  const [visible, setVisible] = useState(false);
   return (
-    <Row label="Password" htmlFor={id} hint={tx("Sign-in password for the web IDE. Default: user")}>
+    <Row label="Password" htmlFor={id} hint="Leave empty to sign in with the access token only.">
       <Input
         id={id}
-        type={visible ? "text" : "password"}
+        type="password"
         autoComplete="new-password"
+        className={styles.field}
         value={draft ?? password}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => {
@@ -139,13 +108,6 @@ function PasswordRow() {
           setDraft(null);
         }}
       />
-      <button
-        type="button"
-        onClick={() => setVisible((v) => !v)}
-        aria-label={visible ? tx("Hide password") : tx("Show password")}
-      >
-        {visible ? tx("Hide") : tx("Show")}
-      </button>
     </Row>
   );
 }
@@ -155,23 +117,14 @@ function PortRow() {
   const tx = useTx();
   const [port, setPort] = useSetting<number | null>("webServer.port", "global");
   const [draft, setDraft] = useState<string | null>(null);
-  const invalid = draft !== null && parsePort(draft) === null;
+  const invalid = draft !== null && draft.trim() !== "" && parsePort(draft) === null;
   return (
-    <Row
-      label="Port"
-      htmlFor={id}
-      hint={
-        invalid
-          ? tx("Enter a port between 1 and 65535.")
-          : port != null
-            ? tx`Currently set to ${port}; default 8787`
-            : tx("Used when --port and OPENIDEA_PORT are absent.")
-      }
-    >
+    <Row label="Port" htmlFor={id} hint={invalid ? tx("Enter a port between 1 and 65535.") : undefined}>
       <Input
         id={id}
         inputMode="numeric"
-        placeholder="8787"
+        placeholder="8080"
+        className={styles.port}
         invalid={invalid}
         value={draft ?? (port == null ? "" : String(port))}
         onChange={(e) => {
@@ -194,22 +147,19 @@ function parsePort(text: string): number | null {
 
 function HostRow() {
   const id = useId();
-  const tx = useTx();
   const [host, setHost] = useSetting<string | null>("webServer.host", "global");
-  const empty = host == null || host.trim() === "";
   return (
     <Row
       label="Host"
       htmlFor={id}
-      hint={
-        empty ? tx("Used when --host and OPENIDEA_HOST are absent.") : tx`Currently set to ${host}; default 127.0.0.1`
-      }
+      hint="127.0.0.1 accepts connections from this computer only; 0.0.0.0 accepts them from other devices too."
     >
       <Input
         id={id}
         placeholder="127.0.0.1"
+        className={styles.field}
         value={host ?? ""}
-        onChange={(e) => setHost(e.target.value.trim() === "" ? null : e.target.value)}
+        onChange={(e) => setHost(e.target.value.trim() === "" ? null : e.target.value.trim())}
       />
     </Row>
   );
@@ -220,53 +170,30 @@ export const WEB_SERVER_PAGE: PageSpec = {
   title: "Web Server",
   group: TOOLS_GROUP,
   order: 606,
-  keywords: [
-    "web",
-    "browser",
-    "login",
-    "credentials",
-    "token",
-    "headless",
-    "openidea-server",
-    "port",
-    "host",
-    "start",
-    "stop",
-    "status",
-    "running",
-  ],
+  keywords: ["web", "browser", "sign in", "password", "token", "headless", "openidea-server", "port", "host"],
   sections: [
     {
       title: "Server",
-      options: [{ kind: "custom", label: "Web UI server", component: ServerControl }],
+      options: [{ kind: "custom", label: "Status", component: ServerControl }],
     },
     {
-      title: "Sign-in",
+      title: "Sign In",
       options: [
-        {
-          kind: "text",
-          key: "webServer.username",
-          label: "Username",
-          hint: "Sign-in username for the web IDE. Default: user",
-        },
-        {
-          kind: "custom",
-          label: "Password",
-          component: PasswordRow,
-        },
+        { kind: "text", key: "webServer.username", label: "Username", placeholder: "user" },
+        { kind: "custom", label: "Password", component: PasswordRow },
         {
           kind: "text",
           key: "webServer.token",
           label: "Access token",
-          hint: "Optional fixed token that also authenticates (?token= links and the Bearer header). With an empty token, the standalone server generates a per-run random token and prints its ?token= URL at startup.",
+          hint: "Accepted in ?token= links and the Bearer header. When empty, each start makes a new one.",
         },
       ],
     },
     {
-      title: "Listener",
+      title: "Connection",
       options: [
-        { kind: "custom", label: "Port", component: PortRow },
         { kind: "custom", label: "Host", component: HostRow },
+        { kind: "custom", label: "Port", component: PortRow },
       ],
     },
   ],

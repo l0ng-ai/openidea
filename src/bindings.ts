@@ -3461,11 +3461,16 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("web_goto", { doc, pos })),
 	/**  Opens `url` in `browser` (an id from `web_browsers`), or the default browser. */
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
-	/**  Starts the embedded web IDE server (Settings › Tools › Web Server). */
+	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
+	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
+	/**
+	 *  Starts the web IDE server (Settings › Tools › Web Server) with a profile of its own in
+	 *  this app's data directory.
+	 */
 	webServerStart: () => typedError<WebServerStatus, IdeError>(__TAURI_INVOKE("web_server_start")),
-	/**  Whether the embedded web IDE server runs, and where. */
+	/**  Whether the web IDE server the app started runs, and where. */
 	webServerStatus: () => typedError<WebServerStatus, IdeError>(__TAURI_INVOKE("web_server_status")),
-	/**  Stops the embedded web IDE server. */
+	/**  Stops the web IDE server. */
 	webServerStop: () => typedError<null, IdeError>(__TAURI_INVOKE("web_server_stop")),
 	/**  Whether `url` (a server on this machine) answers with an HTML document, i.e. has a page to open. */
 	webServesPage: (url: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("web_serves_page", { url })),
@@ -9996,26 +10001,6 @@ export type DiffSide_Serialize =
 ({ type: "text"; text: string; label: string; labelDetail?: string | null }) & { id?: never; path?: never; rev?: never } | 
 /**  A Local History revision. */
 ({ type: "history"; id: string; label: string }) & { labelDetail?: never; path?: never; rev?: never; text?: never };
-
-/**
- *  Settings › Version Control › Diff Viewer: the diff tab's options the
- *  reference keeps client-side (localStorage openidea.vcs.diffOptions,
- *  diffOptions.ts:66-72); the port's settings store is the counterpart.
- */
-export type DiffViewerSettings = {
-	/**
-	 *  `split` | `unified`: side-by-side or single-column layout
-	 *  (DiffMode, diffOptions.ts:9). The reference's default is split
-	 *  (DEFAULT_DIFF_OPTIONS, diffOptions.ts:41).
-	 */
-	viewerMode?: string,
-	/**
-	 *  `none` | `trim` | `whitespace` | `whitespaceAndLines`: the ignore
-	 *  policy (IgnorePolicy, diffOptions.ts:14); the reference's default is
-	 *  none (diffOptions.ts:43).
-	 */
-	ignoreWhitespace?: string,
-};
 
 export type DirectoryCompareEntry = {
 	path: string,
@@ -19635,7 +19620,7 @@ export type Settings_Deserialize = {
 	settingsSync?: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
 	mobile?: MobileSettings,
-	/**  Settings › Web Server (global only): `openidea-server --web` sign-in. */
+	/**  Settings › Tools › Web Server (global only): the web IDE server's sign-in and listener. */
 	webServer?: WebServerSettings,
 	/**  Plugin settings (`[contributes.settings]`): plugin id → its values by key. */
 	plugins?: { [key in string]: { [key in string]: unknown } },
@@ -19722,7 +19707,7 @@ export type Settings_Serialize = {
 	settingsSync: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
 	mobile: MobileSettings,
-	/**  Settings › Web Server (global only): `openidea-server --web` sign-in. */
+	/**  Settings › Tools › Web Server (global only): the web IDE server's sign-in and listener. */
 	webServer: WebServerSettings,
 	/**  Plugin settings (`[contributes.settings]`): plugin id → its values by key. */
 	plugins: { [key in string]: { [key in string]: unknown } },
@@ -22044,8 +22029,6 @@ export type VcsSettings = {
 	/**  Stop file history (Show History) after `history_limit` commits. */
 	limitHistory?: boolean,
 	historyLimit?: number,
-	/**  The diff viewer's layout and options. */
-	diff?: DiffViewerSettings,
 	git?: GitSettings,
 	commit?: CommitSettings,
 	confirmation?: VcsConfirmationSettings,
@@ -22232,32 +22215,27 @@ export type WebReferenceKind =
 "cssVariable";
 
 export type WebServerSettings = {
-	/**  Web sign-in username. `user` by default. */
+	/**  Sign-in username; `user` when empty. */
 	username?: string,
-	/**  Web sign-in password. `user` by default. */
-	password?: string,
 	/**
-	 *  Fixed access token accepted in addition to sign-in (`?token=` links,
-	 *  Bearer header). Empty means the login form is the only way in.
+	 *  Sign-in password. Empty turns password sign-in off: only the access token
+	 *  (`?token=` links, the Bearer header) gets in.
 	 */
+	password?: string,
+	/**  Fixed access token. Empty means a new random token for every start. */
 	token?: string,
-	/**  Listen port used when neither `--port`/`OPENIDEA_PORT` nor a CLI flag is given. */
+	/**  Listen port; [`Self::DEFAULT_PORT`] when unset. */
 	port?: number | null,
-	/**  Bind address used when neither `--host`/`OPENIDEA_HOST` nor a CLI flag is given. */
+	/**  Bind address; [`Self::DEFAULT_HOST`] when unset. */
 	host?: string | null,
 };
 
-/**  Whether the embedded web IDE server runs, and where it listens. */
+/**  Whether the web server the desktop app started runs, and where it listens. */
 export type WebServerStatus = {
-	/**  Whether the server is running in this process. */
 	running: boolean,
-	/**  Bind address of the running server, when it runs. */
-	host: string | null,
-	/**  Listen port of the running server, when it runs. */
-	port: number | null,
-	/**  Browser URL of the running server, when it runs. */
+	/**  Browser URL of the running server (without the access token). */
 	url: string | null,
-	/**  The last start failure, shown in Settings › Tools › Web Server. */
+	/**  The last start failure. */
 	error: string | null,
 };
 

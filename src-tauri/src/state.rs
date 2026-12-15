@@ -100,9 +100,11 @@ impl AppState {
             tracing::warn!(%error, "cannot initialize the UI language");
         }
         let runtime = tauri::async_runtime::handle().inner().clone();
+        let tray_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let global_sink = with_tray_sync(
             app.clone(),
             coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone()),
+            tray_refresh.clone(),
         );
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
         let sink_app = app.clone();
@@ -126,6 +128,7 @@ impl AppState {
                             Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
                             sink_runtime.clone(),
                         ),
+                        tray_refresh.clone(),
                     )
                 }),
                 owner: Self::owner_window,
@@ -232,33 +235,37 @@ impl AppState {
 }
 
 /// Emits through `sink`, then refreshes the tray when automations changed: a run that
-/// ends in the background flips `keep_alive` with no window event to sync the icon.
-/// After the emit, so no coalescing-sink lock is held (`tray::sync` runs from worker
-/// threads like the web server commands already do).
-fn with_tray_sync(app: AppHandle, sink: SharedSink) -> SharedSink {
+/// ends in the background flips `keep_alive` with no window event to sync the icon. The
+/// refresh runs on a blocking thread, never inside the emit (the emitter may hold locks
+/// the refresh takes), and one refresh covers a burst of events.
+fn with_tray_sync(app: AppHandle, sink: SharedSink, pending: Arc<std::sync::atomic::AtomicBool>) -> SharedSink {
     Arc::new(move |event| {
         let automations_changed = matches!(event, IdeEvent::AutomationsChanged);
         sink.emit(event);
-        if automations_changed {
-            // A background run ending leaves a stale `keep_alive`: recompute the
-            // background reasons before the tray reads it, mirroring last-window-close.
-            if let (Some(state), Some(windows)) =
-                (app.try_state::<AppState>(), app.try_state::<crate::windows::WindowsState>())
-            {
-                // Same combination as last-window-close in `lib.rs`: any reason keeps
-                // the host alive (windows, automations, the web server, or the
-                // `close_without_welcome` policy, which cannot change here but still holds).
-                let keep = !crate::windows::project_window_labels(&app).is_empty()
-                    || state.host.automations.keeps_local_host_alive(&state.host)
-                    || state.web_server.is_running()
-                    || state.host.global_settings.effective().general.close_without_welcome;
-                if !keep {
-                    windows.keep_alive.store(false, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            crate::tray::sync(&app);
+        if automations_changed && !pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let (app, pending) = (app.clone(), pending.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                pending.store(false, std::sync::atomic::Ordering::SeqCst);
+                refresh_background(&app);
+            });
         }
     })
+}
+
+/// Recomputes whether the app runs on without windows, as the last window's close does in
+/// `lib.rs`, and shows or hides the tray to match.
+fn refresh_background(app: &AppHandle) {
+    if let (Some(state), Some(windows)) = (app.try_state::<AppState>(), app.try_state::<crate::windows::WindowsState>())
+    {
+        let keep = !crate::windows::project_window_labels(app).is_empty()
+            || state.host.automations.keeps_local_host_alive(&state.host)
+            || state.web_server.is_running()
+            || (cfg!(target_os = "macos") && state.host.global_settings.effective().general.close_without_welcome);
+        if !keep {
+            windows.keep_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    crate::tray::sync(app);
 }
 
 /// The OS's preferred UI language as a BCP 47 / POSIX locale tag.

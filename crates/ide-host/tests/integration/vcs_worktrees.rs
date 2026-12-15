@@ -429,13 +429,7 @@ async fn tmp_alias_is_protected() {
     let linked = f.root.with_file_name("front");
     f.linked(&linked, "front");
     f.open(&linked).await;
-    // The /tmp -> /private/tmp alias exists only when the fixture lives under
-    // /private (macOS canonicalizes $TMPDIR there); other sandboxes have no alias.
-    let Some(real) = linked.strip_prefix("/private").ok() else {
-        eprintln!("skipping: {linked:?} is not under /private");
-        return;
-    };
-    let alias = std::path::Path::new("/").join(real);
+    let alias = std::path::Path::new("/").join(linked.strip_prefix("/private").unwrap());
     f.assert_protected(&alias).await;
 }
 

@@ -64,8 +64,9 @@ pub struct WebServerConfig {
     pub trust_project: bool,
     /// Optional bearer/cookie authentication token; `None` disables authentication.
     pub auth_token: Option<String>,
-    /// Sign-in credentials for the login form (settings › Web Server).
-    pub credentials: WebCredentials,
+    /// Username and password the sign-in form accepts besides the token; `None` keeps the
+    /// token-only form. Only consulted while `auth_token` is set.
+    pub credentials: Option<WebCredentials>,
 }
 
 /// Username/password accepted by the web login form.
@@ -73,15 +74,6 @@ pub struct WebServerConfig {
 pub struct WebCredentials {
     pub username: String,
     pub password: String,
-}
-
-impl Default for WebCredentials {
-    fn default() -> Self {
-        Self {
-            username: ide_core::settings::WebServerSettings::DEFAULT_USERNAME.into(),
-            password: ide_core::settings::WebServerSettings::DEFAULT_PASSWORD.into(),
-        }
-    }
 }
 
 /// Handle to a running web server instance (useful for tests and graceful shutdown).
@@ -234,7 +226,7 @@ struct ServerState {
     web_dir: PathBuf,
     base_path: Option<String>,
     auth_token: Option<String>,
-    credentials: WebCredentials,
+    credentials: Option<WebCredentials>,
     login_attempts: LoginAttempts,
     /// Per-run session credential issued by password sign-in: unlike the fixed
     /// `auth_token`, it dies with this server instance, so a cookie from before a
@@ -244,26 +236,8 @@ struct ServerState {
 }
 
 /// Starts the web server bound to `config.host:config.port` and returns a handle immediately.
-/// `config_dir` and `data_dir` locate the server's profile; when they are `None`, they
-/// default to `<base>/config` and `<base>/data` (the standalone server's home layout).
-pub async fn start(
-    config: WebServerConfig,
-    base: PathBuf,
-    config_dir: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
-) -> IdeResult<RunningWebServer> {
-    // Fail closed: a non-loopback bind would expose the sign-in form to the network,
-    // and a still-default password is publicly documented. A token does not remove the form.
-    if !is_loopback_host(&config.host)
-        && config.credentials.password == ide_core::settings::WebServerSettings::DEFAULT_PASSWORD
-    {
-        return Err(IdeError::invalid(format!(
-            "refusing to bind {} with the default sign-in credentials (user/user): set a password in Settings \u{203a} Tools \u{203a} Web Server or settings.toml [webServer] before listening beyond loopback, or keep the host on 127.0.0.1",
-            config.host
-        )));
-    }
-    let (config_dir, data_dir) =
-        (config_dir.unwrap_or_else(|| base.join("config")), data_dir.unwrap_or_else(|| base.join("data")));
+pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningWebServer> {
+    let (config_dir, data_dir) = (base.join("config"), base.join("data"));
     for dir in [&config_dir, &data_dir] {
         std::fs::create_dir_all(dir)
             .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", dir.display())))?;
@@ -394,7 +368,7 @@ pub async fn start(
 
 /// Runs the web server until `SIGINT` or `SIGTERM` is received.
 pub async fn run(config: WebServerConfig, base: PathBuf) -> i32 {
-    let running = match start(config.clone(), base, None, None).await {
+    let running = match start(config.clone(), base).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("openidea-server --web: {e}");
@@ -474,14 +448,6 @@ pub fn generate_token() -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
-}
-
-/// True when the bind host only accepts local connections (loopback IPs and `localhost`).
-fn is_loopback_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn normalize_base_path(raw: &str) -> Option<String> {
@@ -602,7 +568,8 @@ mod login_attempts_tests {
             }
         }
         let oldest = base;
-        let newest = IpAddr::from([10, 0, ((LOGIN_MAX_TRACKED_CLIENTS - 1) >> 8) as u8, (LOGIN_MAX_TRACKED_CLIENTS - 1) as u8]);
+        let newest =
+            IpAddr::from([10, 0, ((LOGIN_MAX_TRACKED_CLIENTS - 1) >> 8) as u8, (LOGIN_MAX_TRACKED_CLIENTS - 1) as u8]);
 
         // One more failure from a new client evicts the oldest window, not the newest.
         let newcomer = IpAddr::from([10, 1, 0, 0]);
@@ -843,7 +810,7 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
                     return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
                 }
             }
-            return login_page_response();
+            return login_page_response(state.credentials.is_some());
         }
         AuthStatus::QueryTokenValid => {
             if let Some(ref token) = state.auth_token {
@@ -933,8 +900,11 @@ async fn handle_auth_post(
         .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "password")));
     let valid = if let Some(token) = token {
         constant_time_eq(&token, expected)
-    } else if let (Some(user), Some(pass)) = (username, password) {
-        constant_time_eq(&user, &state.credentials.username) && constant_time_eq(&pass, &state.credentials.password)
+    } else if let (Some(user), Some(pass), Some(expected)) = (username, password, state.credentials.as_ref()) {
+        // Both compared, so a wrong username takes as long as a wrong password.
+        let user_ok = constant_time_eq(&user, &expected.username);
+        let pass_ok = constant_time_eq(&pass, &expected.password);
+        user_ok && pass_ok
     } else {
         false
     };
@@ -962,8 +932,8 @@ fn too_many_attempts_response(retry_after: u64) -> Response<Full<Bytes>> {
         .unwrap()
 }
 
-fn login_page_response() -> Response<Full<Bytes>> {
-    const HTML: &str = r#"<!doctype html>
+fn login_page_response(password: bool) -> Response<Full<Bytes>> {
+    const PASSWORD_HTML: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -1004,11 +974,50 @@ document.getElementById("f").addEventListener("submit", async (e) => {
 </script>
 </body>
 </html>"#;
+    const TOKEN_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OpenIDEA — Sign In</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #1e1f22; color: #dfe1e5; display: grid; place-items: center; min-height: 100vh; }
+  form { background: #2b2d30; border: 1px solid #393b40; border-radius: 8px; padding: 24px; width: min(360px, 90vw); display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  p { margin: 0; font-size: 13px; color: #9da0a8; }
+  input { background: #1e1f22; border: 1px solid #4e5157; border-radius: 4px; color: #dfe1e5; padding: 8px 10px; font-size: 13px; }
+  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; cursor: pointer; }
+  #err { color: #f75464; font-size: 12px; min-height: 16px; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>OpenIDEA Web</h1>
+  <p>Enter the server access token to continue.</p>
+  <input id="t" name="token" type="password" placeholder="Access token" autocomplete="current-password" autofocus required />
+  <button type="submit">Connect</button>
+  <div id="err" role="alert"></div>
+</form>
+<script>
+document.getElementById("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const token = document.getElementById("t").value.trim();
+  const res = await fetch(new URL("api/auth", location.href), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (res.ok) location.reload();
+  else document.getElementById("err").textContent = res.status === 429 ? "Too many attempts, wait a minute" : "Invalid token";
+});
+</script>
+</body>
+</html>"#;
     page_headers(Response::builder())
         .status(StatusCode::UNAUTHORIZED)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Full::new(Bytes::from_static(HTML.as_bytes())))
+        .body(Full::new(Bytes::from_static(if password { PASSWORD_HTML } else { TOKEN_HTML }.as_bytes())))
         .unwrap()
 }
 
@@ -1578,11 +1587,9 @@ mod tests {
                 project: Some(project_dir.clone()),
                 trust_project: true,
                 auth_token: None,
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .expect("start web server");
@@ -1706,11 +1713,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("secret-token-123".into()),
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -1775,11 +1780,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("server-token".into()),
-                credentials: WebCredentials { username: "user".into(), password: "user".into() },
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -1834,11 +1837,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("server-token".into()),
-                credentials: WebCredentials::default(),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -1871,11 +1872,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("server-token".into()),
-                credentials: WebCredentials::default(),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -1930,11 +1929,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("server-token".into()),
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -1996,11 +1993,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -2046,11 +2041,9 @@ mod tests {
                 project: Some(proj_dir),
                 trust_project: true,
                 auth_token: None,
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -2113,11 +2106,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -2156,11 +2147,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -2198,38 +2187,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_loopback_bind_with_default_credentials_and_no_token_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web_dir = tmp.path().join("dist");
-        let home_dir = tmp.path().join("home");
-        std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
-
-        let err = start(
-            WebServerConfig {
-                host: "0.0.0.0".into(),
-                port: 0,
-                base_path: None,
-                web_dir,
-                project: None,
-                trust_project: false,
-                auth_token: None,
-                credentials: WebCredentials::default(),
-            },
-            home_dir,
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("loopback"), "msg={msg}");
-        assert!(msg.contains("default sign-in credentials"), "msg={msg}");
-        // Also the `--no-auth --host 0.0.0.0` CLI invocation: same config, same refusal.
-    }
-
-    #[tokio::test]
-    async fn non_loopback_bind_with_custom_password_starts() {
+    async fn password_sign_in_is_off_without_credentials() {
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("dist");
         let home_dir = tmp.path().join("home");
@@ -2238,109 +2196,34 @@ mod tests {
 
         let server = start(
             WebServerConfig {
-                host: "0.0.0.0".into(),
+                host: "127.0.0.1".into(),
                 port: 0,
                 base_path: None,
                 web_dir,
                 project: None,
                 trust_project: false,
-                auth_token: None,
-                credentials: WebCredentials { username: "user".into(), password: "real-secret".into() },
+                auth_token: Some("server-token".into()),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
-        assert!(!server.addr.ip().is_loopback());
-        server.shutdown().await;
-    }
 
-    #[tokio::test]
-    async fn non_loopback_bind_with_explicit_token_and_default_password_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web_dir = tmp.path().join("dist");
-        let home_dir = tmp.path().join("home");
-        std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+        // The entry page asks for the token, not a username and password.
+        let (status, _, html) = http_get(server.addr, "/", &[]).await;
+        assert_eq!(status, 401);
+        assert!(html.contains("name=\"token\""));
+        assert!(!html.contains("name=\"username\""));
 
-        // A token does not remove the sign-in form, so the default password still blocks the bind.
-        let err = start(
-            WebServerConfig {
-                host: "0.0.0.0".into(),
-                port: 0,
-                base_path: None,
-                web_dir,
-                project: None,
-                trust_project: false,
-                auth_token: Some("tok".into()),
-                credentials: WebCredentials::default(),
-            },
-            home_dir,
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-        assert!(err.to_string().contains("default sign-in credentials"));
-    }
+        // No username and password gets in, not even the old built-in default.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 401);
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"","password":""}"#).await;
+        assert_eq!(status, 401);
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"token":"server-token"}"#).await;
+        assert_eq!(status, 200);
 
-    #[tokio::test]
-    async fn non_loopback_bind_with_custom_username_but_default_password_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web_dir = tmp.path().join("dist");
-        let home_dir = tmp.path().join("home");
-        std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
-
-        // A custom username is not a secret; the still-default password keeps the guard on.
-        let err = start(
-            WebServerConfig {
-                host: "0.0.0.0".into(),
-                port: 0,
-                base_path: None,
-                web_dir,
-                project: None,
-                trust_project: false,
-                auth_token: None,
-                credentials: WebCredentials { username: "alice".into(), password: "user".into() },
-            },
-            home_dir,
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-        assert!(err.to_string().contains("default sign-in credentials"));
-    }
-
-    #[tokio::test]
-    async fn non_loopback_bind_with_explicit_token_and_custom_password_starts() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web_dir = tmp.path().join("dist");
-        let home_dir = tmp.path().join("home");
-        std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
-
-        let server = start(
-            WebServerConfig {
-                host: "0.0.0.0".into(),
-                port: 0,
-                base_path: None,
-                web_dir,
-                project: None,
-                trust_project: false,
-                auth_token: Some("tok".into()),
-                credentials: WebCredentials { username: "user".into(), password: "real-secret".into() },
-            },
-            home_dir,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(!server.addr.ip().is_loopback());
         server.shutdown().await;
     }
 
@@ -2361,11 +2244,9 @@ mod tests {
                 project: None,
                 trust_project: false,
                 auth_token: Some("server-token".into()),
-                credentials: WebCredentials::default(),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();
@@ -2422,11 +2303,9 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("tok-abc".into()),
-                credentials: WebCredentials::default(),
+                credentials: None,
             },
             home_dir,
-            None,
-            None,
         )
         .await
         .unwrap();

@@ -152,13 +152,13 @@ export interface ValidSettings extends WorkflowSettings {
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
-  /** Remote Development › Web Server (global). */
+  /** Tools › Web Server (global). Empty username: `user`; no port/host: 8080 on 127.0.0.1. */
   webServer: {
     username: string;
     password: string;
     token: string;
-    port: number;
-    host: string;
+    port: number | null;
+    host: string | null;
   };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
   toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
@@ -329,13 +329,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectLimit: 8,
     disabledTools: [],
   },
-  webServer: {
-    username: "user",
-    password: "user",
-    token: "",
-    port: 8787,
-    host: "127.0.0.1",
-  },
+  webServer: { username: "", password: "", token: "", port: null, host: null },
   ...DEFAULT_WORKFLOW,
 };
 
@@ -730,15 +724,14 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     webServer: (() => {
       const ws = obj(root.webServer);
-      // Credentials are compared verbatim by the backend (`password_or_default` keeps any
-      // non-empty string), so validation preserves non-empty values exactly too.
-      const credential = (v: unknown, d: string) => (typeof v === "string" && v ? v : d);
+      const text = (v: unknown) => (typeof v === "string" ? v : "");
+      const port = typeof ws.port === "number" && Number.isInteger(ws.port) && ws.port >= 1 && ws.port <= 65535;
       return {
-        username: credential(ws.username, d.webServer.username),
-        password: credential(ws.password, d.webServer.password),
-        token: typeof ws.token === "string" ? ws.token : "",
-        port: num(ws.port, d.webServer.port, { min: 1, max: 65535 }, true),
-        host: str(ws.host, d.webServer.host),
+        username: text(ws.username),
+        password: text(ws.password),
+        token: text(ws.token),
+        port: port ? (ws.port as number) : null,
+        host: typeof ws.host === "string" && ws.host.trim() ? ws.host : null,
       };
     })(),
     ...validateWorkflow(root),
