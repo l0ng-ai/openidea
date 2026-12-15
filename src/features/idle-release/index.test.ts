@@ -96,7 +96,9 @@ describe("canRelease", () => {
         document.body.append(dialog);
       },
     ],
-    ["an agent draft not kept in storage", () => (state.context["agentDraftUnsaved"] = true)],
+    ["an agent draft or shell command", () => (state.context["agentPageState"] = true)],
+    ["a database transaction or query", () => (state.context["databaseSessionState"] = true)],
+    ["a pull request being created", () => (state.context["pullRequestDraft"] = true)],
     ["a tab that is not restored", () => state.tabs.push({ input: { kind: "staged", key: "s" } })],
     [
       "a restorable tab with unsaved changes",

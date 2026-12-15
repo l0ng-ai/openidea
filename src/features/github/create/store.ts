@@ -15,6 +15,7 @@ import { commitFileDiffData, type DiffData } from "@/features/vcs/diffInput";
 import { lastRemoteFailure, runRemote } from "@/features/vcs/ops";
 import { useVcs } from "@/features/vcs/store";
 import type { Branch, ChangeKind, Commit } from "@/platform/ipc";
+import { setContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
@@ -118,6 +119,18 @@ const initial: CreateState = {
 };
 
 export const useCreatePr = create<CreateState>(() => ({ ...initial }));
+// A form being filled in or a create under way lives in the page (idle-release).
+useCreatePr.subscribe((s) =>
+  setContext(
+    "pullRequestDraft",
+    s.titleEdited ||
+      s.descriptionEdited ||
+      !!s.reviewers.length ||
+      !!s.assignees.length ||
+      !!s.labels.length ||
+      !!s.creation,
+  ),
+);
 
 /** Bumped by every reset: late results for a dropped form are ignored. */
 let generation = 0;

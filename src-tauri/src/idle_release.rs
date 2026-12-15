@@ -51,11 +51,19 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
     {
         return Ok(false);
     }
-    // Edits that reached the backend while the page was checking keep it loaded.
-    if let Some(project) = &project
-        && docs.iter().any(|&d| project.documents.is_dirty(d).unwrap_or(true))
-    {
-        return Ok(false);
+    if let Some(project) = &project {
+        let host = &app.state::<AppState>().host;
+        // Unsaved edits in any document of the project (a phone's too, or ones that reached the
+        // backend while the page was checking), a process started from it (a Python Console), or
+        // another window on the same project, whose editor session the reload would take.
+        let shared = host.windows().iter().any(|l| {
+            l != label
+                && windows::is_main_window(l)
+                && host.project(l).is_ok_and(|p| std::sync::Arc::ptr_eq(&p, project))
+        });
+        if project.documents.has_unsaved_changes() || !host.processes.running_in(&project.root).is_empty() || shared {
+            return Ok(false);
+        }
     }
     let url = window.url().map_err(|e| IdeError::internal(e.to_string()))?;
     let blank = "about:blank".parse().expect("valid URL");
@@ -170,18 +178,23 @@ pub fn restoring(app: &AppHandle, label: &str) -> bool {
 /// reopens its project.
 fn restore(app: &AppHandle, label: &str, close: bool) {
     let released = app.state::<Released>();
-    let url = {
+    let previous = {
         let mut entries = released.0.lock();
         let Some(entry) = entries.get_mut(label) else { return };
         entry.close |= close;
         if entry.restoring.is_some_and(|at| at.elapsed() < RESTORE_TIMEOUT) {
             return;
         }
-        // A slow or silent page that did load is the app again: loading it once more would reset it.
-        if entry.restoring.is_some() && !window_is_blank(app, label) {
-            entries.remove(label);
-            return;
-        }
+        entry.restoring
+    };
+    // A slow page that did load is the app again: loading it once more would reset it, and a close
+    // waits until it reports back. Read outside the lock: off the main thread it waits on that thread.
+    if previous.is_some() && !window_is_blank(app, label) {
+        return;
+    }
+    let url = {
+        let mut entries = released.0.lock();
+        let Some(entry) = entries.get_mut(label).filter(|e| e.restoring == previous) else { return };
         entry.restoring = Some(Instant::now());
         entry.url.clone()
     };

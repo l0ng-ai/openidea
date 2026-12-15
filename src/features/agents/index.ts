@@ -135,12 +135,14 @@ export function activate(): () => void {
   };
   sync(useProject.getState().project?.root);
   const disposers = [
-    // An unsent draft or a stash with images keeps the window loaded (idle-release):
-    // storage drops images, caps text and is shared by every window.
+    // An unsent draft, a stash with images or a running shell command keeps the window loaded
+    // (idle-release): storage drops images, caps text and is shared by every window; a shell
+    // command's stop control lives in the page.
     useAgents.subscribe((s) =>
       setContext(
-        "agentDraftUnsaved",
+        "agentPageState",
         s.queuedEdits.size > 0 ||
+          s.shellRunning.size > 0 ||
           [...s.composers.values()].some((d) => d.text.trim() || d.images.length || d.files.length) ||
           s.stashes.some((e) => e.images?.length),
       ),

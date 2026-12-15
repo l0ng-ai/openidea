@@ -15,6 +15,9 @@ import { maybeEditorService, runningAgentTasks, runningProcesses, useContributio
 /** A window that cannot release now tries again this much later. */
 const RETRY_MS = 5 * 60_000;
 
+/** Context keys features set while they hold state only the page has (a draft, an open transaction). */
+const PAGE_STATE_KEYS = ["agentPageState", "databaseSessionState", "pullRequestDraft"];
+
 /** A Run or Debug session ran in this page: its console and results live only here. */
 let ranSomething = false;
 
@@ -33,7 +36,8 @@ export function idleReleaseMinutes(
 function holdsPageState(): boolean {
   const { project, lightEdit } = useProject.getState();
   if (!project || lightEdit || isRemoteWindow() || ranSomething) return true;
-  if (document.querySelector('[aria-modal="true"]') || getContext()["agentDraftUnsaved"]) return true;
+  const context = getContext();
+  if (document.querySelector('[aria-modal="true"]') || PAGE_STATE_KEYS.some((key) => context[key])) return true;
   const editor = maybeEditorService();
   if (!editor || editor.dirtyDocumentIds?.().length || editor.untitledDirtyDocumentIds?.().length) return true;
   // Only file tabs and kinds saved with the editor session come back; a custom document may hold edits.

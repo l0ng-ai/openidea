@@ -7,6 +7,7 @@
 import { lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { onFileOperation } from "@/platform/fileOps";
+import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
@@ -607,6 +608,19 @@ export function activate(): () => void {
       },
     ]),
   ];
+  disposers.push(
+    // Transactions, per-console commit modes and running queries live in the page (idle-release).
+    useDatabase.subscribe((s) =>
+      setContext(
+        "databaseSessionState",
+        s.manualCommit.size > 0 ||
+          s.pendingTx.size > 0 ||
+          s.consoleModes.size > 0 ||
+          s.consolePendingTx.size > 0 ||
+          Object.keys(s.running).length > 0,
+      ),
+    ),
+  );
   provideDatabaseService({
     searchIndex: databaseSearchIndex,
     openConsole,
