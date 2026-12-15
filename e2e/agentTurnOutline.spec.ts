@@ -134,3 +134,22 @@ test("agents.jumpToTurn opens the pinned outline and navigates via keyboard", as
     "location",
   );
 });
+
+test("Tab enters the outline once and Escape returns focus to the stream", async ({ page }) => {
+  const nav = await openLongChat(page);
+  const stream = page.locator("[class*='_stream_']:visible");
+  // Start immediately before the rail's first tab stop.
+  await nav.evaluate((el) => {
+    el.tabIndex = -1;
+    el.focus();
+  });
+  await page.keyboard.press("Tab");
+  const filter = page.getByRole("textbox", { name: "Filter turns" });
+  await expect(filter).toBeFocused();
+  await filter.fill("#5");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { selected: true })).toHaveAccessibleName("#50 Prompt 50 for service module");
+  await page.keyboard.press("Escape");
+  await expect(filter).toBeHidden();
+  await expect(stream).toBeFocused();
+});

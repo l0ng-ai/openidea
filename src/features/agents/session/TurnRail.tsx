@@ -184,7 +184,7 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
   const openTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
-  const wasOpen = useRef(false);
+  const previousMode = useRef<OpenMode>("closed");
 
   const [openMode, setOpenMode] = useState<OpenMode>("closed");
   const [seenRequest, setSeenRequest] = useState(openRequest);
@@ -266,16 +266,17 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
 
   // Center the active turn in the DOM list on open, and focus the filter in pinned mode.
   useLayoutEffect(() => {
-    const justOpened = open && !wasOpen.current;
-    wasOpen.current = open;
-    if (!justOpened) return;
+    const justOpened = open && previousMode.current === "closed";
+    const justPinned = pinned && previousMode.current !== "pinned";
+    previousMode.current = openMode;
+    if (!justOpened && !justPinned) return;
     clearTimers();
     const list = listRef.current;
-    if (list) {
+    if (justOpened && list) {
       const measured = list.clientHeight > 0 ? list.clientHeight : viewportHeight;
       list.scrollTop = centeredScrollTop(turns.length, activeIndex, measured);
     }
-    if (pinned) {
+    if (justPinned) {
       const activeEl = document.activeElement;
       if (activeEl instanceof HTMLElement && !rootRef.current?.contains(activeEl)) {
         previousFocus.current = activeEl;
@@ -283,7 +284,7 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
       if (filterRef.current) filterRef.current.focus({ preventScroll: true });
       else listRef.current?.focus({ preventScroll: true });
     }
-  }, [open, pinned, activeIndex, turns.length, viewportHeight, clearTimers]);
+  }, [openMode, open, pinned, activeIndex, turns.length, viewportHeight, clearTimers]);
 
   // Dismiss on outside pointer press, Escape, or window blur while open.
   useEffect(() => {
@@ -424,6 +425,7 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
         key={turn.rowIndex}
         type="button"
         role="option"
+        tabIndex={-1}
         aria-selected={highlighted}
         aria-current={active ? "location" : undefined}
         aria-label={ariaLabel}
@@ -463,6 +465,9 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
       className={clsx(styles.turnNav, open && styles.turnNavOpen, pinned && styles.turnNavPinned)}
       onMouseEnter={handlePointerEnter}
       onMouseLeave={handlePointerLeave}
+      onBlur={(event) => {
+        if (pinned && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close(false);
+      }}
     >
       {open && (
         <div
@@ -532,13 +537,15 @@ export function TurnRail({ turns, activeRow, onJump, openRequest = 0, onReturnFo
               <button
                 key={tick.turn.rowIndex}
                 type="button"
+                tabIndex={!pinned && tick === railTicks[0] ? 0 : -1}
                 className={clsx(styles.turnRailTick, tick.active && styles.turnRailTickActive)}
                 data-steered={tick.steered ? "" : undefined}
                 aria-label={label}
                 aria-current={tick.active ? "location" : undefined}
                 onClick={() => selectTurn(tick.turn.rowIndex, false)}
-                onFocus={() => {
-                  if (openMode === "closed") openOnHover();
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(":focus-visible")) setOpenMode("pinned");
+                  else if (openMode === "closed") openOnHover();
                 }}
               >
                 <span className={styles.turnRailBar} aria-hidden="true" />
