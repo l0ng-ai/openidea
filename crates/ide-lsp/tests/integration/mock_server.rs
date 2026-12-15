@@ -13965,3 +13965,84 @@ async fn java_analyzer_receives_project_structure_libraries() {
     assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_completion_and_diagnostics_use_the_cached_project_scan() {
+    let h = harness_for("jsonc", "asmdef", &[], &[]);
+    let write = |relative: &str, text: &str| {
+        let path = h.root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("Assets/Scripts/Self.asmdef", r#"{"name":"Self"}"#);
+    let game = write("Assets/Scripts/Game.asmdef", r#"{"name":"Game","references":["Self",""]}"#);
+    let text = std::fs::read_to_string(&game).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &game, &h.lang, 1, &text);
+
+    let offset = text.find(r#"""]}"#).unwrap() + 1;
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    assert!(list.items.is_empty(), "no other project assembly exists yet");
+
+    let kit = write("Assets/Scripts/Kit.asmdef", r#"{"name":"Kit"}"#);
+    h.mgr.watched_files_changed(std::slice::from_ref(&kit), &[], &[], &[]);
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels, ["Kit"], "self and already referenced assemblies are excluded");
+    let item = &list.items[0];
+    assert_eq!(item.kind, Some(CompletionKind::Module));
+    assert_eq!(item.replace_range, Some(rng(0, offset as u32, 0, offset as u32)));
+    assert_eq!(item.server, ServerId(0));
+
+    let platform_text = r#"{"name":"Game","includePlatforms":[""]}"#;
+    std::fs::write(&game, platform_text).unwrap();
+    let platform_doc = DocId::next();
+    h.mgr.did_open(platform_doc, &game, &h.lang, 1, platform_text);
+    let offset = platform_text.find(r#"[""]"#).unwrap() + 2;
+    let list = h.mgr.completion(platform_doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert!(labels.contains(&"Editor"), "{labels:?}");
+    assert!(labels.contains(&"Android"), "{labels:?}");
+    assert!(labels.contains(&"WebGL"), "{labels:?}");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_diagnostics_are_published_on_open_change_and_resend() {
+    let h = harness_for("jsonc", "asmdef", &[], &[]);
+    let dir = h.root.join("Assets/Scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Broken.asmdef");
+    let text = r#"{"rootNamespace": 1, "bogus": true}"#;
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &path, &h.lang, 1, text);
+    let items = || {
+        h.events.lock().iter().rev().find_map(|event| match event {
+            IdeEvent::Diagnostics { path: p, source, items } if p.0 == path && source == "unity-asmdef" => {
+                Some(items.clone())
+            }
+            _ => None,
+        })
+    };
+    let published = items().expect("asmdef diagnostics were published");
+    let messages: Vec<&str> = published.iter().map(|item| item.message.as_str()).collect();
+    assert!(messages.iter().any(|m| m.contains("Missing required field \"name\"")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("Unknown field \"bogus\"")), "{messages:?}");
+
+    let fixed = r#"{"name":"Broken"}"#;
+    h.mgr.did_change(doc, 2, &[AppliedChange { range: rng(0, 0, 0, text.len() as u32), text: fixed.into() }], &|| {
+        fixed.into()
+    });
+    let published = items().expect("change re-published asmdef diagnostics");
+    assert!(published.is_empty(), "{published:?}");
+
+    h.events.lock().clear();
+    h.mgr.resend_diagnostics();
+    assert!(h.events.lock().iter().any(|event| matches!(
+        event,
+        IdeEvent::Diagnostics { path: p, source, items } if p.0 == path && source == "unity-asmdef" && items.is_empty()
+    )));
+    h.mgr.shutdown_all().await;
+}
