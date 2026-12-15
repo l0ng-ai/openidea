@@ -281,6 +281,11 @@ export const commands = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
+	/**
+	 *  The file open in the editor when the message was sent. Only a hint of where the user
+	 *  is looking; unlike `files`, its text is never embedded.
+	 */
+	editor?: EditorContext | null,
 } | null, IdeError>(__TAURI_INVOKE("agent_rollback", { task, turns, files })),
 	/**  Rollback: the task's changed files among `paths` (all without) back as `view` compares them. */
 	agentRollbackChanges: (task: string, paths: string[] | null, view: 
@@ -5258,6 +5263,11 @@ export type AgentPrompt_Deserialize = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
+	/**
+	 *  The file open in the editor when the message was sent. Only a hint of where the user
+	 *  is looking; unlike `files`, its text is never embedded.
+	 */
+	editor?: EditorContext | null,
 };
 
 /**  A message to the agent: text, plus files to look at and images. */
@@ -5269,6 +5279,11 @@ export type AgentPrompt_Serialize = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
+	/**
+	 *  The file open in the editor when the message was sent. Only a hint of where the user
+	 *  is looking; unlike `files`, its text is never embedded.
+	 */
+	editor?: EditorContext | null,
 };
 
 export type AgentProvider = AgentProvider_Serialize | AgentProvider_Deserialize;
@@ -10676,6 +10691,15 @@ export type EditorConfigProps = {
 	trimTrailingWhitespace: boolean | null,
 	insertFinalNewline: boolean | null,
 	maxLineLength: number | null,
+};
+
+/**  The editor state the user's message was sent from. */
+export type EditorContext = {
+	path: IpcPath,
+	/**  The file's tab was shown; `false` while another tab (this chat) was. */
+	visible: boolean,
+	/**  The editor holds changes that are not saved to the file. */
+	dirty: boolean,
 };
 
 /**  Editor › General (mouse, scrolling, soft wraps, virtual space, saving). */
