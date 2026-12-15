@@ -8,12 +8,15 @@ import {
   CAN_PLAY,
   CONNECTED,
   PACKAGE,
+  PIPELINE_CONNECTED,
   PLAYING,
   PROJECT,
   addPackage,
+  recompileScripts,
   sendToUnity,
   useUnity,
   watchUnityEditor,
+  watchUnityPipeline,
 } from "./store";
 
 const connected = () => {
@@ -36,6 +39,7 @@ function trackProject(): () => void {
     dispose = next
       ? [
           watchUnityEditor(),
+          watchUnityPipeline(),
           registerTitleItem({
             id: "unity.controls",
             title: "Unity Editor",
@@ -104,6 +108,17 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["import", "compile", "reload"],
         run: () => sendToUnity("refresh"),
+      },
+      {
+        id: "unity.recompile",
+        title: "Recompile Scripts",
+        description: "Saves all files, then has the Unity Editor recompile scripts",
+        category: "Unity",
+        icon: "unity-refresh",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["compile", "reload", "domain", "pipeline"],
+        run: recompileScripts,
       },
       {
         id: "unity.addPackage",

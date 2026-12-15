@@ -3,6 +3,7 @@
 pub(crate) mod assets;
 pub mod editor;
 pub mod package;
+pub mod pipeline;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

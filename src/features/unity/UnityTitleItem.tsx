@@ -4,10 +4,11 @@ import { executeAction, getAction } from "@/platform/actions";
 import { useChromeIconSize } from "@/ui/density";
 import { useTx } from "@/platform/i18n";
 import { showStatusInfo } from "@/workbench/contributions";
-import { disconnectedReason, useUnity } from "./store";
+import { disconnectedReason, pipelineStatusLines, useUnity, useUnityPipeline } from "./store";
 import styles from "./Unity.module.css";
 
 const MENU: MenuItem[] = [
+  { kind: "action", action: "unity.recompile" },
   { kind: "action", action: "unity.refresh" },
   { kind: "action", action: "debug.attachUnity" },
   { kind: "action", action: "unity.addPackage" },
@@ -19,6 +20,7 @@ const MENU: MenuItem[] = [
 export function UnityTitleItem() {
   const tx = useTx();
   const state = useUnity((s) => s.state);
+  const pipeline = useUnityPipeline((s) => s.state);
   const anchor = useRef<HTMLButtonElement>(null);
   const iconSize = useChromeIconSize();
   const [open, setOpen] = useState(false);
@@ -28,6 +30,8 @@ export function UnityTitleItem() {
   const playing = !!connected?.playing;
   const status = connected ? tx("Connected to Unity Editor") : tx("Not Connected to Unity Editor");
   const playReason = connected?.compileErrors && !playing ? tx("Fix the compile errors to enter Play mode") : reason;
+  const pipelineLines = pipelineStatusLines(pipeline);
+  const pipelineTitle = pipelineLines.length ? pipelineLines.join(" · ") : null;
 
   const button = (action: string, icon: string, off: string | null, pressed?: boolean) => {
     const title = getAction(action)?.title ?? action;
@@ -66,7 +70,7 @@ export function UnityTitleItem() {
         iconSize={iconSize}
         className={styles.button}
         aria-label={status}
-        title={reason ? `${status} — ${reason}` : status}
+        title={pipelineTitle ? `${status} — ${pipelineTitle}` : reason ? `${status} — ${reason}` : status}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -75,7 +79,12 @@ export function UnityTitleItem() {
         open={open}
         onClose={() => setOpen(false)}
         anchor={anchor}
-        items={[{ label: status, disabled: true, hint: reason ?? undefined }, { kind: "separator" }, ...MENU]}
+        items={[
+          { label: status, disabled: true, hint: reason ?? undefined },
+          ...pipelineLines.map((label): MenuItem => ({ label, disabled: true })),
+          { kind: "separator" },
+          ...MENU,
+        ]}
         aria-label={status}
       />
     </div>

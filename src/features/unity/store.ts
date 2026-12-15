@@ -3,7 +3,15 @@ import { create } from "zustand";
 import { whenAllSynced } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
-import { call, commands, onIdeEvent, type UnityCommand, type UnityEditorState } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  onIdeEvent,
+  type UnityCommand,
+  type UnityEditorState,
+  type UnityPipelineState,
+  type UnityRecompileResult,
+} from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -14,11 +22,15 @@ export const PLAYING = "unity.playing";
 export const CAN_PLAY = "unity.canPlay";
 /** The trusted Unity project lacks the OpenIDEA package or needs a newer one. */
 export const PACKAGE = "unity.package";
+/** The running Unity Editor's com.unity.pipeline service answers for this project. */
+export const PIPELINE_CONNECTED = "unity.pipelineConnected";
 
 type State = UnityEditorState | { kind: "restricted" };
 const NONE: UnityEditorState = { kind: "notRunning" };
+const NO_PIPELINE: UnityPipelineState = { kind: "notConnected" };
 
 export const useUnity = create<{ state: State }>(() => ({ state: NONE }));
+export const useUnityPipeline = create<{ state: UnityPipelineState }>(() => ({ state: NO_PIPELINE }));
 
 function show(state: State) {
   useUnity.setState({ state });
@@ -26,6 +38,11 @@ function show(state: State) {
   setContext(CONNECTED, connected);
   setContext(PLAYING, connected && state.playing);
   setContext(CAN_PLAY, connected && (state.playing || !state.compileErrors));
+}
+
+function showPipeline(state: UnityPipelineState) {
+  useUnityPipeline.setState({ state });
+  setContext(PIPELINE_CONNECTED, state.kind === "connected");
 }
 
 /** Follows the Unity Editor of the open project until the returned function is called. */
@@ -61,6 +78,48 @@ export function watchUnityEditor(): () => void {
   };
 }
 
+/** Follows the project's com.unity.pipeline service until the returned function is called. */
+export function watchUnityPipeline(): () => void {
+  const project = useProject.getState().project;
+  let trusted = project?.trusted;
+  let current = 0;
+  const load = () => {
+    const request = ++current;
+    if (!trusted) return showPipeline(NO_PIPELINE);
+    const answer = (state: UnityPipelineState) => request === current && showPipeline(state);
+    call(commands.unityPipelineState()).then(answer, () => answer(NO_PIPELINE));
+  };
+  const offState = onIdeEvent("unityPipeline", (e) => {
+    if (!trusted) return;
+    current++;
+    showPipeline(e.state);
+  });
+  const offTrust = onIdeEvent("projectTrustChanged", (e) => {
+    if (e.root !== project?.root) return;
+    trusted = e.trusted;
+    load();
+  });
+  load();
+  return () => {
+    current++;
+    offState();
+    offTrust();
+    showPipeline(NO_PIPELINE);
+  };
+}
+
+/** The Editor state lines the pipeline service reports, for the status menu and tooltip. */
+export function pipelineStatusLines(state: UnityPipelineState): string[] {
+  if (state.kind === "reconnecting") return [tx("Unity is reloading scripts")];
+  if (state.kind !== "connected") return [];
+  const play =
+    state.playMode === "playing" ? tx("Playing") : state.playMode === "paused" ? tx("Paused") : tx("Edit mode");
+  const lines = [play];
+  if (state.compiling) lines.push(tx("Compiling scripts…"));
+  if (state.domainReload) lines.push(tx("Reloading scripts…"));
+  return lines;
+}
+
 /** Why the Unity actions are off, or null while they work. */
 export function disconnectedReason(state: State): string | null {
   switch (state.kind) {
@@ -93,6 +152,33 @@ export async function sendToUnity(command: UnityCommand) {
       level: "warning",
       key: "unity.command",
       title: tx("Unity did not receive the command"),
+      body: tx(err instanceof Error ? err.message : String(err)),
+    });
+  }
+}
+
+/** Saves all files, then asks Unity's pipeline service to recompile scripts. */
+export async function recompileScripts() {
+  try {
+    const root = useProject.getState().project?.root;
+    await editorService().saveAll({ skipUntitled: true });
+    if (useProject.getState().project?.root !== root || useUnityPipeline.getState().state.kind !== "connected") return;
+    const result: UnityRecompileResult = await call(commands.unityRecompileScripts());
+    if (result.kind !== "failed") return;
+    notifications().notify({
+      group: "unity",
+      level: "warning",
+      key: "unity.recompile",
+      userInitiated: true,
+      title: tx("Unity scripts failed to compile"),
+      body: tx("Compiler errors are listed in Problems."),
+    });
+  } catch (err) {
+    notifications().notify({
+      group: "unity",
+      level: "warning",
+      key: "unity.command",
+      title: tx("Unity did not recompile scripts"),
       body: tx(err instanceof Error ? err.message : String(err)),
     });
   }
