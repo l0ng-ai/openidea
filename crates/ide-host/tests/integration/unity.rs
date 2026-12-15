@@ -571,7 +571,7 @@ async fn pipeline_status_and_recompile_publish_problems() {
     assert!(states.lock().unwrap().contains(&playing));
 
     assert_eq!(
-        ops::unity::unity_recompile_scripts(&host, "main").await.unwrap(),
+        ops::unity::unity_recompile_scripts(&host, "main", ide_core::RequestId(2)).await.unwrap(),
         UnityRecompileResult::Failed { errors: 1 }
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

@@ -35,9 +35,12 @@ pub async fn unity_pipeline_state(host: &Host, window: &str) -> IdeResult<UnityP
 /// Triggers a script recompile through `com.unity.pipeline`, waits through any domain reload,
 /// publishes compiler errors to Problems and returns the outcome.
 #[command(trust = trusted)]
-pub async fn unity_recompile_scripts(host: &Host, window: &str) -> IdeResult<UnityRecompileResult> {
+pub async fn unity_recompile_scripts(host: &Host, window: &str, request: RequestId) -> IdeResult<UnityRecompileResult> {
     let project = host.project(window)?;
-    super::blocking(move || project.unity_pipeline.recompile_scripts()).await
+    let cancel = host.begin_project_request(window, request);
+    let result = super::blocking(move || project.unity_pipeline.recompile_scripts(&cancel)).await;
+    host.end_request(request);
+    result
 }
 
 /// Adds the OpenIDEA package to the Unity project's manifest, or raises its version. Unity installs

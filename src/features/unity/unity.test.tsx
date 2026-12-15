@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   command: vi.fn(),
   pipelineState: vi.fn(),
   recompile: vi.fn(),
+  cancel: vi.fn(),
   addPackage: vi.fn(),
   saveAll: vi.fn(() => Promise.resolve()),
   notify: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("@/platform/ipc", async (original) => {
       unityEditorCommand: mocks.command,
       unityPipelineState: mocks.pipelineState,
       unityRecompileScripts: mocks.recompile,
+      cancelRequest: mocks.cancel,
       unityAddPackage: mocks.addPackage,
     },
     onIdeEvent: (type: string, listener: (e: never) => void) => {
@@ -43,6 +45,7 @@ import { registerPendingEdits } from "@/editor/api";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { useContributions, useStatusInfo } from "@/workbench/contributions";
+import { cancelTask, useTasks } from "@/workbench/tasks";
 import { activate } from "./index";
 import { UnityTitleItem } from "./UnityTitleItem";
 
@@ -179,7 +182,7 @@ describe("Unity controls", () => {
   it("shows play mode, compiling and domain reload from the pipeline service", () => {
     open("/Game");
     render(<UnityTitleItem />);
-    const statusButton = () => button("Not Connected to Unity Editor");
+    const statusButton = () => button(/Connected to Unity Editor/);
     const tooltip = () => statusButton().getAttribute("data-tooltip") ?? "";
     pipelineState(pipelineConnected({ playMode: "playing" }));
     expect(tooltip()).toContain("Playing");
@@ -189,9 +192,45 @@ describe("Unity controls", () => {
     pipelineState(pipelineConnected({ compiling: false, domainReload: true }));
     expect(tooltip()).toContain("Reloading scripts…");
     pipelineState({ kind: "reconnecting" });
-    expect(tooltip()).toContain("Unity is reloading scripts");
+    expect(tooltip()).toContain("Reconnecting to Unity…");
     pipelineState(pipelineConnected());
     expect(tooltip()).toContain("Edit mode");
+  });
+
+  it("contributes live status only for Unity projects and stays quiet offline", () => {
+    const item = () => useContributions.getState().statusItems.get("unity.pipeline");
+    expect(item()).toBeUndefined();
+    open("/Game");
+    const Status = item()!.component;
+    const view = render(<Status />);
+    expect(view.container.textContent).toBe("");
+    pipelineState(pipelineConnected({ playMode: "playing" }));
+    expect(view.container.textContent).toBe("Playing");
+    pipelineState(pipelineConnected({ compiling: true }));
+    expect(view.container.textContent).toBe("Compiling scripts…");
+    pipelineState({ kind: "notConnected" });
+    expect(view.container.textContent).toBe("");
+    expect(mocks.notify).not.toHaveBeenCalled();
+    open(null);
+    expect(item()).toBeUndefined();
+  });
+
+  it("cancels a recompile from Background Tasks and ignores late failures", async () => {
+    open("/Game");
+    pipelineState(pipelineConnected());
+    const result = deferred<unknown>();
+    mocks.recompile.mockReturnValueOnce(result.promise);
+    const running = executeAction("unity.recompile");
+    await waitFor(() => expect(mocks.recompile).toHaveBeenCalledTimes(1));
+    expect(isActionEnabled(getAction("unity.recompile")!)).toBe(false);
+    const request = mocks.recompile.mock.calls[0]![0];
+    cancelTask(`unity.recompile.${request}`);
+    expect(mocks.cancel).toHaveBeenCalledWith(request);
+    result.resolve(await ok({ kind: "failed", errors: 1 }));
+    await running;
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(useTasks.getState().tasks).toHaveLength(0);
+    expect(isActionEnabled(getAction("unity.recompile")!)).toBe(true);
   });
 
   it("recompile scripts saves all files and reports compiler errors", async () => {

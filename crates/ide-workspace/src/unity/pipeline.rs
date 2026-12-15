@@ -12,7 +12,7 @@ use parking_lot::{Condvar, Mutex};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,7 +27,9 @@ pub const DIAGNOSTICS_SOURCE: &str = "unity";
 const CONNECT: Duration = Duration::from_millis(500);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
-const READ_LIMIT: usize = 16 * 1024 * 1024;
+const READ_LIMIT: usize = 4 * 1024 * 1024;
+const IO_SLICE: Duration = Duration::from_millis(150);
+const MAX_BACKOFF: Duration = Duration::from_secs(4);
 
 const POLL: Duration = Duration::from_secs(1);
 /// Poll faster after a command and while the Editor reloads.
@@ -112,6 +114,7 @@ impl PipelineError {
 pub struct PipelineClient {
     port: u16,
     token: String,
+    cancel: CancellationToken,
 }
 
 #[derive(Deserialize)]
@@ -138,7 +141,11 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 fn discover(root: &Path) -> Discovery {
-    let Ok(file) = std::fs::File::open(root.join(DESCRIPTOR)) else {
+    let path = root.join(DESCRIPTOR);
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= 128 * 1024) {
+        return Discovery::Missing;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
         return Discovery::Missing;
     };
     let Ok(descriptor) = serde_json::from_reader::<_, DescriptorFile>(file.take(128 * 1024)) else {
@@ -150,7 +157,10 @@ fn discover(root: &Path) -> Discovery {
     if !same_folder(root, Path::new(project_path)) {
         return Discovery::WrongProject;
     }
-    let Some(token) = descriptor.eval_token.filter(|token| !token.trim().is_empty()) else {
+    let Some(token) = descriptor
+        .eval_token
+        .filter(|token| !token.is_empty() && token.len() <= 4096 && token.bytes().all(|byte| byte.is_ascii_graphic()))
+    else {
         return Discovery::Missing;
     };
     let port = if descriptor.port > 0 {
@@ -172,7 +182,7 @@ fn discover(root: &Path) -> Discovery {
     if port == 0 {
         return Discovery::Missing;
     }
-    Discovery::Ready(PipelineClient { port, token })
+    Discovery::Ready(PipelineClient { port, token, cancel: CancellationToken::new() })
 }
 
 impl PipelineClient {
@@ -277,11 +287,17 @@ impl PipelineClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<HttpResponse, PipelineError> {
+        if self.cancel.is_cancelled() {
+            return Err(PipelineError::Unavailable("Cancelled".into()));
+        }
+        let deadline = Instant::now() + timeout;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
         let mut stream = TcpStream::connect_timeout(&address, CONNECT)
             .map_err(|error| PipelineError::Unavailable(error.to_string()))?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
+        stream
+            .set_read_timeout(Some(IO_SLICE))
+            .and_then(|()| stream.set_write_timeout(Some(CONNECT)))
+            .map_err(|error| PipelineError::Transport(error.to_string()))?;
         let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n",
             self.port, self.token
@@ -296,7 +312,8 @@ impl PipelineClient {
             stream.write_all(body).map_err(|error| PipelineError::Transport(error.to_string()))?;
         }
         stream.flush().map_err(|error| PipelineError::Transport(error.to_string()))?;
-        read_http_response(&mut stream).map_err(|error| PipelineError::Transport(error.to_string()))
+        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel })
+            .map_err(|error| PipelineError::Transport(error.to_string()))
     }
 }
 
@@ -367,23 +384,43 @@ fn expected_json(response: HttpResponse, what: &str) -> Result<Value, PipelineEr
         .map_err(|error| PipelineError::Protocol(format!("unreadable {what}: {error}")))
 }
 
-fn read_http_response(stream: &mut TcpStream) -> io::Result<HttpResponse> {
+// Keep one deadline for the whole response, even when the peer trickles bytes.
+struct DeadlineReader<'a> {
+    stream: TcpStream,
+    deadline: Instant,
+    cancel: &'a CancellationToken,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.cancel.is_cancelled() {
+                return Err(io::Error::other("Cancelled"));
+            }
+            if Instant::now() >= self.deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self.stream.read(buf) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+                result => return result,
+            }
+        }
+    }
+}
+
+fn invalid_response() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid or oversized Unity Pipeline response")
+}
+
+fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
+    let mut stream = BufReader::new(stream.take((READ_LIMIT + 128 * 1024) as u64));
     let mut buffer = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        if let Some(position) = find_bytes(&buffer, b"\r\n\r\n") {
-            break position;
+    while !buffer.ends_with(b"\r\n\r\n") {
+        if stream.by_ref().take(64 * 1024).read_until(b'\n', &mut buffer)? == 0 || buffer.len() > 64 * 1024 {
+            return Err(invalid_response());
         }
-        let read = stream.read(&mut chunk)?;
-        if read == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed before response headers"));
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-        if buffer.len() > 1024 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "response headers are too large"));
-        }
-    };
-    let head = std::str::from_utf8(&buffer[..header_end])
+    }
+    let head = std::str::from_utf8(&buffer)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "response headers are not UTF-8"))?;
     let mut lines = head.split("\r\n");
     let status = lines
@@ -397,78 +434,56 @@ fn read_http_response(stream: &mut TcpStream) -> io::Result<HttpResponse> {
         let Some((name, value)) = line.split_once(':') else { continue };
         let name = name.trim().to_ascii_lowercase();
         if name == "content-length" {
-            content_length = value.trim().parse::<usize>().ok();
+            content_length = Some(value.trim().parse::<usize>().map_err(|_| invalid_response())?);
         } else if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
             chunked = true;
         }
     }
-    let mut body = buffer[header_end + 4..].to_vec();
+    let mut body = Vec::new();
     if chunked {
+        let mut line = String::new();
         loop {
-            if let Some(decoded) = decode_chunked(&body) {
-                body = decoded;
+            line.clear();
+            stream.by_ref().take(1024).read_line(&mut line)?;
+            if !line.ends_with("\r\n") {
+                return Err(invalid_response());
+            }
+            let size = usize::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16)
+                .map_err(|_| invalid_response())?;
+            if size == 0 {
                 break;
             }
-            let read = stream.read(&mut chunk)?;
-            if read == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed in chunked body"));
+            if size > READ_LIMIT - body.len() {
+                return Err(invalid_response());
             }
-            body.extend_from_slice(&chunk[..read]);
-            if body.len() > READ_LIMIT {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "response body is too large"));
+            let start = body.len();
+            body.resize(start + size, 0);
+            stream.read_exact(&mut body[start..])?;
+            let mut end = [0; 2];
+            stream.read_exact(&mut end)?;
+            if end != *b"\r\n" {
+                return Err(invalid_response());
             }
         }
     } else if let Some(length) = content_length {
         if length > READ_LIMIT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "response body is too large"));
+            return Err(invalid_response());
         }
-        while body.len() < length {
-            let read = stream.read(&mut chunk)?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&chunk[..read]);
-        }
-        body.truncate(length);
+        body.resize(length, 0);
+        stream.read_exact(&mut body)?;
     } else {
-        loop {
-            let read = stream.read(&mut chunk)?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&chunk[..read]);
-            if body.len() > READ_LIMIT {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "response body is too large"));
-            }
+        stream.take(READ_LIMIT as u64 + 1).read_to_end(&mut body)?;
+        if body.len() > READ_LIMIT {
+            return Err(invalid_response());
         }
     }
     Ok(HttpResponse { status, body })
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
-}
-
-fn decode_chunked(data: &[u8]) -> Option<Vec<u8>> {
-    let mut output = Vec::new();
-    let mut rest = data;
-    loop {
-        let line_end = find_bytes(rest, b"\r\n")?;
-        let line = std::str::from_utf8(&rest[..line_end]).ok()?;
-        let size = usize::from_str_radix(line.split(';').next()?.trim(), 16).ok()?;
-        rest = &rest[line_end + 2..];
-        if size == 0 {
-            return Some(output);
-        }
-        if rest.len() < size + 2 {
-            return None;
-        }
-        output.extend_from_slice(&rest[..size]);
-        if &rest[size..size + 2] != b"\r\n" {
-            return None;
-        }
-        rest = &rest[size + 2..];
-    }
+fn backoff(delay: &mut Duration) -> Duration {
+    let current = *delay;
+    *delay = (current * 2).min(MAX_BACKOFF);
+    current
 }
 
 #[derive(Default)]
@@ -485,6 +500,7 @@ pub struct UnityPipeline {
     trusted: Arc<AtomicBool>,
     closed: CancellationToken,
     inner: Mutex<Inner>,
+    recompiling: Mutex<()>,
     reported: Mutex<BTreeMap<PathBuf, Vec<Diagnostic>>>,
     wake: Condvar,
 }
@@ -497,6 +513,7 @@ impl UnityPipeline {
             trusted,
             closed,
             inner: Mutex::default(),
+            recompiling: Mutex::default(),
             reported: Mutex::default(),
             wake: Condvar::new(),
         })
@@ -524,13 +541,29 @@ impl UnityPipeline {
 
     /// Triggers a script recompile, waits for Unity to finish (including a domain reload), publishes
     /// compiler errors to Problems and returns the outcome.
-    pub fn recompile_scripts(&self) -> IdeResult<UnityRecompileResult> {
+    pub fn recompile_scripts(&self, cancel: &CancellationToken) -> IdeResult<UnityRecompileResult> {
         if !self.allowed() || !super::is_project(&self.root) {
             return Err(IdeError::unavailable("Open this project in the Unity Editor"));
         }
-        let client = PipelineClient::for_project(&self.root)
-            .ok_or_else(|| IdeError::unavailable("No Unity Editor Pipeline service has this project open"))?;
-        let trigger = match client.exec_first(&["script recompile", "recompile"], json!({})) {
+        let _guard =
+            self.recompiling.try_lock().ok_or_else(|| IdeError::unavailable("Unity is already recompiling scripts"))?;
+        self.check_request(cancel)?;
+        let mut client = PipelineClient::for_project(&self.root)
+            .ok_or_else(|| IdeError::unavailable("Open this project in the Unity Editor"))?;
+        client.cancel = cancel.clone();
+        let status = client.status();
+        self.check_request(cancel)?;
+        if status
+            .map_err(PipelineError::into_ide)?
+            .project_path
+            .as_deref()
+            .is_some_and(|path| !same_folder(&self.root, Path::new(path)))
+        {
+            return Err(IdeError::unavailable("Open this project in the Unity Editor"));
+        }
+        let trigger = client.exec_first(&["script recompile", "recompile"], json!({}));
+        self.check_request(cancel)?;
+        match trigger {
             Ok(response) => {
                 let status = result_status(&response.result);
                 if response.success && status.as_deref() == Some("up_to_date") {
@@ -541,65 +574,70 @@ impl UnityPipeline {
                 if !response.success && status.as_deref() != Some("failed") {
                     return Err(PipelineError::Command(response.message()).into_ide());
                 }
-                true
             }
             // A successful compile reloads the domain before the trigger request can answer.
-            Err(PipelineError::Transport(_)) => true,
+            Err(PipelineError::Transport(_)) => {}
             Err(error) => return Err(error.into_ide()),
-        };
-        if trigger {
-            // Errors of the previous compile are stale while Unity compiles again.
-            self.publish_compiler_errors(&[]);
-            self.hurry();
         }
-        self.poll_recompile()
+        self.publish_compiler_errors(&[]);
+        self.hurry();
+        self.poll_recompile(cancel)
     }
 
-    fn poll_recompile(&self) -> IdeResult<UnityRecompileResult> {
+    fn check_request(&self, cancel: &CancellationToken) -> IdeResult<()> {
+        if cancel.is_cancelled() || !self.allowed() {
+            return Err(IdeError::cancelled());
+        }
+        Ok(())
+    }
+
+    fn poll_recompile(&self, cancel: &CancellationToken) -> IdeResult<UnityRecompileResult> {
         let deadline = Instant::now() + RECOMPILE_TIMEOUT;
+        let mut retry = RECOMPILE_POLL;
         loop {
-            if self.closed.is_cancelled() {
-                return Err(IdeError::cancelled());
-            }
-            if !self.allowed() || !super::is_project(&self.root) {
-                return Err(IdeError::unavailable("Unity controls are disabled in Restricted Mode."));
-            }
+            self.check_request(cancel)?;
             if Instant::now() >= deadline {
                 return Err(IdeError::new(ErrorKind::TimedOut, "Unity did not finish recompiling scripts"));
             }
-            let Some(client) = PipelineClient::for_project(&self.root) else {
-                self.wait(RECOMPILE_POLL);
-                continue;
+            let response = PipelineClient::for_project(&self.root).map(|mut client| {
+                client.cancel = cancel.clone();
+                client.recompile_status()
+            });
+            self.check_request(cancel)?;
+            let status = match response {
+                Some(Ok(status)) => status,
+                Some(Err(PipelineError::Unavailable(_) | PipelineError::Transport(_))) | None => {
+                    self.wait(backoff(&mut retry), cancel)?;
+                    continue;
+                }
+                Some(Err(error)) => return Err(error.into_ide()),
             };
-            match client.recompile_status() {
-                Ok(status) => match status.status.as_str() {
-                    "completed" | "up_to_date" => {
-                        let errors = status.errors;
-                        self.publish_compiler_errors(&errors);
-                        self.hurry();
-                        let failed = status.failed || (status.compilation_failed && status.status == "up_to_date");
-                        if failed {
-                            return Ok(UnityRecompileResult::Failed { errors: errors.len() as u32 });
-                        }
-                        return Ok(if status.status == "up_to_date" {
-                            UnityRecompileResult::UpToDate
-                        } else {
-                            UnityRecompileResult::Completed
-                        });
-                    }
-                    "failed" => {
-                        let errors = status.errors;
-                        self.publish_compiler_errors(&errors);
-                        self.hurry();
+            retry = RECOMPILE_POLL;
+            match status.status.as_str() {
+                "completed" | "up_to_date" => {
+                    let errors = status.errors;
+                    self.publish_compiler_errors(&errors);
+                    self.hurry();
+                    let failed = status.failed || status.compilation_failed;
+                    if failed {
                         return Ok(UnityRecompileResult::Failed { errors: errors.len() as u32 });
                     }
-                    "idle" | "triggered" | "compiling" => {}
-                    other => tracing::debug!(status = other, "unknown Unity recompile status"),
-                },
-                // The Editor reloads the domain after compiling; the descriptor returns shortly.
-                Err(error) => tracing::debug!(%error, "Unity Pipeline recompile status unavailable"),
+                    return Ok(if status.status == "up_to_date" {
+                        UnityRecompileResult::UpToDate
+                    } else {
+                        UnityRecompileResult::Completed
+                    });
+                }
+                "failed" => {
+                    let errors = status.errors;
+                    self.publish_compiler_errors(&errors);
+                    self.hurry();
+                    return Ok(UnityRecompileResult::Failed { errors: errors.len() as u32 });
+                }
+                "idle" | "triggered" | "compiling" => {}
+                other => tracing::debug!(status = other, "unknown Unity recompile status"),
             }
-            self.wait(RECOMPILE_POLL);
+            self.wait(RECOMPILE_POLL, cancel)?;
         }
     }
 
@@ -609,9 +647,13 @@ impl UnityPipeline {
         self.wake.notify_one();
     }
 
-    fn wait(&self, duration: Duration) {
-        let mut inner = self.inner.lock();
-        self.wake.wait_for(&mut inner, duration);
+    fn wait(&self, duration: Duration, cancel: &CancellationToken) -> IdeResult<()> {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            self.check_request(cancel)?;
+            std::thread::sleep(end.saturating_duration_since(Instant::now()).min(RECOMPILE_POLL));
+        }
+        Ok(())
     }
 
     fn publish_compiler_errors(&self, messages: &[String]) {
@@ -660,6 +702,7 @@ impl UnityPipeline {
     }
 
     fn run(&self) {
+        let mut retry = POLL_FAST;
         while !self.closed.is_cancelled() {
             if !self.allowed() {
                 let mut inner = self.inner.lock();
@@ -708,7 +751,12 @@ impl UnityPipeline {
                 parking_lot::MutexGuard::unlocked(&mut inner, || self.sink.emit(IdeEvent::UnityPipeline { state }));
             }
             let hurry = inner.hurry_until.is_some_and(|until| until > now);
-            let wait = if matches!(state, UnityPipelineState::Reconnecting) || hurry { POLL_FAST } else { POLL };
+            let wait = if matches!(state, UnityPipelineState::Connected { .. }) {
+                retry = POLL_FAST;
+                if hurry { POLL_FAST } else { POLL }
+            } else {
+                backoff(&mut retry)
+            };
             self.wake.wait_for(&mut inner, wait);
         }
     }
@@ -729,7 +777,7 @@ fn result_status(result: &Value) -> Option<String> {
 /// Parses C# compiler messages from the pipeline into per-file Problems diagnostics.
 pub fn compiler_diagnostics(root: &Path, messages: &[String]) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
     let mut files: BTreeMap<PathBuf, Vec<Diagnostic>> = BTreeMap::new();
-    for message in messages {
+    for message in messages.iter().take(4096).filter(|message| message.len() <= 16 * 1024) {
         let Some((path, diagnostic)) = parse_compiler_message(root, message) else { continue };
         files.entry(path).or_default().push(diagnostic);
     }
@@ -765,7 +813,7 @@ fn parse_compiler_message(root: &Path, message: &str) -> Option<(PathBuf, Diagno
 }
 
 fn split_location(message: &str) -> Option<(&str, u32, u32, &str)> {
-    for (index, _) in message.match_indices('(') {
+    for (index, _) in message.match_indices('(').take(32) {
         let rest = &message[index + 1..];
         let Some((coordinates, after)) = rest.split_once("): ") else { continue };
         let Some((line, column)) = coordinates.split_once(',') else { continue };

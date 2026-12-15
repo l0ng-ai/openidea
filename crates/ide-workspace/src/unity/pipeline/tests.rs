@@ -88,7 +88,7 @@ fn handle_connection(stream: &mut TcpStream, state: &Arc<Mutex<MockState>>) -> i
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
-        if let Some(position) = find_bytes(&buffer, b"\r\n\r\n") {
+        if let Some(position) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
             break position;
         }
         let read = stream.read(&mut chunk)?;
@@ -517,7 +517,7 @@ fn recompile_survives_disconnects_and_publishes_compiler_errors() {
     let trusted = Arc::new(AtomicBool::new(true));
     let closed = CancellationToken::new();
     let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
-    let result = pipeline.recompile_scripts().unwrap();
+    let result = pipeline.recompile_scripts(&CancellationToken::new()).unwrap();
     assert_eq!(result, UnityRecompileResult::Failed { errors: 1 });
 
     let diagnostics = events.diagnostics.lock();
@@ -539,7 +539,7 @@ fn recompile_survives_disconnects_and_publishes_compiler_errors() {
             "status": "completed", "failed": false, "errors": [], "compilationFailed": false
         })]);
     }
-    assert_eq!(pipeline.recompile_scripts().unwrap(), UnityRecompileResult::Completed);
+    assert_eq!(pipeline.recompile_scripts(&CancellationToken::new()).unwrap(), UnityRecompileResult::Completed);
     let diagnostics = events.diagnostics.lock();
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[1].0, root.join("Assets/Scripts/Player.cs"));
@@ -550,9 +550,46 @@ fn recompile_survives_disconnects_and_publishes_compiler_errors() {
 }
 
 #[test]
-fn decode_chunked_handles_split_and_trailing_chunks() {
-    assert_eq!(decode_chunked(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap(), b"Wikipedia");
-    assert!(decode_chunked(b"4\r\nWi").is_none());
+fn reads_chunked_once_and_rejects_oversized_or_truncated_responses() {
+    let chunked = |body: &str| {
+        let response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body}");
+        read_http_response(response.as_bytes())
+    };
+    assert_eq!(chunked("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap().body, b"Wikipedia");
+    assert!(chunked("4\r\nWi").is_err());
+    assert!(chunked("ffffffffffffffff\r\n").is_err());
+    assert!(read_http_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}"[..]).is_err());
+}
+
+#[test]
+fn retries_back_off_to_a_limit() {
+    let mut retry = POLL_FAST;
+    assert_eq!(backoff(&mut retry), POLL_FAST);
+    assert_eq!(backoff(&mut retry), POLL_FAST * 2);
+    for _ in 0..10 {
+        backoff(&mut retry);
+    }
+    assert_eq!(retry, MAX_BACKOFF);
+}
+
+#[test]
+fn cancelling_while_waiting_does_not_publish_results() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().recompile_statuses = VecDeque::from([json!({"status":"compiling"})]);
+    let opened = Opened::new(root);
+    let cancel = CancellationToken::new();
+    let worker = {
+        let pipeline = opened.pipeline.clone();
+        let token = cancel.clone();
+        std::thread::spawn(move || pipeline.recompile_scripts(&token))
+    };
+    eventually(|| server.state.lock().requests.len() >= 2, || "recompile status request".into());
+    cancel.cancel();
+    assert_eq!(worker.join().unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(opened.events.diagnostics.lock().is_empty());
 }
 
 #[test]
@@ -566,7 +603,45 @@ fn stops_sending_after_close() {
     let closed = CancellationToken::new();
     let pipeline = UnityPipeline::new(root.to_path_buf(), events, trusted, closed.clone());
     closed.cancel();
-    let error = pipeline.recompile_scripts().unwrap_err();
+    let error = pipeline.recompile_scripts(&CancellationToken::new()).unwrap_err();
     assert_eq!(error.message, "Open this project in the Unity Editor");
     assert!(server.state.lock().requests.is_empty());
+}
+
+#[test]
+fn rejects_malformed_bearer_values() {
+    let temp = project();
+    let root = temp.path();
+    for token in ["bad\r\nvalue", "two words", "bad\0value"] {
+        write_descriptor(root, 7800, token, &root.to_string_lossy());
+        assert!(PipelineClient::for_project(root).is_none());
+    }
+}
+
+#[test]
+fn does_not_recompile_when_editor_reports_a_different_project() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().status["projectPath"] = json!("/another/project");
+    let opened = Opened::new(root);
+    assert!(opened.pipeline.recompile_scripts(&CancellationToken::new()).is_err());
+    assert!(server.state.lock().requests.is_empty());
+}
+
+#[test]
+fn completed_compile_with_compilation_failed_is_a_failure() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().recompile_statuses = VecDeque::from([json!({
+        "status": "completed", "compilationFailed": true, "errors": ["Assets/Foo.cs(1,1): error CS1002: broken"]
+    })]);
+    let opened = Opened::new(root);
+    assert_eq!(
+        opened.pipeline.recompile_scripts(&CancellationToken::new()).unwrap(),
+        UnityRecompileResult::Failed { errors: 1 }
+    );
 }

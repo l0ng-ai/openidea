@@ -2,9 +2,14 @@
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { registerTitleItem, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import {
+  registerStatusItem,
+  registerTitleItem,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
 import { UnityProjectModelView } from "./UnityProjectModelView";
-import { UnityTitleItem } from "./UnityTitleItem";
+import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
 import {
   CAN_PLAY,
   CONNECTED,
@@ -41,6 +46,13 @@ function trackProject(): () => void {
       ? [
           watchUnityEditor(),
           watchUnityPipeline(),
+          registerStatusItem({
+            id: "unity.pipeline",
+            title: "Unity Editor",
+            align: "right",
+            priority: 4,
+            component: UnityPipelineStatus,
+          }),
           registerToolWindow({
             id: "unityProject",
             title: "Unity Project",

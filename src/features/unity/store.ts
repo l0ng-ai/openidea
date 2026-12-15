@@ -6,6 +6,9 @@ import { tx } from "@/platform/i18n";
 import {
   call,
   commands,
+  nextRequestId,
+  isCancelled,
+  type RequestId,
   onIdeEvent,
   type UnityCommand,
   type UnityEditorState,
@@ -14,6 +17,7 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
+import { removeTask, upsertTask } from "@/workbench/tasks";
 import { editorService, notifications } from "@/workbench/contributions";
 
 export const PROJECT = "unity.project";
@@ -40,9 +44,18 @@ function show(state: State) {
   setContext(CAN_PLAY, connected && (state.playing || !state.compileErrors));
 }
 
+let pending: { request: RequestId; started: boolean } | null = null;
+
+function cancelRecompile() {
+  if (pending === null) return;
+  if (pending.started) void commands.cancelRequest(pending.request);
+  pending = null;
+  setContext(PIPELINE_CONNECTED, useUnityPipeline.getState().state.kind === "connected");
+}
+
 function showPipeline(state: UnityPipelineState) {
   useUnityPipeline.setState({ state });
-  setContext(PIPELINE_CONNECTED, state.kind === "connected");
+  setContext(PIPELINE_CONNECTED, state.kind === "connected" && pending === null);
 }
 
 /** Follows the Unity Editor of the open project until the returned function is called. */
@@ -85,7 +98,10 @@ export function watchUnityPipeline(): () => void {
   let current = 0;
   const load = () => {
     const request = ++current;
-    if (!trusted) return showPipeline(NO_PIPELINE);
+    if (!trusted) {
+      cancelRecompile();
+      return showPipeline(NO_PIPELINE);
+    }
     const answer = (state: UnityPipelineState) => request === current && showPipeline(state);
     call(commands.unityPipelineState()).then(answer, () => answer(NO_PIPELINE));
   };
@@ -104,13 +120,14 @@ export function watchUnityPipeline(): () => void {
     current++;
     offState();
     offTrust();
+    cancelRecompile();
     showPipeline(NO_PIPELINE);
   };
 }
 
 /** The Editor state lines the pipeline service reports, for the status menu and tooltip. */
 export function pipelineStatusLines(state: UnityPipelineState): string[] {
-  if (state.kind === "reconnecting") return [tx("Unity is reloading scripts")];
+  if (state.kind === "reconnecting") return [tx("Reconnecting to Unity…")];
   if (state.kind !== "connected") return [];
   const play =
     state.playMode === "playing" ? tx("Playing") : state.playMode === "paused" ? tx("Paused") : tx("Edit mode");
@@ -159,12 +176,30 @@ export async function sendToUnity(command: UnityCommand) {
 
 /** Saves all files, then asks Unity's pipeline service to recompile scripts. */
 export async function recompileScripts() {
+  if (pending !== null || useUnityPipeline.getState().state.kind !== "connected") return;
+  const session = projectSession();
+  const request = nextRequestId();
+  const id = `unity.recompile.${request}`;
+  const operation = { request, started: false };
+  pending = operation;
+  setContext(PIPELINE_CONNECTED, false);
+  const active = () => pending === operation && session === projectSession();
   try {
-    const root = useProject.getState().project?.root;
     await editorService().saveAll({ skipUntitled: true });
-    if (useProject.getState().project?.root !== root || useUnityPipeline.getState().state.kind !== "connected") return;
-    const result: UnityRecompileResult = await call(commands.unityRecompileScripts());
-    if (result.kind !== "failed") return;
+    if (!active() || useUnityPipeline.getState().state.kind !== "connected") return;
+    operation.started = true;
+    upsertTask({
+      id,
+      title: tx("Recompile Scripts"),
+      fraction: null,
+      done: false,
+      message: null,
+      cancel: () => {
+        if (active()) cancelRecompile();
+      },
+    });
+    const result: UnityRecompileResult = await call(commands.unityRecompileScripts(request));
+    if (!active() || result.kind !== "failed") return;
     notifications().notify({
       group: "unity",
       level: "warning",
@@ -174,6 +209,7 @@ export async function recompileScripts() {
       body: tx("Compiler errors are listed in Problems."),
     });
   } catch (err) {
+    if (!active() || isCancelled(err)) return;
     notifications().notify({
       group: "unity",
       level: "warning",
@@ -181,6 +217,12 @@ export async function recompileScripts() {
       title: tx("Unity did not recompile scripts"),
       body: tx(err instanceof Error ? err.message : String(err)),
     });
+  } finally {
+    removeTask(id);
+    if (pending === operation) {
+      pending = null;
+      setContext(PIPELINE_CONNECTED, useUnityPipeline.getState().state.kind === "connected");
+    }
   }
 }
 

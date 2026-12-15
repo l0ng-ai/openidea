@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { IconButton, Menu, type MenuItem } from "@/ui";
+import { BarButton, Icon, IconButton, Menu, type MenuItem } from "@/ui";
 import { executeAction, getAction } from "@/platform/actions";
 import { useChromeIconSize } from "@/ui/density";
 import { useTx } from "@/platform/i18n";
@@ -29,7 +29,8 @@ export function UnityTitleItem() {
   const connected = state.kind === "connected" ? state : null;
   const reason = disconnectedReason(state);
   const playing = !!connected?.playing;
-  const status = connected ? tx("Connected to Unity Editor") : tx("Not Connected to Unity Editor");
+  const status =
+    connected || pipeline.kind === "connected" ? tx("Connected to Unity Editor") : tx("Not Connected to Unity Editor");
   const playReason = connected?.compileErrors && !playing ? tx("Fix the compile errors to enter Play mode") : reason;
   const pipelineLines = pipelineStatusLines(pipeline);
   const pipelineTitle = pipelineLines.length ? pipelineLines.join(" · ") : null;
@@ -66,7 +67,7 @@ export function UnityTitleItem() {
       {button("unity.step", "unity-step", reason ?? (playing ? null : tx("Available in Play mode")))}
       <IconButton
         ref={anchor}
-        icon={connected ? "unity-connected" : "unity-disconnected"}
+        icon={connected || pipeline.kind === "connected" ? "unity-connected" : "unity-disconnected"}
         size="large"
         iconSize={iconSize}
         className={styles.button}
@@ -81,7 +82,7 @@ export function UnityTitleItem() {
         onClose={() => setOpen(false)}
         anchor={anchor}
         items={[
-          { label: status, disabled: true, hint: reason ?? undefined },
+          { label: status, disabled: true, hint: pipelineLines.length ? undefined : (reason ?? undefined) },
           ...pipelineLines.map((label): MenuItem => ({ label, disabled: true })),
           { kind: "separator" },
           ...MENU,
@@ -89,5 +90,43 @@ export function UnityTitleItem() {
         aria-label={status}
       />
     </div>
+  );
+}
+
+export function UnityPipelineStatus() {
+  const tx = useTx();
+  const pipeline = useUnityPipeline((s) => s.state);
+  const lines = pipelineStatusLines(pipeline);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  if (!lines.length) {
+    if (open) setOpen(false);
+    return null;
+  }
+  const label = [tx("Unity Editor"), ...lines].join(" · ");
+  return (
+    <>
+      <BarButton
+        ref={anchor}
+        tooltip={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="unity-connected" size={14} />
+        <span className={styles.status}>{lines.at(-1)}</span>
+      </BarButton>
+      <Menu
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={anchor}
+        items={[
+          ...lines.map((label): MenuItem => ({ label, disabled: true })),
+          { kind: "separator" },
+          { kind: "action", action: "unity.recompile" },
+        ]}
+        aria-label={label}
+      />
+    </>
   );
 }

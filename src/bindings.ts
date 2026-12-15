@@ -3148,7 +3148,7 @@ export const commands = {
 	 *  Triggers a script recompile through `com.unity.pipeline`, waits through any domain reload,
 	 *  publishes compiler errors to Problems and returns the outcome.
 	 */
-	unityRecompileScripts: () => typedError<UnityRecompileResult, IdeError>(__TAURI_INVOKE("unity_recompile_scripts")),
+	unityRecompileScripts: (request: RequestId) => typedError<UnityRecompileResult, IdeError>(__TAURI_INVOKE("unity_recompile_scripts", { request })),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {
