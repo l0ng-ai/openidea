@@ -1158,6 +1158,7 @@
   "Cleanup Working Copy": "Cleanup Working Copy",
   "Cleanup Working Copy ({repo})": "Cleanup Working Copy ({repo})",
   "Clear": "Clear",
+  "Clear Console": "Clear Console",
   "Clear File Color": "Clear File Color",
   "Clear Stashes": "Clear Stashes",
   "Clear Stashes…": "Clear Stashes…",
