@@ -71,26 +71,22 @@ pub async fn fs_compare_directories(
     request: RequestId,
     on_progress: Channel<ide_vfs::DirectoryCompareProgress>,
 ) -> IdeResult<Vec<ide_vfs::DirectoryCompareEntry>> {
-    let project = host.project(window)?;
+    // LightEdit (`openidea diff dirA dirB` without a project) compares without project excludes.
+    let (root, excludes) = match host.project(window) {
+        Ok(project) => (Some(project.root.clone()), project.exclude_globs()),
+        Err(_) => (None, Vec::new()),
+    };
     let cancel = host.begin_request(request);
     let result = host
         .blocking(move || {
             let last = std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
-            ide_vfs::compare_directories(
-                &left,
-                &right,
-                mode,
-                Some(&project.root),
-                &project.exclude_globs(),
-                &cancel,
-                |p| {
-                    // Bound IPC traffic even when hashing multi-gigabyte files.
-                    if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
-                        let _ = on_progress.send(p);
-                        last.set(std::time::Instant::now());
-                    }
-                },
-            )
+            ide_vfs::compare_directories(&left, &right, mode, root.as_deref(), &excludes, &cancel, |p| {
+                // Bound IPC traffic even when hashing multi-gigabyte files.
+                if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
+                    let _ = on_progress.send(p);
+                    last.set(std::time::Instant::now());
+                }
+            })
         })
         .await;
     host.end_request(request);
@@ -142,6 +138,9 @@ pub async fn fs_synchronize_directories(
 ) -> IdeResult<Vec<ide_vfs::DirectorySyncFailure>> {
     for op in &operations {
         comparison_entry_path(Path::new(&op.path))?;
+    }
+    if [&left, &right].iter().any(|root| ide_vfs::is_archive_comparison_root(root)) {
+        return Err(IdeError::invalid("Archives are read-only and cannot be synchronized"));
     }
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
