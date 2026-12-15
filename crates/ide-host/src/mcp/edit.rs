@@ -421,22 +421,6 @@ async fn apply_op(call: &Call, op: FileOp, notes: &mut Vec<String>) -> IdeResult
 
 // --- the editor ------------------------------------------------------------------------
 
-/// UTF-16 length of every line of a text, as the editor counts lines: `a\n` has two.
-struct LineLengths(Vec<u32>);
-
-impl LineLengths {
-    fn of(text: &str) -> Self {
-        Self(text.split('\n').map(|l| l.encode_utf16().count() as u32).collect())
-    }
-
-    /// The position the editor ends up at: the line and the column it keeps (1-based, the end
-    /// of the line included).
-    fn clamp(&self, line: u32, column: u32) -> (u32, u32) {
-        let line = line.clamp(1, self.0.len() as u32);
-        (line, column.min(self.0[line as usize - 1] + 1))
-    }
-}
-
 fn open_file_in_editor() -> Tool {
     Tool::new(
         "open_file_in_editor",
@@ -450,8 +434,8 @@ The call does not change files. It moves the user's window, so use it sparingly:
 - To point at several places, list them as links in your reply (path:line); the user opens what they need.
 - To show one place that matters right now, open it with this tool, which shows it right away.
 - After opening, tell the user in your reply what you opened and where.
-By default the keyboard focus moves to the editor; pass focus=false to leave it where it is, e.g. while the user types.
-Pass preview=true to open the file in a preview tab that the next preview replaces, so files you show do not pile up.
+Focus stays in the agent panel by default, otherwise it moves to the editor. Pass focus=false to keep focus or focus=true to move it.
+When preview tabs are enabled, pass preview=true to open the file in a preview tab that the next preview replaces, so files you show do not pile up.
 Without endLine, endColumn, focus and preview the answer is [success]; with any of them it is JSON with the opened file, the selection, whether the file was already open and whether its tab is a preview.",
         |call| async move {
             call.needs_window()?;
@@ -477,8 +461,12 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
             if end_line.is_some() && line.is_none() {
                 return Err(IdeError::invalid("`endLine` needs `line`: it ends the range that `line` starts"));
             }
-            let mut lines = None;
-            if let Some(line) = line {
+            if end_column.is_some() && end_line.is_none() {
+                return Err(IdeError::invalid("`endColumn` needs `endLine`"));
+            }
+            let reply_wanted = end_line.is_some() || focus.is_some() || preview.is_some();
+            // Legacy point opens let the editor clamp the line and do no extra file I/O.
+            if reply_wanted && let Some(line) = line {
                 let start = (line, column.unwrap_or(1));
                 if end_line.is_some_and(|end| (end, end_column.unwrap_or(1)) < start) {
                     return Err(IdeError::invalid(format!(
@@ -486,55 +474,25 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
                         start.1
                     )));
                 }
-                // The editor clamps a position past the end silently, so the agent would never
-                // learn that it showed the wrong place. A file without text (binary, unreadable) has
-                // no lines to count: its viewer or the clamp decides.
+                // Check the open buffer first, including unsaved deletions. Binary viewers have no lines.
                 let project = call.project().clone();
                 let counted = path.clone();
-                let texts = call
-                    .host()
-                    .blocking(move || -> IdeResult<Vec<String>> {
-                        // The window's editor may be ahead of the host's buffer (edits sync with a
-                        // delay) or behind it, so both the buffer and the disk count.
-                        let mut texts = Vec::new();
-                        if let Some(open) = project.documents.text_of(&counted) {
-                            texts.push(open);
-                        }
-                        if let Ok(loaded) = project.documents.load_file(&counted)
-                            && !loaded.binary
-                        {
-                            texts.push(ide_text::normalize_line_endings(&loaded.text).into_owned());
-                        }
-                        Ok(texts)
-                    })
-                    .await
-                    .unwrap_or_default();
-                // The longer text is the one a position must fit into to be possibly valid; on a tie the buffer, which the window shows.
-                if let Some(text) = texts.into_iter().rev().max_by_key(|t| t.matches('\n').count()) {
-                    // One more than the newlines, as the editor counts: `a\n` has two lines.
-                    let counted = LineLengths::of(&text);
-                    if line as usize > counted.0.len() {
-                        return Err(IdeError::invalid(format!(
-                            "`line` {line} is past the end of {shown}, which has {} lines",
-                            counted.0.len()
-                        )));
+                let count = call.host().blocking(move || {
+                    let count = |text: &str| text.matches('\n').count() + 1;
+                    if let Some(text) = project.documents.text_of(&counted) {
+                        return Ok(Some(count(&text)));
                     }
-                    // The end is exclusive, so the end of the last line is `endLine` = its number
-                    // with a column past its length, which the editor clamps.
-                    if end_line.is_some_and(|end| end as usize > counted.0.len()) {
-                        return Err(IdeError::invalid(format!(
-                            "`endLine` {} is past the end of {shown}, which has {} lines; to select up to the end of the last line pass endLine {} with a large endColumn",
-                            end_line.unwrap_or_default(),
-                            counted.0.len(),
-                            counted.0.len()
-                        )));
+                    let loaded = project.documents.load_file(&counted)?;
+                    Ok((!loaded.binary).then(|| count(&ide_text::normalize_line_endings(&loaded.text))))
+                }).await?;
+                if let Some(count) = count {
+                    for (key, n) in [("line", line), ("endLine", end_line.unwrap_or(line))] {
+                        if n as usize > count {
+                            return Err(IdeError::invalid(format!("`{key}` {n} is past the end of {shown}, which has {count} lines")));
+                        }
                     }
-                    lines = Some(counted);
                 }
             }
-            let reply_wanted = end_line.is_some() || end_column.is_some() || focus.is_some() || preview.is_some();
-            // `endColumn` ends nothing without `endLine`.
-            let end_column = end_line.and(end_column);
             let window = call
                 .ask_value(McpUiRequest::OpenFile {
                     path: path.into(),
@@ -558,21 +516,9 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
                         reply.insert(key.into(), value.clone());
                     }
                 }
-            }
-            // Without lines to clamp against (binary, unreadable) the window's viewer decides what
-            // is shown, so the answer claims no selection.
-            if let (Some(line), Some(lines)) = (line, lines) {
-                let (start_line, start_column) = lines.clamp(line, column.unwrap_or(1));
-                let (end_line, end_column) = match end_line {
-                    Some(end) => lines.clamp(end, end_column.unwrap_or(1)),
-                    None => (start_line, start_column),
-                };
-                reply.insert(
-                    "selection".into(),
-                    serde_json::json!({
-                        "startLine": start_line, "startColumn": start_column, "endLine": end_line, "endColumn": end_column,
-                    }),
-                );
+                if let Some(selection) = state.get("selection").filter(|v| v.is_object()) {
+                    reply.insert("selection".into(), selection.clone());
+                }
             }
             Ok(Output::text(serde_json::Value::Object(reply).to_string()))
         },
@@ -585,12 +531,12 @@ Without endLine, endColumn, focus and preview the answer is [success]; with any 
     .param(Param::optional(
         "endColumn",
         ParamType::Integer,
-        "1-based column on endLine where the range ends, not selected; 1 if omitted",
+        "1-based UTF-16 column, exclusive; needs endLine and defaults to 1",
     ))
     .param(Param::optional(
         "focus",
         ParamType::Boolean,
-        "Move the keyboard focus to the editor (default true); false leaves it where it is",
+        "Move keyboard focus to the editor (default unless using the agent panel)",
     ))
     .param(Param::optional(
         "preview",

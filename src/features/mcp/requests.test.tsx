@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const mocks = vi.hoisted(() => ({
   respond: vi.fn(async () => ({ status: "ok", data: null })),
-  respondValue: vi.fn(async () => ({ status: "ok", data: null })),
+  respondValue: vi.fn(async (_id: number, _allow: boolean, _error: string | null, _value: string | null) => ({
+    status: "ok",
+    data: null,
+  })),
   opened: [] as string[],
   open: vi.fn(async (_path: string, _options?: unknown): Promise<void> => undefined),
   openPaths: vi.fn((): string[] => []),
-  activeInput: vi.fn((): { path: string } | undefined => undefined),
+  lastTextEditor: vi.fn((): { path: string; state: EditorState } | null => null),
+  activeInput: vi.fn((): { path?: string; kind?: string } | undefined => undefined),
   execute: vi.fn(async (_id: string, _arg?: unknown): Promise<unknown> => undefined),
 }));
 vi.mock("@/platform/actions", async (original) => ({
@@ -20,7 +25,12 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: { mcpRespond: mocks.respond, mcpRespondWith: mocks.respondValue },
 }));
 vi.mock("@/workbench/contributions", () => ({
-  editorService: () => ({ openFile: mocks.open, openPaths: mocks.openPaths, activeInput: mocks.activeInput }),
+  editorService: () => ({
+    openFile: mocks.open,
+    openPaths: mocks.openPaths,
+    lastTextEditor: mocks.lastTextEditor,
+    activeInput: mocks.activeInput,
+  }),
   opensExternally: (path: string) => path.endsWith(".pdf"),
 }));
 import { McpConfirmHost } from "./ConfirmDialog";
@@ -172,6 +182,60 @@ describe("MCP confirmations", () => {
       "/project/a.ts",
       expect.objectContaining({ selection: { line: 1, col: 3, endLine: 2, endCol: 4 } }),
     );
+  });
+  it("preserves agent focus by default and allows explicit focus", async () => {
+    const panel = document.createElement("section");
+    panel.dataset.toolwindow = "agents";
+    const input = document.createElement("input");
+    panel.append(input);
+    document.body.append(panel);
+    try {
+      input.focus();
+      const request = { type: "openFile", path: "/project/a.ts", line: null, column: null } as const;
+      await handleMcpRequest(31, request);
+      expect(mocks.open).toHaveBeenLastCalledWith(request.path, expect.objectContaining({ focus: false }));
+      await handleMcpRequest(32, { ...request, focus: true });
+      expect(mocks.open).toHaveBeenLastCalledWith(request.path, expect.objectContaining({ focus: true }));
+      panel.removeAttribute("data-toolwindow");
+      panel.dataset.agentComposer = "";
+      mocks.activeInput.mockReturnValue({ kind: "agent-session" });
+      await handleMcpRequest(33, request);
+      expect(mocks.open).toHaveBeenLastCalledWith(request.path, expect.objectContaining({ focus: false, side: true }));
+    } finally {
+      panel.remove();
+    }
+  });
+  it("finishes a side open when mounting the first split refocuses the agent composer", async () => {
+    const composer = document.createElement("input");
+    composer.dataset.agentComposer = "";
+    document.body.append(composer);
+    composer.focus();
+    try {
+      mocks.activeInput.mockReturnValue({ kind: "agent-home" });
+      mocks.open.mockImplementationOnce(async (path) => {
+        mocks.opened.push(path);
+        const replacement = composer.cloneNode() as HTMLInputElement;
+        composer.replaceWith(replacement);
+        replacement.focus();
+      });
+      await handleMcpRequest(35, { type: "openFile", path: "/project/a.ts", line: 3, column: 2, preview: true });
+      expect(mocks.open).toHaveBeenCalledTimes(2);
+      expect(mocks.open.mock.calls[1]).toEqual(mocks.open.mock.calls[0]);
+    } finally {
+      document.querySelector("[data-agent-composer]")?.remove();
+    }
+  });
+  it("reports the editor's clamped UTF-16 selection even when the caret is at the start", async () => {
+    const path = "/project/a.ts";
+    const state = EditorState.create({ doc: "a𐐀b", selection: { anchor: 4, head: 3 } });
+    mocks.lastTextEditor.mockReturnValueOnce({ path, state });
+    await handleMcpRequest(34, { type: "openFile", path, line: 1, column: 4, endLine: 1, endColumn: 99 });
+    expect(JSON.parse(mocks.respondValue.mock.lastCall![3]!).selection).toEqual({
+      startLine: 1,
+      startColumn: 4,
+      endLine: 1,
+      endColumn: 5,
+    });
   });
   it("keeps the focus where it is and opens a preview tab when asked", async () => {
     mocks.activeInput.mockReturnValue({ path: "/project/a.ts" });

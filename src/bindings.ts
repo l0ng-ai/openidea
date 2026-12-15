@@ -15586,7 +15586,7 @@ background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null;
  *  different builds in remote development, so the newer fields default.
  */
 endLine?: number | null; endColumn?: number | null; 
-/**  `None` keeps the keyboard focus moving to the editor. */
+/**  `None` preserves agent focus and otherwise focuses the editor. */
 focus?: boolean | null; 
 /**  `None` opens a regular tab. */
 preview?: boolean | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string }; target: McpAgentRunTarget } | { type: "runConfiguration"; config: unknown } | 

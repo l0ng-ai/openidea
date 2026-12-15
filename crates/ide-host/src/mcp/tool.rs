@@ -154,10 +154,7 @@ impl Call {
             .transpose()
     }
     pub fn flag(&self, name: &str, default: bool) -> IdeResult<bool> {
-        self.args
-            .get(name)
-            .map(|v| v.as_bool().ok_or_else(|| IdeError::invalid(format!("{name} must be a boolean"))))
-            .unwrap_or(Ok(default))
+        Ok(self.opt_bool(name)?.unwrap_or(default))
     }
     pub fn str_list(&self, name: &str) -> IdeResult<Vec<String>> {
         match self.args.get(name) {

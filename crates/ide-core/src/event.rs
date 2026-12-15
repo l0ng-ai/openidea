@@ -57,7 +57,7 @@ pub enum McpUiRequest {
         end_line: Option<u32>,
         #[serde(default)]
         end_column: Option<u32>,
-        /// `None` keeps the keyboard focus moving to the editor.
+        /// `None` preserves agent focus and otherwise focuses the editor.
         #[serde(default)]
         focus: Option<bool>,
         /// `None` opens a regular tab.
