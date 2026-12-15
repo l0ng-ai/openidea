@@ -6,8 +6,8 @@ const RESTORED_FRAMES = 2;
 /** Refine an explicit navigation after nearby skipped blocks acquire their real heights. */
 export function stabilizePreviewTarget(
   root: HTMLElement,
-  target: HTMLElement,
-  onScroll: () => void,
+  target: Element,
+  onScroll?: () => void,
   resolveScrollTop?: () => number,
 ): () => void {
   reveals.get(root)?.();
@@ -71,7 +71,7 @@ export function stabilizePreviewTarget(
         clamped = true;
       } else {
         root.scrollTop = next;
-        onScroll();
+        onScroll?.();
       }
     }
     if (stopped) return;

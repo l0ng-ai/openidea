@@ -225,6 +225,22 @@ const sourceState = (page: Page) =>
     return { text: view.state.doc.toString(), line: view.state.doc.lineAt(view.state.selection.main.head).number - 1 };
   }, PATH);
 
+test("Find in Preview reveals an unvisited line inside a distant code block", async ({ workbench: page }) => {
+  const preview = await openLargePreview(page);
+  const marker = "deep_line_28";
+  const code = preview.locator("pre > code").filter({ hasText: marker });
+  await preview.focus();
+  expect(await preview.evaluate((root) => root.scrollTop)).toBe(0);
+  await page.keyboard.press("Meta+f");
+  const find = page.getByRole("search", { name: "Find in Preview" });
+  await find.getByRole("textbox", { name: "Find in Preview" }).fill("const deep_line_28 = 28;");
+  await expect(find.locator("[aria-live]")).toHaveText("1/1");
+  await expectInPreview(code);
+  const position = await codeLinePosition(code, marker);
+  expect(position.y).toBeGreaterThanOrEqual(0);
+  expect(position.bottom).toBeLessThanOrEqual(await preview.evaluate((root) => root.clientHeight));
+});
+
 test("large previews keep all content available for anchors, find, selection and copying", async ({
   workbench: page,
   context,

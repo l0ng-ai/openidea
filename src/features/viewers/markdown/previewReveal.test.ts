@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { revealPreviewRange } from "./highlight";
 import { stabilizePreviewTarget } from "./previewReveal";
 
 const pending = new Map<number, FrameRequestCallback>();
@@ -64,6 +65,28 @@ function nextFrame() {
   pending.clear();
   for (const callback of callbacks) callback(0);
 }
+
+it.each(["text", "diagram"])("reveals a %s match inside a skipped block as nearby blocks settle", (kind) => {
+  const { root, block, target, position } = fixture();
+  const range = document.createRange();
+  const text = target.firstChild!;
+  if (kind === "diagram") target.attachShadow({ mode: "open" }).append(text);
+  range.selectNodeContents(text);
+  range.getBoundingClientRect = () => {
+    const top = target.getBoundingClientRect().top + 120;
+    if (block.style.getPropertyValue("content-visibility") !== "visible" && top > 200) return new DOMRect();
+    return new DOMRect(0, top, 80, 12);
+  };
+  expect(range.getBoundingClientRect().height).toBe(0);
+  expect(revealPreviewRange(range, root)).toBe(true);
+  expect(range.getBoundingClientRect().top).toBeCloseTo(100 + 100 / 3);
+
+  position(600);
+  for (let frame = 0; frame < 8; frame++) nextFrame();
+  expect(range.getBoundingClientRect().top).toBeCloseTo(100 + 100 / 3);
+  expect(block.style.getPropertyValue("content-visibility")).toBe("");
+  expect(pending.size).toBe(0);
+});
 
 it("uses the resolved source-line position without moving an interior line to its block's top", () => {
   const { root, block, target } = fixture();
