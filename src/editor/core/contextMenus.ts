@@ -71,6 +71,11 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         }),
       ).catch(console.warn),
   }));
+  const copyPasteSpecialItems = menuGroupItems("copyPasteSpecial", {
+    paths: [slot.model.path],
+    text: view.state.doc.toString(),
+    line: caretLine,
+  });
   const items: MenuItem[] = [
     { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
@@ -134,6 +139,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
               : []),
         { kind: "action", action: "code.pasteAsPlainText" },
         { kind: "action", action: "code.pasteFromHistory" },
+        ...(copyPasteSpecialItems.length ? ([{ kind: "separator" }, ...copyPasteSpecialItems] as MenuItem[]) : []),
       ],
     },
     { kind: "action", action: "editor.toggleColumnSelection", label: "Column Selection Mode" },
