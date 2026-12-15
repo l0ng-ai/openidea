@@ -1898,18 +1898,19 @@ fn documents(
 
 type FrameworkRoots = Arc<RwLock<Vec<PathBuf>>>;
 
-/// The root whose frameworks `path` belongs to: the deepest of `roots` holding it (a workspace
-/// project beside the project folder, a content root), else the project folder, as
-/// `LspManager::project_root_for` picks a language server's.
+/// The root whose frameworks `path` belongs to: the project folder when it holds the file, else
+/// the outermost of `roots` holding it (a workspace project beside the project folder), so the
+/// marker search never stops below a marker it found before (a content root inside an Angular
+/// folder keeps `angular.json` above it in reach).
 fn framework_root(root: &Path, roots: &[PathBuf], path: &Path) -> PathBuf {
+    if path.starts_with(root) {
+        return root.to_path_buf();
+    }
     roots
         .iter()
-        .map(PathBuf::as_path)
-        .chain(std::iter::once(root))
         .filter(|r| path.starts_with(r))
-        .max_by_key(|r| r.components().count())
-        .unwrap_or(root)
-        .to_path_buf()
+        .min_by_key(|r| r.components().count())
+        .map_or_else(|| root.to_path_buf(), PathBuf::clone)
 }
 
 /// Data sources edited on disk outside the Database tool window (by hand, by a coding
@@ -5275,5 +5276,27 @@ mod repository_scan_tests {
         assert!(!found.contains(&clone) && !found.contains(&lib), "repositories in an excluded folder: {found:?}");
         assert!(!repository_searched(&root, &clone, &settings), "the watcher's rescan looks in excluded folders");
         assert!(repository_searched(&root, &sibling, &settings));
+    }
+}
+
+#[cfg(test)]
+mod framework_root_tests {
+    use super::framework_root;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_file_in_the_project_folder_searches_up_to_it_past_deeper_content_roots() {
+        let roots = [PathBuf::from("/p/web/src"), PathBuf::from("/side/app")];
+        let found = framework_root(Path::new("/p"), &roots, Path::new("/p/web/src/app/a.html"));
+        assert_eq!(found, PathBuf::from("/p"));
+    }
+
+    #[test]
+    fn a_file_beside_the_project_folder_searches_up_to_the_outermost_workspace_root() {
+        let roots = [PathBuf::from("/side/app/src"), PathBuf::from("/side/app"), PathBuf::from("/other")];
+        let found = framework_root(Path::new("/p"), &roots, Path::new("/side/app/src/a.html"));
+        assert_eq!(found, PathBuf::from("/side/app"));
+        let loose = framework_root(Path::new("/p"), &roots, Path::new("/elsewhere/a.html"));
+        assert_eq!(loose, PathBuf::from("/p"));
     }
 }
