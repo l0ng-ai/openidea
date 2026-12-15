@@ -118,5 +118,6 @@ describe("idleReleaseMinutes", () => {
     expect(idleReleaseMinutes({ general: { releaseIdleWindows: true } })).toBe(30);
     expect(idleReleaseMinutes({ general: { releaseIdleWindows: true, releaseIdleWindowMinutes: 5 } })).toBe(5);
     expect(idleReleaseMinutes({ general: { releaseIdleWindows: true, releaseIdleWindowMinutes: 0 } })).toBe(30);
+    expect(idleReleaseMinutes({ general: { releaseIdleWindows: true, releaseIdleWindowMinutes: 50_000 } })).toBe(1440);
   });
 });

@@ -927,7 +927,8 @@ pub fn primary_main_window(app: &AppHandle) -> Option<String> {
     }
     let mut main: Vec<String> = windows.into_keys().filter(|l| is_main_window(l)).collect();
     main.sort();
-    main.into_iter().next()
+    // A window that unloaded its page cannot show what is sent to it (askpass, a finished clone).
+    main.iter().find(|l| !crate::idle_release::is_released(app, l)).or(main.first()).cloned()
 }
 
 /// `parent`'s auxiliary windows that show its project's documents.

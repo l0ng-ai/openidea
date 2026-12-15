@@ -1414,7 +1414,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "general.releaseIdleWindows",
             label: "Unload project windows left in the background",
-            hint: "Frees the memory of a window's page; it loads again when you return to it. Windows with unsaved changes, a terminal or something running stay loaded.",
+            hint: "Frees the memory of a window's page; it loads again when you return to it, without its undo history. Windows with unsaved changes, a terminal, or something running or run since stay loaded.",
             children: [
               {
                 kind: "number",

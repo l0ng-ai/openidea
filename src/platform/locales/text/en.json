@@ -3376,7 +3376,7 @@
   "Memory": "Memory",
   "Unload project windows left in the background": "Unload project windows left in the background",
   "After not being focused for": "After not being focused for",
-  "Frees the memory of a window's page; it loads again when you return to it. Windows with unsaved changes, a terminal or something running stay loaded.": "Frees the memory of a window's page; it loads again when you return to it. Windows with unsaved changes, a terminal or something running stay loaded.",
+  "Frees the memory of a window's page; it loads again when you return to it, without its undo history. Windows with unsaved changes, a terminal, or something running or run since stay loaded.": "Frees the memory of a window's page; it loads again when you return to it, without its undo history. Windows with unsaved changes, a terminal, or something running or run since stay loaded.",
   "Memory ({total} files · auto-memory overridden)": "Memory ({total} files · auto-memory overridden)",
   "Memory ({total} files)": "Memory ({total} files)",
   "Memory / Instruction": "Memory / Instruction",

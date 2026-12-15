@@ -2695,6 +2695,8 @@ fn close_if_clean_keeps_a_dirty_document() {
     f.docs.edit(doc.id, doc.version, change(0, 0, "x")).unwrap();
     assert!(!f.docs.close_if_clean(doc.id));
     assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "xidle\n");
+    // The reloaded page opens it again; its release then closes it, as the reference count is back to one.
+    assert_eq!(f.docs.open(&path).unwrap().id, doc.id);
     f.docs.save(doc.id).unwrap();
     assert!(f.docs.close_if_clean(doc.id));
     assert!(f.docs.snapshot(doc.id).is_err());

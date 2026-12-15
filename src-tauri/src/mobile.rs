@@ -333,6 +333,8 @@ async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
         .find(|w| ide_host::Host::is_retained(w) && window_location(&state, w).as_deref() == Some(location));
     let route = crate::menu::MenuRoute { action: "file.closeProject".into(), arg: Some(location.into()) };
     for window in showing() {
+        // A window that unloaded its page would miss the event: load it first.
+        crate::idle_release::load(app, &window).await;
         app.emit_to(window.as_str(), crate::menu::MENU_EVENT, &route).map_err(|e| IdeError::internal(e.to_string()))?;
     }
     let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;

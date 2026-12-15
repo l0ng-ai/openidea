@@ -65,8 +65,10 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
         released.0.lock().remove(label);
         return Err(IdeError::internal(e.to_string()));
     }
+    // The blank page cannot answer agents' MCP requests; the loaded page reports ready again.
+    let _ = ide_host::mcp::service::mcp_ui_ready(&app.state::<AppState>().host, label, false);
     if let Some(project) = project {
-        // A document edited since keeps its reference: the loaded page opens it again, edits included.
+        // A document edited since stays registered: the loaded page opens it again, edits included.
         tauri::async_runtime::spawn_blocking(move || {
             for d in docs {
                 project.documents.close_if_clean(d);
@@ -124,7 +126,6 @@ fn end_page_process_soon(app: &AppHandle, label: String) {
     });
 }
 
-#[cfg(target_os = "macos")]
 fn window_is_blank(app: &AppHandle, label: &str) -> bool {
     app.get_webview_window(label).and_then(|w| w.url().ok()).is_some_and(|u| u.as_str() == "about:blank")
 }
@@ -140,6 +141,24 @@ pub fn window_release_close_pending(app: AppHandle, window: WebviewWindow) -> bo
     tracing::info!(window = label, "released window page is back");
     // A Quit or tab batch cancelled while the page loaded leaves the window open.
     entry.close && !app.state::<WindowsState>().take_aborted(label)
+}
+
+/// Whether `label` shows a blank page in place of its app (released, or loading again).
+pub fn is_released(app: &AppHandle, label: &str) -> bool {
+    app.try_state::<Released>().is_some_and(|r| r.0.lock().contains_key(label))
+}
+
+/// Loads a released window's page again and waits until it is back (or gives up after
+/// [`RESTORE_TIMEOUT`]), for work that must reach the loaded page (a phone's Close Project).
+pub async fn load(app: &AppHandle, label: &str) {
+    if !is_released(app, label) {
+        return;
+    }
+    restore(app, label, false);
+    let deadline = tokio::time::Instant::now() + RESTORE_TIMEOUT;
+    while is_released(app, label) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Whether `label` is loading its released page again: reopening its project is no new open.
@@ -170,9 +189,29 @@ fn restore(app: &AppHandle, label: &str, close: bool) {
         ws.set_launch(label, launch);
     }
     tracing::info!(window = label, close, "restoring released window page");
-    if let Err(e) = window.navigate(url) {
+    if let Err(e) = window.navigate(url.clone()) {
         tracing::warn!(window = label, "cannot restore released window: {e}");
+        // The next focus tries again.
+        if let Some(entry) = released.0.lock().get_mut(label) {
+            entry.restoring = None;
+        }
+        return;
     }
+    // A focus right after the blank page's process ended can lose this navigation to Tauri's reload
+    // of the crashed page (still `about:blank`): navigate once more if the page is still blank.
+    let started = released.0.lock().get(label).and_then(|e| e.restoring);
+    let (app, label) = (app.clone(), label.to_owned());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let stuck = app.state::<Released>().0.lock().get(&label).is_some_and(|e| e.restoring == started);
+        if stuck
+            && window_is_blank(&app, &label)
+            && let Some(window) = app.get_webview_window(&label)
+        {
+            tracing::info!(window = label, "released window page still blank: loading it again");
+            let _ = window.navigate(url);
+        }
+    });
 }
 
 /// A released window that is focused loads its page again.

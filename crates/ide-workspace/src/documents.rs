@@ -954,11 +954,16 @@ impl Documents {
         }
     }
 
-    /// Closes `doc` unless it has unsaved changes, in one step so an edit cannot land between the
-    /// check and the close; `false` when it stays open.
+    /// Releases one reference to `doc`, like [`Self::close`], except that a document with unsaved
+    /// changes stays registered (as [`Self::release_client_refs`] keeps them) so its edits are there
+    /// when it is opened again; checked and released in one step, so an edit cannot land in between.
+    /// `false` when it stays registered.
     pub fn close_if_clean(&self, doc: DocId) -> bool {
         let _operation = self.operations.lock();
         if self.is_dirty(doc).unwrap_or(true) {
+            if let Some(entry) = self.registry.lock().docs.get_mut(&doc) {
+                entry.refs = entry.refs.saturating_sub(1);
+            }
             return false;
         }
         self.close(doc);

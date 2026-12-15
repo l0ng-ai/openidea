@@ -196,7 +196,10 @@ impl AppState {
     /// Opens `root` in `window` and records it in the recent projects.
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<OpenedProject> {
         let opened = self.host.open_project_with_untitled(window, root)?;
-        if let Err(error) = self.record_project(&opened.project) {
+        // A window loading its released page again reopens the project it had: no recent-projects touch.
+        if !crate::idle_release::restoring(&self.app, window)
+            && let Err(error) = self.record_project(&opened.project)
+        {
             tracing::warn!(%error, "cannot record the opened project in recent projects");
         }
         // Drop the remote connection only once the local project is actually open.

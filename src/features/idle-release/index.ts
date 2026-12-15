@@ -15,8 +15,6 @@ import { maybeEditorService, runningAgentTasks, runningProcesses, useContributio
 /** A window that cannot release now tries again this much later. */
 const RETRY_MS = 5 * 60_000;
 
-/** Documents the backend reports dirty in this window, like the close guard tracks them. */
-const dirtyDocs = new Set<number>();
 /** A Run or Debug session ran in this page: its console and results live only here. */
 let ranSomething = false;
 
@@ -27,13 +25,14 @@ export function idleReleaseMinutes(
   const general = settings?.general;
   if (general?.releaseIdleWindows !== true) return 0;
   const minutes = general.releaseIdleWindowMinutes;
-  return typeof minutes === "number" && Number.isFinite(minutes) && minutes >= 1 ? minutes : 30;
+  // A hand-edited settings file is not clamped like the Settings page; past 2^31 ms a timer fires at once.
+  return typeof minutes === "number" && Number.isFinite(minutes) && minutes >= 1 ? Math.min(minutes, 1440) : 30;
 }
 
 /** What the page alone holds that a reload would lose: unsaved edits, drafts, an open dialog, output. */
 function holdsPageState(): boolean {
   const { project, lightEdit } = useProject.getState();
-  if (!project || lightEdit || isRemoteWindow() || ranSomething || dirtyDocs.size) return true;
+  if (!project || lightEdit || isRemoteWindow() || ranSomething) return true;
   if (document.querySelector('[aria-modal="true"]') || getContext()["agentDraftUnsaved"]) return true;
   const editor = maybeEditorService();
   if (!editor || editor.dirtyDocumentIds?.().length || editor.untitledDirtyDocumentIds?.().length) return true;
@@ -84,10 +83,6 @@ export function activate(): (() => void) | void {
     if (gen === generation) schedule(RETRY_MS);
   };
   const offs = [
-    onIdeEvent("docDirty", (e) => {
-      if (e.dirty) dirtyDocs.add(e.doc);
-      else dirtyDocs.delete(e.doc);
-    }),
     onIdeEvent("runExited", () => (ranSomething = true)),
     onIdeEvent("debug", () => (ranSomething = true)),
     useProject.subscribe((s, prev) => {
