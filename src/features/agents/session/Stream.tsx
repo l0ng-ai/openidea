@@ -955,13 +955,23 @@ export function Stream({
     if (slack.current !== 0) setSlack(0);
     shownRow.current = null;
     follow.resume(el);
-    revealRowsAt(el, el.scrollHeight);
-    if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    else el.scrollTop = el.scrollHeight;
+    const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (gap > el.clientHeight) {
+      pinEnd(el);
+      // Zoomed WebKit can leave the composited viewport blank after jumping over
+      // skipped rows. Invalidate the scroll layer once they have been laid out.
+      requestAnimationFrame(() => {
+        if (ref.current !== el || !follow.position.stick || el.scrollTop !== follow.position.top) return;
+        const top = el.scrollTop;
+        el.scrollTop = top - 1;
+        el.scrollTop = top;
+      });
+    } else if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    else pinEnd(el);
     setAway(false);
     setActiveTurnRow(null);
     el.focus({ preventScroll: true });
-  }, [follow, setSlack]);
+  }, [follow, pinEnd, setSlack]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
   // Streaming appends only change agent text, thoughts and tool output.
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
