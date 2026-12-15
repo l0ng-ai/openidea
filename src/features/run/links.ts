@@ -104,11 +104,15 @@ function jvmClassBefore(text: string, parenIdx: number): string | undefined {
 }
 
 /**
- * Finds the leftmost start index (>= `minStart`) of a valid path ending at `dotIdx`,
- * matching `(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}\/)?(?:[\w.@+\-]+[\\/])*[\w@+\-][\w.@+\-]*`,
- * or -1 if no valid stem precedes `dotIdx`.
+ * Walk back from the extension to the path start, stopping at the previous
+ * match or an earlier link. Return -1 if the file name has no stem.
  */
-function findPathStart(text: string, dotIdx: number, minStart: number): number {
+function findPathStart(
+  text: string,
+  dotIdx: number,
+  minStart: number,
+  free: (s: number, e: number) => boolean,
+): number {
   let segStart = dotIdx;
   while (segStart > minStart && isPathSegChar(text.charCodeAt(segStart - 1))) segStart--;
   if (segStart === dotIdx) return -1;
@@ -137,7 +141,47 @@ function findPathStart(text: string, dotIdx: number, minStart: number): number {
     }
     break;
   }
-  return pos;
+  const wider = spacedPathStart(text, pos, dotIdx, minStart);
+  // A path in a URL's query can look like the beginning of the next file link.
+  return wider < pos && free(wider, pos) ? wider : pos;
+}
+
+/** Extend the last token only when an earlier token has a clear path prefix. */
+function spacedPathStart(text: string, start: number, dotIdx: number, minStart: number): number {
+  const rooted = /^(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])/;
+  if (text[start - 1] !== " " || rooted.test(text.slice(start, start + 3))) return start;
+  let pos = start;
+  while (pos > minStart && text[pos - 1] === " ") {
+    while (pos > minStart && text[pos - 1] === " ") pos--;
+    const end = pos;
+    while (pos > minStart && (isPathSegChar(text.charCodeAt(pos - 1)) || isSlash(text.charCodeAt(pos - 1)))) pos--;
+    if (pos === end) break;
+    // Treat stack and diagnostic markers between paths as message boundaries.
+    const token = text.slice(pos, end);
+    if (/^(?:at|error|warning|failed|while)$/i.test(token)) break;
+    // "Next.js App/src" can be a directory, "build.log failed on" ends a path.
+    if (/\.[A-Za-z]\w{0,9}$/.test(token) && (end < start - 1 || !/[\\/]/.test(text.slice(start, dotIdx)))) break;
+    if (text.startsWith("///", pos) && text.endsWith("file:", pos)) return pos + 2;
+    if (text.startsWith("//", pos)) break;
+    if (
+      isSlash(text.charCodeAt(pos)) &&
+      pos >= minStart + 2 &&
+      text[pos - 1] === ":" &&
+      (pos === minStart + 2 || !isPathSegChar(text.charCodeAt(pos - 3))) &&
+      isAsciiLetter(text.charCodeAt(pos - 2))
+    ) {
+      return pos - 2;
+    }
+    if (pos > minStart && text[pos - 1] === "~" && text[pos] === "/") return pos - 1;
+    if (rooted.test(token)) return pos;
+    if (/[\\/]/.test(token)) {
+      let before = pos;
+      while (before > minStart && (text[before - 1] === " " || text[before - 1] === "\t")) before--;
+      if (before === 0 || text[before - 1] === "(") return pos;
+      if (before < pos && text.endsWith("at", before) && (before === 2 || /\s/.test(text[before - 3]!))) return pos;
+    }
+  }
+  return start;
 }
 
 function trimUrl(url: string): string {
@@ -256,7 +300,7 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const pathStart = findPathStart(text, dotIdx, minStart);
+      const pathStart = findPathStart(text, dotIdx, minStart, free);
       if (pathStart < 0) continue;
       let start = pathStart;
       let filePathStart = pathStart;
@@ -293,14 +337,15 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const pathStart = findPathStart(text, dotIdx, minStart);
+      const pathStart = findPathStart(text, dotIdx, minStart, free);
       if (pathStart < 0) continue;
+      const start = pathStart >= minStart + 7 && text.endsWith("file://", pathStart) ? pathStart - 7 : pathStart;
       minStart = end;
-      if (pathStart > 0 && isGenericBoundaryBlock(text.charCodeAt(pathStart - 1))) continue;
-      if (free(pathStart, end)) {
+      if (start > 0 && isGenericBoundaryBlock(text.charCodeAt(start - 1))) continue;
+      if (free(start, end)) {
         added.push({
           kind: "file",
-          start: pathStart,
+          start,
           end,
           target: {
             path: text.slice(pathStart, extEnd),
