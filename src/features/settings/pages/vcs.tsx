@@ -1199,6 +1199,12 @@ export const VCS_PAGES: PageSpec[] = [
           },
           {
             kind: "toggle",
+            key: "vcs.git.showSyncDetailsInProjectView",
+            label: "Also show incoming/outgoing commits and local changes in the Project view",
+            hint: "Only applies to projects with several Git repositories and when the branch is shown.",
+          },
+          {
+            kind: "toggle",
             key: "vcs.git.syncBranchOperations",
             label: "Execute branch operations on all repositories",
             hint: "Only applies to projects with several Git repositories.",
