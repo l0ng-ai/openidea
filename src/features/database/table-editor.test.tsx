@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
-import { getAction, isActionEnabled, registerAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled, registerAction } from "@/platform/actions";
 import { activate } from "./index";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
@@ -255,6 +255,38 @@ describe("table editor capabilities", () => {
       unregister();
       deactivate();
       useKeymap.setState({ overrides: previous });
+    }
+  });
+
+  it("focuses the WHERE and ORDER BY fields from actions and Escape returns to the grid (#10268)", async () => {
+    const uninstallFocus = installTableEditorFocus();
+    const deactivate = activate();
+    try {
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      const grid = await screen.findByRole("grid");
+      const where = screen.getByRole("textbox", { name: "WHERE filter" }) as HTMLInputElement;
+      const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
+      fireEvent.change(where, { target: { value: "name = 'Ann'", selectionStart: 0 } });
+      act(() => grid.focus());
+      expect(isActionEnabled("db.editFilterCriteria")).toBe(true);
+      expect(isActionEnabled("db.editOrdering")).toBe(true);
+
+      await act(() => executeAction("db.editFilterCriteria"));
+      expect(document.activeElement).toBe(where);
+      expect([where.selectionStart, where.selectionEnd]).toEqual([0, where.value.length]);
+      fireEvent.keyDown(where, { key: "Escape" });
+      expect(document.activeElement).toBe(grid);
+
+      act(() => grid.focus());
+      await act(() => executeAction("db.editOrdering"));
+      expect(document.activeElement).toBe(order);
+      fireEvent.keyDown(order, { key: "Escape" });
+      expect(document.activeElement).toBe(grid);
+    } finally {
+      deactivate();
+      uninstallFocus();
     }
   });
 

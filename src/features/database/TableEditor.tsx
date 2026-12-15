@@ -390,6 +390,12 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const r = viewRef.current?.getBoundingClientRect();
     if (page && r) setColumnsAt({ x: r.left + r.width / 2, y: r.top + 48 });
   };
+  const focusGrid = () => viewRef.current?.querySelector<HTMLElement>("[data-db-cell-grid]")?.focus();
+  handle.editFilter = (kind) => {
+    const input = viewRef.current?.querySelector<HTMLInputElement>(`[data-sql-filter="${kind}"] input`);
+    input?.focus();
+    input?.select();
+  };
   const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
   const showDdl = async () => {
     setDdlBusy(true);
@@ -533,6 +539,10 @@ export function TableEditor({ input }: { input: EditorInput }) {
             value={filterText}
             onChange={setFilterText}
             onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                focusGrid();
+                return;
+              }
               if (e.key === "Enter") showRows({ offset: 0, filter: filterText.trim() });
             }}
           />
@@ -551,7 +561,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onChange={setOrderDraft}
             onBlur={() => !orderInvalid && setOrderDraft(null)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setOrderDraft(null);
+              if (e.key === "Escape") {
+                setOrderDraft(null);
+                focusGrid();
+                return;
+              }
               if (e.key !== "Enter" || orderDraft === null) return;
               const next = parseOrderBy(orderDraft, names);
               if (!next) return;
