@@ -487,6 +487,8 @@ fn npm_plugin_version(root: &Path, spec: &ToolSpec) -> Option<(String, bool)> {
 }
 
 type BeforeReplace = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+/// Looks up a command the search path doesn't have (see [`Tools::with_locator`]).
+type Locator = std::sync::Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// Installer and detector over one tools directory.
 #[derive(Clone)]
@@ -512,6 +514,8 @@ pub struct Tools {
     downloads: ToolDownloadSettings,
     /// Runs just before an install replaces a tool's folder (see [`Self::with_before_replace`]).
     before_replace: Option<BeforeReplace>,
+    /// Finds commands the way their users do when they are not on the search path.
+    locator: Option<Locator>,
 }
 
 impl Tools {
@@ -539,6 +543,7 @@ impl Tools {
             vue_version: None,
             downloads: ToolDownloadSettings::default(),
             before_replace: None,
+            locator: None,
         }
     }
 
@@ -586,6 +591,21 @@ impl Tools {
     pub fn with_found_paths(mut self, found: BTreeMap<String, PathBuf>) -> Self {
         self.found = found;
         self
+    }
+
+    /// Reports what `locator` finds for a command missing from the search path as on the PATH, as
+    /// the command's users find it (lldb-dap through Xcode's `xcrun`). It runs while the tools are
+    /// listed, off the caller's thread.
+    pub fn with_locator(mut self, locator: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
+        self.locator = Some(std::sync::Arc::new(locator));
+        self
+    }
+
+    /// [`Self::which`], then the executables found outside the search path.
+    fn which_or_found(&self, cmd: &str) -> Option<PathBuf> {
+        self.which(cmd)
+            .or_else(|| self.found.get(cmd).cloned())
+            .or_else(|| self.locator.as_ref().and_then(|locate| locate(cmd)))
     }
 
     /// Runs per-project installs (see [`registry::Method::GemActive`]) in `dir`.
@@ -860,7 +880,7 @@ impl Tools {
         let Some(spec) = spec else {
             let u = usage?;
             let command = u.command.clone()?;
-            let path = self.which(&command).or_else(|| self.found.get(&command).cloned());
+            let path = self.which_or_found(&command);
             return Some(ToolInfo {
                 name: name.to_string(),
                 display_name: name.to_string(),
@@ -1019,7 +1039,7 @@ impl Tools {
                     _ => (ToolStatus::Missing, None, None),
                 }
             }
-            _ => match self.which(main).or_else(|| self.found.get(main).cloned()) {
+            _ => match self.which_or_found(main) {
                 Some(path) => {
                     let version = self.query_version(spec, &path);
                     (ToolStatus::OnPath, Some(path), version)
