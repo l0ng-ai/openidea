@@ -92,7 +92,7 @@ export function SqlFilterInput({
   };
   return (
     <>
-      <div className={styles.sqlInputWrap}>
+      <div className={styles.sqlInputWrap} data-sql-filter={kind}>
         <div ref={highlightRef} className={styles.sqlHighlight} aria-hidden="true">
           <SqlHighlight text={value} />
         </div>
