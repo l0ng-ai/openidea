@@ -14271,5 +14271,6 @@
   "Key": "键",
   "the expression before the dot,": "点号前的表达式，",
   "other variables (repeated ones are linked).": "其他变量（重复出现的会联动）。",
-  "Only for an expression at the start of a statement": "仅用于位于语句开头的表达式"
+  "Only for an expression at the start of a statement": "仅用于位于语句开头的表达式",
+  "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects": "在受信任的项目中修改项目的源代码、测试和排除文件夹、库以及模块 JDK"
 }

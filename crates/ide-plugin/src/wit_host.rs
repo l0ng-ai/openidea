@@ -4906,6 +4906,57 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     }
 }
 
+impl bindings::openidea::plugin::project_structure::Host for StoreData {
+    fn set(
+        &mut self,
+        project: Resource<ProjectRes>,
+        structure: bindings::openidea::plugin::project_structure::Structure,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::ProjectStructure) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let structure = crate::StructureContribution {
+            source_roots: structure.source_roots,
+            test_roots: structure.test_roots,
+            resource_roots: structure.resource_roots,
+            test_resource_roots: structure.test_resource_roots,
+            excluded: structure.excluded,
+            libraries: structure
+                .libraries
+                .into_iter()
+                .map(|l| crate::StructureLibrary {
+                    name: l.name,
+                    classes: l.classes,
+                    sources: l.sources,
+                    javadocs: l.javadocs,
+                    scope: l.scope,
+                })
+                .collect(),
+            modules: structure
+                .modules
+                .into_iter()
+                .map(|m| crate::StructureModule {
+                    path: m.path,
+                    jdk: m.jdk,
+                    language_level: m.language_level,
+                    dependencies: m
+                        .dependencies
+                        .into_iter()
+                        .map(|d| crate::StructureDependency {
+                            kind: d.kind,
+                            target: d.target,
+                            scope: d.scope,
+                            exported: d.exported,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))
+    }
+}
+
 impl bindings::openidea::plugin::extensions::Host for StoreData {
     fn contributions(&mut self, point: String) -> Fallible<Vec<bindings::openidea::plugin::extensions::Contribution>> {
         Ok(self

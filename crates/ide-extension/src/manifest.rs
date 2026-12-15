@@ -435,6 +435,9 @@ impl Manifest {
             if matches!(cap, Capability::BuildRun) {
                 self.needs_api(&format!("capability `{cap}`"), 23)?;
             }
+            if matches!(cap, Capability::ProjectStructure) {
+                self.needs_api(&format!("capability `{cap}`"), 24)?;
+            }
             if matches!(cap, Capability::ClipboardRead) {
                 self.needs_api(&format!("capability `{cap}`"), 11)?;
             }

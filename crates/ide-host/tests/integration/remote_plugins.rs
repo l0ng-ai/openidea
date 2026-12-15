@@ -1198,3 +1198,62 @@ async fn a_remote_command_reads_the_clipboard_of_the_desktop_window() {
     assert_eq!(reply, "text=from the desktop image=-");
     plugins.host().shutdown();
 }
+
+/// API 1.24 `project-structure.set` from a plugin of a remote project: the server's project
+/// takes the contribution live, and it stays out of the server's settings file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_projects_take_a_plugins_project_structure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop =
+        PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap();
+    let info = desktop.install_from_dir(&fixture("project-structure"), &Consent::all()).unwrap();
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let project = tmp.path().join("remote/demo");
+    std::fs::create_dir_all(project.join("java/app")).unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+    let base = tmp.path().join("server");
+    let peer_slot = Arc::new(OnceLock::new());
+    let sink_peer = peer_slot.clone();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_peer.clone(), Some(w.to_owned()))),
+        ..common::host_config(&base)
+    }));
+    let plugins = RemotePlugins::start(&base.join("data"), &host, peer_slot.clone()).unwrap();
+    let mut dispatcher = Dispatcher::standard();
+    plugins.register(&mut dispatcher);
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host.clone(), dispatcher, peer_slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    assert_eq!(sync(&peer, &desktop, &[]).await.missing, ["test.project-structure"]);
+    assert!(sync(&peer, &desktop, &["test.project-structure"]).await.failed.is_empty());
+
+    invoke(
+        &peer,
+        "plugin_run_command",
+        json!({
+            "pluginId": "test.project-structure",
+            "commandId": "set",
+            "arg": "source java/app\nmodule java/app||17\n",
+            "editor": null,
+        }),
+    )
+    .await
+    .unwrap();
+    let contributed = || {
+        host.project("main").is_ok_and(|p| {
+            let effective = p.settings.effective().project_structure;
+            p.roots().roots.iter().any(|r| r.path == "java/app")
+                && effective.modules.get("java/app").is_some_and(|m| m.language_level == "17")
+        })
+    };
+    until("the contributed Project Structure on the server", 20, contributed).await;
+    assert!(!project.join(".openidea/settings.toml").exists());
+    plugins.host().shutdown();
+}

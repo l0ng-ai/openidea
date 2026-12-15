@@ -7455,5 +7455,6 @@
   "Key": "Key",
   "the expression before the dot,": "the expression before the dot,",
   "other variables (repeated ones are linked).": "other variables (repeated ones are linked).",
-  "Only for an expression at the start of a statement": "Only for an expression at the start of a statement"
+  "Only for an expression at the start of a statement": "Only for an expression at the start of a statement",
+  "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects": "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects"
 }
