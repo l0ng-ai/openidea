@@ -148,6 +148,17 @@ describe("column matching", () => {
     expect(input.value).toBe("product_id");
   });
 
+  it.each(["where", "order"] as const)("stops loose matching after accepting a completion in %s", (kind) => {
+    render(<Example kind={kind} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "proid");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("product_id");
+    type(input, "oid");
+    expect(screen.queryByRole("option", { name: /product_id/ })).toBeNull();
+  });
+
   it("lists prefix matches first after Ctrl+Space", () => {
     render(<Example kind="where" />);
     const input = screen.getByRole("textbox") as HTMLInputElement;
