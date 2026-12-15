@@ -23,7 +23,8 @@ export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<read
     // Paste treats a quote at the start of a field as the opening delimiter.
     return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
   };
-  const lines = rows.map((r) => r.map(clean).join("\t"));
+  // A final empty record would look like a trailing newline to the paste reader.
+  const lines = rows.map((r, i) => (i === rows.length - 1 && r.length === 1 && !r[0] ? '""' : r.map(clean).join("\t")));
   if (header) lines.unshift(header.map(clean).join("\t"));
   return lines.join("\n");
 }
