@@ -77,6 +77,28 @@ pub(crate) fn ready(
     }
 }
 
+/// Whether this configuration uses the local PHPUnit or Pest coverage runner.
+pub fn is_php_test(config: &RunConfig) -> bool {
+    php_runner(config).is_some()
+}
+
+/// Runner name and position of its first option, after the script when launched through PHP.
+fn php_runner(config: &RunConfig) -> Option<(&'static str, usize)> {
+    if config.kind != "phpunit" {
+        return None;
+    }
+    let command = config.command.rsplit(['/', '\\']).next()?;
+    let (runner, at) = match command {
+        "php" | "php.exe" => (config.args.first()?.rsplit(['/', '\\']).next()?, 1),
+        _ => (command, 0),
+    };
+    match runner {
+        "phpunit" | "phpunit.bat" | "phpunit.phar" => Some(("PHPUnit", at)),
+        "pest" | "pest.bat" | "pest.phar" => Some(("Pest", at)),
+        _ => None,
+    }
+}
+
 /// How to run `config` with coverage. `out` is an empty directory for the run's
 /// data; it must exist (the Gradle init script is written there). Probes tools,
 /// so call it from a blocking thread.
@@ -85,6 +107,9 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
         return xcode(root, config, out);
     }
     let dir = wrap::run_dir(root, config);
+    if let Some((runner, at)) = php_runner(config) {
+        return php(config, &dir, out, runner, at);
+    }
     let program = program_name(&config.command);
     let first = config.args.first().map(String::as_str).unwrap_or_default();
     match program.as_str() {
@@ -106,6 +131,30 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
             None => unsupported(format!("No coverage runner is known for '{}'.", config.name)),
         },
     }
+}
+
+fn php(config: &RunConfig, dir: &Path, out: &Path, runner: &str, at: usize) -> CoveragePrepared {
+    for arg in &config.args[at..] {
+        match arg.split_once('=').map_or(arg.as_str(), |(name, _)| name) {
+            "--no-coverage" => {
+                return unsupported("Remove --no-coverage from the PHP test configuration to run with coverage.");
+            }
+            "--coverage-cobertura" => {
+                return unsupported("Remove --coverage-cobertura so the IDE can choose the report path.");
+            }
+            _ => {}
+        }
+    }
+    let mut launch = config.clone();
+    launch.args.splice(at..at, [s("--coverage-cobertura"), path(&out.join("coverage.cobertura.xml"))]);
+    launch.env.insert(s("XDEBUG_MODE"), s("coverage"));
+    let report = CoverageReportSpec::Cobertura {
+        runner: s(runner),
+        dir: out.into(),
+        base: dir.into(),
+        hint: s("Enable Xdebug or PCOV and configure the PHPUnit source filter."),
+    };
+    CoveragePrepared::Ready { runner: s(runner), launch: Box::new(launch), report }
 }
 
 fn cargo(config: &RunConfig, dir: &Path, out: &Path) -> CoveragePrepared {
@@ -400,6 +449,97 @@ mod tests {
         match p {
             CoveragePrepared::Ready { launch, report, .. } => (launch, report),
             other => panic!("not ready: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn php_coverage_keeps_the_runner_and_selected_test() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("coverage data");
+        for (command, script, runner) in [
+            ("phpunit", None, "PHPUnit"),
+            ("vendor/bin/pest", None, "Pest"),
+            (r"C:\My Project\vendor\bin\phpunit.bat", None, "PHPUnit"),
+            ("tools/pest.phar", None, "Pest"),
+            ("php", Some("vendor/bin/phpunit"), "PHPUnit"),
+            (r"C:\PHP\php.exe", Some(r"my tools\pest.phar"), "Pest"),
+        ] {
+            let mut config = cfg("phpunit", command, &["-c", "phpunit.xml", "--filter", "testDuty", "DutyTest.php"]);
+            if let Some(script) = script {
+                config.args.insert(0, s(script));
+            }
+            config.cwd = Some("app".into());
+            config.env.insert(s("XDEBUG_MODE"), s("debug"));
+            config.env.insert(s("APP_ENV"), s("test"));
+            let original = config.clone();
+            let plan = prepare(root.path(), &config, &out);
+            let (run, report) = launch(&plan);
+            let mut expected = original.clone();
+            let at = usize::from(script.is_some());
+            expected.args.splice(at..at, [s("--coverage-cobertura"), path(&out.join("coverage.cobertura.xml"))]);
+            expected.env.insert(s("XDEBUG_MODE"), s("coverage"));
+            assert_eq!(run, &expected);
+            assert_eq!(config, original);
+            assert!(matches!(report, CoverageReportSpec::Cobertura { runner: label, dir, base, .. }
+                if label == runner && dir.0 == out && base.0 == root.path().join("app")));
+        }
+    }
+
+    #[test]
+    fn php_coverage_reads_only_this_runs_class_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("first run");
+        std::fs::create_dir(&out).unwrap();
+        let config = cfg("phpunit", "vendor/bin/pest", &[]);
+        let plan = prepare(root.path(), &config, &out);
+        let (run, report) = launch(&plan);
+        std::fs::write(
+            &run.args[1],
+            r#"<coverage><sources><source>src/Shipping</source></sources>
+                <packages><package name="Charges.php"><classes><class filename="Charges.php">
+                <methods><method name="dutyFree"><lines><line number="16" hits="2"/></lines></method></methods>
+                <lines><line number="16" hits="2"/><line number="21" hits="0"/></lines>
+                </class></classes></package></packages></coverage>"#,
+        )
+        .unwrap();
+        let suite = crate::collect(report).unwrap();
+        assert_eq!(suite.runner, "Pest");
+        assert!(!suite.has_branches);
+        assert_eq!(suite.files.len(), 1);
+        let file = &suite.files[0];
+        assert_eq!(file.path.0, root.path().join("src/Shipping/Charges.php"));
+        assert_eq!((file.lines_covered, file.lines_total), (1, 2));
+        assert_eq!((file.lines[0].line, file.lines[0].hits), (15, 2));
+        assert_eq!((file.lines[1].line, file.lines[1].hits), (20, 0));
+
+        let next = prepare(root.path(), &config, &root.path().join("second run"));
+        let error = crate::collect(launch(&next).1).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the run produced no coverage report. Enable Xdebug or PCOV and configure the PHPUnit source filter."
+        );
+    }
+
+    #[test]
+    fn php_coverage_rejects_conflicting_flags_and_skips_wrappers() {
+        let root = tempfile::tempdir().unwrap();
+        for flag in ["--no-coverage", "--no-coverage=1", "--coverage-cobertura", "--coverage-cobertura=own.xml"] {
+            let config = cfg("phpunit", "php", &["vendor/bin/pest", flag, "own.xml"]);
+            let plan = prepare(root.path(), &config, root.path());
+            let option = flag.split('=').next().unwrap();
+            assert!(matches!(plan, CoveragePrepared::Unsupported { reason } if reason.contains(option)));
+        }
+        for config in [
+            cfg("shell", "phpunit", &[]),
+            cfg("php", "php", &["vendor/bin/pest"]),
+            cfg("phpunit", "composer", &["test"]),
+            cfg("phpunit", "php.cmd", &["vendor/bin/pest"]),
+            cfg("phpunit", r"tools\php.bat", &["phpunit.phar"]),
+            cfg("phpunit", "php", &["-d", "xdebug.mode=coverage", "vendor/bin/phpunit"]),
+            cfg("phpunit", "php", &["test.php"]),
+            cfg("phpunit", "my-pest", &[]),
+        ] {
+            assert!(matches!(prepare(root.path(), &config, root.path()), CoveragePrepared::Unsupported { .. }));
         }
     }
 
