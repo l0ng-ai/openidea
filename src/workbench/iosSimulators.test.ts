@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { IosSimulator, RunConfig } from "@/platform/ipc";
-import { currentIosSimulator, iosSimulatorFor, refreshIosSimulators, useIosSimulators } from "./iosSimulators";
+import {
+  currentIosSimulator,
+  iosSimulatorFor,
+  refreshIosSimulators,
+  useIosSimulators,
+  watchIosSimulators,
+} from "./iosSimulators";
 
 vi.mock("./contributions", () => ({ notifications: () => ({ notify: vi.fn() }) }));
 
@@ -79,5 +85,18 @@ describe("refreshIosSimulators", () => {
     iosSimulators.mockResolvedValueOnce({ status: "error", error: { kind: "unavailable", message: "simctl failed" } });
     await refreshIosSimulators();
     expect(useIosSimulators.getState()).toMatchObject({ list: [sim("A")], error: "simctl failed" });
+  });
+});
+
+describe("watchIosSimulators", () => {
+  it("keeps the listing while another mounted copy of the chooser unmounts", async () => {
+    iosSimulators.mockResolvedValue({ status: "ok", data: [sim("A")] });
+    const first = watchIosSimulators("/app");
+    const second = watchIosSimulators("/app");
+    first();
+    await vi.waitFor(() => expect(useIosSimulators.getState().list).toEqual([sim("A")]));
+    expect(useIosSimulators.getState().root).toBe("/app");
+    second();
+    expect(useIosSimulators.getState()).toMatchObject({ list: null, root: null });
   });
 });
