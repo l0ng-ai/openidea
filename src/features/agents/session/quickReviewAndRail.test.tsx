@@ -86,13 +86,14 @@ describe("Edit card quick review", () => {
 });
 
 describe("Stream TurnRail", () => {
-  const userEntry = (text: string): AgentEntry => ({
+  const userEntry = (text: string, overrides: Partial<Extract<AgentEntry, { type: "user" }>> = {}): AgentEntry => ({
     type: "user",
     text,
     attachments: [],
     images: [],
     sentMs: 1000,
     steered: false,
+    ...overrides,
   });
   const agentEntry = (text: string): AgentEntry => ({
     type: "agent",
@@ -212,5 +213,150 @@ describe("Stream TurnRail", () => {
     // Clicking Turn #1 in TurnRail loads earlier history on demand so Turn 0 mounts and becomes reachable.
     fireEvent.click(ticks()[0]!);
     expect(await screen.findByText("Turn 0")).toBeInTheDocument();
+  });
+
+  it("includes steered user messages as sub-turns without shifting subsequent turn numbers", () => {
+    const task = makeTask({ id: "steered-rail-test" });
+    const { container } = render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={[
+          userEntry("First question"),
+          agentEntry("One"),
+          userEntry("Second question"),
+          agentEntry("Working on second"),
+          userEntry("Steered follow-up one", { steered: true }),
+          agentEntry("Adjusted"),
+          userEntry("Steered follow-up two", { steered: true }),
+          agentEntry("Adjusted again"),
+          userEntry("Third question"),
+          agentEntry("Three"),
+        ]}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    const ticks = within(nav).getAllByRole("button");
+    expect(ticks.map((t) => t.getAttribute("aria-label"))).toEqual([
+      "#1 First question",
+      "#2 Second question",
+      "#2.1 Steered follow-up one",
+      "#2.2 Steered follow-up two",
+      "#3 Third question",
+    ]);
+    expect(ticks[2]).toHaveAttribute("data-steered", "");
+    expect(ticks[3]).toHaveAttribute("data-steered", "");
+    expect(ticks[4]).not.toHaveAttribute("data-steered");
+    expect(ticks[4]).toHaveAttribute("aria-current", "location");
+
+    // Steered rows carry data-turn-row so clicking them jumps directly to the row.
+    expect(container.querySelector('[data-turn-row="4"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-turn-row="6"]')).toBeInTheDocument();
+    fireEvent.click(ticks[2]!);
+    expect(ticks[2]).toHaveAttribute("aria-current", "location");
+  });
+
+  it("excludes synthetic recovery and swarm notice entries and cleans structured question replies", () => {
+    const task = makeTask({ id: "synthetic-rail-test" });
+    const structuredReply = `<send_user_message_question_reply>${JSON.stringify([
+      { questionItemId: "q1", question: "Pick target?", answer: "Production" },
+    ])}</send_user_message_question_reply>`;
+    const { container } = render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={[
+          userEntry("First prompt"),
+          agentEntry("One"),
+          userEntry("Continue after close", { recovery: "windowClose" }),
+          userEntry("[Swarm] Worker finished"),
+          userEntry(structuredReply),
+          agentEntry("Two"),
+          userEntry("Steered latest prompt", { steered: true }),
+          agentEntry("Three"),
+        ]}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    const ticks = within(nav).getAllByRole("button");
+    expect(ticks.map((t) => t.getAttribute("aria-label"))).toEqual([
+      "#1 First prompt",
+      "#2 Pick target? Production",
+      "#2.1 Steered latest prompt",
+    ]);
+    expect(ticks[2]).toHaveAttribute("aria-current", "location");
+    expect(container.querySelector('[data-turn-row="2"]')).toBeNull();
+    expect(container.querySelector('[data-turn-row="3"]')).toBeNull();
+  });
+
+  it("advances the active turn tick immediately when a new steered message arrives at the end", () => {
+    const task = makeTask({ id: "active-advance-test" });
+    const baseEntries: AgentEntry[] = [
+      userEntry("First prompt"),
+      agentEntry("One"),
+      userEntry("Second prompt"),
+      agentEntry("Two"),
+      userEntry("Third prompt"),
+      agentEntry("Three"),
+    ];
+    const { rerender } = render(
+      <Stream
+        task={task}
+        revision={0}
+        entries={baseEntries}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Conversation turns" });
+    // Clicking tick #1 pins activeTurnRow to row 0.
+    fireEvent.click(within(nav).getByRole("button", { name: "#1 First prompt" }));
+    expect(within(nav).getByRole("button", { name: "#1 First prompt" })).toHaveAttribute("aria-current", "location");
+
+    // Sending a steered message appends a new user turn and snaps the active tick to it.
+    rerender(
+      <Stream
+        task={task}
+        revision={1}
+        entries={[...baseEntries, userEntry("Steered smoke test", { steered: true }), agentEntry("Running")]}
+        loadError={null}
+        subagent={null}
+        fontZoom={0}
+        drafts={{ current: new Map() }}
+        finding={false}
+        findFocus={0}
+        onCloseFind={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    expect(within(nav).getByRole("button", { name: "#3.1 Steered smoke test" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
   });
 });
