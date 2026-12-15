@@ -1612,7 +1612,7 @@ fn nested_cmake_projects_use_their_own_presets() {
     // The settings' explicit profiles describe the root project only, never nested ones.
     let settings = CMakeSettings {
         profiles: Some(vec![CMakeProfile::default()]),
-        enabled_presets: Some(vec!["dev".into()]),
+        enabled_presets: vec!["dev".into()],
         ..Default::default()
     };
     let configs = ide_run::detect_with_cmake(dir.path(), &[], &settings, &[]);
@@ -1621,15 +1621,13 @@ fn nested_cmake_projects_use_their_own_presets() {
     assert!(ids[0].contains("cmake:profile:configure") && ids[0].contains("one"), "{ids:?}");
     // Without presets, the nested project without any keeps the automatic discovery.
     assert!(configs.iter().any(|c| c.id.contains("two") && c.args.first().is_some_and(|a| a == "-S")));
-    // Presets can be ignored, or all turned off. With no saved selection they are used.
-    let ignored =
-        CMakeSettings { ignore_presets: true, enabled_presets: Some(vec!["dev".into()]), ..Default::default() };
-    assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &ignored, &[])).is_empty());
-    let none = CMakeSettings { enabled_presets: Some(vec![]), ..Default::default() };
-    assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &none, &[])).is_empty());
-    let ids = preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &CMakeSettings::default(), &[]));
-    assert_eq!(ids.len(), 1, "{ids:?}");
-    assert!(ids[0].contains("one"), "{ids:?}");
+    // Presets are disabled until enabled (as in CLion), and can all be ignored.
+    for settings in [
+        CMakeSettings { ignore_presets: true, enabled_presets: vec!["dev".into()], ..Default::default() },
+        CMakeSettings::default(),
+    ] {
+        assert!(preset_configures(&ide_run::detect_with_cmake(dir.path(), &[], &settings, &[])).is_empty());
+    }
 }
 
 #[test]

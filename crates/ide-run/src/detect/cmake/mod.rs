@@ -308,10 +308,9 @@ pub(crate) fn refresh_saved(saved: &mut RunConfig, detected: &RunConfig) {
 
 /// A profile's build directory when it names none, as CLion: `cmake-build-debug`, or
 /// `cmake-build-default` for the "Default" (empty) build type.
-/// The build directory of the active CMake profile (or preset), absolute: where its
-/// `compile_commands.json` is. With no saved selection every visible preset is enabled, so this
-/// is that preset's `binaryDir`. `None` when nothing is enabled (automatic discovery of
-/// configured build directories has no active one).
+/// The build directory of the active CMake profile (or enabled preset), absolute: where its
+/// `compile_commands.json` is. `None` without saved profiles or enabled presets (the automatic
+/// discovery of configured build directories has no active one).
 pub fn active_build_dir(
     root: &Path,
     settings: &ide_core::settings::CMakeSettings,
@@ -575,11 +574,7 @@ mod tests {
             r#"{"version": 3, "configurePresets": [{"name": "dev", "binaryDir": "${sourceDir}/build/${presetName}"}]}"#,
         )
         .unwrap();
-        // No saved selection: the preset is the active profile.
-        let dir = active_build_dir(root, &ide_core::settings::CMakeSettings::default(), &[]).unwrap();
-        assert!(dir.ends_with("build/dev"), "{}", dir.display());
-        let presets =
-            ide_core::settings::CMakeSettings { enabled_presets: Some(vec!["dev".into()]), ..Default::default() };
+        let presets = ide_core::settings::CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
         let dir = active_build_dir(root, &presets, &[]).unwrap();
         assert!(dir.ends_with("build/dev"), "{}", dir.display());
     }
@@ -735,7 +730,7 @@ mod tests {
             )],
         );
         let mut settings = ide_core::settings::CMakeSettings {
-            enabled_presets: Some(vec!["dev".into(), "bare".into()]),
+            enabled_presets: vec!["dev".into(), "bare".into()],
             ..Default::default()
         };
         let detect_active = |settings: &ide_core::settings::CMakeSettings, toolchains: &[_]| {
@@ -793,8 +788,7 @@ mod tests {
             r#"{"version":3,"configurePresets":[{"name":"dev","binaryDir":"out","cacheVariables":{"CMAKE_BUILD_TYPE":"Debug"}}]}"#,
         )
         .unwrap();
-        let settings =
-            ide_core::settings::CMakeSettings { enabled_presets: Some(vec!["dev".into()]), ..Default::default() };
+        let settings = ide_core::settings::CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
         let profiles = presets::profiles(root, &settings, &[]).unwrap();
         assert_eq!(profiles[0].build_type, "Debug");
 
@@ -882,7 +876,9 @@ build demo: C_EXECUTABLE_LINKER__demo_Debug src/main.c.obj
             ),
         )
         .unwrap();
-        let profiles = presets::profiles(root.path(), &ide_core::settings::CMakeSettings::default(), &[]).unwrap();
+        let settings =
+            ide_core::settings::CMakeSettings { enabled_presets: vec!["debug".into()], ..Default::default() };
+        let profiles = presets::profiles(root.path(), &settings, &[]).unwrap();
         assert_eq!(profiles[0].name, "debug");
         assert!(profiles[0].build_dir.replace('\\', "/").ends_with("app/debug"), "{}", profiles[0].build_dir);
         assert_eq!(profiles[0].generator, "Ninja");

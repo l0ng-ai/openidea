@@ -25,29 +25,20 @@ const NOT_INHERITED: [&str; 5] = ["name", "hidden", "inherits", "description", "
 const MERGED: [&str; 2] = ["cacheVariables", "environment"];
 
 /// Every profile Settings › CMake lists: the explicit ones, then one per usable configure preset
-/// of `root`. With no saved selection every visible preset is enabled; `enabled_presets` is that
-/// selection once the user makes one. A broken presets file is logged and lists no preset.
+/// of `root`, enabled when `enabled_presets` names it. A broken presets file is logged and lists
+/// no preset: detection never fails.
 pub fn listed(root: &Path, settings: &CMakeSettings) -> Vec<CMakeProfile> {
     let mut out = settings.profiles.clone().unwrap_or_default();
     if !settings.ignore_presets {
         match load(root) {
             Ok(presets) => out.extend(presets.into_iter().map(|mut p| {
-                p.enabled = preset_enabled(settings, p.preset.as_ref().map(|r| r.configure.as_str()));
+                p.enabled = settings.enabled_presets.iter().any(|e| Some(e) == p.preset.as_ref().map(|r| &r.configure));
                 p
             })),
             Err(e) => warn_once(root, e),
         }
     }
     out
-}
-
-/// Absent selection enables every preset. A saved list (possibly empty) is the user's choice.
-fn preset_enabled(settings: &CMakeSettings, name: Option<&str>) -> bool {
-    let Some(name) = name else { return false };
-    match &settings.enabled_presets {
-        None => true,
-        Some(names) => names.iter().any(|enabled| enabled == name),
-    }
 }
 
 /// The profiles build, run and debug use: the enabled ones, the active one first (CLion's
@@ -708,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_are_enabled_until_turned_off_and_the_active_profile_comes_first() {
+    fn presets_are_listed_disabled_until_enabled_and_the_active_profile_comes_first() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(profiles(root.path(), &CMakeSettings::default(), &[]), None);
         write(
@@ -719,17 +710,13 @@ mod tests {
                 {"name": "two", "binaryDir": "b2"}]}),
         );
         let mut settings = CMakeSettings::default();
-        // No selection yet: every visible preset is a profile, so the preset's build directory
-        // (which may sit outside the source tree) is used instead of an in-tree cache.
+        // Listed, but like CLion's imported presets disabled: automatic discovery stays.
         let listed_names = listed(root.path(), &settings);
         assert_eq!(names(&listed_names), ["one", "two"]);
-        assert!(listed_names.iter().all(|p| p.enabled));
+        assert!(listed_names.iter().all(|p| !p.enabled));
         assert_eq!(listed_names[0].toolchain, "MinGW");
-        assert_eq!(names(&profiles(root.path(), &settings, &[]).unwrap()), ["one", "two"]);
-        settings.enabled_presets = Some(vec![]);
-        assert!(listed(root.path(), &settings).iter().all(|p| !p.enabled));
         assert_eq!(profiles(root.path(), &settings, &[]), None);
-        settings.enabled_presets = Some(vec!["two".into(), "one".into()]);
+        settings.enabled_presets = vec!["two".into(), "one".into()];
         let explicit = |name: &str, enabled| CMakeProfile { name: name.into(), enabled, ..Default::default() };
         settings.profiles = Some(vec![explicit("Mine", true), explicit("Off", false)]);
         assert_eq!(names(&listed(root.path(), &settings)), ["Mine", "Off", "one", "two"]);
@@ -778,7 +765,8 @@ mod tests {
         fs::create_dir_all(&build).unwrap();
         fs::write(build.join("CMakeCache.txt"), format!("CMAKE_COMMAND:INTERNAL={}\n", slash(&cmake))).unwrap();
         write(root.path(), PROJECT, json!({"version": 10, "configurePresets": [{"name": "dev", "binaryDir": "out"}]}));
-        let used = profiles(root.path(), &CMakeSettings::default(), &[]).unwrap();
+        let dev = CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
+        let used = profiles(root.path(), &dev, &[]).unwrap();
         assert_eq!(used[0].cmake_program.as_deref(), Some(cmake.as_path()));
         // A preset that has not been configured yet still uses that CMake: the one on PATH
         // may be too old to read the same presets file.
@@ -790,7 +778,8 @@ mod tests {
                 {"name": "two", "binaryDir": "fresh"}
             ]}),
         );
-        let used = profiles(root.path(), &CMakeSettings::default(), &[]).unwrap();
+        let both = CMakeSettings { enabled_presets: vec!["one".into(), "two".into()], ..Default::default() };
+        let used = profiles(root.path(), &both, &[]).unwrap();
         assert!(used.iter().all(|p| p.cmake_program.as_deref() == Some(cmake.as_path())));
         assert_eq!(
             parse_cmake_version("cmake version 4.1.2 (CMake; JetBrains IDE bundle; build 36)\n"),
@@ -818,7 +807,7 @@ mod tests {
                 {"name": "plain", "binaryDir": "out/plain"}]}),
         );
         let settings = CMakeSettings {
-            enabled_presets: Some(["cache", "file", "file-var", "vs", "multi", "plain"].map(String::from).to_vec()),
+            enabled_presets: ["cache", "file", "file-var", "vs", "multi", "plain"].map(String::from).to_vec(),
             ..Default::default()
         };
         let mingw = Toolchain {

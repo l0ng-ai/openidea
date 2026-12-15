@@ -6,7 +6,7 @@ export type CMakeProfileValid = Required<Omit<CMakeProfile, "preset">>;
 export interface CMakeValid {
   profiles?: CMakeProfileValid[];
   ignorePresets?: boolean;
-  /** Absent: every visible preset is enabled. A list is the user's selection and may be empty. */
+  /** Presets are listed disabled until named here, as in CLion. */
   enabledPresets?: string[];
   /** The profile the toolbar switcher picked; empty = the first enabled one. */
   activeProfile?: string;

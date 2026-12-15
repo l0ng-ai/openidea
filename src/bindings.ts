@@ -7364,11 +7364,10 @@ export type CMakeSettings_Deserialize = {
 	 */
 	ignorePresets?: boolean,
 	/**
-	 *  Configure presets (by name) enabled as profiles. Absent: every visible preset is enabled,
-	 *  so a project that builds through `CMakePresets.json` is recognized without a settings
-	 *  change. `Some` is the user's selection and may be empty.
+	 *  Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+	 *  disabled until enabled here.
 	 */
-	enabledPresets?: string[] | null,
+	enabledPresets?: string[],
 	/**
 	 *  The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
 	 *  empty or unknown = the first enabled one.
@@ -7386,11 +7385,10 @@ export type CMakeSettings_Serialize = {
 	 */
 	ignorePresets: boolean,
 	/**
-	 *  Configure presets (by name) enabled as profiles. Absent: every visible preset is enabled,
-	 *  so a project that builds through `CMakePresets.json` is recognized without a settings
-	 *  change. `Some` is the user's selection and may be empty.
+	 *  Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+	 *  disabled until enabled here.
 	 */
-	enabledPresets?: string[] | null,
+	enabledPresets: string[],
 	/**
 	 *  The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
 	 *  empty or unknown = the first enabled one.
