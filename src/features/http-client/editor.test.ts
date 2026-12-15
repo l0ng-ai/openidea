@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { copyAtCaret, httpEditorExtension, refreshRequests, requestAtCaret, requestsField, runAtCaret } from "./editor";
+import { useEditorRegistry } from "@/editor/api";
+import {
+  copyAsCurlMenuItems,
+  copyAtCaret,
+  httpEditorExtension,
+  refreshRequests,
+  requestAtCaret,
+  requestBlockAtLine,
+  requestsField,
+  runAtCaret,
+} from "./editor";
 import { copyAsCurl, parseRequests, runRequest } from "./store";
 
 vi.mock("./store", async (importOriginal) => ({
@@ -117,4 +127,122 @@ describe.each(["request", "run"] as const)("%s gutter", (kind) => {
       }
     },
   );
+});
+
+describe("Copy / Paste Special for HTTP request blocks", () => {
+  const path = "/project/api.http";
+  const doc = [
+    "import ./auth.http",
+    "### First",
+    "GET https://example.test/one",
+    "Accept: application/json",
+    "",
+    "### Second",
+    "# comment",
+    "POST https://example.test/two",
+    "Content-Type: application/json",
+    "",
+    '{"name": "Ada"}',
+    "",
+    "### Run",
+    "run #login",
+  ].join("\n");
+  const blocks = [
+    {
+      index: 0,
+      kind: "request",
+      name: "First",
+      method: "GET",
+      url: "https://example.test/one",
+      line: 2,
+      startLine: 2,
+      endLine: 3,
+    },
+    {
+      index: 1,
+      kind: "request",
+      name: "Second",
+      method: "POST",
+      url: "https://example.test/two",
+      line: 7,
+      startLine: 6,
+      endLine: 10,
+    },
+    {
+      index: 2,
+      kind: "run",
+      name: null,
+      method: "RUN",
+      url: "#login",
+      line: 13,
+      startLine: 13,
+      endLine: 13,
+    },
+  ];
+
+  it("offers Convert to cURL and Copy only on HTTP request blocks", async () => {
+    vi.mocked(parseRequests).mockResolvedValueOnce(blocks);
+    const view = new EditorView({ state: EditorState.create({ doc, extensions: [requestsField] }) });
+    useEditorRegistry.setState({ active: { ctx: { doc: 1, path, language: "http" }, view } as never });
+    try {
+      await refreshRequests(view);
+      // Lines inside request blocks: request line, headers, preamble comment, JSON body.
+      for (const line of [2, 3, 6, 7, 8, 9, 10]) {
+        expect(copyAsCurlMenuItems({ paths: [path], text: doc, line })).toEqual([
+          { kind: "action", action: "http.copyAsCurl" },
+        ]);
+      }
+      // Outside request blocks: import directive, separators, blank lines, run directive.
+      for (const line of [0, 1, 4, 5, 11, 12, 13]) {
+        expect(copyAsCurlMenuItems({ paths: [path], text: doc, line })).toEqual([]);
+      }
+      // Wrong path or non-HTTP language.
+      expect(copyAsCurlMenuItems({ paths: ["/project/other.http"], text: doc, line: 2 })).toEqual([]);
+      useEditorRegistry.setState({ active: { ctx: { doc: 1, path, language: "plaintext" }, view } as never });
+      expect(copyAsCurlMenuItems({ paths: [path], text: doc, line: 2 })).toEqual([]);
+    } finally {
+      useEditorRegistry.setState({ active: null });
+      view.destroy();
+    }
+  });
+
+  it("keeps matching an edited request block before debounce re-parse and ignores deleted blocks", async () => {
+    vi.mocked(parseRequests).mockResolvedValueOnce(blocks);
+    const view = new EditorView({ state: EditorState.create({ doc, extensions: [requestsField] }) });
+    try {
+      await refreshRequests(view);
+      // Insert a line inside the second request's JSON body: block becomes stale until re-parsed.
+      const bodyLine = view.state.doc.line(11);
+      view.dispatch({ changes: { from: bodyLine.from, insert: '  "role": "admin",\n' } });
+      expect(requestBlockAtLine(view.state, 10)?.index).toBe(1);
+      expect(requestBlockAtLine(view.state, 11)?.index).toBe(1);
+      expect(requestAtCaret(view)).toBeNull();
+
+      // Deleting the first request entirely leaves an empty line that should not match.
+      const firstFrom = view.state.doc.line(3).from;
+      const firstTo = view.state.doc.line(4).to;
+      view.dispatch({ changes: { from: firstFrom, to: firstTo, insert: "" } });
+      expect(requestBlockAtLine(view.state, 2)).toBeNull();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("copies the specific request block at the caret when invoked on a multi-request file", async () => {
+    vi.clearAllMocks();
+    vi.mocked(parseRequests).mockResolvedValue(blocks);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.indexOf('"Ada"') },
+        extensions: [requestsField],
+      }),
+    });
+    try {
+      await copyAtCaret(view, path);
+      expect(copyAsCurl).toHaveBeenCalledExactlyOnceWith(path, doc, 1);
+    } finally {
+      view.destroy();
+    }
+  });
 });
