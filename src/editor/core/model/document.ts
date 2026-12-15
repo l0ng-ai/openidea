@@ -27,6 +27,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
+import { isJavaAnalyzerCachePath } from "@/platform/libraryOrigin";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
@@ -153,6 +154,18 @@ const REFRESH_DELAY = 450;
  * functions, types and members, Scala keywords, types and definitions.
  */
 const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "scala", "shellscript", "fsharp", "fsharp.signature"]);
+
+/**
+ * A materialized library source is read-only even though it is a real, writable file on disk:
+ * java-analyzer extracts JDK and Maven sources (and decompiles stubs) into its cache, and those
+ * copies must stay uneditable just like an archive-backed External Libraries entry. This must not
+ * depend on the navigation path calling `markLibraryFile` — a tab restored from a session, opened
+ * from search, or reloaded after a source attachment can reach the same file without that call.
+ */
+function isForcedReadOnlyPath(path: string): boolean {
+  return isJavaAnalyzerCachePath(path) || isLibraryPath(path);
+}
+
 function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
@@ -160,7 +173,7 @@ function bannerFor(info: DocumentInfo): Banner {
   if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
   if (info.large) return "codeInsightDisabled";
   // Library sources are read-only without a notice, as in IDEA; the status bar's lock shows it.
-  return info.readOnly && !isLibraryPath(info.path) ? "readOnly" : null;
+  return info.readOnly && !isForcedReadOnlyPath(info.path) ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */
@@ -347,8 +360,9 @@ export class DocModel {
       encoding: info.encoding,
       hasBom: info.hasBom,
       lineEnding: info.lineEnding,
-      // Library sources (External Libraries) open read-only, like IDEA's.
-      readOnly: info.readOnly || (!this.virtual && isLibraryPath(info.path)),
+      // Library sources (External Libraries) open read-only, like IDEA's — including sources
+      // java-analyzer materialized to real files in its cache (JDK / Maven / decompiled stubs).
+      readOnly: info.readOnly || (!this.virtual && isForcedReadOnlyPath(info.path)),
       dirty: info.dirty,
       canReloadEncoding: info.canReloadEncoding,
       banner: bannerFor(info),
@@ -440,8 +454,9 @@ export class DocModel {
 
   /** The file was made read-only or writable outside the IDE. */
   onBackendReadOnly(readOnly: boolean) {
-    // Library sources stay read-only, as when they open.
-    this.setReadOnly(readOnly || (!this.virtual && isLibraryPath(this.path)));
+    // Library sources stay read-only, as when they open — a backend "writable" event for a
+    // materialized library source must not let the user edit it.
+    this.setReadOnly(readOnly || (!this.virtual && isForcedReadOnlyPath(this.path)));
   }
 
   private applyBackendClean() {
@@ -716,7 +731,7 @@ export class DocModel {
     this.setMeta({
       readOnly,
       banner: readOnly
-        ? (banner ?? (this.virtual || isLibraryPath(this.path) ? null : "readOnly"))
+        ? (banner ?? (this.virtual || isForcedReadOnlyPath(this.path) ? null : "readOnly"))
         : banner === "readOnly"
           ? null
           : banner,

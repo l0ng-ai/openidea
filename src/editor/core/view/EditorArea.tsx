@@ -27,6 +27,7 @@ import { setContext } from "@/platform/context";
 import { useEditorPrefs } from "@/platform/editorSettings";
 import { basename, dirname } from "@/platform/project";
 import {
+  isJavaAnalyzerCachePath,
   isMaterializedJavaCandidate,
   requestLibrarySourceOrigin,
   sourceOriginContainer,
@@ -90,6 +91,7 @@ import {
   type VirtualInputData,
 } from "../controller";
 import { useDocMeta } from "../model/document";
+import { pinnedModuleInfoTabIcon } from "./moduleInfoTabIcon";
 import { MIN_SPLIT_SIZE, registerSplit } from "../splitSizes";
 import { inputDirty } from "../model/customDocuments";
 import { nodeId, type LayoutNode, type SplitEdge, type Tab } from "../model/tabs";
@@ -429,7 +431,9 @@ function PaneView({ paneId }: { paneId: string }) {
         verbatim: true,
         icon: showFileIcon
           ? t.input.kind === "file" && t.input.path
-            ? (tabIcons[i] ?? (origin?.decompiled ? fileIconName(full) : file?.icon))
+            ? (tabIcons[i] ??
+              pinnedModuleInfoTabIcon(t.input.path, isLibrary || isJavaAnalyzerCachePath(t.input.path)) ??
+              (origin?.decompiled ? fileIconName(full) : file?.icon))
             : tabIcon(t.input, kinds)
           : undefined,
         italic: t.preview,

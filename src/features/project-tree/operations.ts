@@ -7,6 +7,7 @@ import { createElement, Fragment } from "react";
 import { askUsagesDetected, fileUsages, showFileUsages, viewUsages } from "@/editor/refactor";
 import { executeAction, getAction } from "@/platform/actions";
 import {
+  archiveContainerPath,
   canRevealInFileManager,
   fileManagerName,
   fileManagerPath,
@@ -1151,12 +1152,13 @@ async function copyText(text: string) {
 }
 
 /**
- * The path the local OS's file manager can open: in a WSL session the node
- * paths are inside the distro (`/home/…`), which `revealItemInDir` reads as
- * local paths — translate them to `\\wsl.localhost\<distro>\…` UNC shares.
+ * The path the local OS's file manager can open: library entries are replaced
+ * by their archive, and in a WSL session the node paths are inside the distro
+ * (`/home/…`), which `revealItemInDir` reads as local paths — translate them
+ * to `\\wsl.localhost\<distro>\…` UNC shares.
  */
 export function revealablePath(path: string): string {
-  return fileManagerPath(path);
+  return fileManagerPath(archiveContainerPath(path) ?? path);
 }
 
 /** For a reveal invoked where the menus hide it (shortcut, Search Everywhere) in an SSH or dev-container window. */
@@ -1165,13 +1167,46 @@ export function notifyRevealUnavailable() {
   notifications().notify({ level: "warning", title: tx`Remote project files cannot be shown in ${fileManager}` });
 }
 
+/**
+ * Reveal targets of a selection, split by origin: real files/folders first,
+ * then the archives behind External Libraries entries. A path selected both
+ * as a jar and as a class inside it counts once, and belongs to the library
+ * group. Groups are revealed separately so a mixed selection never hands the
+ * OS a virtual entry alongside real files.
+ */
+export function revealTargets(nodes: readonly ProjectNode[]): string[][] {
+  const archiveByPath = new Map<string, boolean>();
+  for (const node of nodes) {
+    const container = archiveContainerPath(node.path);
+    const target = container ?? node.path;
+    archiveByPath.set(target, (archiveByPath.get(target) ?? false) || container !== null);
+  }
+  const real: string[] = [];
+  const library: string[] = [];
+  for (const [path, fromArchive] of archiveByPath) (fromArchive ? library : real).push(path);
+  return [real, library].filter((group) => group.length > 0);
+}
+
 export async function revealInFinder(nodes: ProjectNode[] = selectedNodes()) {
   if (!canRevealInFileManager()) return notifyRevealUnavailable();
-  try {
-    await revealInFileManager(nodes.map((n) => n.path));
-  } catch (e) {
+  let failed = false;
+  let failure: unknown;
+  for (const group of revealTargets(nodes)) {
+    try {
+      // Each group has already been mapped to real paths; the platform layer
+      // repeats the mapping for direct callers and applies OS path syntax.
+      // oxlint-disable-next-line no-await-in-loop -- reveal real files before library archives
+      await revealInFileManager(group);
+    } catch (e) {
+      if (!failed) {
+        failed = true;
+        failure = e;
+      }
+    }
+  }
+  if (failed) {
     const fileManager = txPart(fileManagerName());
-    fail(tx`Cannot reveal in ${fileManager}`, e);
+    fail(tx`Cannot reveal in ${fileManager}`, failure);
   }
 }
 
