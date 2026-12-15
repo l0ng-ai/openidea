@@ -1346,12 +1346,13 @@ const EXT_ICONS = table({
   "file-t4": "tt ttinclude",
   "file-astro": "astro",
   "file-json":
-    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings",
+    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings asmdef asmref",
   "file-md": "md mdx markdown mdown mkd mkdn mdwn ronn workbook",
   "file-word": "doc docx rtf odt",
   "file-pdf": "pdf",
   "file-rst": "rst",
-  "file-yaml": "yaml yml",
+  "file-yaml":
+    "yaml yml asset scene unity prefab mat anim controller overridecontroller lighting shadervariants",
   "file-toml": "toml",
   "file-text": "txt text",
   "file-log": "log",

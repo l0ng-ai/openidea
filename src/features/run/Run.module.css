@@ -673,7 +673,7 @@
   right: var(--space-3);
   bottom: var(--space-3);
   z-index: 3;
-  max-width: min(360px, calc(100% - var(--space-6)));
+  max-width: min(360px, calc(100% - 24px));
 }
 .editSplit {
   flex: 1;
