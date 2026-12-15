@@ -361,6 +361,7 @@ export function MathNodeView({ node, updateAttributes, selected, editor }: NodeV
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(tex);
   const cancelled = useRef(false);
+  const restoreFocus = useRef(false);
   const renderRef = useRef<HTMLSpanElement>(null);
   const Preview = editable ? "button" : "span";
 
@@ -375,6 +376,13 @@ export function MathNodeView({ node, updateAttributes, selected, editor }: NodeV
     const timer = setTimeout(() => renderEquation(target, draft, !inline, true), PREVIEW_SOURCE_EDIT_DELAY);
     return () => clearTimeout(timer);
   }, [tex, draft, editing, inline, Preview]);
+
+  useEffect(() => {
+    if (!editing && restoreFocus.current) {
+      restoreFocus.current = false;
+      renderRef.current?.closest("button")?.focus();
+    }
+  }, [editing]);
 
   const startEditing = () => {
     cancelled.current = false;
@@ -410,10 +418,12 @@ export function MathNodeView({ node, updateAttributes, selected, editor }: NodeV
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
+                restoreFocus.current = true;
                 cancelled.current = true;
                 setEditing(false);
               } else if (e.key === "Enter" && (inline || e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
+                restoreFocus.current = true;
                 commit(e.currentTarget.value);
               }
             }}

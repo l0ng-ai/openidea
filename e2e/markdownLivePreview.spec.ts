@@ -147,6 +147,7 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
     expect(range).toEqual({ start: range.length, end: range.length, length: range.length });
     await source.press("Escape");
     await expect(source).toHaveCount(0);
+    await expect(rich.locator(`button:has([data-md-math="${mode}"])`)).toBeFocused();
   }
 
   if (EVIDENCE) {

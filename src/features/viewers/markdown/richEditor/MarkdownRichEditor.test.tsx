@@ -206,6 +206,7 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
       expect(displayedSource()).toBe("y^3");
 
       fireEvent.keyDown(input, { key: "Escape" });
+      expect(equation()?.closest("button")).toHaveFocus();
       fireEvent.click(equation()!);
       const reopened = screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(label);
       expect(reopened.value).toBe("x^2");
@@ -213,6 +214,7 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
 
       fireEvent.change(reopened, { target: { value: "y^3" } });
       fireEvent.keyDown(reopened, { key: "Enter", metaKey: mode === "display" });
+      expect(equation()?.closest("button")).toHaveFocus();
       expect(view.state.doc.toString()).toBe(updated);
     },
   );
