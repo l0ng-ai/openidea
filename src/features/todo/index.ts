@@ -8,6 +8,25 @@ import { installTodoReviews, TodoTabs, TodoView, useTodoBadge, useTodoHeaderMenu
 import { todoEditorExtension } from "./highlight";
 import { syncTodoSettingsFromStorage, type TodoItem } from "@/platform/todo";
 import { installTodoIndex, scanProject } from "./store";
+import { useTodoLead } from "./TodoView";
+
+function isTodoItem(value: unknown): value is TodoItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as TodoItem;
+  return (
+    typeof item.path === "string" &&
+    typeof item.text === "string" &&
+    Number.isFinite(item.line) &&
+    Number.isFinite(item.col)
+  );
+}
+
+function copyTarget(arg: unknown): TodoItem | null {
+  const explicit = Array.isArray(arg) ? arg[0] : arg;
+  if (explicit !== undefined) return isTodoItem(explicit) ? explicit : null;
+  const lead = useTodoLead.getState().lead;
+  return lead?.kind === "item" && isTodoItem(lead.item) ? lead.item : null;
+}
 
 export function activate(): () => void {
   const disposers = [
@@ -41,9 +60,12 @@ export function activate(): () => void {
         title: "Copy TODO Text",
         category: "Tools",
         when: "projectOpen",
+        hidden: true,
+        keymap: true,
+        enabled: ({ arg }) => copyTarget(arg) !== null,
         run: ({ arg }) => {
-          const item = Array.isArray(arg) ? arg[0] : (arg as TodoItem | undefined);
-          if (item?.text) void writeClipboardText(item.text);
+          const item = copyTarget(arg);
+          if (item) void writeClipboardText(item.text);
         },
       },
       {
@@ -51,8 +73,11 @@ export function activate(): () => void {
         title: "Copy TODO Location",
         category: "Tools",
         when: "projectOpen",
+        hidden: true,
+        keymap: true,
+        enabled: ({ arg }) => copyTarget(arg) !== null,
         run: ({ arg }) => {
-          const item = Array.isArray(arg) ? arg[0] : (arg as TodoItem | undefined);
+          const item = copyTarget(arg);
           if (item) void writeClipboardText(item.path + ":" + String(item.line + 1));
         },
       },

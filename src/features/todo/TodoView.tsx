@@ -113,7 +113,10 @@ export const useTodoView = create<ViewState>((set) => ({
   collapsed: new Set(),
   scope: loadScope(),
   changelist: null,
-  setTab: (tab) => set({ tab, activeReview: null }),
+  setTab: (tab) => {
+    useTodoLead.setState({ lead: null });
+    set({ tab, activeReview: null });
+  },
   setScope: (scope) => {
     set({ scope });
     try {
@@ -141,6 +144,7 @@ function closeReview(id: string) {
     const at = state.reviewTabs.findIndex((tab) => tab.id === id);
     if (at === -1) return state;
     const reviewTabs = state.reviewTabs.filter((tab) => tab.id !== id);
+    if (state.activeReview === id) useTodoLead.setState({ lead: null });
     return {
       reviewTabs,
       activeReview:
@@ -150,7 +154,10 @@ function closeReview(id: string) {
 }
 
 export function installTodoReviews() {
-  const clear = () => useTodoView.setState({ reviewTabs: [], activeReview: null });
+  const clear = () => {
+    useTodoLead.setState({ lead: null });
+    useTodoView.setState({ reviewTabs: [], activeReview: null });
+  };
   const dispose = provideTodoReview((review) => {
     useTodoView.setState((state) => {
       const existing = state.reviewTabs.find((tab) => tab.review === review);
@@ -681,10 +688,17 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
   const showPreview = useTodoViewOptions((o) => o.preview);
   const tree = useRef<TreeHandle>(null);
   const first = review ? groups[0]?.items[0] : undefined;
-  const [lead, setLead] = useState<Node | null>(() =>
+  const [lead, setLeadState] = useState<Node | null>(() =>
     first ? { kind: "item", key: itemKey(first), item: first } : null,
   );
-  useEffect(() => useTodoLead.setState({ lead }), [lead]);
+  const setLead = (node: Node | null) => {
+    useTodoLead.setState({ lead: node });
+    setLeadState(node);
+  };
+  useEffect(() => {
+    useTodoLead.setState({ lead });
+    return () => useTodoLead.setState((s) => (s.lead === lead ? { lead: null } : s));
+  }, [lead]);
 
   const activate = (item: TodoItem, focus: boolean) => {
     if (review) {
@@ -773,7 +787,6 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
             if (item) activate(item, true);
           }}
           onSelectionChange={(_selection, node) => {
-            useTodoLead.setState({ lead: node });
             setLead(node);
             if (!review && node?.kind === "item" && useTodoViewOptions.getState().autoscroll) open(node.item, false);
           }}
