@@ -71,6 +71,10 @@ For example, in Rust the search template `$e$.unwrap()` with the replace templat
 
 The **Proofreading › Typo** inspection checks words in comments, string literals and declared names against bundled English (US and UK) dictionaries and a list of programming terms. `camelCase` and `snake_case` names are split into words.
 
+Typo skips external libraries, SDKs, `node_modules`, excluded folders and files outside the open project or workspace. It also skips Maven and Gradle generated source folders and files with a generator notice such as `// @generated` at the top. It still checks your own declaration files, such as `src/index.d.ts`.
+
+In comments, Typo skips inline code and exact matches for identifiers in the same file. A misspelt declaration can still be renamed. In TypeScript template strings, Typo checks the text around expressions such as `${user.name}` and skips the expressions themselves.
+
 On a typo, `⌥↵` / `Alt+Enter` offers:
 
 - **Typo: Change to…** (comments, strings, text) or **Typo: Rename to…** (a declared name, done through Rename so references follow);
