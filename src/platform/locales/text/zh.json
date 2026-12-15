@@ -14613,5 +14613,11 @@
   "Filter Levels": "筛选级别",
   "Unity Console": "Unity 控制台",
   "Shows the Unity Editor Console output": "显示 Unity 编辑器的控制台输出",
-  "Shows the Unity Editor Console output in the Run tool window": "在“运行”工具窗口中显示 Unity 编辑器的控制台输出"
+  "Shows the Unity Editor Console output in the Run tool window": "在“运行”工具窗口中显示 Unity 编辑器的控制台输出",
+  "Capture Unity Game View": "\u6355\u83b7 Unity \u6e38\u620f\u89c6\u56fe",
+  "Captures a screenshot of the Unity Editor's Game view": "\u6355\u83b7 Unity \u7f16\u8f91\u5668\u6e38\u620f\u89c6\u56fe\u7684\u622a\u56fe",
+  "Capture Unity Scene View": "\u6355\u83b7 Unity \u573a\u666f\u89c6\u56fe",
+  "Captures a screenshot of the Unity Editor's Scene view": "\u6355\u83b7 Unity \u7f16\u8f91\u5668\u573a\u666f\u89c6\u56fe\u7684\u622a\u56fe",
+  "Unity did not capture a screenshot": "Unity \u672a\u80fd\u6355\u83b7\u622a\u56fe",
+  "Could not open the Unity screenshot": "\u65e0\u6cd5\u6253\u5f00 Unity \u622a\u56fe"
 }

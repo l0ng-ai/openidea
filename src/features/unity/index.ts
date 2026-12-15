@@ -10,6 +10,7 @@ import {
 } from "@/workbench/contributions";
 import { UnityProjectModelView } from "./UnityProjectModelView";
 import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
+import { captureUnityScreenshot } from "./screenshot";
 import {
   CAN_PLAY,
   CONNECTED,
@@ -151,6 +152,28 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["compile", "reload", "domain", "pipeline"],
         run: recompileScripts,
+      },
+      {
+        id: "unity.captureGameView",
+        title: "Capture Unity Game View",
+        description: "Captures a screenshot of the Unity Editor's Game view",
+        category: "Unity",
+        icon: "image",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["screenshot", "capture", "game", "image", "unity"],
+        run: () => captureUnityScreenshot("game"),
+      },
+      {
+        id: "unity.captureSceneView",
+        title: "Capture Unity Scene View",
+        description: "Captures a screenshot of the Unity Editor's Scene view",
+        category: "Unity",
+        icon: "image",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["screenshot", "capture", "scene", "image", "unity"],
+        run: () => captureUnityScreenshot("scene"),
       },
       {
         id: "unity.addPackage",

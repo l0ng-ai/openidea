@@ -1,9 +1,13 @@
 //! The pipeline client against a mock loopback HTTP server and the compiler error parser.
 use super::*;
+use base64::engine::general_purpose::STANDARD;
 use ide_core::EventSink;
-use ide_core::event::{UnityConsoleEntry, UnityConsoleLevel};
+use ide_core::event::{UnityConsoleEntry, UnityConsoleLevel, UnityScreenshotView};
 use std::collections::VecDeque;
 use std::net::{Shutdown, TcpListener};
+
+const TINY_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
 struct MockState {
     token: String,
@@ -16,6 +20,9 @@ struct MockState {
     last_test_status: Value,
     console_responses: VecDeque<Value>,
     last_console_response: Value,
+    capture_responses: VecDeque<Value>,
+    last_capture_response: Value,
+    capture_delay: Duration,
     requests: Vec<Value>,
     authorizations: Vec<String>,
     drop_trigger: bool,
@@ -81,6 +88,19 @@ impl MockServer {
                 "reset": false,
                 "counts": {"error": 0, "warn": 0, "log": 0},
             }),
+            capture_responses: VecDeque::new(),
+            last_capture_response: json!({
+                "success": true,
+                "result": {
+                    "width": 1280,
+                    "height": 720,
+                    "encoding": "png",
+                    "base64": TINY_PNG,
+                    "bytes": 68,
+                    "source": "screen",
+                },
+            }),
+            capture_delay: Duration::ZERO,
             requests: Vec::new(),
             authorizations: Vec::new(),
             drop_trigger: false,
@@ -195,10 +215,15 @@ fn handle_connection(stream: &mut TcpStream, state: &Arc<Mutex<MockState>>) -> i
                 Err(_) => return respond(stream, 400, b"{\"error\":\"Invalid JSON\"}", false),
             };
             let command = request.get("command").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let (response, drop) = {
+            let (response, drop, delay) = {
                 let mut state = state.lock();
                 state.requests.push(request);
-                match command.as_str() {
+                let delay = if matches!(command.as_str(), "capture game_view" | "capture scene_view") {
+                    state.capture_delay
+                } else {
+                    Duration::ZERO
+                };
+                let (response, drop) = match command.as_str() {
                     "script recompile" => {
                         if state.drop_trigger {
                             state.drop_trigger = false;
@@ -244,12 +269,24 @@ fn handle_connection(stream: &mut TcpStream, state: &Arc<Mutex<MockState>>) -> i
                         }
                         (Some(json!({"success": true, "result": value})), false)
                     }
+                    "capture game_view" | "capture scene_view" => {
+                        let value =
+                            state.capture_responses.pop_front().unwrap_or_else(|| state.last_capture_response.clone());
+                        if state.capture_responses.is_empty() {
+                            state.last_capture_response = value.clone();
+                        }
+                        (Some(value), false)
+                    }
                     _ => (Some(json!({"success": false, "error": "Command not found"})), false),
-                }
+                };
+                (response, drop, delay)
             };
             if drop {
                 let _ = stream.shutdown(Shutdown::Both);
                 return Ok(());
+            }
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
             }
             respond(stream, 200, response.unwrap().to_string().as_bytes(), false)
         }
@@ -953,6 +990,191 @@ fn follows_console_entries_deduplicates_and_clears_diagnostics() {
     assert!(requests[0]["parameters"].get("since").is_none());
     assert_eq!(requests[1]["parameters"]["since"], 1);
     assert_eq!(requests[1]["parameters"]["since-session"], "session-1");
+}
+
+fn capture_envelope(width: u32, height: u32, source: &str) -> Value {
+    json!({
+        "success": true,
+        "result": {
+            "width": width,
+            "height": height,
+            "encoding": "png",
+            "base64": TINY_PNG,
+            "bytes": STANDARD.decode(TINY_PNG).unwrap().len(),
+            "source": source,
+        },
+    })
+}
+
+fn pipeline_for(root: &Path, trusted: Arc<AtomicBool>) -> Arc<UnityPipeline> {
+    UnityPipeline::new(root.to_path_buf(), Arc::new(Events::default()), trusted, CancellationToken::new())
+}
+
+#[test]
+fn captures_game_and_scene_views_into_workspace_temp_files() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.capture_responses = VecDeque::from([
+            capture_envelope(1280, 720, "screen"),
+            json!({
+                "success": true,
+                "result": serde_json::to_string(&capture_envelope(800, 600, "sceneView")["result"]).unwrap(),
+            }),
+        ]);
+    }
+    let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
+    let game = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap();
+    assert_eq!(game.view, UnityScreenshotView::Game);
+    assert_eq!((game.width, game.height), (1280, 720));
+    let game_path = game.path.into_path_buf();
+    assert!(game_path.starts_with(root.join(SCREENSHOT_DIR)), "{}", game_path.display());
+    assert!(game_path.starts_with(root.join("Temp")));
+    let expected = STANDARD.decode(TINY_PNG).unwrap();
+    assert_eq!(std::fs::read(&game_path).unwrap(), expected);
+
+    let scene = pipeline.capture_screenshot(UnityScreenshotView::Scene).unwrap();
+    assert_eq!(scene.view, UnityScreenshotView::Scene);
+    assert_eq!((scene.width, scene.height), (800, 600));
+    let scene_path = scene.path.into_path_buf();
+    assert!(scene_path.starts_with(root.join(SCREENSHOT_DIR)));
+    assert_ne!(game_path, scene_path);
+    assert_eq!(std::fs::read(&scene_path).unwrap(), expected);
+
+    let requests = server.state.lock().requests.clone();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["command"], "capture game_view");
+    assert_eq!(requests[0]["parameters"], json!({}));
+    assert_eq!(requests[1]["command"], "capture scene_view");
+    assert_eq!(requests[1]["parameters"], json!({}));
+}
+
+#[test]
+fn reports_missing_connection_and_invalid_capture_responses() {
+    let temp = project();
+    let root = temp.path();
+    let trusted = Arc::new(AtomicBool::new(true));
+    let pipeline = pipeline_for(root, trusted.clone());
+    let missing = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(missing.kind, ErrorKind::Unavailable);
+    assert_eq!(missing.message, "No Unity Editor Pipeline service has this project open");
+
+    trusted.store(false, Ordering::Release);
+    let restricted = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(restricted.kind, ErrorKind::Unavailable);
+    assert_eq!(restricted.message, "Open this project in the Unity Editor");
+    trusted.store(true, Ordering::Release);
+
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.capture_responses = VecDeque::from([
+            json!({"success": false, "error": "No active Scene View to capture."}),
+            json!({"success": true, "result": {"width": 1280, "height": 720, "encoding": "png"}}),
+            json!({"success": true, "result": {"width": 1280, "height": 720, "encoding": "png", "base64": "not base64!"}}),
+            json!({
+                "success": true,
+                "result": {"width": 1280, "height": 720, "encoding": "png", "base64": STANDARD.encode(b"GIF89a")},
+            }),
+            json!({
+                "success": true,
+                "result": {"width": 1280, "height": 720, "encoding": "jpeg", "base64": TINY_PNG},
+            }),
+            json!({"success": true, "result": {"success": false, "error": "Capture failed"}}),
+        ]);
+    }
+    let command_error = pipeline.capture_screenshot(UnityScreenshotView::Scene).unwrap_err();
+    assert_eq!(command_error.kind, ErrorKind::Unavailable);
+    assert_eq!(command_error.message, "No active Scene View to capture.");
+
+    let no_image = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(no_image.kind, ErrorKind::Protocol);
+    assert_eq!(no_image.message, "the Game view capture response contained no image");
+
+    let invalid_base64 = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(invalid_base64.kind, ErrorKind::Protocol);
+    assert!(invalid_base64.message.starts_with("invalid Game view screenshot image data:"));
+
+    let not_png = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(not_png.kind, ErrorKind::Protocol);
+    assert_eq!(not_png.message, "the Game view screenshot is not a valid PNG image");
+
+    let unsupported = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(unsupported.kind, ErrorKind::Protocol);
+    assert!(unsupported.message.contains("unsupported Game view screenshot encoding"));
+
+    let inner_failure = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(inner_failure.kind, ErrorKind::Unavailable);
+    assert_eq!(inner_failure.message, "Capture failed");
+    assert!(!root.join(SCREENSHOT_DIR).exists(), "failed captures write no screenshot");
+
+    // A descriptor whose server is no longer listening is reported as a clear disconnect.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    write_descriptor(root, port, &server.token, &root.to_string_lossy());
+    let unreachable = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(unreachable.kind, ErrorKind::Unavailable);
+    assert_eq!(unreachable.message, "The Unity Editor is not running or its Pipeline service is not reachable");
+}
+
+#[test]
+fn times_out_a_hung_capture() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().capture_delay = Duration::from_millis(200);
+    let client = PipelineClient::for_project(root).unwrap();
+    let error = client.capture_with_timeout(UnityScreenshotView::Game, Duration::from_millis(40)).unwrap_err();
+    assert!(matches!(error, PipelineError::Timeout(_)));
+    let ide = error.into_ide();
+    assert_eq!(ide.kind, ErrorKind::TimedOut);
+    assert_eq!(ide.message, "Unity did not finish capturing the Game view in time");
+}
+
+#[test]
+fn reports_a_server_side_capture_timeout() {
+    let temp = project();
+    let root = temp.path();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    write_descriptor(root, port, "token", &root.to_string_lossy());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 2048];
+        let _ = stream.read(&mut request);
+        let body = br#"{"success":false,"error":"Request Timed Out"}"#;
+        let head = format!(
+            "HTTP/1.1 504 Gateway Timeout\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+        stream.flush().unwrap();
+    });
+    let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
+    let error = pipeline.capture_screenshot(UnityScreenshotView::Scene).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TimedOut);
+    assert_eq!(error.message, "Unity did not finish capturing the Scene view in time");
+    server.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_a_screenshot_folder_outside_the_workspace() {
+    use std::os::unix::fs::symlink;
+    let temp = project();
+    let root = temp.path();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), root.join("Temp")).unwrap();
+    let error = save_screenshot(root, UnityScreenshotView::Game, &STANDARD.decode(TINY_PNG).unwrap()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[test]

@@ -3210,6 +3210,8 @@ export const commands = {
 	 *  it when it next has the focus. Returns the status before the edit, or `installed` for a no-op.
 	 */
 	unityAddPackage: () => typedError<UnityPackage, IdeError>(__TAURI_INVOKE("unity_add_package")),
+	/**  Captures the running Unity Editor's Game or Scene view as a PNG in the project's temporary folder. */
+	unityCaptureScreenshot: (view: UnityScreenshotView) => typedError<UnityScreenshot, IdeError>(__TAURI_INVOKE("unity_capture_screenshot", { view })),
 	/**  Sends `command` once the Editor confirmed that it has this project open. */
 	unityEditorCommand: (command: UnityCommand) => typedError<null, IdeError>(__TAURI_INVOKE("unity_editor_command", { command })),
 	/**  Follows the Unity Editor while the project is open and trusted. Changes arrive as `IdeEvent::UnityEditor`. */
@@ -22471,6 +22473,17 @@ export type UnityResolvedPackage = {
 	/**  Lock-file dependency depth, when known. */
 	depth: number | null,
 };
+
+/**  A Unity Editor screenshot saved in the workspace. */
+export type UnityScreenshot = {
+	view: UnityScreenshotView,
+	path: IpcPath,
+	width: number,
+	height: number,
+};
+
+/**  Which Unity Editor view to capture. */
+export type UnityScreenshotView = "game" | "scene";
 
 export type UnitySettings = {
 	/**

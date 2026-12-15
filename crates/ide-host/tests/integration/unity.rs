@@ -390,6 +390,8 @@ async fn exposes_the_project_model_and_assembly_graph() {
     assert!(ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.is_err());
     host.close_project("main");
 }
+const TINY_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
 /// A minimal com.unity.pipeline server for the project at `root`.
 struct FakePipeline {
@@ -397,6 +399,7 @@ struct FakePipeline {
     token: String,
     stop: Arc<std::sync::atomic::AtomicBool>,
     console: Arc<std::sync::Mutex<serde_json::Value>>,
+    commands: Arc<std::sync::Mutex<Vec<String>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -419,7 +422,9 @@ impl FakePipeline {
             "counts": {"error": 0, "warn": 0, "log": 0},
             "groundTruth": null,
         })));
-        let (state, auth, console_state) = (stop.clone(), token.clone(), console.clone());
+        let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (state, auth, console_state, seen_commands) =
+            (stop.clone(), token.clone(), console.clone(), commands.clone());
         let thread = std::thread::spawn(move || {
             use std::io::{Read, Write};
             while !state.load(std::sync::atomic::Ordering::Acquire) {
@@ -488,6 +493,7 @@ impl FakePipeline {
                 } else if path == "/api/exec" {
                     let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                     let command = request.get("command").and_then(|v| v.as_str()).unwrap_or_default();
+                    seen_commands.lock().unwrap().push(command.to_owned());
                     let response = match command {
                         "script recompile" => serde_json::json!({
                             "success": true,
@@ -529,6 +535,28 @@ impl FakePipeline {
                             "success": true,
                             "result": console_state.lock().unwrap().clone(),
                         }),
+                        "capture game_view" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "width": 1280,
+                                "height": 720,
+                                "encoding": "png",
+                                "base64": TINY_PNG,
+                                "bytes": 68,
+                                "source": "screen",
+                            },
+                        }),
+                        "capture scene_view" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "width": 800,
+                                "height": 600,
+                                "encoding": "png",
+                                "base64": TINY_PNG,
+                                "bytes": 68,
+                                "source": "sceneView",
+                            },
+                        }),
                         other => serde_json::json!({"success": false, "error": format!("Command not found: {other}")}),
                     };
                     (200, response.to_string())
@@ -543,7 +571,7 @@ impl FakePipeline {
                 let _ = stream.flush();
             }
         });
-        Self { port, token, stop, console, thread: Some(thread) }
+        Self { port, token, stop, console, commands, thread: Some(thread) }
     }
 
     fn open(&self, root: &std::path::Path) {
@@ -810,5 +838,45 @@ async fn pipeline_console_publishes_and_clears_console_diagnostics() {
         assert!(std::time::Instant::now() < deadline, "stale console diagnostics not cleared");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_capture_screenshot_writes_the_png_under_temp() {
+    use ide_core::event::UnityScreenshotView;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+
+    let host = Host::new(common::host_config(&base));
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    let missing = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game).await.unwrap_err();
+    assert_eq!(missing.kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(missing.message, "No Unity Editor Pipeline service has this project open");
+    pipeline.open(&root);
+
+    let game = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game).await.unwrap();
+    assert_eq!(game.view, UnityScreenshotView::Game);
+    assert_eq!((game.width, game.height), (1280, 720));
+    let game_path = game.path.into_path_buf();
+    assert!(game_path.starts_with(root.join("Temp")), "{}", game_path.display());
+    assert!(std::fs::read(&game_path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let scene = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Scene).await.unwrap();
+    assert_eq!(scene.view, UnityScreenshotView::Scene);
+    assert_eq!((scene.width, scene.height), (800, 600));
+    let scene_path = scene.path.into_path_buf();
+    assert!(scene_path.starts_with(root.join("Temp")));
+    assert_ne!(game_path, scene_path);
+    assert!(std::fs::read(&scene_path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(*pipeline.commands.lock().unwrap(), ["capture game_view".to_owned(), "capture scene_view".to_owned()]);
     host.close_project("main");
 }

@@ -6,10 +6,12 @@
 //! reloads; clients reconnect by reading the descriptor again.
 
 use super::console::{self, CONSOLE_DIAGNOSTICS_SOURCE, ConsolePoll, ConsoleTracker};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use ide_core::error::ErrorKind;
 use ide_core::event::{
-    UnityPipelineState, UnityPlayMode, UnityRecompileResult, UnityTestCase, UnityTestLocation, UnityTestMode,
-    UnityTestOutcome, UnityTestRun, UnityTestRunStatus, UnityTestSummary,
+    UnityPipelineState, UnityPlayMode, UnityRecompileResult, UnityScreenshot, UnityScreenshotView, UnityTestCase,
+    UnityTestLocation, UnityTestMode, UnityTestOutcome, UnityTestRun, UnityTestRunStatus, UnityTestSummary,
 };
 use ide_core::{CancellationToken, Diagnostic, IdeError, IdeEvent, IdeResult, Pos, Range, Severity, SharedSink};
 use parking_lot::{Condvar, Mutex};
@@ -29,13 +31,18 @@ pub const DESCRIPTOR: &str = "Library/Pipeline/.unity-pipeline-port";
 pub const DIAGNOSTICS_SOURCE: &str = "unity";
 /// The producer name of failed Unity test diagnostics in Problems.
 pub const TEST_DIAGNOSTICS_SOURCE: &str = "unity-tests";
+/// Workspace-relative folder where captured screenshots are kept.
+pub const SCREENSHOT_DIR: &str = "Temp/openidea-screenshots";
 
 const CONNECT: Duration = Duration::from_millis(500);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
-const READ_LIMIT: usize = 4 * 1024 * 1024;
 const IO_SLICE: Duration = Duration::from_millis(150);
 const MAX_BACKOFF: Duration = Duration::from_secs(4);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_LIMIT: usize = 16 * 1024 * 1024;
+const MAX_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 const POLL: Duration = Duration::from_secs(1);
 /// Poll faster after a command and while the Editor reloads.
@@ -68,6 +75,14 @@ pub struct RecompileStatus {
     pub compilation_failed: bool,
 }
 
+/// Raw PNG bytes captured from the Unity Editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedImage {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecResponse {
     pub success: bool,
@@ -91,6 +106,7 @@ impl ExecResponse {
 pub enum PipelineError {
     Unavailable(String),
     Transport(String),
+    Timeout(String),
     Unauthorized,
     Http { status: u16, body: String },
     Protocol(String),
@@ -102,6 +118,7 @@ impl std::fmt::Display for PipelineError {
         match self {
             Self::Unavailable(message) => write!(f, "{message}"),
             Self::Transport(message) => write!(f, "The Unity Editor disconnected: {message}"),
+            Self::Timeout(message) => write!(f, "{message}"),
             Self::Unauthorized => write!(f, "The Unity Pipeline service rejected its authentication token"),
             Self::Http { status, body } => write!(f, "Unity Pipeline returned HTTP {status}: {body}"),
             Self::Protocol(message) => write!(f, "Invalid response from Unity Pipeline: {message}"),
@@ -116,6 +133,7 @@ impl PipelineError {
     pub fn into_ide(self) -> IdeError {
         match self {
             Self::Protocol(message) => IdeError::new(ErrorKind::Protocol, message),
+            Self::Timeout(message) => IdeError::new(ErrorKind::TimedOut, message),
             other => IdeError::unavailable(other.to_string()),
         }
     }
@@ -228,10 +246,22 @@ impl PipelineClient {
     }
 
     pub fn exec(&self, command: &str, parameters: Value) -> Result<ExecResponse, PipelineError> {
+        self.exec_with_timeout(command, parameters, EXEC_TIMEOUT)
+    }
+
+    fn exec_with_timeout(
+        &self,
+        command: &str,
+        parameters: Value,
+        timeout: Duration,
+    ) -> Result<ExecResponse, PipelineError> {
         let body = json!({ "command": command, "parameters": parameters }).to_string();
-        let response = self.request("POST", "/api/exec", Some(body.as_bytes()), EXEC_TIMEOUT)?;
+        let response = self.request("POST", "/api/exec", Some(body.as_bytes()), timeout)?;
         if response.status == 401 {
             return Err(PipelineError::Unauthorized);
+        }
+        if response.status == 504 {
+            return Err(PipelineError::Timeout("The Unity Editor did not respond in time".to_owned()));
         }
         let json: Value = serde_json::from_slice(&response.body).map_err(|error| {
             if (200..300).contains(&response.status) {
@@ -322,6 +352,30 @@ impl PipelineClient {
         Ok(console::parse_console_poll(&self.root, &value))
     }
 
+    /// Captures the selected Editor view as a PNG.
+    pub fn capture(&self, view: UnityScreenshotView) -> Result<CapturedImage, PipelineError> {
+        self.capture_with_timeout(view, CAPTURE_TIMEOUT)
+    }
+
+    fn capture_with_timeout(
+        &self,
+        view: UnityScreenshotView,
+        timeout: Duration,
+    ) -> Result<CapturedImage, PipelineError> {
+        let command = match view {
+            UnityScreenshotView::Game => "capture game_view",
+            UnityScreenshotView::Scene => "capture scene_view",
+        };
+        let response = self.exec_with_timeout(command, json!({}), timeout).map_err(|error| match error {
+            PipelineError::Timeout(_) => {
+                PipelineError::Timeout(format!("Unity did not finish capturing the {} view in time", view_label(view)))
+            }
+            other => other,
+        })?;
+        let value = checked_result(response)?;
+        parse_capture_response(view, &value)
+    }
+
     fn exec_first(&self, commands: &[&str], parameters: Value) -> Result<ExecResponse, PipelineError> {
         let mut last = None;
         for command in commands {
@@ -361,14 +415,98 @@ impl PipelineClient {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
-        stream.write_all(request.as_bytes()).map_err(|error| PipelineError::Transport(error.to_string()))?;
+        stream.write_all(request.as_bytes()).map_err(request_error)?;
         if let Some(body) = body {
-            stream.write_all(body).map_err(|error| PipelineError::Transport(error.to_string()))?;
+            stream.write_all(body).map_err(request_error)?;
         }
-        stream.flush().map_err(|error| PipelineError::Transport(error.to_string()))?;
-        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel })
-            .map_err(|error| PipelineError::Transport(error.to_string()))
+        stream.flush().map_err(request_error)?;
+        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }).map_err(request_error)
     }
+}
+
+fn request_error(error: io::Error) -> PipelineError {
+    if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+        PipelineError::Timeout("The Unity Editor did not respond in time".to_owned())
+    } else {
+        PipelineError::Transport(error.to_string())
+    }
+}
+
+fn view_label(view: UnityScreenshotView) -> &'static str {
+    match view {
+        UnityScreenshotView::Game => "Game",
+        UnityScreenshotView::Scene => "Scene",
+    }
+}
+
+fn view_slug(view: UnityScreenshotView) -> &'static str {
+    match view {
+        UnityScreenshotView::Game => "game",
+        UnityScreenshotView::Scene => "scene",
+    }
+}
+
+fn parse_capture_response(view: UnityScreenshotView, value: &Value) -> Result<CapturedImage, PipelineError> {
+    let label = view_label(view);
+    if let Some(encoding) = field_str(value, &["encoding"]).map(str::trim).filter(|encoding| !encoding.is_empty())
+        && !encoding.eq_ignore_ascii_case("png")
+    {
+        return Err(PipelineError::Protocol(format!("unsupported {label} view screenshot encoding {encoding:?}")));
+    }
+    let base64 = field_str(value, &["base64"])
+        .map(str::trim)
+        .filter(|data| !data.is_empty())
+        .ok_or_else(|| PipelineError::Protocol(format!("the {label} view capture response contained no image")))?;
+    let bytes = STANDARD
+        .decode(base64)
+        .map_err(|error| PipelineError::Protocol(format!("invalid {label} view screenshot image data: {error}")))?;
+    if bytes.is_empty() || !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(PipelineError::Protocol(format!("the {label} view screenshot is not a valid PNG image")));
+    }
+    if bytes.len() > MAX_SCREENSHOT_BYTES {
+        return Err(PipelineError::Protocol(format!("the {label} view screenshot is too large")));
+    }
+    Ok(CapturedImage {
+        bytes,
+        width: field_u32(value, &["width"]).unwrap_or(0),
+        height: field_u32(value, &["height"]).unwrap_or(0),
+    })
+}
+
+fn save_screenshot(root: &Path, view: UnityScreenshotView, bytes: &[u8]) -> io::Result<PathBuf> {
+    let root = dunce::canonicalize(root)?;
+    let temp = root.join("Temp");
+    std::fs::create_dir_all(&temp)?;
+    let temp = dunce::canonicalize(&temp)?;
+    if !temp.starts_with(&root) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the screenshot folder is outside the workspace"));
+    }
+    let dir = temp.join("openidea-screenshots");
+    std::fs::create_dir_all(&dir)?;
+    let dir = dunce::canonicalize(&dir)?;
+    if !dir.starts_with(&root) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the screenshot folder is outside the workspace"));
+    }
+    for _ in 0..8 {
+        let name = format!("unity-{}-{}.png", view_slug(view), uuid::Uuid::new_v4().simple());
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not choose a unique screenshot file name"))
+}
+
+fn screenshot_save_error(error: io::Error) -> IdeError {
+    let mut error = IdeError::from(error);
+    error.message = format!("Cannot save the Unity screenshot: {}", error.message);
+    error
 }
 
 #[derive(Deserialize)]
@@ -678,7 +816,7 @@ impl UnityPipeline {
                 }
             }
             // A successful compile reloads the domain before the trigger request can answer.
-            Err(PipelineError::Transport(_)) => {}
+            Err(PipelineError::Transport(_) | PipelineError::Timeout(_)) => {}
             Err(error) => return Err(error.into_ide()),
         }
         self.publish_compiler_errors(&[]);
@@ -691,6 +829,23 @@ impl UnityPipeline {
             return Err(IdeError::cancelled());
         }
         Ok(())
+    }
+
+    /// Captures the selected Unity Editor view and saves it in the project's temporary folder.
+    pub fn capture_screenshot(&self, view: UnityScreenshotView) -> IdeResult<UnityScreenshot> {
+        if !self.allowed() || !super::is_project(&self.root) {
+            return Err(IdeError::unavailable("Open this project in the Unity Editor"));
+        }
+        let client = PipelineClient::for_project(&self.root)
+            .ok_or_else(|| IdeError::unavailable("No Unity Editor Pipeline service has this project open"))?;
+        let image = client.capture(view).map_err(|error| match error {
+            PipelineError::Unavailable(_) => {
+                IdeError::unavailable("The Unity Editor is not running or its Pipeline service is not reachable")
+            }
+            other => other.into_ide(),
+        })?;
+        let path = save_screenshot(&self.root, view, &image.bytes).map_err(screenshot_save_error)?;
+        Ok(UnityScreenshot { view, path: path.into(), width: image.width, height: image.height })
     }
 
     fn poll_recompile(&self, cancel: &CancellationToken) -> IdeResult<UnityRecompileResult> {

@@ -12,6 +12,8 @@ const MENU: MenuItem[] = [
   { kind: "action", action: "unity.runEditModeTests" },
   { kind: "action", action: "unity.runPlayModeTests" },
   { kind: "action", action: "unity.showConsole" },
+  { kind: "action", action: "unity.captureGameView" },
+  { kind: "action", action: "unity.captureSceneView" },
   { kind: "action", action: "unity.refresh" },
   { kind: "action", action: "debug.attachUnity" },
   { kind: "action", action: "unity.addPackage" },

@@ -7788,5 +7788,11 @@
   "Filter Levels": "Filter Levels",
   "Unity Console": "Unity Console",
   "Shows the Unity Editor Console output": "Shows the Unity Editor Console output",
-  "Shows the Unity Editor Console output in the Run tool window": "Shows the Unity Editor Console output in the Run tool window"
+  "Shows the Unity Editor Console output in the Run tool window": "Shows the Unity Editor Console output in the Run tool window",
+  "Capture Unity Game View": "Capture Unity Game View",
+  "Captures a screenshot of the Unity Editor's Game view": "Captures a screenshot of the Unity Editor's Game view",
+  "Capture Unity Scene View": "Capture Unity Scene View",
+  "Captures a screenshot of the Unity Editor's Scene view": "Captures a screenshot of the Unity Editor's Scene view",
+  "Unity did not capture a screenshot": "Unity did not capture a screenshot",
+  "Could not open the Unity screenshot": "Could not open the Unity screenshot"
 }
