@@ -460,6 +460,9 @@ background sync or out-of-band state update without needing `ide.commands`.
   reach them. Entries are names, not paths (no `/`); at most 32. Either list may be empty,
   not both.
 
+Use the [change-review provider](#read-only-change-reviews) to display a native
+file tree, diff preview and read-only snapshots.
+
 ### API 1.23
 
 API 1.23.0 shipped with OpenIDEA 0.1.60. New in 1.23:
@@ -2695,6 +2698,40 @@ openidea.postMessage(JSON.stringify({ op: "clone-url", url: "https://gitee.com/a
 The dialog fills its URL field with it and switches to its normal form (target
 directory, shallow clone), so git only runs what the user confirms. Any other
 text reaches the plugin unchanged.
+
+### Read-only change reviews
+
+With `engines.openidea = "^1.24"`, set `review = true` on a native
+`[[contributes.views]]` tool window. Implement the
+[change-review provider](../wit/change-review.wit) as in the
+[Rust sample](../crates/ide-plugin/tests/fixtures/change-review/src/lib.rs).
+Each mount gets its own resource, even in two windows on the same project.
+Return `none` from `open` to use the ordinary view provider for that mount.
+
+Return groups before their children. Keep grouping and expansion on the
+resource. The host renders the tree, handles selection and requests a preview
+only for the selected file while the preview is visible. Echo both target
+keys. The row key tracks selection. The comparison key identifies the exact
+pair of immutable snapshots, so keep it stable across regrouping and change
+it when either side changes.
+
+A file's `status` is `added`, `modified`, `deleted`, `renamed`, `copied`,
+`untracked`, `conflicted` or `type-changed`; the review's `grouping` and
+`set-grouping` are `directory` or `flat`. These are strings so later IDEs can
+add values: an IDE shows a status it doesn't know as `modified`. Events and
+preview bodies added later arrive as `other(extension)`; ignore kinds you
+don't know.
+
+On activation, call `change-review-views.open-diff` with that target and
+literal sides. A missing side represents an addition or deletion. The IDE
+opens the read-only Diff in the originating window. For Locate, reveal the
+exact comparison and its ancestors or return `not-found`. The host drops
+the resource on unmount or project close.
+
+Toolbar labels and status text use the plugin's translation catalog. File
+names and comparison keys stay unchanged. The focused review exposes Preview
+Diff, Select Opened File, Group by Directory, Expand All and Collapse All in
+Find Action and Settings → Keymap under Plugins.
 
 ### Views and custom editors
 
