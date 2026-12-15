@@ -201,7 +201,10 @@ pub struct FrameworkFiles {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "kebab-case"))]
 pub struct IndentConfig {
+    // Plugin languages also round-trip through the desktop's JSON representation.
+    #[serde(alias = "tabSize")]
     pub tab_size: u32,
+    #[serde(alias = "insertSpaces")]
     pub insert_spaces: bool,
 }
 

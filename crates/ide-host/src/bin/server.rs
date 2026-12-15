@@ -202,20 +202,14 @@ fn main() {
         // `--replace`: stop another build's backend that still holds the project.
         let replace = args.get(2).is_some_and(|a| a == "--replace");
         let home = dirs::home_dir().unwrap_or_default();
-        let code = match ide_host::daemon::attach(
-            &base,
-            &home,
-            project_path,
-            replace,
-            std::io::stdin(),
-            std::io::stdout().lock(),
-        ) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        };
+        let code =
+            match ide_host::daemon::attach(&base, &home, project_path, replace, std::io::stdin(), std::io::stdout()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
         std::process::exit(code);
     }
 
