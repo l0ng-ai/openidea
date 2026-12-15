@@ -476,6 +476,7 @@ impl PluginEvent {
             Self::WindowRequest { plugin_id, .. }
             | Self::ContentTabReply { plugin_id, .. }
             | Self::OpenDiff { plugin_id, .. }
+            | Self::LineMarkersChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }
