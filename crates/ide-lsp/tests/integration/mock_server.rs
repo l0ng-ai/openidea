@@ -3932,6 +3932,53 @@ async fn open_java_files_are_checked_again_after_a_project_update() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn closed_java_files_with_diagnostics_are_refreshed_on_service_ready_and_project_update() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"]["commands"].as_array_mut().unwrap().push(json!("java.project.refreshDiagnostics"));
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let (_, open) = h.open("Open.java", "class Open {}");
+    let closed = h.root.join("Closed.java");
+    std::fs::write(&closed, "class Closed {}").unwrap();
+
+    // Wait for the server to initialize, before ServiceReady.
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let state = h.launcher.state("jdtls");
+    let diag = json!({
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}},
+        "severity": 1,
+        "message": "stale error before import"
+    });
+    state
+        .peer()
+        .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&closed), "diagnostics": [diag] }))
+        .unwrap();
+    eventually(|| diagnostics_for(&h, &closed) == 1).await;
+
+    let refreshed_uris = || {
+        state
+            .requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "java.project.refreshDiagnostics")
+            .map(|p| {
+                assert_eq!(p["arguments"][1], "thisFile");
+                p["arguments"][0].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    state.peer().notify("language/status", json!({ "type": "ServiceReady", "message": "ServiceReady" })).unwrap();
+    eventually(|| refreshed_uris().contains(&json!(uri_of(&closed)))).await;
+
+    // A ProjectStatus update also refreshes closed files that still hold diagnostics.
+    state.peer().notify("language/status", json!({ "type": "ProjectStatus", "message": "OK" })).unwrap();
+    eventually(|| {
+        let uris = refreshed_uris();
+        uris.iter().filter(|u| **u == json!(uri_of(&closed))).count() >= 2 && uris.contains(&json!(uri_of(&open)))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_project_update_refreshes_java_libraries_tokens_and_inheritance() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     let _ = h.open("A.java", "class A { private String name; }");
@@ -4608,6 +4655,19 @@ async fn debug_server_port_maps_to_module() {
     assert_eq!(h.mgr.java_debug_server(&path).await.unwrap(), 4711);
     assert_eq!(h.mgr.java_debug_server_module(4711), Some(path));
     assert_eq!(h.mgr.java_debug_server_module(4712), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_project_name_comes_from_java_debug_main_class_resolution() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, path) = h.open("Sample.java", "class Sample {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let found = json!([{ "mainClass": "a.Sample", "projectName": "com.example-sample", "filePath": "/p/Sample.java" }]);
+    h.launcher.state("jdtls").respond("workspace/executeCommand", found);
+    assert_eq!(h.mgr.java_project_name(&path, Some("a.Sample")).await.unwrap().as_deref(), Some("com.example-sample"));
+    let sent = h.launcher.state("jdtls").requested("workspace/executeCommand");
+    assert_eq!(sent.last().unwrap()["command"], "vscode.java.resolveMainClass");
+    assert!(sent.last().unwrap()["arguments"][0].as_str().unwrap().starts_with("file://"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -11081,6 +11141,49 @@ async fn c_family_files_use_sourcekit_lsp_only_with_an_xcode_bsp_config() {
     }
 }
 
+/// kotlin-lsp imports the project model of a `workspace.json` (its JSON importer, written
+/// e.g. by a Bazel sync). It is a root marker, so that file — the outermost one — roots the
+/// server even when a nested module carries its own Gradle/Maven build file. Repositories
+/// without a `workspace.json` are rooted as before. Uses the shipped Kotlin definition.
+#[tokio::test(flavor = "multi_thread")]
+async fn kotlin_lsp_roots_at_a_workspace_json() {
+    let registry = LanguageRegistry::load(None).unwrap();
+    let shipped = registry.get(&LanguageId::new("kotlin")).unwrap().language_servers;
+    let kotlin_lsp = shipped.iter().find(|c| c.name == "kotlin-lsp").unwrap();
+    assert_eq!(kotlin_lsp.root_markers[0], "workspace.json");
+    let servers = [("kotlin-lsp", incremental_caps())];
+    let as_shipped = |cfg: &mut LanguageServerConfig| {
+        cfg.root_markers = kotlin_lsp.root_markers.clone();
+        cfg.require_root_marker = kotlin_lsp.require_root_marker;
+    };
+    let open_nested_kotlin_file = |h: &Harness| {
+        let file = h.root.join("plugins/a/src/main/kotlin/A.kt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "class A {}").unwrap();
+        std::fs::write(h.root.join("plugins/a/pom.xml"), "").unwrap();
+        h.mgr.did_open(DocId::next(), &file, &h.lang, 1, "class A {}");
+    };
+
+    // <root>/workspace.json wins over the nested pom.xml: one server at the root.
+    let h = harness_configured("kotlin", "kt", &servers, as_shipped);
+    std::fs::write(h.root.join("workspace.json"), "{}").unwrap();
+    open_nested_kotlin_file(&h);
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let inits = h.launcher.state("kotlin-lsp").requested("initialize");
+    assert_eq!(inits.len(), 1, "{inits:?}");
+    assert_eq!(inits[0]["rootUri"], uri_of(&h.root));
+    assert_eq!(h.mgr.servers().iter().map(|s| s.root.clone()).collect::<Vec<_>>(), std::slice::from_ref(&h.root));
+    h.mgr.shutdown_all().await;
+
+    // Without a workspace.json, the nested pom.xml roots its own server, as before.
+    let h = harness_configured("kotlin", "kt", &servers, as_shipped);
+    open_nested_kotlin_file(&h);
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let inits = h.launcher.state("kotlin-lsp").requested("initialize");
+    assert_eq!(inits.len(), 1, "{inits:?}");
+    assert_eq!(inits[0]["rootUri"], uri_of(&h.root.join("plugins/a")));
+    h.mgr.shutdown_all().await;
+}
 /// A `dynamic-documents` server registers for documents of another language by selector:
 /// it is sent those, opened before or after, and keeps the capabilities it started with
 /// when it takes the registrations back.

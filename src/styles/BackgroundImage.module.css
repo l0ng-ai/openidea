@@ -15,8 +15,10 @@
   background-attachment: scroll, fixed;
 }
 
-/* WebKit's filtered image also works before color-mix() support. */
-@supports (background-image: -webkit-filter(url(""), opacity(0.5))) {
+/* WebKit's filtered image also works before color-mix() support, but WebKit
+   drops a cached -webkit-filter() background when the window is hidden and
+   shown again. Use the layered rule above wherever color-mix() exists. */
+@supports (background-image: -webkit-filter(url(""), opacity(0.5))) and (not (color: color-mix(in srgb, red 50%, blue))) {
   .surface,
   .editor :global(.cm-editor > .cm-scroller) {
     background-image: -webkit-filter(var(--workbench-background-image), opacity(var(--background-image-opacity, 0)));

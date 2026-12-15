@@ -9,6 +9,7 @@
 //! | Rust (`cargo test` / `run` / `nextest`) | `cargo llvm-cov` | lcov |
 //! | JS / TS (vitest, jest scripts) | the runner's `--coverage` | lcov |
 //! | Node.js scripts | `c8` | lcov |
+//! | PHP (PHPUnit, Pest) | Xdebug or PCOV | Cobertura XML |
 //! | Python (pytest, scripts) | coverage.py (`coverage run`, then `coverage lcov`) | lcov |
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
 //! | Go (`go test`) | `-coverprofile` | Go cover profile |
@@ -31,7 +32,7 @@ mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
-pub use plan::prepare;
+pub use plan::{is_php_test, prepare};
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::RunConfig;

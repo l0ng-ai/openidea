@@ -478,7 +478,26 @@ impl PluginWorkspace for HostWorkspace {
         // A root can also be open in a LightEdit window. A root-only callback
         // cannot borrow the trust of a different window on the same directory.
         let mut projects = self.projects_covering(root).peekable();
-        projects.peek().is_some() && projects.all(|p| !p.light && p.is_trusted())
+        projects.peek().is_some()
+            && projects.all(|p| {
+                !p.light
+                    && p.is_trusted()
+                    && (p.root == root || p.member_trust.read().get(root).copied().unwrap_or(false))
+            })
+    }
+
+    fn open_project_roots(&self) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> =
+            self.projects().into_iter().filter(|p| !p.light && p.is_trusted()).map(|p| p.root.clone()).collect();
+        roots.sort();
+        roots.dedup();
+        roots.into_iter().filter(|r| self.trusted(r)).collect()
+    }
+
+    fn invalidate_run_configs(&self, root: &Path) {
+        for project in self.projects_covering(root) {
+            project.run_configs_flight.invalidate();
+        }
     }
 
     fn repositories(&self, root: &Path) -> Result<ide_vcs::Repos, HostError> {

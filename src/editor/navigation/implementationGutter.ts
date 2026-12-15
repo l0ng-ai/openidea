@@ -25,7 +25,7 @@ import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { readManyFileLines, withDocument } from "@/editor/lsp/files";
-import { locationItems, navigateTo, pinToFind } from "@/editor/lsp/navigation";
+import { locationItems, navigateTo, pinToFind, startGesture } from "@/editor/lsp/navigation";
 import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import type { DeclarationTarget } from "@/editor/lsp/syntaxFallback";
 import {
@@ -704,6 +704,7 @@ export async function openMarkerTargets(
   markers: readonly [LineMarker, ...LineMarker[]],
   anchor: { x: number; y: number },
   doc: DocId | null = null,
+  isCurrent?: () => boolean,
 ) {
   const [first] = markers;
   const merged = markers.length > 1;
@@ -730,6 +731,7 @@ export async function openMarkerTargets(
     anchor,
     merged ? tx`Choose Inheritance Target (${targets.length} found)` : first.chooserTitle,
     [...new Set(markers.map((m) => m.name))].join(", "),
+    { isCurrent },
   );
 }
 
@@ -1168,7 +1170,9 @@ export function implementationGutter(ctx: EditorDocContext): Extension {
         if (!marker) return false;
         e.preventDefault();
         const rect = target.getBoundingClientRect();
-        void openMarkerTargets(marker.markers, { x: rect.left, y: rect.bottom + 2 }, ctx.doc);
+        // A later go-to gesture (another icon, Go to Declaration) drops this one's chooser.
+        const superseded = startGesture(view);
+        void openMarkerTargets(marker.markers, { x: rect.left, y: rect.bottom + 2 }, ctx.doc, () => !superseded());
         return true;
       },
     }),

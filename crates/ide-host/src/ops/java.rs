@@ -1,4 +1,5 @@
 //! Java launch support: classpath / JDK resolution and the java-debug server (jdtls).
+pub mod bytecode;
 pub(crate) mod cache;
 
 use crate::Host;
@@ -1026,6 +1027,21 @@ pub async fn java_debug_server(host: &Host, window: &str, module: PathBuf) -> Id
     project.lsp.java_debug_server(&module).await
 }
 
+/// The name jdtls imported `module`'s Java project under, from java-debug's main-class resolution
+/// (`main_class` picks among several); `None` when it found no main class to tell.
+#[command(trust = trusted)]
+pub async fn java_project_name(
+    host: &Host,
+    window: &str,
+    module: PathBuf,
+    main_class: Option<String>,
+) -> IdeResult<Option<String>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let module = project.root.join(module);
+    project.lsp.java_project_name(&module, main_class.as_deref()).await
+}
+
 /// Incremental build of the jdtls workspace serving `module` (e.g. before HotSwap).
 #[command(trust = trusted)]
 pub async fn java_build_workspace(
@@ -2040,4 +2056,4 @@ fn java_string_literal(s: &str) -> String {
     out
 }
 
-ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_junit_runner, java_library_constants, java_resolve_launch);
+ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);

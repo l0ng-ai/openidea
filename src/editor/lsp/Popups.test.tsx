@@ -21,7 +21,7 @@ vi.mock("@/workbench/contributions", async (orig) => {
 });
 
 const { LspPopups, DocumentationWindow } = await import("./Popups");
-const { closePopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
+const { closePopup, focusPopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
 const { useDocWindow, hoverDoc, pushHistory, stepHistory, hoverCandidates } = await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
@@ -430,6 +430,39 @@ describe("documentation", () => {
     expect(example!.textContent).toBe(signature);
   });
 
+  it("scrolls the focused documentation popup by line and page without claiming modified keys", () => {
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup: { kind: "plaintext", value: "Long documentation" }, language: null }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    const frame = document.querySelector<HTMLElement>('[data-lsp-doc="popup"]')!;
+    const body = screen.getByText("Long documentation").closest(".cm-lsp-markdown")!.parentElement!;
+    Object.defineProperty(body, "clientHeight", { value: 300 });
+    expect(frame).not.toHaveFocus();
+    act(() => focusPopup());
+    expect(frame).toHaveFocus();
+    expect(fireEvent.keyDown(frame, { key: "PageDown", shiftKey: true })).toBe(true);
+    expect(body.scrollTop).toBe(0);
+    expect(fireEvent.keyDown(frame, { key: "PageDown" })).toBe(false);
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "ArrowDown" });
+    expect(body.scrollTop).toBeGreaterThan(300);
+    fireEvent.keyDown(frame, { key: "ArrowUp" });
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "PageUp" });
+    expect(body.scrollTop).toBe(0);
+
+    const more = screen.getByRole("button", { name: "More Actions" });
+    more.focus();
+    expect(more).toHaveFocus();
+    expect(fireEvent.keyDown(more, { key: "PageDown" })).toBe(true);
+    expect(body.scrollTop).toBe(0);
+  });
+
   it("walks the popup history with ← / → and opens the source with F4", async () => {
     const source = vi.fn(async () => loc("/p/b.ts", 3));
     openPopup({
@@ -532,6 +565,24 @@ describe("documentation", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /^Back/ }));
     fireEvent.click(more);
     expect(external()).not.toBeInTheDocument();
+  });
+
+  it("replaces the displayed document when a second popup moves to the same history slot", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({ entries: [text("First document")], index: 0, themeClasses: "" });
+    openPopup({ kind: "doc", anchor: { x: 0, y: 0 }, entries: [text("Second document")], index: 0, themeClasses: "" });
+    const { container } = render(
+      <>
+        <LspPopups />
+        <DocumentationWindow />
+      </>,
+    );
+    const frame = container.querySelector<HTMLElement>('[data-lsp-doc="window"]')!;
+    expect(frame).toHaveTextContent("First document");
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Show in Documentation Tool Window/ }));
+    expect(frame).toHaveTextContent("Second document");
+    expect(frame).not.toHaveTextContent("First document");
   });
 
   it("navigates the popup history from More Actions and moves it to the Documentation tool window", () => {

@@ -90,10 +90,17 @@ const moduleBindings = new WeakMap<Tree, Set<string> | null>();
 
 const PATTERN_PARTS = new Set(["ObjectPattern", "ArrayPattern", "PatternProperty", "ImportGroup"]);
 
+/** The scripts of a file: the whole tree, or the `<script>` elements of a Svelte component. */
+function scriptsOf(tree: Tree): SyntaxNode[] {
+  const top = tree.topNode;
+  return top.name === "Script" ? [top] : top.getChildren("Element").flatMap((e) => e.getChildren("Script"));
+}
+
 function moduleBindingsOf(tree: Tree, doc: Text): Set<string> | null {
   const cached = moduleBindings.get(tree);
   if (cached !== undefined) return cached;
-  let names: Set<string> | null = null;
+  // A component is always a module.
+  let names: Set<string> | null = tree.topNode.name === "Document" ? new Set() : null;
   const add = (node: SyntaxNode) => names!.add(doc.sliceString(node.from, node.to));
   // The names a declaration binds, destructuring included (not the parameters of its initialisers).
   const definitions = (node: SyntaxNode) => {
@@ -101,7 +108,11 @@ function moduleBindingsOf(tree: Tree, doc: Text): Set<string> | null {
       if (child.name === "VariableDefinition") add(child);
       else if (PATTERN_PARTS.has(child.name)) definitions(child);
   };
-  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
+  const statements = scriptsOf(tree).flatMap((script) => [
+    ...script.getChildren("ImportDeclaration"),
+    ...script.getChildren("ExportDeclaration"),
+  ]);
+  for (const node of statements) {
     if (node.name === "ImportDeclaration") {
       names ??= new Set();
       definitions(node);
@@ -172,4 +183,7 @@ const javascriptSemantics: LanguageSemantics = {
   },
 };
 
-registerLanguageSemantics(["javascript", "javascriptreact", "typescript", "typescriptreact"], javascriptSemantics);
+registerLanguageSemantics(
+  ["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"],
+  javascriptSemantics,
+);

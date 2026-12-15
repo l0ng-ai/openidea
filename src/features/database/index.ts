@@ -10,6 +10,7 @@ import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
+import { databaseSearchIndex } from "./search";
 import { activeCellGrid } from "./cellActions";
 import {
   activeTableEditor,
@@ -514,7 +515,26 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "file structure", "columns"],
         when: "dbTableEditorFocus",
+        keyWhen: "dbTableEditorFocus",
         run: () => activeTableEditor()?.showColumns(),
+      },
+      {
+        id: "db.editFilterCriteria",
+        title: "Edit Filter Criteria",
+        category: "Tools",
+        keywords: ["table editor", "where", "filter", "data editor"],
+        when: "dbTableEditorFocus",
+        enabled: () => !!focusedTableEditor()?.editFilter,
+        run: () => activeTableEditor()?.editFilter?.("where"),
+      },
+      {
+        id: "db.editOrdering",
+        title: "Edit Ordering",
+        category: "Tools",
+        keywords: ["table editor", "order by", "sort", "data editor"],
+        when: "dbTableEditorFocus",
+        enabled: () => !!focusedTableEditor()?.editFilter,
+        run: () => activeTableEditor()?.editFilter?.("order"),
       },
       {
         id: "db.submitChanges",
@@ -588,6 +608,7 @@ export function activate(): () => void {
     ]),
   ];
   provideDatabaseService({
+    searchIndex: databaseSearchIndex,
     openConsole,
     openConsoleWith,
     openTableData,

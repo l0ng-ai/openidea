@@ -331,7 +331,7 @@ static BUILD_DIRS: Mutex<Option<BuildDirsCache>> = Mutex::new(None);
 /// Walks for builds now; the result also refreshes [`cached_build_dirs`].
 fn build_dirs(root: &Path) -> Vec<PathBuf> {
     let markers: Vec<_> = SETTINGS_FILES.iter().chain(BUILD_FILES).copied().collect();
-    let dirs = ide_core::project_roots::discover(root, &markers);
+    let dirs = ide_core::project_roots::discover_jvm(root, &markers, |_| false);
     let now = Instant::now();
     let mut guard = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -733,7 +733,21 @@ fn linked_dirs_from(
 }
 
 pub fn load_linked(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<GradleModel> {
-    linked_dirs(root, settings).iter().filter_map(|dir| load_build(root, Path::new(dir))).collect()
+    load_linked_skipping(root, settings, |_| false)
+}
+
+/// Keep the directory cache independent of settings. Check discovered paths
+/// before reading scripts, leaving explicit links alone.
+pub fn load_linked_skipping(
+    root: &Path,
+    settings: &ide_core::settings::GradleSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> Vec<GradleModel> {
+    linked_dirs(root, settings)
+        .iter()
+        .filter(|dir| settings.linked_projects.is_some() || dir.is_empty() || !skip_dir(&root.join(dir)))
+        .filter_map(|dir| load_build(root, Path::new(dir)))
+        .collect()
 }
 
 /// A build's task paths are local to it, so sync caches must be local to its identity too.

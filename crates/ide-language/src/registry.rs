@@ -114,6 +114,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
     ("unity-yaml", include_str!("../../../languages/unity-yaml.toml")),
+    ("uss", include_str!("../../../languages/uss.toml")),
+    ("uxml", include_str!("../../../languages/uxml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
 ];
@@ -123,9 +125,12 @@ pub struct LanguageRegistry {
     base: Vec<LanguageConfig>,
     /// Languages of enabled plugins, shared by every fork; `base` wins on id clashes.
     plugins: OnceLock<Arc<PluginLanguages>>,
+    plugin_filter: Option<Arc<PluginFilter>>,
     state: RwLock<Arc<State>>,
     file_types: RwLock<FileTypes>,
 }
+
+type PluginFilter = dyn Fn(&str) -> bool + Send + Sync;
 
 /// The effective definitions and their lookup tables (the user's file types applied).
 struct State {
@@ -295,6 +300,7 @@ impl LanguageRegistry {
         Self {
             base: languages,
             plugins: OnceLock::new(),
+            plugin_filter: None,
             state: RwLock::new(Arc::new(state)),
             file_types: RwLock::default(),
         }
@@ -311,10 +317,18 @@ impl LanguageRegistry {
 
     /// A registry with the same definitions and no user file types (one per project).
     pub fn fork(&self) -> Self {
-        let fork = Self::from_configs(self.base.clone());
+        let mut fork = Self::from_configs(self.base.clone());
+        fork.plugin_filter = self.plugin_filter.clone();
         if let Some(p) = self.plugins.get() {
             let _ = fork.plugins.set(p.clone());
         }
+        fork
+    }
+
+    /// A project fork that excludes disabled plugins when rebuilding its language tables.
+    pub fn fork_for_plugins(&self, enabled: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        let mut fork = self.fork();
+        fork.plugin_filter = Some(Arc::new(enabled));
         fork
     }
 
@@ -347,7 +361,7 @@ impl LanguageRegistry {
                 self.base.iter().flat_map(|l| &l.extensions).map(|e| e.to_ascii_lowercase()).collect();
             let base_names: std::collections::HashSet<&str> =
                 self.base.iter().flat_map(|l| &l.filenames).map(String::as_str).collect();
-            for mut cfg in plugins.effective() {
+            for mut cfg in plugins.effective_for(|id| self.plugin_filter.as_ref().is_none_or(|enabled| enabled(id))) {
                 if languages.iter().any(|l| l.id == cfg.id) {
                     continue;
                 }
@@ -550,7 +564,7 @@ fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
 }
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub fn wildcard_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
@@ -751,6 +765,7 @@ mod tests {
         "Razor",
         "FreeMarker",
         "Astro",
+        "Svelte",
         "GoMod",
     ];
 
@@ -800,6 +815,24 @@ mod tests {
         assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
         assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
         assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
+    }
+
+    #[test]
+    fn ui_toolkit_languages_are_built_in() {
+        let reg = reg();
+        let uss = reg.get(&LanguageId::new("uss")).unwrap();
+        assert_eq!(uss.ui_mode.as_deref(), Some("CSS"));
+        assert_eq!(uss.line_comment.as_deref(), Some("//"));
+        assert!(uss.language_servers.is_empty(), "USS must not start a CSS server");
+        assert_eq!(uss.tree_sitter, None);
+
+        let uxml = reg.get(&LanguageId::new("uxml")).unwrap();
+        assert_eq!(uxml.ui_mode.as_deref(), Some("XML"));
+        assert_eq!(uxml.tree_sitter.as_deref(), Some("xml"));
+        assert!(uxml.language_servers.is_empty(), "UXML must not start the generic XML server");
+
+        assert_eq!(detect(&reg, "Assets/UI/Theme.uss"), "uss");
+        assert_eq!(detect(&reg, "Assets/UI/Window.uxml"), "uxml");
     }
 
     #[test]
@@ -1797,6 +1830,37 @@ mod tests {
         assert!(dbg.args.iter().any(|a| a == "--dap-port"));
         let res = reg.get(&LanguageId::new("godot-resource")).unwrap();
         assert_eq!(res.line_comment.as_deref(), Some(";"));
+    }
+
+    #[test]
+    fn powershell_starts_from_bundle_or_module_directory() {
+        let reg = reg();
+        let server = &reg.get(&LanguageId::new("powershell")).unwrap().language_servers[0];
+        assert_eq!(server.requires_env, ["PSES_BUNDLE_PATH"]);
+        let (script, flags) = server.args.split_last().unwrap();
+        assert_eq!(flags, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        // Keep the script a single argument without embedded Windows command-line quotes.
+        assert!(!script.contains('"'));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("PSES [test] & tools");
+        let module = bundle.join("PowerShellEditorServices");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            module.join("Start-EditorServices.ps1"),
+            "param($BundledModulesPath, [switch]$Stdio)\nif ($Stdio) { $BundledModulesPath }",
+        )
+        .unwrap();
+        for path in [&bundle, &module] {
+            let result =
+                std::process::Command::new(&server.command).args(&server.args).env("PSES_BUNDLE_PATH", path).output();
+            let output = match result {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, // PowerShell is optional.
+                other => other.unwrap(),
+            };
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+        }
     }
 
     #[test]

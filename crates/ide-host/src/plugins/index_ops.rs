@@ -9,7 +9,9 @@ pub struct NavigationFiles {
     pub paths: Vec<ide_core::IpcPath>,
     pub indexing: bool,
     pub extensions: Vec<String>,
-    /// In-scope files matching `extensions`; `paths` holds the first
+    /// File names indexed whatever their extension, exact or with `*` / `?` (API 1.24).
+    pub filenames: Vec<String>,
+    /// In-scope files matching `extensions` or `filenames`; `paths` holds the first
     /// `MAX_NAVIGATION_FILES` of them by path.
     pub total: u32,
     pub truncated: bool,
@@ -42,18 +44,19 @@ pub async fn plugin_navigation_files(
     let plugins = plugins.clone();
     let project = host.project(window)?;
     blocking(move || {
-        let extensions = plugins.navigation_extensions(&project.root);
-        if extensions.is_empty() {
+        let indexed = plugins.navigation_files(&project.root);
+        if indexed.is_empty() {
             return Ok(NavigationFiles {
                 paths: vec![],
                 indexing: false,
                 extensions: vec![],
+                filenames: vec![],
                 total: 0,
                 truncated: false,
             });
         }
         let indexing = project.index.status().indexing;
-        let files = project.index.files_with_extensions(&extensions, usize::MAX);
+        let files = project.index.files_where(|path| indexed.matches(path), usize::MAX);
         // A project window group's members are project scope: their files are
         // in the group's index (the group root holds none of them).
         let members = crate::project::workspace_member_roots(&project.root);
@@ -64,7 +67,8 @@ pub async fn plugin_navigation_files(
             total: u32::try_from(total).unwrap_or(u32::MAX),
             paths: files.into_iter().map(Into::into).collect(),
             indexing,
-            extensions,
+            extensions: indexed.extensions,
+            filenames: indexed.filenames,
         })
     })
     .await
@@ -110,7 +114,7 @@ pub async fn plugin_navigation_index(
         if !project.is_trusted() {
             return Err(IdeError::unavailable("project is not trusted"));
         }
-        let extensions = plugins.navigation_extensions(&project.root);
+        let indexed = plugins.navigation_files(&project.root);
         let project_roots = project.roots();
         // A project window group's members are project scope.
         let mut roots = vec![project.root.clone()];
@@ -126,7 +130,7 @@ pub async fn plugin_navigation_index(
                 evict_paths.push(raw_path);
                 continue;
             };
-            if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.iter().any(|x| x == e)) {
+            if !indexed.matches(&path) {
                 evict_paths.push(path);
                 continue;
             }

@@ -144,13 +144,13 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     model
 }
 
-fn skip_maven_dir<'a>(root: &'a Path, settings: &'a Settings) -> impl Fn(&Path) -> bool + 'a {
+pub(crate) fn skip_build_dir<'a>(root: &'a Path, settings: &'a Settings) -> impl Fn(&Path) -> bool + 'a {
     let excludes = std::cell::LazyCell::new(|| ide_vfs::ExcludeMatcher::new(&settings.exclude_globs()));
-    move |dir| dir.strip_prefix(root).is_ok_and(|rel| excludes.is_match(rel))
+    move |dir| dir.strip_prefix(root).is_ok_and(|rel| excludes.is_excluded(rel))
 }
 
 pub(super) fn has_maven_projects(root: &Path, settings: &Settings) -> bool {
-    ide_build::maven::has_projects_skipping(root, &settings.languages.java.maven, skip_maven_dir(root, settings))
+    ide_build::maven::has_projects_skipping(root, &settings.languages.java.maven, skip_build_dir(root, settings))
 }
 
 /// The workspace model a reload publishes. Without its reply (`skip_model`), the members the
@@ -186,7 +186,7 @@ fn load_declared(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
             ide_sdk::apply::maven_local_repository(root, settings),
             &settings.languages.java.maven,
             maven_jdk_version(root, settings),
-            skip_maven_dir(root, settings),
+            skip_build_dir(root, settings),
         ),
         ..BuildModel::default()
     }
@@ -204,7 +204,7 @@ pub(super) fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> Bui
         &settings.languages.sbt,
         maven_jdk_version(root, settings),
         &settings.languages.android.build_variants,
-        skip_maven_dir(root, settings),
+        skip_build_dir(root, settings),
     )
 }
 
@@ -702,16 +702,14 @@ pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>
     .await
 }
 
-fn linked_gradle_paths(
-    root: &Path,
-    settings: &ide_core::settings::GradleSettings,
-    paths: &[String],
-    link: bool,
-) -> IdeResult<Vec<String>> {
-    let existing = settings
-        .linked_projects
-        .clone()
-        .unwrap_or_else(|| ide_build::gradle::load_linked(root, settings).into_iter().map(|g| g.dir).collect());
+fn linked_gradle_paths(root: &Path, settings: &Settings, paths: &[String], link: bool) -> IdeResult<Vec<String>> {
+    let gradle = &settings.languages.java.gradle;
+    let existing = gradle.linked_projects.clone().unwrap_or_else(|| {
+        ide_build::gradle::load_linked_skipping(root, gradle, skip_build_dir(root, settings))
+            .into_iter()
+            .map(|g| g.dir)
+            .collect()
+    });
     let mut linked = Vec::new();
     for path in existing {
         let normalized = ide_build::gradle::normalize_linked_projects(root, std::slice::from_ref(&path))
@@ -759,8 +757,7 @@ async fn set_gradle_projects(host: &Host, window: &str, paths: Vec<String>, link
         if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
             return Err(IdeError::invalid("Open a workspace member as a project to link Gradle builds"));
         }
-        let linked =
-            linked_gradle_paths(&project.root, &project.settings.effective().languages.java.gradle, &paths, link)?;
+        let linked = linked_gradle_paths(&project.root, &project.settings.effective(), &paths, link)?;
         let key = "languages.java.gradle.linkedProjects";
         let settings =
             project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
@@ -991,7 +988,7 @@ pub async fn build_sync(
                     &options,
                     &token,
                     &progress,
-                    skip_maven_dir(root, settings),
+                    skip_build_dir(root, settings),
                 )?,
                 BuildTool::Maven => {}
                 BuildTool::Gradle => {
@@ -2600,21 +2597,25 @@ mod build_tool_settings_tests {
     fn linking_retains_the_implicit_build_and_unlinking_all_stays_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
-        for name in ["a", "b"] {
+        for name in ["a", "b", "excluded"] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("settings.gradle"), format!("rootProject.name = '{name}'")).unwrap();
         }
-        let mut settings = ide_core::settings::GradleSettings::default();
+        let mut settings = Settings::default();
+        settings.project_structure.excluded.push("excluded".into());
         let linked = linked_gradle_paths(&root, &settings, &["b/settings.gradle".into()], true).unwrap();
         assert_eq!(linked, ["a", "b"]);
-        settings.linked_projects = Some(linked);
+        settings.languages.java.gradle.linked_projects = Some(linked);
         assert_eq!(linked_gradle_paths(&root, &settings, &["b".into()], true).unwrap(), ["a", "b"]);
         assert!(linked_gradle_paths(&root, &settings, &["missing".into()], true).is_err());
-        settings.linked_projects = Some(vec!["./a".into(), root.join("b").to_string_lossy().into_owned()]);
-        settings.linked_projects = Some(linked_gradle_paths(&root, &settings, &["a".into()], false).unwrap());
-        assert_eq!(settings.linked_projects.as_ref().unwrap(), &["b"]);
-        settings.linked_projects = Some(linked_gradle_paths(&root, &settings, &["b".into()], false).unwrap());
-        assert!(ide_build::gradle::load_linked(&root, &settings).is_empty());
+        settings.languages.java.gradle.linked_projects =
+            Some(vec!["./a".into(), root.join("b").to_string_lossy().into_owned()]);
+        settings.languages.java.gradle.linked_projects =
+            Some(linked_gradle_paths(&root, &settings, &["a".into()], false).unwrap());
+        assert_eq!(settings.languages.java.gradle.linked_projects.as_ref().unwrap(), &["b"]);
+        settings.languages.java.gradle.linked_projects =
+            Some(linked_gradle_paths(&root, &settings, &["b".into()], false).unwrap());
+        assert!(ide_build::gradle::load_linked(&root, &settings.languages.java.gradle).is_empty());
         assert!(root.join("a/settings.gradle").is_file());
         assert!(root.join("b/settings.gradle").is_file());
     }

@@ -8,6 +8,7 @@ import {
   headingLine,
   isRenderedFence,
   joinPath,
+  parseMarkdownBlocks,
   previewLineAtOffset,
   previewOffsetForLine,
   renderMarkdown,
@@ -561,9 +562,14 @@ describe("markdown preview re-rendering", () => {
     ] as const) {
       const render = createMarkdownRenderer();
       same(render, readme);
+      // Byte offsets can land inside a large fence as the README grows. Edit small
+      // paragraph blocks so the budget measures cache reuse, not the fixture's block size.
+      const paragraphs = parseMarkdownBlocks(readme).filter((b) => b.html.startsWith("<p>") && b.html.length < 500);
+      const lines = readme.split("\n");
+      expect(paragraphs.length).toBeGreaterThan(3);
       for (const at of [0.1, 0.5, 0.9]) {
-        const from = Math.floor(readme.length * at);
-        const i = from + readme.slice(from).search(/\n\n[A-Z][a-z]/) + 2;
+        const line = paragraphs[Math.floor(paragraphs.length * at)]!.line;
+        const i = lines.slice(0, line).reduce((offset, text) => offset + text.length + 1, 0);
         const edited = `${readme.slice(0, i)}Typed ${readme.slice(i)}`;
         const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
         const html = render(edited);

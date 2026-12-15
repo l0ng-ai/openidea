@@ -514,10 +514,14 @@ function sourceMetadataKey(source: DataSource | undefined): string | undefined {
   return JSON.stringify([connection, metadata]);
 }
 
-function jdbcSchemaRuleKey(source: DataSource): string | undefined {
+function completionScopeKey(source: DataSource): string | undefined {
+  if (source.driver !== "jdbc" && source.driver !== "mysql") return undefined;
   const rules = source.introspection;
-  if (rules?.allSchemas !== false) return undefined;
-  return JSON.stringify([...new Set(rules.schemas?.map((pattern) => pattern.trim()).filter(Boolean))].sort());
+  const patterns = (names?: string[]) => [...new Set(names?.map((name) => name.trim()).filter(Boolean))].sort();
+  return JSON.stringify([
+    rules?.allSchemas === false ? patterns(rules.schemas) : null,
+    source.driver === "mysql" && rules?.allDatabases === false ? patterns(rules.databases) : null,
+  ]);
 }
 
 export async function loadSources(): Promise<void> {
@@ -535,12 +539,12 @@ export async function loadSources(): Promise<void> {
       const next = sources.find((s) => s.id === old.id);
       const id = old.id ?? "";
       if (sourceMetadataKey(old) !== sourceMetadataKey(next)) forget(id);
-      else if (old.driver === "jdbc" && next && jdbcSchemaRuleKey(old) !== jdbcSchemaRuleKey(next)) {
+      else if (next && completionScopeKey(old) !== completionScopeKey(next)) {
         staleCompletionSources.add(id);
       }
     }
     if (staleCompletionSources.size) {
-      // JDBC completion uses the source's schema rules. Raw names and live sessions do not.
+      // JDBC and MySQL completion use the source's schema rules. Raw names and live sessions do not.
       for (const target of completionLoads.keys()) {
         if (staleCompletionSources.has(splitTarget(target).id)) completionLoads.delete(target);
       }

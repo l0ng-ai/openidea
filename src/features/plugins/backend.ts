@@ -54,6 +54,8 @@ import { editorContext } from "./editorContext";
 export interface PluginsBackend {
   list(): Promise<PluginsSnapshot>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  /** Sets or clears a per-project enablement override for this window's project. */
+  setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
   previewInstall(path: string): Promise<InstallPreview>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
@@ -244,6 +246,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   list: () => call(commands.pluginList()),
   setEnabled: async (id, enabled) => {
     await call(commands.pluginSetEnabled(id, enabled));
+  },
+  setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+    await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
   previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
@@ -535,6 +540,8 @@ function samplePlugins(): PluginInfo[] {
     javaAgent: null,
     source: "installed" as const,
     enabled: true,
+    globalEnabled: true,
+    projectOverride: null as boolean | null,
     error: null,
     capabilities: [],
     netHosts: [],
@@ -676,8 +683,31 @@ export function createMemoryPluginsBackend(
     list: async () => ({ plugins: plugins.map((p) => ({ ...p })), activeTheme: activeTheme(), ui: ui() }),
     setEnabled: async (id, enabled) => {
       const p = find(id);
+      p.globalEnabled = enabled;
+      p.projectOverride = null;
       p.enabled = enabled;
       p.status = enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
+      p.error = null;
+      emit({ type: "commandsChanged" });
+      if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
+    },
+    setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+      const p = find(id);
+      if (onlyThisProject) {
+        p.globalEnabled = false;
+        p.projectOverride = true;
+        p.enabled = true;
+      } else {
+        const globalEnabled = p.globalEnabled ?? p.enabled;
+        if (enabled === null || enabled === globalEnabled) {
+          p.projectOverride = null;
+          p.enabled = globalEnabled;
+        } else {
+          p.projectOverride = enabled;
+          p.enabled = enabled;
+        }
+      }
+      p.status = p.enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
       p.error = null;
       emit({ type: "commandsChanged" });
       if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });

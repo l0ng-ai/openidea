@@ -275,6 +275,7 @@ struct State {
     stopped_runs: Vec<String>,
     saved_run_configs: BTreeMap<String, crate::RunConfigDraft>,
     opened_edit_configs: Vec<Option<String>>,
+    refreshed_run_configurations: Vec<Option<String>>,
     /// `(agent, session_id, cwd)` of each `fork_agent_session` call.
     agent_forks: Vec<(String, String, String)>,
     /// Each `start_agent_task` call's task (API 1.21).
@@ -1044,6 +1045,10 @@ impl MockHost {
     /// Calls recorded to `host::open_edit_configurations` (API 1.21).
     pub fn opened_edit_configurations(&self) -> Vec<Option<String>> {
         self.state.borrow().opened_edit_configs.clone()
+    }
+    /// Calls recorded to `host::refresh_run_configurations` as target project root or `None` (API 1.24).
+    pub fn refreshed_run_configurations(&self) -> Vec<Option<String>> {
+        self.state.borrow().refreshed_run_configurations.clone()
     }
     /// Recorded `fork_agent_session` calls as `(agent, session_id, cwd)` (API 1.18).
     pub fn agent_forks(&self) -> Vec<(String, String, String)> {
@@ -3873,6 +3878,21 @@ pub mod current {
     pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
         with(|s| {
             s.opened_edit_configs.push(config_id.map(str::to_owned));
+            Ok(())
+        })
+    }
+    pub fn refresh_run_configurations(project: Option<&ProjectRes>) -> Result<(), Error> {
+        with(|s| {
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if let Some(p) = project {
+                let cur_gen = s.project_generations.get(&p.root).copied().unwrap_or(1);
+                if p.generation < cur_gen {
+                    return Err(Error::Stale);
+                }
+            }
+            s.refreshed_run_configurations.push(project.map(|p| p.root.clone()));
             Ok(())
         })
     }

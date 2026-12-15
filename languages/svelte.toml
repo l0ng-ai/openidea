@@ -3,9 +3,7 @@ name = "Svelte"
 extensions = ["svelte"]
 block-comment = ["<!--", "-->"]
 indent = { tab-size = 2, insert-spaces = true }
-# No Svelte mode ships with @codemirror/language-data; the HTML mode already
-# parses <script> as TypeScript and <style> as CSS, so components get highlighted.
-ui-mode = "HTML"
+ui-mode = "Svelte"
 
 # Rainbow brackets › angle: editor syntax nodes of markup tags, whose `<` `>` pair up.
 [rainbow-brackets]

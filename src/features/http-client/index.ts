@@ -24,6 +24,7 @@ import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
 import {
   HTTP_LANGUAGE,
+  copyAsCurlMenuItems,
   copyAtCaret as copyHttpAtCaret,
   httpEditorExtension,
   runAtCaret as runHttpAtCaret,
@@ -191,6 +192,12 @@ export function activate(): () => void {
       menus: ["editor"],
       order: 40,
       items: (_menu, ctx) => [...menuGroupItems(ctx), ...feignMenuItems(ctx)],
+    }),
+    registerMenuGroup({
+      id: "http.copyAsCurl",
+      menus: ["copyPasteSpecial"],
+      order: 20,
+      items: (_menu, ctx) => copyAsCurlMenuItems(ctx),
     }),
     registerServiceView({
       id: SERVICE_VIEW,

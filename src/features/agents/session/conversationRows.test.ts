@@ -24,6 +24,13 @@ const tool = (id: string, kind = "read", added = 0): Extract<AgentEntry, { type:
 });
 
 describe("conversationRows", () => {
+  it("keeps edit previews visible between grouped tool runs", () => {
+    const edit = tool("e", "edit", 1);
+    edit.diffs[0]!.preview = { patch: "@@ -0,0 +1 @@\n+first\n", numbered: true, truncated: false };
+    const rows = conversationRows([tool("a"), tool("b"), edit, tool("c"), tool("d")], 0);
+    expect(rows.map((r) => r.kind)).toEqual(["process", "entry", "process"]);
+  });
+
   it("groups consecutive reasoning, exploration, edits and commands into one run", () => {
     const entries: AgentEntry[] = [
       user("a"),

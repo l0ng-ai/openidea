@@ -37,6 +37,7 @@ const tree: Record<string, [string, "dir" | "file"][]> = {
     ["plugins", "dir"],
     ["server.jar", "file"],
   ],
+  "/srv/app/runner/plugins": [],
   "/srv": [["app", "dir"]],
 };
 
@@ -78,6 +79,20 @@ afterEach(() => {
 });
 
 const dialog = () => within(screen.getByRole("dialog"));
+
+it.each(["plugins", "server.jar"])("accepts a library directory or archive locally: %s", async (name) => {
+  useRemote.setState({ session: null });
+  let result!: Promise<string | null>;
+  act(() => {
+    result = choosePath({ directory: false, allowDirectory: true, defaultPath: "/srv/app/runner" });
+  });
+  const entry = await screen.findByText(name);
+  fireEvent.mouseDown(entry);
+  fireEvent.click(entry);
+  fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+  await expect(result).resolves.toBe(`/srv/app/runner/${name}`);
+  expect(mocks.nativeOpen).not.toHaveBeenCalled();
+});
 
 describe("choosePath in a remote window", () => {
   it("browses the remote host instead of opening the desktop's dialog", async () => {

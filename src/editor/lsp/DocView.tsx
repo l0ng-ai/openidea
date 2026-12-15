@@ -31,6 +31,7 @@ import {
   type HoverDoc,
 } from "./docs";
 import { DocFindBar } from "./DocFindBar";
+import type { DocEntry } from "./popupStore";
 import { activateDocMatch, clearDocSearch, highlightDocSearch, type DocSearchMatch } from "./docSearch";
 import { renderMarkup } from "./markdown";
 import { useDocumentationFontZoomSurface } from "./fontZoom";
@@ -51,10 +52,12 @@ export function DomContent({
   build,
   className,
   contentRef,
+  entry,
 }: {
   build: () => HTMLElement;
   className?: string;
   contentRef?: RefObject<HTMLDivElement | null>;
+  entry?: DocEntry;
 }) {
   const ownRef = useRef<HTMLDivElement>(null);
   const ref = contentRef ?? ownRef;
@@ -65,10 +68,12 @@ export function DomContent({
     if (!el) return;
     const node = build();
     el.replaceChildren(node);
+    el.scrollTop = 0;
+    el.scrollLeft = 0;
     return () => el.replaceChildren();
-    // Built once per popup.
+    // Moving a popup to the window can replace the entry without changing its history position.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [entry]);
   return <div ref={ref} className={className} />;
 }
 
@@ -87,7 +92,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   const [query, setQuery] = useState("");
   const [matchCount, setMatchCount] = useState(0);
   const [activeMatch, setActiveMatch] = useState(-1);
-  const pageKey = `${history.index}:${history.entries.length}`;
+
   const atStart = history.index === 0;
   const atEnd = history.index >= history.entries.length - 1;
   const externalUrl = externalDocumentationUrl(entry?.externalUrl);
@@ -133,6 +138,17 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
     }
     if ((e.target as Element | null)?.closest?.("input, textarea, [contenteditable='true'], [data-doc-find]")) return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    // F1 focuses the frame, but the scrollable body is its child, not an ancestor.
+    const body = contentRef.current;
+    if (host === "popup" && e.target === e.currentTarget && body) {
+      const page = e.key === "PageUp" || e.key === "PageDown";
+      if (page || e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const step = page ? body.clientHeight : Number.parseFloat(getComputedStyle(body).lineHeight) || 16;
+        body.scrollTop += e.key === "PageUp" || e.key === "ArrowUp" ? -step : step;
+        return;
+      }
+    }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
       docStep(host, e.key === "ArrowLeft" ? -1 : 1);
@@ -198,7 +214,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
       );
       if (searchRef.current === matches) searchRef.current = null;
     };
-  }, [findOpen, query, pageKey]);
+  }, [findOpen, query, entry]);
 
   return (
     <div
@@ -211,7 +227,7 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
     >
       {entry && (
         <DomContent
-          key={pageKey}
+          entry={entry}
           contentRef={contentRef}
           className={clsx(styles.docBody, selectableText)}
           build={() => {

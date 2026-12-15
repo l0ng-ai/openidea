@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
 import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
@@ -136,6 +137,12 @@ function paneMenu(e: MouseEvent, key: string) {
       shortcut: mac ? "⌘C" : "Ctrl+Shift+C",
       disabled: !session.hasSelection,
       run: () => session.copySelection(),
+    },
+    {
+      label: "Copy Working Directory",
+      icon: "copy",
+      disabled: !session.state.cwd,
+      run: () => void writeClipboardText(session.state.cwd).catch(() => undefined),
     },
     {
       label: "Paste",

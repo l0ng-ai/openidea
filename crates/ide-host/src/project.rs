@@ -74,6 +74,8 @@ pub struct Project {
     pub documents: Arc<Documents>,
     pub(crate) plugin_diagnostics: Arc<crate::plugins::diagnostics::Diagnostics>,
     pub history: Arc<LocalHistory>,
+    /// Android resource files parsed by earlier queries; empty without Android modules.
+    pub(crate) android_resources: Mutex<ide_build::android_resources::ResourceIndex>,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -110,6 +112,9 @@ pub struct Project {
     external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
+    /// The roots language servers serve besides the project folder (content roots, workspace
+    /// projects); a file's framework UI mode looks for markers up to the one holding it.
+    framework_roots: FrameworkRoots,
     /// Last reported trust state of attached workspace members, so trust changes on an
     /// attached-only root still emit `ProjectTrustChanged` for the workspace window.
     pub(crate) member_trust: RwLock<BTreeMap<PathBuf, bool>>,
@@ -367,9 +372,13 @@ impl Host {
         mark("roots");
 
         // The project's own registry: File Types associations may be project-scoped.
-        let languages = Arc::new(self.languages.fork());
+        let languages = Arc::new(match self.plugin_host() {
+            Some(plugins) => plugins.project_languages(&self.languages, &root),
+            None => self.languages.fork(),
+        });
         languages.set_file_types(FileTypes::from_settings(&settings.effective().files, Some(&root)));
-        let documents = documents(&sink, &languages, Some(&root));
+        let framework_roots: FrameworkRoots = Arc::new(RwLock::new(language_server_roots(&root, extra_roots.clone())));
+        let documents = documents(&sink, &languages, Some(&root), &framework_roots);
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings.effective(), Some(&root)));
         let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &root)?);
         {
@@ -397,6 +406,7 @@ impl Host {
         crate::plugins::injections::configure_lsp(&lsp);
         lsp.set_execution_allowed(trusted.load(Ordering::Acquire));
         lsp.set_content_roots(language_server_roots(&root, extra_roots.clone()));
+        lsp.set_java_build_exclusions(&excludes);
         lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
             &root,
             &build_cache,
@@ -617,30 +627,12 @@ impl Host {
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 if cfg.name == "jdtls" {
                     let (excluded_poms, build_files) = jdtls_maven_import(root, &effective);
-                    // Only the agent worktree folders that exist: another excluded folder
-                    // gives jdtls a fresh workspace, which every Java project would pay for.
-                    let mut excluded_folders: Vec<String> = AGENT_WORKTREE_DIRS
-                        .iter()
-                        .filter(|dir| root.join(dir).is_dir())
-                        .map(|dir| (*dir).to_owned())
-                        .chain(effective.project_structure.excluded.iter().cloned())
-                        .collect();
                     let detected = if root == window_root {
                         detected_roots.read().clone()
                     } else {
                         ide_workspace::roots::detect(root)
                     };
-                    for folder in linked_roots(root, &effective, &detected).roots {
-                        if folder.is_detected_worktree()
-                            && !excluded_folders.iter().any(|existing| {
-                                let existing = existing.trim_matches('/');
-                                folder.path == existing
-                                    || folder.path.strip_prefix(existing).is_some_and(|rest| rest.starts_with('/'))
-                            })
-                        {
-                            excluded_folders.push(folder.path);
-                        }
-                    }
+                    let excluded_folders = java_import_exclusions(root, &effective, &detected, build_files.is_none());
                     ide_sdk::apply::configure_maven_import(
                         cfg,
                         root,
@@ -949,6 +941,9 @@ impl Host {
                     // the signal. A `git clone` / `git init` inside the project already arrives
                     // through the `.git` paths above; this covers the whole tree being brought in.
                     git_dirs |= batch.created.iter().any(|p| p.join(".git").exists());
+                    // A repository folder or symlink removed from the project: removing a symlink
+                    // reports only the link path itself, not a `.git` entry inside it.
+                    git_dirs |= batch.removed.iter().any(|p| known.iter().any(|r| r == p || r.starts_with(p)));
                     // Build files, conventional folders, or linked Git worktrees changed: re-detect roots.
                     let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
                     let touched: Vec<&Path> = touched.collect();
@@ -1217,6 +1212,7 @@ impl Host {
             settings,
             documents,
             history,
+            android_resources: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1233,6 +1229,7 @@ impl Host {
             detected_roots,
             external_roots,
             member_excludes,
+            framework_roots,
             member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
@@ -1665,7 +1662,7 @@ impl Host {
         let effective = settings.effective();
         let languages = Arc::new(self.languages.fork());
         languages.set_file_types(FileTypes::from_settings(&effective.files, None));
-        let documents = documents(&sink, &languages, None);
+        let documents = documents(&sink, &languages, None, &FrameworkRoots::default());
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, None));
         let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &dir)?);
         let index = ProjectIndex::unindexed(&dir, languages.clone(), self.syntax(), sink.clone())?;
@@ -1717,6 +1714,7 @@ impl Host {
             settings,
             documents,
             history,
+            android_resources: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1733,6 +1731,7 @@ impl Host {
             detected_roots: Arc::default(),
             external_roots: Arc::default(),
             member_excludes: Arc::default(),
+            framework_roots: Arc::default(),
             member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
@@ -1878,15 +1877,40 @@ impl Project {
 }
 
 /// The documents of a project whose languages and UI modes `languages` detects,
-/// looking for frameworks' root markers up to `root` (anywhere for loose files).
-fn documents(sink: &SharedSink, languages: &Arc<LanguageRegistry>, root: Option<&Path>) -> Arc<Documents> {
-    let (detect, modes, root) = (languages.clone(), languages.clone(), root.map(Path::to_path_buf));
+/// looking for frameworks' root markers up to the root holding the file, as language
+/// servers do: `root` or the deepest of `roots` (anywhere for loose files).
+fn documents(
+    sink: &SharedSink,
+    languages: &Arc<LanguageRegistry>,
+    root: Option<&Path>,
+    roots: &FrameworkRoots,
+) -> Arc<Documents> {
+    let (detect, modes, root, roots) =
+        (languages.clone(), languages.clone(), root.map(Path::to_path_buf), roots.clone());
     Arc::new(
         Documents::new(sink.clone(), Box::new(move |p: &Path, first: Option<&str>| detect.detect(p, first)))
             .with_ui_mode_detection(Box::new(move |p: &Path, lang: &LanguageId| {
+                let root = root.as_deref().map(|root| framework_root(root, &roots.read(), p));
                 modes.framework_ui_mode(lang, p, root.as_deref())
             })),
     )
+}
+
+type FrameworkRoots = Arc<RwLock<Vec<PathBuf>>>;
+
+/// The root whose frameworks `path` belongs to: the project folder when it holds the file, else
+/// the outermost of `roots` holding it (a workspace project beside the project folder), so the
+/// marker search never stops below a marker it found before (a content root inside an Angular
+/// folder keeps `angular.json` above it in reach).
+fn framework_root(root: &Path, roots: &[PathBuf], path: &Path) -> PathBuf {
+    if path.starts_with(root) {
+        return root.to_path_buf();
+    }
+    roots
+        .iter()
+        .filter(|r| path.starts_with(r))
+        .min_by_key(|r| r.components().count())
+        .map_or_else(|| root.to_path_buf(), PathBuf::clone)
 }
 
 /// Data sources edited on disk outside the Database tool window (by hand, by a coding
@@ -2027,9 +2051,13 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
 }
 
 fn repository_excluded(project_root: &Path, repo_root: &Path, mappings: &VcsMappings) -> bool {
+    let repo_canon = dunce::canonicalize(repo_root).ok();
     mappings.excluded.iter().any(|entry| {
         let excluded = VcsMappings::resolve(project_root, entry);
-        excluded == repo_root || dunce::canonicalize(excluded).is_ok_and(|path| path == repo_root)
+        excluded == repo_root
+            || dunce::canonicalize(&excluded)
+                .ok()
+                .is_some_and(|path| path == repo_root || repo_canon.as_deref() == Some(path.as_path()))
     })
 }
 
@@ -2390,7 +2418,8 @@ impl Project {
         Ok(Some(self.repos().at_root(repo.root()).cloned().unwrap_or_else(|| Arc::new(repo))))
     }
 
-    /// Resolves a file reached through a symlink under one of the workspace project folders.
+    /// Resolves a file reached through a symlink that is not already directly owned by a
+    /// registered Git repository under one of the workspace project folders.
     pub(crate) fn linked_file_target(&self, path: &Path) -> Option<PathBuf> {
         let project_root = self.root_of(path);
         let relative = path.strip_prefix(&project_root).ok()?;
@@ -2401,9 +2430,17 @@ impl Project {
         if target == path || !target.is_file() {
             return None;
         }
+        // When a registered repository (such as a symlinked repository root) already owns `path`,
+        // only symlinks strictly below that repository's root need the unregistered fallback.
+        let stop = self
+            .repos()
+            .for_path(path)
+            .filter(|repo| path.starts_with(repo.root()))
+            .map(|repo| repo.root().to_path_buf())
+            .unwrap_or(project_root);
         // A different spelling of the same path is not by itself evidence of a symlink.
         path.ancestors()
-            .take_while(|ancestor| *ancestor != project_root.as_path())
+            .take_while(|ancestor| *ancestor != stop.as_path())
             .any(|ancestor| ancestor.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()))
             .then_some(target)
     }
@@ -2795,7 +2832,14 @@ impl Project {
             self.sink.emit(IdeEvent::ProjectRootsChanged { root: self.root.clone().into() });
         }
         let (roots, excludes) = (self.content_roots(), self.exclude_globs());
-        self.lsp.set_content_roots(language_server_roots(&self.root, roots.clone()));
+        let server_roots = language_server_roots(&self.root, roots.clone());
+        if *self.framework_roots.read() != server_roots {
+            *self.framework_roots.write() = server_roots.clone();
+            // A template of a workspace project added or removed changes its framework mode.
+            self.documents.redetect_languages();
+        }
+        self.lsp.set_content_roots(server_roots);
+        self.lsp.set_java_build_exclusions(&excludes);
         self.lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
             &self.root,
             &self.build_cache_dir(),
@@ -3348,6 +3392,57 @@ pub(crate) fn unlinked_maven_poms(root: &Path, settings: &ide_core::settings::Se
     ide_build::maven::UnlinkedProjects::load(root, &settings.languages.java.maven).poms().map(PathBuf::from).collect()
 }
 
+/// A change to the exclusion list gives jdtls a fresh workspace, so only
+/// include agent folders that exist and avoid repeating their worktrees.
+fn java_import_exclusions(
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+    detected: &[SourceFolder],
+    scan: bool,
+) -> Vec<String> {
+    let mut folders: Vec<_> = AGENT_WORKTREE_DIRS
+        .iter()
+        .filter(|dir| root.join(dir).is_dir())
+        .map(|dir| (*dir).to_owned())
+        .chain(settings.project_structure.excluded.iter().cloned())
+        .collect();
+    let mut add = |path: String| {
+        if !folders.iter().any(|existing| {
+            let existing = existing.trim_matches('/');
+            !existing.is_empty() && Path::new(&path).starts_with(existing)
+        }) {
+            folders.push(path);
+        }
+    };
+    for folder in linked_roots(root, settings, detected).roots {
+        if folder.is_detected_worktree() {
+            add(folder.path);
+        }
+    }
+    if scan {
+        // Root detection knows registered worktrees even in hidden folders.
+        // Also cover gitfiles whose gitdir isn't available to this checkout.
+        use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, is_linked_worktree};
+        let checkouts = discover_matching_skipping(
+            root,
+            SEARCH_DEPTH,
+            true,
+            &ide_core::CancellationToken::new(),
+            crate::ops::build::skip_build_dir(root, settings),
+            |dir| dir != root && is_linked_worktree(dir),
+        );
+        for dir in checkouts {
+            if let Ok(rel) = dir.strip_prefix(root) {
+                let path = ide_workspace::roots::normalize(&rel.to_string_lossy());
+                if !detected.iter().any(|r| r.is_detected_worktree() && r.path == path) {
+                    add(path);
+                }
+            }
+        }
+    }
+    folders
+}
+
 /// The unlinked Maven POMs jdtls leaves out, and the build files (`file:` URIs) it is to
 /// import when that takes more than exclusions: an unlinked module of a linked reactor, a
 /// POM linked below another Maven project's folder (jdtls's folder scan never reaches it),
@@ -3363,7 +3458,8 @@ pub(crate) fn jdtls_maven_import(
     if maven.auto_discover && maven.unlinked_projects.is_empty() && gradle.linked_projects.is_none() && !hidden_links {
         return (Vec::new(), None);
     }
-    let model = ide_build::maven::load_linked(root, maven);
+    let skip_dir = crate::ops::build::skip_build_dir(root, settings);
+    let model = ide_build::maven::load_linked_skipping(root, maven, &skip_dir);
     let unlinked = ide_build::maven::UnlinkedProjects::from_model(&model, maven);
     let excluded = unlinked.poms().map(PathBuf::from).collect();
     let explicit = !maven.auto_discover || gradle.linked_projects.is_some() || hidden_links;
@@ -3378,7 +3474,7 @@ pub(crate) fn jdtls_maven_import(
         })
     });
     let build_files = poms.map(|poms| {
-        let gradle = ide_build::gradle::load_linked(root, gradle).into_iter().filter_map(|g| {
+        let gradle = ide_build::gradle::load_linked_skipping(root, gradle, skip_dir).into_iter().filter_map(|g| {
             let dir = root.join(&g.dir);
             let names = ide_build::gradle::SETTINGS_FILES.iter().chain(ide_build::gradle::BUILD_FILES);
             names.map(|n| dir.join(n)).find(|f| f.is_file())
@@ -4032,6 +4128,28 @@ mod maven_linkage_tests {
     }
 
     #[test]
+    fn jdtls_build_files_skip_nested_checkouts_and_excluded_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "sub/wt/app", "scratch/app", ".worktrees/app", ".claude/worktrees/app"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+            std::fs::write(root.join(dir).join("settings.gradle"), "").unwrap();
+        }
+        std::fs::write(root.join("sub/wt/.git"), "gitdir: ../../.git/worktrees/wt").unwrap();
+        let mut settings = ide_core::settings::Settings::default();
+        settings.project_structure.excluded.push("scratch".into());
+        let folders = super::java_import_exclusions(root, &settings, &ide_workspace::roots::detect(root), true);
+        assert_eq!(folders, [".worktrees", ".claude/worktrees", "scratch", "sub/wt"]);
+        let uri = |path: &str| ide_lsp::path_to_uri_string(&root.join(path));
+        settings.languages.java.gradle.linked_projects = Some(vec![]);
+        assert_eq!(super::jdtls_maven_import(root, &settings).1.unwrap(), [uri("app/pom.xml")]);
+        settings.languages.java.gradle.linked_projects = None;
+        settings.languages.java.maven.auto_discover = false;
+        assert_eq!(super::jdtls_maven_import(root, &settings).1.unwrap(), [uri("app/settings.gradle")]);
+    }
+
+    #[test]
     fn explicit_gradle_links_preserve_independent_eclipse_projects() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -4251,7 +4369,22 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
     if repos.is_empty() || paths.is_empty() {
         return None;
     }
-    let meta: Vec<(&Path, Option<[PathBuf; 2]>)> = repos.iter().map(|r| (r.root(), r.metadata_dirs().ok())).collect();
+    let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let matches_dir = |path: &Path, raw: &Path, canon: &Path| {
+        path.starts_with(raw)
+            .then_some(raw.as_os_str().len())
+            .or_else(|| path.starts_with(canon).then_some(canon.as_os_str().len()))
+    };
+    let meta: Vec<_> = repos
+        .iter()
+        .map(|r| {
+            let dirs = r.metadata_dirs().ok().map(|[git_dir, common_dir]| {
+                let canon = [canonical(&git_dir), canonical(&common_dir)];
+                ([git_dir, common_dir], canon)
+            });
+            (r.root(), dirs)
+        })
+        .collect();
     let mut matched: Vec<PathBuf> = Vec::new();
     let mut push_unique = |root: &Path| {
         if !matched.iter().any(|r| r == root) {
@@ -4264,15 +4397,15 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
         let best_git_dir = meta
             .iter()
             .filter_map(|(root, dirs)| {
-                let git_dir = &dirs.as_ref()?[0];
-                path.starts_with(git_dir).then_some((*root, git_dir.as_os_str().len()))
+                let (raw, canon) = dirs.as_ref()?;
+                matches_dir(path, &raw[0], &canon[0]).map(|len| (*root, len))
             })
             .max_by_key(|(_, len)| *len);
         // Check whether `path` sits inside any repository's shared `common_dir` outside another
         // worktree's private `git_dir` (e.g. `refs/heads/*`, `packed-refs`, `config`).
         let specific_worktree = meta.iter().any(|(_, dirs)| {
-            let Some([git_dir, common_dir]) = dirs else { return false };
-            git_dir != common_dir && path.starts_with(git_dir)
+            let Some((raw, canon)) = dirs else { return false };
+            canon[0] != canon[1] && matches_dir(path, &raw[0], &canon[0]).is_some()
         });
         let mut hit = false;
         if specific_worktree {
@@ -4285,8 +4418,8 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
             let common_len = meta
                 .iter()
                 .filter_map(|(_, dirs)| {
-                    let common_dir = &dirs.as_ref()?[1];
-                    path.starts_with(common_dir).then_some(common_dir.as_os_str().len())
+                    let (raw, canon) = dirs.as_ref()?;
+                    matches_dir(path, &raw[1], &canon[1])
                 })
                 .max();
             if let Some(best_len) = common_len {
@@ -4311,9 +4444,8 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
                     }
                 } else {
                     for (root, dirs) in &meta {
-                        if let Some([_, common_dir]) = dirs
-                            && common_dir.as_os_str().len() == best_len
-                            && path.starts_with(common_dir)
+                        if let Some((raw, canon)) = dirs
+                            && matches_dir(path, &raw[1], &canon[1]) == Some(best_len)
                         {
                             push_unique(root);
                             hit = true;
@@ -5088,6 +5220,17 @@ mod external_git_metadata_tests {
         assert_eq!(shared, expected);
         // An unmatched path falls back to None (project-wide refresh).
         assert_eq!(super::affected_repo_roots(&repos, &[base.join("unrelated/.git/index")]), None);
+
+        #[cfg(unix)]
+        {
+            let link = base.join("workspace/linked-b");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&repo_b, &link).unwrap();
+            let linked = vec![Arc::new(ide_vcs::Repo::discover(&link).unwrap().unwrap())];
+            // MetadataWatch reports canonical paths from the target's `.git` directory.
+            assert_eq!(super::affected_repo_roots(&linked, &[b_git.join("index")]), Some(vec![link.clone()]));
+            assert_eq!(super::affected_repo_roots(&linked, &[b_git.join("refs/heads/main")]), Some(vec![link]));
+        }
     }
 }
 
@@ -5133,5 +5276,27 @@ mod repository_scan_tests {
         assert!(!found.contains(&clone) && !found.contains(&lib), "repositories in an excluded folder: {found:?}");
         assert!(!repository_searched(&root, &clone, &settings), "the watcher's rescan looks in excluded folders");
         assert!(repository_searched(&root, &sibling, &settings));
+    }
+}
+
+#[cfg(test)]
+mod framework_root_tests {
+    use super::framework_root;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_file_in_the_project_folder_searches_up_to_it_past_deeper_content_roots() {
+        let roots = [PathBuf::from("/p/web/src"), PathBuf::from("/side/app")];
+        let found = framework_root(Path::new("/p"), &roots, Path::new("/p/web/src/app/a.html"));
+        assert_eq!(found, PathBuf::from("/p"));
+    }
+
+    #[test]
+    fn a_file_beside_the_project_folder_searches_up_to_the_outermost_workspace_root() {
+        let roots = [PathBuf::from("/side/app/src"), PathBuf::from("/side/app"), PathBuf::from("/other")];
+        let found = framework_root(Path::new("/p"), &roots, Path::new("/side/app/src/a.html"));
+        assert_eq!(found, PathBuf::from("/side/app"));
+        let loose = framework_root(Path::new("/p"), &roots, Path::new("/elsewhere/a.html"));
+        assert_eq!(loose, PathBuf::from("/p"));
     }
 }

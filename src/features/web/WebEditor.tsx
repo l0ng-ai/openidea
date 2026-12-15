@@ -49,7 +49,7 @@ export function WebEditor({ path, tabId, children }: { path: string; tabId: stri
   );
   if (!preview) return <div className={styles.split}>{editorPane}</div>;
   return (
-    <div className={clsx(styles.split, styles.withPreview)}>
+    <div className={styles.split}>
       <SplitGroup
         orientation="horizontal"
         className={styles.group}

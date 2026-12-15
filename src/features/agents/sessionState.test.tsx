@@ -1403,29 +1403,51 @@ describe("scrolling", () => {
     expect(await screen.findByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
   });
 
-  it("offers one click back to the latest message after scrolling up", async () => {
+  async function scrollAway(top: number) {
     render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    await screen.findByText("Answer A");
     const el = stream();
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      value: 1000,
+    Object.defineProperties(el, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTo: { configurable: true, value: vi.fn() },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, 600);
+        },
+      },
     });
-    Object.defineProperty(el, "clientHeight", {
-      configurable: true,
-      value: 400,
-    });
-    fireEvent.wheel(el);
-    el.scrollTop = 100;
+    fireEvent.wheel(el, { deltaY: -1 });
     fireEvent.scroll(el);
-    const jump = await screen.findByRole("button", { name: "Jump to Latest" });
-    Object.defineProperty(el, "scrollTo", {
-      configurable: true,
-      value: vi.fn(),
-    });
+    return { el, jump: await screen.findByRole("button", { name: "Jump to Latest" }) };
+  }
+
+  it("scrolls smoothly back to the latest message within one viewport", async () => {
+    const { el, jump } = await scrollAway(300);
     fireEvent.click(jump);
     expect(el.scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+  });
+
+  it.each([false, true])("refreshes a far jump only while still following (wheel up: %s)", async (wheelUp) => {
+    const { el, jump } = await scrollAway(100);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      fireEvent.click(jump);
+      expect(el.scrollTo).not.toHaveBeenCalled();
+      expect(el.scrollTop).toBe(600);
+      expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+      if (wheelUp) fireEvent.wheel(el, { deltaY: -1 });
+      const writes = vi.spyOn(el, "scrollTop", "set");
+      act(() => vi.advanceTimersToNextFrame());
+      if (wheelUp) expect(writes).not.toHaveBeenCalled();
+      else expect(writes).toHaveBeenCalledWith(599);
+      expect(el.scrollTop).toBe(600);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1760,7 +1782,9 @@ describe("a settled question or form record", () => {
     // Short single question: question sits inline above choice without a fold.
     const shortRegion = within(stream()).getByRole("region", { name: shortQuestion });
     expect(shortRegion.querySelector("details")).toBeNull();
-    expect(within(shortRegion).getByText(shortQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(shortRegion).getByText(shortQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(shortRegion).getByText(shortChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Multi-question record: folds all questions under a count + headers summary.
@@ -1775,16 +1799,109 @@ describe("a settled question or form record", () => {
 
     // Async single question: strips the duplicated "${question}: " prefix and wraps the choice.
     const asyncRegion = within(stream()).getByRole("region", { name: asyncQuestion });
-    expect(within(asyncRegion).getByText(asyncQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(asyncRegion).getByText(asyncQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(asyncRegion).getByText(asyncChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Skipped async question: marked dismissed.
     const skippedRegion = within(stream()).getByRole("region", { name: "Include optional benchmarks?" });
     expect(within(skippedRegion).getByText("Skipped")).toHaveClass(styles.questionRecordDismissed!);
   });
+
+  it("renders Markdown tables and inline code in settled question records", async () => {
+    const tableQuestion = ["Re-scanned `acme-api`.", "", "| # | Branch |", "|---:|---|", "| 1 | `fix/scroll` |"].join(
+      "\n",
+    );
+    const inlineCodeQuestion = "Update `tsconfig.json`?";
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 26,
+        title: tableQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "Question", question: tableQuestion, multiSelect: false, options: [] }],
+        chosen: "Cancel (delete nothing)",
+      },
+      {
+        type: "permission",
+        id: 27,
+        title: inlineCodeQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "", question: inlineCodeQuestion, multiSelect: false, options: [] }],
+        chosen: "Yes",
+      },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const tableRegion = await screen.findByRole("region", { name: /Re-scanned `acme-api`\./ });
+    fireEvent.click(tableRegion.querySelector("summary")!);
+    const context = tableRegion.querySelector<HTMLElement>(`.${styles.questionRecordContext}`)!;
+    expect(context.querySelector("table")).not.toBeNull();
+    expect([...context.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch"]);
+    expect([...context.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll"]);
+    expect(context.querySelector("td code")?.textContent).toBe("fix/scroll");
+
+    const inlineRegion = within(stream()).getByRole("region", { name: inlineCodeQuestion });
+    expect(inlineRegion.querySelector(`.${styles.questionRecordInlinePrompt} code`)?.textContent).toBe("tsconfig.json");
+  });
 });
 
 describe("a pending AskUserQuestion", () => {
+  it("renders Markdown tables, inline code, and emphasis in pending question prompts", async () => {
+    const prompt = [
+      "Re-scanned `acme-api` for merged branches.",
+      "",
+      "| # | Branch | PR |",
+      "|---:|---|---:|",
+      "| 1 | `fix/scroll` | #412 |",
+      "",
+      "**#1** is dirty. What would you like to do?",
+    ].join("\n");
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 12,
+        title: prompt,
+        chosen: null,
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "cancel", name: "Cancel", kind: "reject_once" },
+        ],
+        questions: [
+          {
+            header: "Question",
+            question: prompt,
+            multiSelect: false,
+            options: [
+              { label: "Cancel (delete nothing) (Recommended)", description: "", preview: null },
+              { label: "Delete anyway", description: "", preview: null },
+            ],
+          },
+        ],
+      },
+    ]);
+    backend.answers = [];
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const card = await screen.findByRole("form", { name: /Re-scanned `acme-api` for merged branches\./ });
+    const table = card.querySelector("table")!;
+    expect(table).not.toBeNull();
+    expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch", "PR"]);
+    expect([...table.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll", "#412"]);
+    expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["acme-api", "fix/scroll"]);
+    expect(card.querySelector("strong")?.textContent).toBe("#1");
+
+    fireEvent.click(within(card).getByRole("radio", { name: /^Cancel \(delete nothing\)/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+    await waitFor(() =>
+      expect(backend.answers).toEqual([
+        ["A", 12, JSON.stringify({ [prompt]: ["Cancel (delete nothing) (Recommended)"] })],
+      ]),
+    );
+  });
   it("keeps separate answers for Codex question ids with identical wording", async () => {
     backend.entries.set("A", [
       {

@@ -13,6 +13,24 @@ const run = (lines: string[]): TestEvent[] => {
 const SUITE = "App\\Tests\\CalcTest";
 
 describe("phpunitParser", () => {
+  it("keeps a large Pest comparison failure when the test finishes", () => {
+    const parser = phpunitParser();
+    const results: TestEvent[] = [];
+    const stdout = new TeamcityOutput((line) => {
+      for (const event of parser.feed(line)) if (event.type === "result") results.push(event);
+    });
+    const name = "it lists every parcel of a large shipment";
+    const actual = "x".repeat(10 * 1024 * 1024);
+    stdout.feed(`##teamcity[testStarted name='${name}']\r\n`);
+    stdout.feed(`##teamcity[testFailed name='${name}' type='comparisonFailure' actual='${actual}|`);
+    expect(stdout.feed("n' expected='empty']\r\n")).toEqual([]);
+    stdout.feed(`##teamcity[testFinished name='${name}']`);
+    stdout.end();
+    expect(results).toEqual([
+      { type: "result", path: [name], status: "failed", comparison: { actual: actual + "\n", expected: "empty" } },
+    ]);
+  });
+
   it("reports passed, failed and skipped tests with locations", () => {
     const events = run([
       "PHPUnit 11.0.0 by Sebastian Bergmann and contributors.",
@@ -310,6 +328,26 @@ describe("command lines", () => {
       "/x/",
       "a.php",
     ]);
+  });
+
+  it("keeps coverage options when selecting a file or a single test", () => {
+    for (const options of [
+      ["--coverage-filter", "src"],
+      ["--coverage-filter=src"],
+      ["--coverage-cobertura", "my report.xml"],
+    ]) {
+      const args = ["vendor/bin/pest", ...options, "tests"];
+      const target = "tests/DutyTest.php";
+      expect(phpunitArgs(args, { target })).toEqual(["vendor/bin/pest", ...options, target]);
+      expect(withTeamcity(phpunitArgs(args, { target, filter: "/duty/" }))).toEqual([
+        "vendor/bin/pest",
+        "--teamcity",
+        ...options,
+        "--filter",
+        "/duty/",
+        target,
+      ]);
+    }
   });
 
   it("filters by class and method", () => {
