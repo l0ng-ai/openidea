@@ -132,7 +132,7 @@ export function watchUnityTreeDecorations(): () => void {
     const visible: Folder[] = [];
     const definitions: FileEntry[] = [];
     const skip = new Set<string>();
-    const warning = tx("Missing .meta file");
+    const warning = tx("This asset has no .meta file");
     // Visit parents first so an excluded folder stays excluded even if it has a cached listing.
     for (const dir of [...listings.keys()].sort()) {
       const inAssets = isSameOrInside(dir, assets);

@@ -84,7 +84,7 @@ describe("Unity project decorations", () => {
     expect(readDir).not.toHaveBeenCalled();
     expect(read).toHaveBeenCalledExactlyOnceWith([pkg.path]);
     expect(getFileDecoration(pkg.path)).toEqual({ tooltip: "Tools", suffix: [{ text: "Tools" }] });
-    expect(getFileDecoration(folder.path)?.tooltip).toBe("Missing .meta file");
+    expect(getFileDecoration(folder.path)?.tooltip).toBe("This asset has no .meta file");
     for (const e of [player, ...ignored, entry(packages + "/manifest.json")])
       expect(getFileDecoration(e.path)).toBeUndefined();
   });
@@ -97,10 +97,10 @@ describe("Unity project decorations", () => {
     list(game, player);
     await settle();
     expect(getFileDecoration(game.path)?.suffix).toEqual([
-      expect.objectContaining({ icon: "warning", label: "Missing .meta file" }),
+      expect.objectContaining({ icon: "warning", label: "This asset has no .meta file" }),
       { text: "Old.Name" },
     ]);
-    expect(getFileDecoration(game.path)?.tooltip).toBe("Old.Name · Missing .meta file");
+    expect(getFileDecoration(game.path)?.tooltip).toBe("Old.Name · This asset has no .meta file");
     setViewOption("showUnityMetaWarnings", false);
     await settle();
     expect(getFileDecoration(player.path)).toBeUndefined();
@@ -115,7 +115,7 @@ describe("Unity project decorations", () => {
     expect(getFileDecoration(game.path)?.suffix).toEqual([{ text: "New.Name" }]);
     list(game, player);
     await settle();
-    expect(getFileDecoration(player.path)?.tooltip).toBe("Missing .meta file");
+    expect(getFileDecoration(player.path)?.tooltip).toBe("This asset has no .meta file");
     initProjectTree("/plain", "Plain");
     expect(getFileDecoration(game.path)).toBeUndefined();
     expect(getFileDecoration(player.path)).toBeUndefined();
@@ -131,7 +131,7 @@ describe("Unity project decorations", () => {
     list(...files, player);
     await settle();
     expect(getFileDecoration(files[0]!.path)).toBeUndefined();
-    expect(getFileDecoration(player.path)?.tooltip).toBe("Missing .meta file");
+    expect(getFileDecoration(player.path)?.tooltip).toBe("This asset has no .meta file");
     emitLocalIdeEvent({ type: "fsChanged", modified: [assets + "/Closed/Other.asmdef"], created: [], removed: [] });
     await settle();
     expect(dirs).not.toHaveBeenCalled();
