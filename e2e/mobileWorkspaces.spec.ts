@@ -211,7 +211,12 @@ const button = (p: Page, name: string | RegExp) => p.getByRole("button", { name,
 const widget = (p: Page, name: RegExp) =>
   p.getByRole("banner").getByRole("button", { name, description: "Switch Project…" });
 async function photo(page: Page, info: TestInfo, name: string, minimum = 44) {
-  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    // WebKit rounds the two edges of a translating sheet independently.
+    const sheets = document.querySelectorAll("[data-phone-sheet], [data-dialog-backdrop]");
+    await Promise.allSettled([...sheets].flatMap((el) => el.getAnimations().map((a) => a.finished)));
+  });
   const small = await page.locator("[data-phone-bar-surface] :is(button,input,[role=tab])").evaluateAll(
     (controls, minimum) =>
       controls.flatMap((el) => {
