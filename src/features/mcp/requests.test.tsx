@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   respond: vi.fn(async () => ({ status: "ok", data: null })),
   respondValue: vi.fn(async () => ({ status: "ok", data: null })),
   open: vi.fn(),
+  openPaths: vi.fn((): string[] => []),
+  activeInput: vi.fn((): { path: string } | undefined => undefined),
   execute: vi.fn(async (_id: string, _arg?: unknown): Promise<unknown> => undefined),
 }));
 vi.mock("@/platform/actions", async (original) => ({
@@ -16,7 +18,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<object>()),
   commands: { mcpRespond: mocks.respond, mcpRespondWith: mocks.respondValue },
 }));
-vi.mock("@/workbench/contributions", () => ({ editorService: () => ({ openFile: mocks.open }) }));
+vi.mock("@/workbench/contributions", () => ({
+  editorService: () => ({ openFile: mocks.open, openPaths: mocks.openPaths, activeInput: mocks.activeInput }),
+}));
 import { McpConfirmHost } from "./ConfirmDialog";
 import { answerConfirm, denyAll, dropConfirm, handleMcpRequest, useMcpConfirms } from "./requests";
 
@@ -30,6 +34,8 @@ const confirm = {
 } as const;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.openPaths.mockReturnValue([]);
+  mocks.activeInput.mockReturnValue(undefined);
   useMcpConfirms.setState({ queue: [] });
 });
 afterEach(() => {
@@ -123,11 +129,70 @@ describe("MCP confirmations", () => {
   });
   it("opens a file with zero-based UTF-16 coordinates and reports errors", async () => {
     await handleMcpRequest(7, { type: "openFile", path: "/project/a.ts", line: 2, column: 4 });
-    expect(mocks.open).toHaveBeenCalledWith("/project/a.ts", { selection: { line: 1, col: 3 }, focus: true });
-    expect(mocks.respond).toHaveBeenCalledWith(7, true, null);
+    expect(mocks.open).toHaveBeenCalledWith("/project/a.ts", {
+      selection: { line: 1, col: 3, endLine: undefined, endCol: undefined },
+      scroll: "center",
+      focus: true,
+      preview: false,
+    });
+    expect(mocks.respondValue).toHaveBeenCalledWith(7, true, null, '{"alreadyOpen":false,"preview":false}');
     mocks.open.mockRejectedValueOnce(new Error("cannot open"));
     await handleMcpRequest(8, { type: "openFile", path: "/project/b.ts", line: null, column: null });
     expect(mocks.respond).toHaveBeenCalledWith(8, false, "Error: cannot open");
+  });
+  it("selects a range with an exclusive end, converted to zero-based", async () => {
+    await handleMcpRequest(11, {
+      type: "openFile",
+      path: "/project/a.ts",
+      line: 40,
+      column: null,
+      endLine: 61,
+      endColumn: null,
+    });
+    expect(mocks.open).toHaveBeenCalledWith(
+      "/project/a.ts",
+      expect.objectContaining({ selection: { line: 39, col: 0, endLine: 60, endCol: 0 } }),
+    );
+    await handleMcpRequest(12, {
+      type: "openFile",
+      path: "/project/a.ts",
+      line: 2,
+      column: 4,
+      endLine: 3,
+      endColumn: 5,
+    });
+    expect(mocks.open).toHaveBeenLastCalledWith(
+      "/project/a.ts",
+      expect.objectContaining({ selection: { line: 1, col: 3, endLine: 2, endCol: 4 } }),
+    );
+  });
+  it("keeps the focus where it is and opens a preview tab when asked", async () => {
+    mocks.activeInput.mockReturnValue({ path: "/project/a.ts" });
+    await handleMcpRequest(13, {
+      type: "openFile",
+      path: "/project/a.ts",
+      line: null,
+      column: null,
+      focus: false,
+      preview: true,
+    });
+    expect(mocks.open).toHaveBeenCalledWith(
+      "/project/a.ts",
+      expect.objectContaining({ selection: undefined, focus: false, preview: true }),
+    );
+    expect(mocks.activeInput).toHaveBeenCalledWith({ previewOnly: true });
+    expect(mocks.respondValue).toHaveBeenCalledWith(13, true, null, '{"alreadyOpen":false,"preview":true}');
+  });
+  it("says whether the file was open before, and whether its tab is a preview after", async () => {
+    mocks.openPaths.mockReturnValue(["/project/a.ts"]);
+    // The preview-tab setting is off, or the file sits in a regular tab: no preview input.
+    mocks.activeInput.mockReturnValue(undefined);
+    await handleMcpRequest(14, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
+    expect(mocks.respondValue).toHaveBeenCalledWith(14, true, null, '{"alreadyOpen":true,"preview":false}');
+    // Another file's preview does not count.
+    mocks.activeInput.mockReturnValue({ path: "/project/other.ts" });
+    await handleMcpRequest(15, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
+    expect(mocks.respondValue).toHaveBeenCalledWith(15, true, null, '{"alreadyOpen":true,"preview":false}');
   });
   it("starts an agent command in the Run tool window and says whether it started", async () => {
     const target = { kind: "container", id: "a".repeat(64) } as const;

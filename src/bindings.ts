@@ -15580,7 +15580,16 @@ export type McpUiRequest = { type: "confirm"; client: string; tool: string; subj
  *  The project is served without a window: the request shows in another project's window,
  *  which names it and keeps the keyboard focus where it is.
  */
-background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string }; target: McpAgentRunTarget } | { type: "runConfiguration"; config: unknown } | 
+background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null; 
+/**
+ *  1-based end of the range to select, exclusive; the window and the host may be of
+ *  different builds in remote development, so the newer fields default.
+ */
+endLine?: number | null; endColumn?: number | null; 
+/**  `None` keeps the keyboard focus moving to the editor. */
+focus?: boolean | null; 
+/**  `None` opens a regular tab. */
+preview?: boolean | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string }; target: McpAgentRunTarget } | { type: "runConfiguration"; config: unknown } | 
 /**  Start a run configuration in Debug mode as the IDE's Debug action would. */
 { type: "debugConfiguration"; config: unknown } | 
 /**

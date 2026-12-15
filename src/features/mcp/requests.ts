@@ -114,11 +114,25 @@ export async function handleMcpRequest(
     return;
   }
   try {
-    await editor().openFile(request.path, {
-      selection: request.line != null ? { line: request.line - 1, col: (request.column ?? 1) - 1 } : undefined,
-      focus: true,
+    const { path, line, column, endLine, endColumn, focus, preview } = request;
+    const alreadyOpen = editor().openPaths?.().includes(path) ?? false;
+    await editor().openFile(path, {
+      selection:
+        line != null
+          ? {
+              line: line - 1,
+              col: (column ?? 1) - 1,
+              endLine: endLine != null ? endLine - 1 : undefined,
+              endCol: endLine != null ? (endColumn ?? 1) - 1 : undefined,
+            }
+          : undefined,
+      scroll: "center",
+      focus: focus ?? true,
+      preview: preview ?? false,
     });
-    await send(id, true);
+    // The tab's real state: preview tabs can be off in settings, or the file may sit in a regular tab.
+    const inPreview = editor().activeInput?.({ previewOnly: true })?.path === path;
+    await respondValue(id, true, null, JSON.stringify({ alreadyOpen, preview: inPreview }));
   } catch (error) {
     await send(id, false, String(error)).catch(() => {});
   }
