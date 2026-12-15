@@ -75,6 +75,10 @@ for (const fragment of [false, true]) {
     await expect(caption.getByText("src", { exact: true })).toHaveCSS("font-size", "12px");
     const sides = viewer.locator(".cm-content");
     await expect(sides.first()).toContainText("const estimate = 3;");
+    // The clipboard text is editable, so changes apply toward it too (<<), as in Compare Files.
+    await expect(sides.first()).toHaveAttribute("contenteditable", "true");
+    const applyLeft = viewer.getByTitle("Apply change to the left (‹‹‹ Replace)").first();
+    await expect(applyLeft).toBeVisible();
     await expect(sides.last()).toContainText("const estimate = 4;");
     const remainingLine = sides.last().getByText("const total =", { exact: false });
     if (fragment) await expect(remainingLine).toBeHidden();
@@ -83,9 +87,18 @@ for (const fragment of [false, true]) {
     const title = `Clipboard ↔ estimate.ts${fragment ? " (selection)" : ""}`;
     await expect(tabs.getByRole("tab", { name: title, exact: true })).toBeVisible();
 
+    if (fragment) {
+      await applyLeft.click();
+      await expect(sides.first()).toContainText("const estimate = 4;");
+    } else {
+      await expect(sides.last()).toHaveAttribute("contenteditable", "true");
+      await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
+      await expect(sides.last()).toContainText("const estimate = 3;");
+    }
     await toolbar.getByRole("button", { name: "Swap Sides", exact: true }).click();
     await expect(caption).toBeVisible();
     expect((await caption.boundingBox())!.x).toBeLessThan((await clipboard.boundingBox())!.x);
+    await expect(sides.last()).toContainText(fragment ? "const estimate = 4;" : "const estimate = 3;");
     await toolbar.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
     await expect(viewer.getByTitle(`${file} src → From Clipboard`, { exact: true })).toBeVisible();

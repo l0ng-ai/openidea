@@ -51,7 +51,7 @@ export function clipboardDiffData(path: string, clipboard: string, selection: st
     path,
     swappable: true,
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
-    left: { type: "text", text: clipboard, label: tx("From Clipboard") },
+    left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
       selection !== null
         ? { type: "text", text: selection, label, labelDetail }

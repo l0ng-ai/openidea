@@ -608,7 +608,7 @@ describe("compare entry points", () => {
 
   it("Compare with Clipboard: the file, or the selection", () => {
     const whole = clipboardDiffData("/p/a.ts", "clip", null);
-    expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard" });
+    expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard", editable: true });
     expect(sideFile(whole.right, whole.path)).toBe("/p/a.ts");
     expect(whole.right).toMatchObject({ label: "a.ts", labelDetail: "/p" });
     const sel = clipboardDiffData("/p/a.ts", "clip", "sel");
