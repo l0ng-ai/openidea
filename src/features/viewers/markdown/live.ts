@@ -58,6 +58,26 @@ export interface LiveMarkdown {
 
 export const useLiveMarkdown = create<Record<string, LiveMarkdown | undefined>>(() => ({}));
 
+/** The workbench focuses the custom tab, sometimes before the active Markdown view has loaded. */
+export function forwardDraftFocus(element: HTMLElement, focus: () => void) {
+  const pane = element.closest("[data-editor-focus]");
+  if (!pane) return;
+  // TipTap reparents its content during mount. Wait for it to settle without stealing focus back.
+  let frame = 0;
+  const schedule = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (document.activeElement === pane) focus();
+    });
+  };
+  pane.addEventListener("focus", schedule);
+  if (document.activeElement === pane) schedule();
+  return () => {
+    cancelAnimationFrame(frame);
+    pane.removeEventListener("focus", schedule);
+  };
+}
+
 /** Marks editor transactions dispatched from a Markdown preview click so the preview does not bounce-scroll. */
 export const previewClickNavigation = Annotation.define<boolean>();
 
@@ -257,7 +277,7 @@ function sourceViewportTop(view: EditorView): number {
   return scroller.getBoundingClientRect().top + scroller.clientTop * view.scaleY - view.documentTop;
 }
 
-function livePlugin(path: string) {
+export function markdownLivePlugin(path: string) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet = Decoration.none;
@@ -453,7 +473,7 @@ export function registerMarkdownLiveSource(): () => void {
     // The document's language: contributions are rebuilt when File Types change it.
     extensions: (ctx) =>
       (ctx.virtual ? isMarkdownRevision(ctx.path) : ctx.language === "markdown" || ctx.language === "mdx")
-        ? [livePlugin(ctx.path)]
+        ? [markdownLivePlugin(ctx.path)]
         : [],
   });
   const unsubscribe = onEditorEvent((event) => {

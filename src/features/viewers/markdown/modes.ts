@@ -2,13 +2,15 @@
 import type { MarkdownDefaultViewMode } from "@/bindings";
 import { currentMarkdownDefaultViewMode, useMarkdownDefaultViewMode } from "@/platform/languageSettings";
 import { isMdxPath } from "../fileKinds";
-import { createLayoutModes, type LayoutMode, type LayoutModesState } from "../layoutModes";
+import { createLayoutModes, modeOf, type LayoutMode, type LayoutModesState } from "../layoutModes";
 
 export type MarkdownLayoutMode = LayoutMode | "live";
 
 const MARKDOWN_MODES: readonly MarkdownLayoutMode[] = ["editor", "split", "live", "preview"];
 
 const markdown = createLayoutModes<MarkdownLayoutMode>("openidea.markdown.defaultMode", MARKDOWN_MODES, "split");
+const drafts = createLayoutModes<MarkdownLayoutMode>("openidea.markdown.draftMode", MARKDOWN_MODES, "live");
+export const DRAFT_SCHEME = "markdown-draft:";
 
 /** Tabs auto-pinned on mount rather than explicitly switched by the user. */
 const autoPinnedTabs = new Set<string>();
@@ -38,7 +40,9 @@ export const useMarkdownModes = markdown.useModes;
 
 export function useMarkdownMode(tabId: string, path: string): MarkdownLayoutMode {
   const defaultViewMode = useMarkdownDefaultViewMode();
-  return useMarkdownModes((s) => resolveMarkdownMode(s, tabId, defaultViewMode, path));
+  const draft = path.startsWith(DRAFT_SCHEME);
+  const useModes = draft ? drafts.useModes : useMarkdownModes;
+  return useModes((s) => (draft ? modeOf(s, tabId) : resolveMarkdownMode(s, tabId, defaultViewMode, path)));
 }
 
 export function useMarkdownSourceHidden(tabId: string): boolean {
@@ -47,6 +51,7 @@ export function useMarkdownSourceHidden(tabId: string): boolean {
 }
 
 export function pinMarkdownMode(tabId: string, path?: string): void {
+  if (path?.startsWith(DRAFT_SCHEME)) return drafts.pin(tabId);
   const defaultViewMode = currentMarkdownDefaultViewMode();
   const cur = useMarkdownModes.getState().byTab[tabId];
   if (cur) {
@@ -66,6 +71,7 @@ export function pinMarkdownMode(tabId: string, path?: string): void {
 }
 
 export function setMarkdownMode(tabId: string, mode: MarkdownLayoutMode): void {
+  if (drafts.useModes.getState().byTab[tabId]) return drafts.set(tabId, mode);
   autoPinnedTabs.delete(tabId);
   markdown.set(tabId, mode);
 }
@@ -73,9 +79,11 @@ export function setMarkdownMode(tabId: string, mode: MarkdownLayoutMode): void {
 /** Drops per-tab overrides when a Markdown tab closes so reopening honors a fixed `defaultViewMode`. */
 export function releaseMarkdownMode(tabId: string): void {
   autoPinnedTabs.delete(tabId);
-  if (currentMarkdownDefaultViewMode() === "remember") return;
-  if (!(tabId in useMarkdownModes.getState().byTab)) return;
-  useMarkdownModes.setState((s) => {
+  const draft = tabId in drafts.useModes.getState().byTab;
+  if (!draft && currentMarkdownDefaultViewMode() === "remember") return;
+  const modes = draft ? drafts.useModes : useMarkdownModes;
+  if (!(tabId in modes.getState().byTab)) return;
+  modes.setState((s) => {
     const next = { ...s.byTab };
     delete next[tabId];
     return { byTab: next };

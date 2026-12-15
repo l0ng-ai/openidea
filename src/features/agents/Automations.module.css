@@ -468,6 +468,18 @@
 }
 
 /* Unified prompt surface matching the HomeEditor composer frame. */
+.promptHeader,
+.promptActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.promptHeader .fieldLabel {
+  margin-right: auto;
+}
+
 .promptBox {
   display: flex;
   flex-direction: column;
@@ -483,9 +495,16 @@
     0 0 0 1px var(--focus-ring);
 }
 
+.promptContent {
+  min-height: 84px;
+  height: clamp(84px, 18vh, 144px);
+  overflow: hidden;
+  resize: vertical;
+}
+
 .promptTextarea {
   width: 100%;
-  min-height: 84px;
+  height: 100%;
   padding: 8px 10px 6px;
   border: 0;
   background: transparent;
@@ -493,7 +512,7 @@
   font-family: var(--font-ui, inherit);
   font-size: var(--fs-ui);
   line-height: 1.5;
-  resize: vertical;
+  resize: none;
   box-sizing: border-box;
 }
 
@@ -503,6 +522,23 @@
 
 .promptTextarea::placeholder {
   color: var(--fg-faint);
+}
+
+.promptPreview {
+  composes: markdown from "./Session.module.css";
+  height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: var(--space-2) 10px;
+  color: var(--fg-strong);
+}
+
+.promptPreview > :first-child {
+  margin-top: 0;
+}
+
+.promptPreview > :last-child {
+  margin-bottom: 0;
 }
 
 /* Standalone monospace textarea used in Import / Export markdown dialogs. */
