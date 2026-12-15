@@ -2383,6 +2383,7 @@ pub(crate) fn turn_previews(
     dir: &Path,
     changed: &BTreeSet<String>,
     reported: &BTreeSet<PathBuf>,
+    previous: &[PathBuf],
 ) -> IdeResult<Vec<crate::AgentToolDiff>> {
     if changed.is_empty() {
         return Ok(Vec::new());
@@ -2391,7 +2392,10 @@ pub(crate) fn turn_previews(
         const LIMIT: u64 = 512 * 1024;
         let mut budget = crate::tool_diff::PreviewBudget::default();
         let mut out = Vec::new();
-        for rel in changed.iter().take(64) {
+        // Spend the bounded preview budget on existing cards first, even when new files sort earlier.
+        let kept: Vec<_> = previous.iter().filter_map(|path| changed.get(&rel_in(base, path).ok()?)).collect();
+        let new = changed.iter().filter(|rel| !kept.contains(rel));
+        for rel in kept.iter().copied().chain(new).take(64) {
             let path = base.join(rel);
             if reported.contains(&normalize_path_key(path.clone())) || under_link(&path, Path::new(rel)) {
                 continue;

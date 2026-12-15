@@ -367,7 +367,7 @@ export function EditCards({
           <Fold
             className={styles.toolDetails}
             id={foldId}
-            open={!diff.preview && expandToolOutput}
+            open={expandToolOutput || (live && !!showOutput)}
             summary={
               <summary className={styles.toolCardHeader}>
                 <Icon name="chevron-right" size={12} className={styles.toolChevron} />

@@ -5873,7 +5873,7 @@ impl Task {
     // concurrent commands and the user can all be changing the same checkout.
     async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
         let (cwd, Some(start), dir) = self.last_turn() else { return };
-        let (index, reported, anchor) = {
+        let (index, reported, anchor, previous) = {
             let s = self.state.lock();
             let entries = &s.history.conversation.main.entries;
             let Some(index) = running_turn(entries) else { return };
@@ -5897,7 +5897,9 @@ impl Task {
                 self.set_turn_previews(index, Vec::new(), None, epoch);
                 return;
             }
-            (index, reported, anchor.cloned())
+            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
+            (index, reported, anchor.cloned(), previous)
         };
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
             let live;
@@ -5910,7 +5912,7 @@ impl Task {
                 };
                 &live
             };
-            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported)
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
         })
         .await;
         if let Ok(diffs) = read {
@@ -5950,8 +5952,8 @@ impl Task {
     async fn stream_turn_previews(self: &Arc<Self>, epoch: u64) {
         loop {
             self.preview_requested.notified().await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
             self.refresh_turn_previews(epoch).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 

@@ -1,4 +1,5 @@
 import type { AgentEntry, AgentTask } from "@/bindings";
+import * as AgentSettings from "@/platform/agentSettings";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState, type PropsWithChildren } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,27 @@ describe("Edit card quick review", () => {
     startedMs: 1000,
     endedMs: 1200,
   };
+
+  it("honours expanded tool output for edits with a preview", () => {
+    vi.spyOn(AgentSettings, "useAgentSettings").mockReturnValue({
+      ...AgentSettings.DEFAULT_AGENT_SETTINGS,
+      expandToolOutput: true,
+    });
+    const preview = { numbered: true, truncated: false, patch: "@@ -0,0 +1 @@\n+hello\n" };
+    const entry = { ...editEntry, diffs: [{ ...editEntry.diffs[0]!, preview }], output: "Edit complete" };
+    render(<ToolEntry task={makeTask()} entry={entry} />);
+    expect(screen.getByText("Edit complete")).toBeTruthy();
+  });
+
+  it("keeps live output visible without opening a preview by itself", () => {
+    const preview = { numbered: true, truncated: false, patch: "@@ -0,0 +1 @@\n+hello\n" };
+    const entry = { ...editEntry, status: "running" as const, diffs: [{ ...editEntry.diffs[0]!, preview }] };
+    const task = makeTask();
+    const { rerender } = render(<ToolEntry task={task} entry={{ ...entry, output: null }} />);
+    expect(screen.queryByText("hello")).toBeNull();
+    rerender(<ToolEntry task={task} entry={{ ...entry, output: "Editing" }} />);
+    expect(screen.getByText("Editing")).toBeTruthy();
+  });
 
   it("remembers the reader's choice when a preview updates or its row remounts", () => {
     function RememberFolds({ children }: PropsWithChildren) {

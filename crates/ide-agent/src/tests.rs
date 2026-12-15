@@ -6763,10 +6763,21 @@ async fn command_writes_preview_live_then_stay_with_their_turn() {
         &json!({"sessionUpdate":"tool_call", "toolCallId":"later", "kind":"execute",
         "title":"Run python3", "status":"completed"}),
     );
+    handle.refresh_turn_previews(handle.shared.shutdown_epoch()).await;
+    assert_eq!(previews().len(), 2);
+    // A later batch sorts before both existing cards and exceeds the preview limit.
+    for i in 0..5 {
+        repo.write(&format!("0-{i}.txt"), "more\n");
+    }
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"batch", "kind":"execute",
+        "title":"Run generator", "status":"completed"}),
+    );
     mgr.cancel(id, None).unwrap();
     wait_for(&mgr, id, AgentStatus::Ready).await;
     let settled = previews();
-    assert_eq!(settled.len(), 2);
+    assert_eq!(settled.len(), 4);
     assert_eq!(settled[0].after_tool_id.as_deref(), Some("run"));
     assert!(settled[0].preview.as_ref().unwrap().patch.contains("+updated"));
     assert_eq!(settled[1].after_tool_id.as_deref(), Some("later"));
