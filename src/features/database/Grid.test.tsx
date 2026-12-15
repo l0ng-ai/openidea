@@ -691,6 +691,23 @@ describe("JSON value editor (#2333)", () => {
     await waitFor(() => expect(view().state.doc.toString()).toBe(pretty));
   });
 
+  it("doesn't read a cut text value of a read-only grid, which has nothing to open", () => {
+    const loadFull = vi.fn(async () => ["x".repeat(5000)]);
+    render(
+      <Grid
+        columns={[{ name: "note", type: "text" }]}
+        rowCount={1}
+        value={() => "x".repeat(100)}
+        truncated={() => 5000}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.doubleClick(screen.getByRole("gridcell"));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
+    expect(loadFull).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("treats blank text as invalid for typed JSON and restores the unchanged state when the original text is restored", () => {
     const onEdit = vi.fn();
     render(<Grid columns={payload} rowCount={1} value={() => json} editable onEdit={onEdit} />);

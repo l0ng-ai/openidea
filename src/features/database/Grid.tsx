@@ -448,8 +448,17 @@ export function Grid(props: GridProps) {
    * `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use.
    * A read-only grid opens JSON values only, in the value window.
    */
+  /** A read-only grid opens JSON values only; a cut value counts when its column is JSON. */
+  const opensReadOnly = (row: number, col: number) => {
+    const type = columns[col]?.type ?? "";
+    if (props.truncated?.(row, col) != null) return isJsonColumn(type);
+    const cell = value(row, col);
+    return cell !== null && isJsonValue(type, cell);
+  };
+
   const startEdit = (row: number, col: number, maximized = false) => {
     if (props.rowState?.(row) === "deleted") return;
+    if (!editable && !opensReadOnly(row, col)) return;
     // A cut value is read whole first: editing its start would write that back.
     if (props.truncated?.(row, col) != null) {
       void props.loadFull?.([{ row, col }]).then((full) => full && openEditor(row, col, full[0]!, maximized));
@@ -607,7 +616,7 @@ export function Grid(props: GridProps) {
       return;
     }
     if (!sel) return;
-    if (e.key === "Enter" || e.key === "F2") {
+    if ((e.key === "Enter" || e.key === "F2") && (editable || opensReadOnly(sel.r1, sel.c1))) {
       e.preventDefault();
       startEdit(sel.r1, sel.c1, e.key === "Enter" && e.shiftKey);
       return;
