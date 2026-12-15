@@ -95,6 +95,8 @@ let openDocument: (path: string) => Promise<void> = async () => {};
 /** A partial answer a Python server gives (it resolved only its own root). */
 let servedOverride: HierarchyItem[] | null = null;
 let caret = { doc: 1, path: "/p/Orders.java", line: 4, col: 10, word: "x", view: null };
+/** Every document's outline (the classes of Types.java sit below Orders' lines). */
+let outline: OutlineItem[] = OUTLINE;
 
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
@@ -103,7 +105,7 @@ vi.mock("@/platform/ipc", async (orig) => {
     call: async <T>(p: Promise<T>) => p,
     commands: {
       ...real.commands,
-      docOutline: async () => OUTLINE,
+      docOutline: async () => outline,
       cancelRequest,
       lspTypeHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         if (serverUnavailable) throw new real.IpcError({ kind: "unavailable", message: "no type hierarchy" });
@@ -544,5 +546,66 @@ describe("hierarchy tabs", () => {
     expect(names()).toEqual(["type:pinned"]);
     closeHierarchyTab(first);
     expect(useHierarchy.getState()).toMatchObject({ root: null, tabs: [], active: null });
+  });
+});
+
+describe("method hierarchy", () => {
+  it("shows the class hierarchy of the method's class, marking the classes that define it", async () => {
+    resetHierarchy();
+    outline = [
+      ...OUTLINE,
+      // Long overrides list(); Striped64 declares only size().
+      outlineItem(
+        "Long",
+        "class",
+        range(30, 0, 35, 1),
+        [30, 0],
+        [outlineItem("list", "method", range(31, 2, 33, 3), [31, 7])],
+      ),
+      outlineItem(
+        "Striped64",
+        "class",
+        range(40, 0, 45, 1),
+        [40, 0],
+        [outlineItem("size", "method", range(41, 2, 43, 3), [41, 6])],
+      ),
+    ];
+    try {
+      await showHierarchy("method");
+      await vi.waitFor(() => expect(useHierarchy.getState().presence.size).toBe(2));
+      const s = useHierarchy.getState();
+      expect(s).toMatchObject({ mode: "method", direction: "outgoing" });
+      expect(s.root).toMatchObject({ name: "Orders", path: "/p/Orders.java", line: 0, col: 6, method: "list" });
+      const [long, striped] = s.children.get(ROOT_ID)!;
+      expect(long!.item.name).toBe("Long");
+      expect(s.presence.get(long!.id)).toBe("defines");
+      expect(s.presence.get(striped!.id)).toBe("absent");
+    } finally {
+      outline = OUTLINE;
+    }
+  });
+
+  it("leaves a class unmarked when its outline can't tell", async () => {
+    resetHierarchy();
+    await showHierarchy("method");
+    await vi.waitFor(() => expect(useHierarchy.getState().loading).toBe(false));
+    // Types.java's classes are not in the outline: no verdict rather than a wrong one.
+    await Promise.resolve();
+    expect(useHierarchy.getState().children.get(ROOT_ID)).toHaveLength(2);
+    expect(useHierarchy.getState().presence.size).toBe(0);
+  });
+
+  it("asks for a method when the caret is outside one", async () => {
+    resetHierarchy();
+    hint.mockClear();
+    const at = caret;
+    caret = { ...caret, line: 8, col: 4 };
+    try {
+      await showHierarchy("method");
+      expect(hint).toHaveBeenCalledWith("No method at the caret to show the method hierarchy of");
+      expect(useHierarchy.getState().root).toBeNull();
+    } finally {
+      caret = at;
+    }
   });
 });

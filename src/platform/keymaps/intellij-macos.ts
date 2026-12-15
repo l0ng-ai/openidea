@@ -30,6 +30,8 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.prevError": ["Shift+F2"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
+  // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
+  "navigate.methodHierarchy": ["Meta+Shift+H"],
   "navigate.toggleBookmark": ["F3"],
   "navigate.showBookmarks": ["Meta+F3"],
   "navigate.toggleBookmarkWithMnemonic": ["Alt+F3"],

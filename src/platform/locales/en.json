@@ -325,6 +325,7 @@
   "menu.navigate.typeDeclaration": "Type Declaration",
   "menu.navigate.sourceDefinition": "Source Definition",
   "menu.navigate.typeHierarchy": "Type Hierarchy",
+  "menu.navigate.methodHierarchy": "Method Hierarchy",
   "menu.navigate.superMethod": "Super Method",
   "menu.navigate.gotoTest": "Test",
   "menu.navigate.relatedSymbol": "Related Symbol…",

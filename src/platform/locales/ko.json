@@ -247,6 +247,7 @@
   "menu.navigate.toggleBookmark": "북마크 전환",
   "menu.navigate.typeDeclaration": "타입 선언",
   "menu.navigate.typeHierarchy": "타입 계층 구조",
+  "menu.navigate.methodHierarchy": "메서드 계층 구조",
   "menu.navigate.superMethod": "상위 메서드",
   "menu.navigate.gotoTest": "테스트",
   "menu.navigate.nextMethod": "다음 메서드",

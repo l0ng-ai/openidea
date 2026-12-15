@@ -241,6 +241,7 @@
   "menu.navigate.toggleBookmark": "Alternar marcador",
   "menu.navigate.typeDeclaration": "Declaração de tipo",
   "menu.navigate.typeHierarchy": "Hierarquia de tipos",
+  "menu.navigate.methodHierarchy": "Hierarquia de métodos",
   "menu.navigate.superMethod": "Método pai (Super Method)",
   "menu.navigate.gotoTest": "Teste",
   "menu.navigate.nextMethod": "Próximo método",

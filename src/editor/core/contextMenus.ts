@@ -156,6 +156,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "separator" },
         { kind: "action", action: "navigate.callHierarchy", label: "Call Hierarchy" },
         { kind: "action", action: "navigate.typeHierarchy", label: "Type Hierarchy" },
+        { kind: "action", action: "navigate.methodHierarchy", label: "Method Hierarchy" },
       ],
     },
     { kind: "separator" },

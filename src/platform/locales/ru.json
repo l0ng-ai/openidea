@@ -309,6 +309,7 @@
   "menu.navigate.toggleBookmark": "Добавить/удалить закладку",
   "menu.navigate.typeDeclaration": "Объявление типа",
   "menu.navigate.typeHierarchy": "Иерархия типов",
+  "menu.navigate.methodHierarchy": "Иерархия методов",
   "menu.navigate.superMethod": "Суперметод",
   "menu.navigate.gotoTest": "Тест",
   "menu.navigate.relatedSymbol": "Связанный символ…",

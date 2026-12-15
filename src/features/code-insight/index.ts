@@ -216,6 +216,13 @@ export function activate(): () => void {
         when: EDITOR_WHEN,
         run: () => showHierarchy("type"),
       },
+      {
+        id: "navigate.methodHierarchy",
+        title: "Method Hierarchy",
+        category: "Navigate",
+        when: EDITOR_WHEN,
+        run: () => showHierarchy("method"),
+      },
     ]),
   ];
   return () => disposers.reverse().forEach((d) => d());

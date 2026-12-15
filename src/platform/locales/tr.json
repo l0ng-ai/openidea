@@ -306,6 +306,7 @@
   "menu.navigate.toggleBookmark": "Yer İmini Aç/Kapat",
   "menu.navigate.typeDeclaration": "Tür Bildirimi",
   "menu.navigate.typeHierarchy": "Tür Hiyerarşisi",
+  "menu.navigate.methodHierarchy": "Metot Hiyerarşisi",
   "menu.navigate.superMethod": "Üst Metot",
   "menu.navigate.gotoTest": "Test",
   "menu.navigate.relatedSymbol": "İlgili Sembol…",

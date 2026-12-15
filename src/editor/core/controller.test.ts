@@ -1018,6 +1018,7 @@ describe("EditorController", () => {
         "-",
         "navigate.callHierarchy",
         "navigate.typeHierarchy",
+        "navigate.methodHierarchy",
       ]);
     } finally {
       hideContextMenu();
