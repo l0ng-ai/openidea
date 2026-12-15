@@ -276,13 +276,16 @@ describe("table editor capabilities", () => {
       await act(() => executeAction("db.editFilterCriteria"));
       expect(document.activeElement).toBe(where);
       expect([where.selectionStart, where.selectionEnd]).toEqual([0, where.value.length]);
+      // An empty field opens its column list on focus: the first Escape closes it.
       fireEvent.keyDown(where, { key: "Escape" });
+      if (document.activeElement === where) fireEvent.keyDown(where, { key: "Escape" });
       expect(document.activeElement).toBe(grid);
 
       act(() => grid.focus());
       await act(() => executeAction("db.editOrdering"));
       expect(document.activeElement).toBe(order);
       fireEvent.keyDown(order, { key: "Escape" });
+      if (document.activeElement === order) fireEvent.keyDown(order, { key: "Escape" });
       expect(document.activeElement).toBe(grid);
     } finally {
       deactivate();
