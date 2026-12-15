@@ -46,6 +46,23 @@ export interface BackgroundImageValid {
   anchor: BackgroundImageAnchor;
   scope: BackgroundImageScope;
 }
+
+/** Appearance › Glass. Solidity is percent; 100 is opaque. */
+export interface GlassSettingsValid {
+  enabled: boolean;
+  uiSolidity: number;
+  popupSolidity: number;
+  blur: number;
+  saturation: number;
+}
+
+export const DEFAULT_GLASS: GlassSettingsValid = {
+  enabled: false,
+  uiSolidity: 0,
+  popupSolidity: 50,
+  blur: 24,
+  saturation: 180,
+};
 export type PresentationAssistantSize = "small" | "medium" | "large";
 export const PRESENTATION_ASSISTANT_POSITIONS = [
   "top-left",
@@ -131,6 +148,7 @@ export interface AppearanceExtras {
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
   backgroundImage: BackgroundImageValid;
+  glass: GlassSettingsValid;
   presentationAssistant: PresentationAssistantValid;
 }
 
@@ -236,6 +254,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectWindowRail: false,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
+  glass: DEFAULT_GLASS,
   presentationAssistant: {
     enabled: false,
     size: "medium",
@@ -339,6 +358,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
       return oneOf(a.navigationBar, NAV_BAR_POSITIONS, d.navigationBar);
     })(),
     backgroundImage: validateBackgroundImage(a.backgroundImage),
+    glass: validateGlass(a.glass),
     presentationAssistant: validatePresentationAssistant(a.presentationAssistant),
   };
 }
@@ -352,6 +372,18 @@ function validatePresentationAssistant(raw: unknown): PresentationAssistantValid
     durationSeconds: int(p.durationSeconds, d.durationSeconds, PRESENTATION_ASSISTANT_DURATION),
     position: oneOf(p.position, PRESENTATION_ASSISTANT_POSITIONS, d.position),
     alternateKeymap: bool(p.alternateKeymap, d.alternateKeymap),
+  };
+}
+
+function validateGlass(raw: unknown): GlassSettingsValid {
+  const value = obj(raw);
+  const d = DEFAULT_GLASS;
+  return {
+    enabled: value.enabled === true,
+    uiSolidity: int(value.uiSolidity, d.uiSolidity, { min: 0, max: 100 }),
+    popupSolidity: int(value.popupSolidity, d.popupSolidity, { min: 0, max: 100 }),
+    blur: int(value.blur, d.blur, { min: 0, max: 40 }),
+    saturation: int(value.saturation, d.saturation, { min: 100, max: 300 }),
   };
 }
 

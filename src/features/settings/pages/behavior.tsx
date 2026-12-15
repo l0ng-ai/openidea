@@ -65,6 +65,7 @@ import {
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
+import type { GlassSettingsValid } from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -673,6 +674,56 @@ function BackgroundImageRows() {
           />
         </Row>
       </Indented>
+      <GlassRows disabled={off} />
+    </>
+  );
+}
+
+/** Appearance › Background Image › Glass: translucent, blurred surfaces over the image. */
+function GlassRows({ disabled }: { disabled: boolean }) {
+  const [glass, setGlass] = useSetting<GlassSettingsValid>("appearance.glass");
+  const set = (patch: Partial<GlassSettingsValid>) => setGlass({ ...glass, ...patch });
+  const off = disabled || !glass.enabled;
+  const percent = (label: string, value: number, min: number, max: number, apply: (v: number) => void) => (
+    <Row label={label}>
+      <NumberInput
+        value={value}
+        min={min}
+        max={max}
+        integer
+        unit="%"
+        disabled={off}
+        aria-label={label}
+        onChange={apply}
+      />
+    </Row>
+  );
+  return (
+    <>
+      <Toggle
+        label="Glass surfaces"
+        hint="Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        checked={glass.enabled}
+        disabled={disabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      <Indented>
+        {percent("Surface opacity", glass.uiSolidity, 0, 100, (uiSolidity) => set({ uiSolidity }))}
+        {percent("Popup opacity", glass.popupSolidity, 0, 100, (popupSolidity) => set({ popupSolidity }))}
+        <Row label="Blur">
+          <NumberInput
+            value={glass.blur}
+            min={0}
+            max={40}
+            integer
+            unit="px"
+            disabled={off}
+            aria-label="Blur"
+            onChange={(blur) => set({ blur })}
+          />
+        </Row>
+        {percent("Saturation", glass.saturation, 100, 300, (saturation) => set({ saturation }))}
+      </Indented>
     </>
   );
 }
@@ -1104,7 +1155,19 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           {
             kind: "custom",
             label: "Image",
-            keywords: ["Background image", "wallpaper", "Opacity", "Fill", "Anchor", "Scale", "Tile"],
+            keywords: [
+              "Background image",
+              "wallpaper",
+              "Opacity",
+              "Fill",
+              "Anchor",
+              "Scale",
+              "Tile",
+              "Glass surfaces",
+              "translucent",
+              "blur",
+              "Saturation",
+            ],
             component: BackgroundImageRows,
           },
         ],
