@@ -1,7 +1,7 @@
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { Icon, T } from "@/ui";
+import { dropRemovedRepositories } from "./logStore";
 import { refreshNow, repoName, useVcs } from "./store";
 import styles from "./common.module.css";
 
@@ -26,8 +26,7 @@ export function UnavailableReposBanner() {
         disabled={loading}
         onClick={() => {
           void refreshNow();
-          // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
-          void call(commands.vcsRefreshRoots()).catch(() => undefined);
+          dropRemovedRepositories();
           void executeAction("project.refresh");
         }}
       >

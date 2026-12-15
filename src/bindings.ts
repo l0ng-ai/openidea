@@ -3385,10 +3385,10 @@ export const commands = {
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
 	/**
-	 *  Retry for unavailable repositories: drops the linked worktrees Git removed while the watcher
-	 *  couldn't see it; a repository that is only unreachable stays and comes back by itself.
+	 *  Retry for unavailable repositories: drops the linked worktrees Git removed while the project
+	 *  knew them; a repository that is only unreachable stays and comes back by itself. The roots dropped.
 	 */
-	vcsRefreshRoots: () => typedError<null, IdeError>(__TAURI_INVOKE("vcs_refresh_roots")),
+	vcsRefreshRoots: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_refresh_roots")),
 	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),

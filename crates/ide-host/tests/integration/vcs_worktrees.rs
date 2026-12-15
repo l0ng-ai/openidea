@@ -318,7 +318,8 @@ async fn retry_drops_a_worktree_removed_unseen() {
     let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
     assert!(roots.iter().any(|r| r.root.0 == linked && r.unavailable));
 
-    vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
+    let dropped = vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
+    assert_eq!(dropped.iter().map(|r| r.0.as_path()).collect::<Vec<_>>(), [linked.as_path()]);
     let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
     let roots: Vec<_> = roots.iter().map(|r| r.root.0.as_path()).collect();
     assert_eq!(roots, [f.root.as_path()]);

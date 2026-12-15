@@ -5,7 +5,7 @@ import { provideNotificationService } from "@/workbench/contributions";
 const mocks = vi.hoisted(() => ({
   executeAction: vi.fn(),
   refreshNow: vi.fn(() => Promise.resolve()),
-  refreshRoots: vi.fn(() => Promise.resolve({ status: "ok" as const, data: null })),
+  refreshRoots: vi.fn(() => Promise.resolve({ status: "ok" as const, data: [] as string[] })),
 }));
 
 vi.mock("@/platform/ipc", async (original) => {

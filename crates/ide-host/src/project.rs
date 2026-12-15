@@ -1980,31 +1980,19 @@ fn scan_repositories(
     match discover_repositories(root, settings, build_cache, trusted) {
         Ok(found) => {
             if found.roots() != repos.read().roots() {
-                publish_repositories(root, repos, git_metadata, sink, trusted, found);
+                if let Some(watch) = git_metadata {
+                    // Restricted Mode decides which mailmaps the watch follows.
+                    for repo in found.all() {
+                        repo.set_execution_allowed(trusted);
+                    }
+                    watch.set_repos(found.all(), root);
+                }
+                *repos.write() = found;
+                sink.emit(IdeEvent::VcsChanged { root: root.to_path_buf().into() });
             }
         }
         Err(e) => tracing::warn!("looking for git repositories: {e}"),
     }
-}
-
-/// Replaces the project's repositories with `found` and tells the views.
-fn publish_repositories(
-    root: &Path,
-    repos: &RwLock<Repos>,
-    git_metadata: Option<&ide_vcs::MetadataWatch>,
-    sink: &SharedSink,
-    trusted: bool,
-    found: Repos,
-) {
-    if let Some(watch) = git_metadata {
-        // Restricted Mode decides which mailmaps the watch follows.
-        for repo in found.all() {
-            repo.set_execution_allowed(trusted);
-        }
-        watch.set_repos(found.all(), root);
-    }
-    *repos.write() = found;
-    sink.emit(IdeEvent::VcsChanged { root: root.to_path_buf().into() });
 }
 
 /// The repository containing `root` and those nested below it or below a content root,
@@ -2211,19 +2199,24 @@ impl Project {
         self.refresh_backends();
     }
 
-    /// Retry for unavailable repositories: drops the linked worktrees Git removed while the watcher
-    /// couldn't see it, and keeps every other known repository (one that is only unreachable comes
-    /// back by itself). Whether anything was dropped.
-    pub fn retry_repositories(&self) -> bool {
+    /// Retry for unavailable repositories: drops the linked worktrees Git removed and keeps every
+    /// other known repository (one that is only unreachable comes back by itself). The roots dropped.
+    pub fn retry_repositories(&self) -> Vec<PathBuf> {
         // As in `discover_repositories`: a set with Directory Mappings went through `Repos::mapped`.
         let mapped = !self.settings.effective().vcs.mappings.is_empty();
-        let Some(kept) = self.repos.read().without_unregistered_worktrees(mapped.then_some(self.root.as_path())) else {
-            return false;
+        // Taken from the current set under its lock, so a set a scan published meanwhile only loses these.
+        let mut repos = self.repos.write();
+        let Some(kept) = repos.without_unregistered_worktrees(mapped.then_some(self.root.as_path())) else {
+            return Vec::new();
         };
+        let roots = kept.roots();
+        let dropped = repos.roots().into_iter().filter(|r| !roots.contains(r)).collect();
         // The metadata watches stay: a kept repository that is away now can't list its git
         // directories, and nothing would watch them again once it is back.
-        publish_repositories(&self.root, &self.repos, None, &self.sink, self.is_trusted(), kept);
-        true
+        *repos = kept;
+        drop(repos);
+        self.sink.emit(IdeEvent::VcsChanged { root: self.root.clone().into() });
+        dropped
     }
 
     /// Looks for the non-Git working copies again: they are found in a trusted project only,
@@ -5279,7 +5272,7 @@ mod external_git_metadata_tests {
 
         git(main_a, &["worktree", "remove", wt_a.to_str().unwrap()]);
         std::fs::rename(wt_b, base.join("away")).unwrap();
-        assert!(project.retry_repositories());
+        assert_eq!(project.retry_repositories(), std::slice::from_ref(wt_a));
         assert_eq!(project.repos().roots(), [project_dir.clone(), wt_b.clone()]);
         assert!(watch.watched_dirs().contains(&b_git_dir));
         host.close_project("main");

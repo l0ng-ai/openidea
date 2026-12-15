@@ -369,6 +369,28 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
   if (shown) void reloadLog();
 }
 
+/**
+ * Retry for unavailable repositories: the backend drops the linked worktrees Git removed (its
+ * VcsChanged refreshes the views) and every Log view stops filtering by them.
+ */
+export function dropRemovedRepositories() {
+  void call(commands.vcsRefreshRoots()).then(forgetLogRepositories, () => undefined);
+}
+
+function forgetLogRepositories(dropped: string[]) {
+  const without = (filters: LogFilters): LogFilters | null =>
+    filters.repositories?.some((r) => dropped.includes(r))
+      ? { ...filters, repositories: filters.repositories.filter((r) => !dropped.includes(r)) }
+      : null;
+  const shown = without(useGitLog.getState().filters);
+  if (shown) useGitLog.setState({ filters: shown });
+  for (const [id, view] of parked) {
+    const next = without(view.filters);
+    if (next) setViewState(id, { filters: next });
+  }
+  if (shown) void reloadLog();
+}
+
 const loadPromises = new Map<string, Promise<void>>();
 const pageRequests = new Map<string, Set<RequestId>>();
 const cherryRequests = new Map<string, { repo: string | null; request: RequestId }[]>();
@@ -1003,10 +1025,9 @@ function logRepositoryScope(state: LogState) {
   const candidates = tabRoots.length
     ? tabRoots
     : f.repositories?.length
-      ? // A repository Retry dropped is neither registered nor unavailable.
-        f.repositories.filter((r) =>
-          registeredRoots.length ? registeredRoots.includes(r) : !unavailableRoots.includes(r),
-        )
+      ? unavailableRoots.length
+        ? f.repositories.filter((r) => !unavailableRoots.includes(r))
+        : f.repositories
       : registeredRoots.length
         ? registeredRoots
         : [f.path || f.paths?.length ? projectRepo : currentRepo()];
