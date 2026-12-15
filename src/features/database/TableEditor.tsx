@@ -18,6 +18,8 @@ import {
 import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
+import { FilterHistoryMenu } from "./FilterHistoryMenu";
+import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
 import { tableTarget, type ExportData, type ExportFormat } from "./export";
@@ -131,6 +133,19 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [extractor, setExtractor] = useState<ExportFormat>("csv");
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
+  const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
+  const [orderHistory, setOrderHistory] = useState<string[]>(() => historyEntries(ref, "order"));
+  const [historyOpen, setHistoryOpen] = useState<FilterHistoryKind | null>(null);
+  const whereField = useRef<HTMLLabelElement>(null);
+  const orderField = useRef<HTMLLabelElement>(null);
+  const focusField = (kind: FilterHistoryKind) =>
+    (kind === "where" ? whereField : orderField).current?.querySelector<HTMLInputElement>("input")?.focus();
+  const pickHistory = (kind: FilterHistoryKind, entry: string) => {
+    if (kind === "where") setFilterText(entry);
+    else setOrderDraft(entry);
+    setHistoryOpen(null);
+    focusField(kind);
+  };
   // The page for the current parameters (`key`); stale while loading.
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: DbTablePage | null; error: string | null } | null>(
     null,
@@ -527,7 +542,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         <PanelToggle panel={panel} onChange={setPanel} />
       </Toolbar>
       <div className={styles.filterBar}>
-        <label className={styles.filterField}>
+        <label className={styles.filterField} ref={whereField}>
           <Icon name="filter" size={14} />
           <span aria-hidden="true">WHERE</span>
           <SqlFilterInput
@@ -540,14 +555,35 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onChange={setFilterText}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
-                focusGrid();
+                if (historyOpen) setHistoryOpen(null);
+                else focusGrid();
                 return;
               }
-              if (e.key === "Enter") showRows({ offset: 0, filter: filterText.trim() });
+              if (e.key === "ArrowDown" && !e.ctrlKey && !e.metaKey) {
+                if (whereHistory.length) {
+                  e.preventDefault();
+                  setHistoryOpen("where");
+                }
+                return;
+              }
+              if (e.key === "Enter") {
+                const query = filterText.trim();
+                if (query) setWhereHistory(recordHistory(ref, "where", query));
+                setHistoryOpen(null);
+                showRows({ offset: 0, filter: query });
+              }
             }}
           />
+          <IconButton
+            icon="search-history"
+            size="small"
+            title="Filter History"
+            pressed={historyOpen === "where"}
+            disabled={!whereHistory.length}
+            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
+          />
         </label>
-        <label className={styles.filterField}>
+        <label className={styles.filterField} ref={orderField}>
           <Icon name="db-sort" size={14} />
           <span aria-hidden="true">ORDER BY</span>
           <SqlFilterInput
@@ -562,19 +598,68 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onBlur={() => !orderInvalid && setOrderDraft(null)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
-                setOrderDraft(null);
-                focusGrid();
+                if (historyOpen) setHistoryOpen(null);
+                else {
+                  setOrderDraft(null);
+                  focusGrid();
+                }
+                return;
+              }
+              if (e.key === "ArrowDown" && !e.ctrlKey && !e.metaKey) {
+                if (orderHistory.length) {
+                  e.preventDefault();
+                  setHistoryOpen("order");
+                }
                 return;
               }
               if (e.key !== "Enter" || orderDraft === null) return;
               const next = parseOrderBy(orderDraft, names);
               if (!next) return;
+              const text = orderDraft.trim();
+              if (text) setOrderHistory(recordHistory(ref, "order", text));
+              setHistoryOpen(null);
               showRows({ offset: 0, sort: next });
               setOrderDraft(null);
             }}
           />
+          <IconButton
+            icon="search-history"
+            size="small"
+            title="Order by History"
+            pressed={historyOpen === "order"}
+            disabled={!orderHistory.length}
+            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
+          />
         </label>
       </div>
+      {historyOpen === "where" && (
+        <FilterHistoryMenu
+          anchor={whereField}
+          label="Filter History"
+          entries={whereHistory}
+          onPick={(entry) => pickHistory("where", entry)}
+          onRemove={(entry) => setWhereHistory(removeHistory(ref, "where", entry))}
+          onClear={() => {
+            setWhereHistory(clearHistory(ref, "where"));
+            setHistoryOpen(null);
+          }}
+          onClose={() => setHistoryOpen(null)}
+        />
+      )}
+      {historyOpen === "order" && (
+        <FilterHistoryMenu
+          anchor={orderField}
+          label="Order by History"
+          entries={orderHistory}
+          onPick={(entry) => pickHistory("order", entry)}
+          onRemove={(entry) => setOrderHistory(removeHistory(ref, "order", entry))}
+          onClear={() => {
+            setOrderHistory(clearHistory(ref, "order"));
+            setHistoryOpen(null);
+          }}
+          onClose={() => setHistoryOpen(null)}
+        />
+      )}
       {page && !editable && (
         <div className={styles.notice}>
           {source?.driver === "jdbc"

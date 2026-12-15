@@ -293,6 +293,69 @@ describe("table editor capabilities", () => {
     }
   });
 
+  it("remembers a table's applied WHERE filters and ORDER BY expressions (#10269)", async () => {
+    localStorage.removeItem("openidea.database.filterHistory");
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+      const where = screen.getByRole("textbox", { name: "WHERE filter" }) as HTMLInputElement;
+      const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
+
+      const apply = (input: HTMLElement, value: string, caret: number) => {
+        fireEvent.change(input, { target: { value, selectionStart: caret } });
+        // A SQL completion popup takes the first Enter; close it like a user does before applying.
+        if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(input, { key: "Escape" });
+        fireEvent.keyDown(input, { key: "Enter" });
+      };
+      apply(where, "status = 'active'", 18);
+      apply(where, "id > 100", 8);
+
+      const whereHistory = screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement;
+      expect(whereHistory.disabled).toBe(false);
+      fireEvent.click(whereHistory);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id > 100", "status = 'active'"]);
+      fireEvent.click(screen.getByRole("option", { name: "id > 100" }));
+      expect(where.value).toBe("id > 100");
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+
+      fireEvent.keyDown(where, { key: "ArrowDown" });
+      expect(screen.getByRole("listbox", { name: "Filter History" })).toBeTruthy();
+      fireEvent.keyDown(where, { key: "Escape" });
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+
+      fireEvent.click(whereHistory);
+      fireEvent.click(screen.getAllByRole("button", { name: "Remove from History" })[0]!);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["status = 'active'"]);
+      fireEvent.click(screen.getByRole("button", { name: "Clear History" }));
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+      expect(whereHistory.disabled).toBe(true);
+
+      apply(order, "id desc", 7);
+      const orderHistory = screen.getByRole("button", { name: "Order by History" });
+      fireEvent.click(orderHistory);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id desc"]);
+      fireEvent.click(screen.getByRole("option", { name: "id desc" }));
+      expect(order.value).toBe("id desc");
+
+      // The history is read from storage when the table mounts again.
+      view.unmount();
+      _resetTableViewStates();
+      await act(async () => {
+        view = render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+      expect((screen.getByRole("button", { name: "Order by History" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement).disabled).toBe(true);
+      view.unmount();
+      _resetTableViewStates();
+    } finally {
+      localStorage.removeItem("openidea.database.filterHistory");
+    }
+  });
+
   it("offers Submit and Revert to the keyboard while the grid has focus and edits are pending (#1549)", async () => {
     backend.driver = "postgres";
     backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
