@@ -5,7 +5,7 @@
  */
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
-import type { FileIconThemeOptions } from "@/bindings";
+import type { FileIconThemeOptions, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
@@ -148,7 +148,8 @@ export interface AppearanceExtras {
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
   backgroundImage: BackgroundImageValid;
-  glass: GlassSettingsValid;
+  /** `null` follows the selected theme (`effectiveGlass`). */
+  glass: GlassSettingsValid | null;
   presentationAssistant: PresentationAssistantValid;
 }
 
@@ -254,7 +255,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectWindowRail: false,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
-  glass: DEFAULT_GLASS,
+  glass: null,
   presentationAssistant: {
     enabled: false,
     size: "medium",
@@ -375,7 +376,14 @@ function validatePresentationAssistant(raw: unknown): PresentationAssistantValid
   };
 }
 
-function validateGlass(raw: unknown): GlassSettingsValid {
+/** The glass in effect: the user's own, else the theme's over the defaults, else off. */
+export function effectiveGlass(own: GlassSettingsValid | null, theme: ThemeGlass | undefined): GlassSettingsValid {
+  if (own) return own;
+  return theme ? (validateGlass({ ...DEFAULT_GLASS, ...theme }) ?? DEFAULT_GLASS) : DEFAULT_GLASS;
+}
+
+function validateGlass(raw: unknown): GlassSettingsValid | null {
+  if (raw === null || typeof raw !== "object") return null;
   const value = obj(raw);
   const d = DEFAULT_GLASS;
   return {

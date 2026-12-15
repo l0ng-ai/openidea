@@ -27,7 +27,7 @@ pub enum ThemeKind {
     Light,
 }
 
-/// `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}}`.
+/// `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}, "glass"?: {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeDef {
@@ -35,6 +35,46 @@ pub struct ThemeDef {
     pub name: String,
     pub kind: ThemeKind,
     pub tokens: BTreeMap<String, String>,
+    /// Appearance › Glass while the theme is selected and the user keeps the theme's glass.
+    #[serde(default)]
+    pub glass: Option<ThemeGlass>,
+}
+
+/// A theme's glass defaults; a value left out keeps the IDE's default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThemeGlass {
+    #[serde(default = "glass_on")]
+    pub enabled: bool,
+    /// Percent, 0–100 (100 is opaque).
+    #[serde(default)]
+    pub ui_solidity: Option<u8>,
+    /// Percent, 0–100 (100 is opaque).
+    #[serde(default)]
+    pub popup_solidity: Option<u8>,
+    /// Pixels, 0–40.
+    #[serde(default)]
+    pub blur: Option<u8>,
+    /// Percent, 100–300.
+    #[serde(default)]
+    pub saturation: Option<u16>,
+}
+
+fn glass_on() -> bool {
+    true
+}
+
+impl ThemeGlass {
+    fn validate(&self) -> Result<(), String> {
+        let check = |name: &str, value: Option<u16>, min: u16, max: u16| match value {
+            Some(v) if !(min..=max).contains(&v) => Err(format!("glass.{name}: {v} is outside {min}–{max}")),
+            _ => Ok(()),
+        };
+        check("uiSolidity", self.ui_solidity.map(u16::from), 0, 100)?;
+        check("popupSolidity", self.popup_solidity.map(u16::from), 0, 100)?;
+        check("blur", self.blur.map(u16::from), 0, 40)?;
+        check("saturation", self.saturation, 100, 300)
+    }
 }
 
 /// `{"name"?, "tokens": {...}}`: an editor colour scheme merged over a theme.
@@ -66,6 +106,9 @@ impl ThemeDef {
         }
         if self.tokens.len() > MAX_TOKENS {
             return Err(format!("too many tokens (max {MAX_TOKENS})"));
+        }
+        if let Some(glass) = &self.glass {
+            glass.validate()?;
         }
         for (name, value) in &self.tokens {
             let valid_name = name.len() > 2
@@ -207,8 +250,14 @@ mod tests {
     #[test]
     fn rejects_unsafe_tokens() {
         let mk = |k: &str, v: &str| {
-            ThemeDef { id: "t".into(), name: "T".into(), kind: ThemeKind::Light, tokens: [(k.into(), v.into())].into() }
-                .validate()
+            ThemeDef {
+                id: "t".into(),
+                name: "T".into(),
+                kind: ThemeKind::Light,
+                tokens: [(k.into(), v.into())].into(),
+                glass: None,
+            }
+            .validate()
         };
         assert!(mk("--bg", "red").is_ok());
         assert!(mk("bg", "red").is_err());
@@ -218,6 +267,25 @@ mod tests {
         assert!(mk("--bg", "}body{").is_err());
         assert!(mk("--bg", " ").is_err());
         assert!(ThemeDef::parse("{\"id\":\"x\"}").is_err());
+    }
+
+    #[test]
+    fn parses_glass_defaults() {
+        let t = ThemeDef::parse(r#"{"id":"g","name":"G","kind":"dark","tokens":{}}"#).unwrap();
+        assert_eq!(t.glass, None);
+
+        let t = ThemeDef::parse(r#"{"id":"g","name":"G","kind":"dark","tokens":{},"glass":{"blur":12}}"#).unwrap();
+        let glass = t.glass.unwrap();
+        assert!(glass.enabled, "declaring glass turns it on");
+        assert_eq!((glass.blur, glass.ui_solidity), (Some(12), None));
+
+        let off = r#"{"id":"g","name":"G","kind":"dark","tokens":{},"glass":{"enabled":false}}"#;
+        assert!(!ThemeDef::parse(off).unwrap().glass.unwrap().enabled);
+
+        for bad in [r#"{"uiSolidity":101}"#, r#"{"blur":41}"#, r#"{"saturation":99}"#, r#"{"tint":"red"}"#] {
+            let src = format!(r#"{{"id":"g","name":"G","kind":"dark","tokens":{{}},"glass":{bad}}}"#);
+            assert!(ThemeDef::parse(&src).is_err(), "{bad}");
+        }
     }
 
     #[test]
