@@ -21562,6 +21562,11 @@ export type Toolchain = {
 	cCompiler?: string,
 	cxxCompiler?: string,
 	debugger?: string,
+	/**
+	 *  A script (`.sh`, or `.bat` / `.cmd` on Windows) run before the toolchain's tools; the
+	 *  variables it sets reach CMake, the build, and the programs it runs. Empty = none.
+	 */
+	environmentFile?: string,
 };
 
 export type ToolchainKind = 

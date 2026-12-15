@@ -1046,6 +1046,9 @@ pub struct Toolchain {
     pub c_compiler: String,
     pub cxx_compiler: String,
     pub debugger: String,
+    /// A script (`.sh`, or `.bat` / `.cmd` on Windows) run before the toolchain's tools; the
+    /// variables it sets reach CMake, the build, and the programs it runs. Empty = none.
+    pub environment_file: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -613,6 +613,25 @@ describe("run config → launch config", () => {
     },
   );
 
+  it("names a CMake target's toolchain for the backend to add its environment", () => {
+    const target = (debugAdapter: string, cmakeToolchain: string) =>
+      extra(
+        launchConfigFor(
+          rc({
+            kind: "cmake-application",
+            command: "/p/build/app",
+            debugAdapter,
+            env: { K: "v" },
+            params: { cmakeToolchain },
+          }),
+          "/p",
+        )!,
+      );
+    expect(target("lldb-dap", "Cross")).toEqual({ env: ["K=v"], __cmakeToolchain: "Cross" });
+    // The default toolchain is named by an empty name.
+    expect(target("codelldb", "")).toEqual({ __cmakeToolchain: "" });
+  });
+
   it("Zig under CodeLLDB: no source-language mode, so evaluation stays LLDB's own", () => {
     const exe = launchConfigFor(
       rc({ kind: "zig-application", command: "./zig-out/bin/app", debugAdapter: "codelldb" }),

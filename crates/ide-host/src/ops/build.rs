@@ -281,11 +281,14 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
     }
 }
 
-/// Applies a CMake configuration's Visual Studio toolchain, when the toolchain it names
-/// (empty = the default) is one. vcvarsall runs here, at launch time, not during detection.
+/// Applies a CMake configuration's toolchain environment: its environment file, and vcvarsall
+/// when it is a Visual Studio toolchain (the one it names; empty = the default). They run here,
+/// at launch time, not during detection.
 pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
     let Some(name) = config.extras.params.get("cmakeToolchain") else { return Ok(()) };
     let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name) else { return Ok(()) };
+    // The environment file first: what it sets wins over vcvarsall's.
+    ide_sdk::env_script::apply_toolchain(&mut config.env, toolchain)?;
     if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
         ide_sdk::msvc::apply_toolchain(&mut config.env, toolchain)?;
     }
@@ -293,7 +296,7 @@ pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &
 }
 
 /// Build Project of a CMake project builds with its active profile, so with that profile's
-/// Visual Studio environment when its toolchain is one.
+/// toolchain environment (its environment file, and Visual Studio's when it is one).
 fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<()> {
     if plan.system != compile::BuildSystem::CMake {
         return Ok(());
@@ -306,11 +309,12 @@ fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, set
     let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, &profile.toolchain) else {
         return Ok(());
     };
-    if toolchain.kind != ide_core::settings::ToolchainKind::VisualStudio {
-        return Ok(());
-    }
+    let visual_studio = toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio;
     for step in &mut plan.steps {
-        ide_sdk::msvc::apply_toolchain(&mut step.env, toolchain)?;
+        ide_sdk::env_script::apply_toolchain(&mut step.env, toolchain)?;
+        if visual_studio {
+            ide_sdk::msvc::apply_toolchain(&mut step.env, toolchain)?;
+        }
     }
     Ok(())
 }
@@ -634,19 +638,23 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
         }
     };
     let system_path = ide_core::tool_path::search_path();
-    let visual_studio_path = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+    // The tools are looked up on the PATH the toolchain's environment file and vcvarsall set up.
+    let visual_studio = toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio;
+    let toolchain_path = if visual_studio || !toolchain.environment_file.trim().is_empty() {
         let tc = toolchain.clone();
         blocking(move || {
             let mut env = std::collections::BTreeMap::new();
-            Ok(ide_sdk::msvc::apply_toolchain(&mut env, &tc)
-                .ok()
-                .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v)))
+            let _ = ide_sdk::env_script::apply_toolchain(&mut env, &tc);
+            if visual_studio {
+                let _ = ide_sdk::msvc::apply_toolchain(&mut env, &tc);
+            }
+            Ok(env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v))
         })
         .await?
     } else {
         None
     };
-    let search = match (&tools.path, visual_studio_path) {
+    let search = match (&tools.path, toolchain_path) {
         (Some(bin), _) => std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path)))
             .unwrap_or_else(|_| system_path.clone()),
         (None, Some(path)) => std::ffi::OsString::from(path),
@@ -2502,6 +2510,38 @@ mod junit_report_module_tests {
 #[cfg(test)]
 mod build_tool_settings_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cmake_configurations_get_their_toolchains_environment_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("env.sh");
+        std::fs::write(&script, "export OPENIDEA_CMAKE_ENV=cross\nexport PROFILE=toolchain\n").unwrap();
+        let mut settings = Settings::default();
+        settings.toolchains = vec![
+            ide_core::settings::Toolchain { name: "Default".into(), ..Default::default() },
+            ide_core::settings::Toolchain {
+                name: "Cross".into(),
+                environment_file: script.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        ];
+        let config = |toolchain: &str| -> ide_run::RunConfig {
+            serde_json::from_value(serde_json::json!({
+                "id":"app","name":"app","kind":"cmake-application","command":"build/app","args":[],
+                "env":{"PROFILE":"release"},"detected":true,"isTest":false,"debugAdapter":null,
+                "params":{"cmakeToolchain":toolchain}
+            }))
+            .unwrap()
+        };
+        let mut cross = config("Cross");
+        apply_cmake_toolchain(&mut cross, &settings).unwrap();
+        assert_eq!(cross.env["OPENIDEA_CMAKE_ENV"], "cross");
+        assert_eq!(cross.env["PROFILE"], "release");
+        let mut default = config("");
+        apply_cmake_toolchain(&mut default, &settings).unwrap();
+        assert!(!default.env.contains_key("OPENIDEA_CMAKE_ENV"));
+    }
 
     #[test]
     fn cmake_builds_keep_target_configuration_environment_and_directory() {
