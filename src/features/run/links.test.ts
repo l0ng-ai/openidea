@@ -9,6 +9,15 @@ function files(text: string) {
 }
 
 describe("findOutputLinks", () => {
+  it.each([":10", ":10:2"])(
+    "keeps the narrow path when a message looks like a directory with spaces (%s)",
+    (suffix) => {
+      expect(files("Compiling /proj/lib in src/foo.rs" + suffix)).toMatchObject([
+        { path: "/proj/lib in src/foo.rs", fallbackPath: "src/foo.rs", line: 10 },
+      ]);
+    },
+  );
+
   it.each([
     ["error in ", "/workspace/Shipping App/tests/Shipping/TariffTableTest.php", ":15", undefined],
     ["at ", "C:\\Shipping App\\src\\Order Test.cs", "(15,3)", 3],
@@ -19,7 +28,14 @@ describe("findOutputLinks", () => {
   ] as const)("keeps spaces in %s%s%s", (prefix, path, suffix, col) => {
     const location = path + suffix;
     expect(files(prefix + location + "\r\n")).toEqual([
-      { path, line: 15, col, resolve: "path", text: (prefix.endsWith("file://") ? "file://" : "") + location },
+      {
+        path,
+        fallbackPath: path.split(" ").at(-1),
+        line: 15,
+        col,
+        resolve: "path",
+        text: (prefix.endsWith("file://") ? "file://" : "") + location,
+      },
     ]);
   });
 
@@ -46,6 +62,7 @@ describe("findOutputLinks", () => {
     expect(files("file:///Users/Shipping App/tests/foo.php:15")).toEqual([
       {
         path: "/Users/Shipping App/tests/foo.php",
+        fallbackPath: "App/tests/foo.php",
         text: "file:///Users/Shipping App/tests/foo.php:15",
         resolve: "path",
         line: 15,

@@ -7,6 +7,8 @@
 export interface FileTarget {
   /** As printed (relative, absolute or a bare file name). */
   path: string;
+  /** Last token of a possible spaced path, in case the prefix was part of the message. */
+  fallbackPath?: string;
   line?: number;
   col?: number;
   /**
@@ -105,21 +107,22 @@ function jvmClassBefore(text: string, parenIdx: number): string | undefined {
 
 /**
  * Walk back from the extension to the path start, stopping at the previous
- * match or an earlier link. Return -1 if the file name has no stem.
+ * match or an earlier link. Keep the last token when the prefix is ambiguous.
  */
 function findPathStart(
   text: string,
   dotIdx: number,
+  extEnd: number,
   minStart: number,
   free: (s: number, e: number) => boolean,
-): number {
+): { start: number; fallbackPath?: string } | null {
   let segStart = dotIdx;
   while (segStart > minStart && isPathSegChar(text.charCodeAt(segStart - 1))) segStart--;
-  if (segStart === dotIdx) return -1;
+  if (segStart === dotIdx) return null;
   if (text.charCodeAt(segStart) === 46) {
     let stemStart = segStart + 1;
     while (stemStart < dotIdx && text.charCodeAt(stemStart) === 46) stemStart++;
-    return stemStart < dotIdx ? stemStart : -1;
+    return stemStart < dotIdx ? { start: stemStart } : null;
   }
   let pos = segStart;
   while (pos > minStart && isSlash(text.charCodeAt(pos - 1))) {
@@ -143,7 +146,7 @@ function findPathStart(
   }
   const wider = spacedPathStart(text, pos, dotIdx, minStart);
   // A path in a URL's query can look like the beginning of the next file link.
-  return wider < pos && free(wider, pos) ? wider : pos;
+  return wider < pos && free(wider, pos) ? { start: wider, fallbackPath: text.slice(pos, extEnd) } : { start: pos };
 }
 
 /** Extend the last token only when an earlier token has a clear path prefix. */
@@ -300,8 +303,9 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const pathStart = findPathStart(text, dotIdx, minStart, free);
-      if (pathStart < 0) continue;
+      const path = findPathStart(text, dotIdx, extEnd, minStart, free);
+      if (!path) continue;
+      const { start: pathStart, fallbackPath } = path;
       let start = pathStart;
       let filePathStart = pathStart;
       if (pathStart >= minStart + 7 && text.startsWith("file://", pathStart - 7)) {
@@ -321,7 +325,13 @@ export function findOutputLinks(text: string): OutputLink[] {
           kind: "file",
           start,
           end,
-          target: { path: text.slice(filePathStart, extEnd), line: num(m[2]), col: num(m[3]), resolve: "path" },
+          target: {
+            path: text.slice(filePathStart, extEnd),
+            fallbackPath,
+            line: num(m[2]),
+            col: num(m[3]),
+            resolve: "path",
+          },
         });
       }
     }
@@ -337,8 +347,9 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const pathStart = findPathStart(text, dotIdx, minStart, free);
-      if (pathStart < 0) continue;
+      const path = findPathStart(text, dotIdx, extEnd, minStart, free);
+      if (!path) continue;
+      const { start: pathStart, fallbackPath } = path;
       const start = pathStart >= minStart + 7 && text.endsWith("file://", pathStart) ? pathStart - 7 : pathStart;
       minStart = end;
       if (start > 0 && isGenericBoundaryBlock(text.charCodeAt(start - 1))) continue;
@@ -349,6 +360,7 @@ export function findOutputLinks(text: string): OutputLink[] {
           end,
           target: {
             path: text.slice(pathStart, extEnd),
+            fallbackPath,
             line: num(m[2] ?? m[5]),
             col: num(m[3] ?? m[4] ?? m[6]),
             resolve: "path",
