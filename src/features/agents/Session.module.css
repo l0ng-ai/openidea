@@ -559,6 +559,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: var(--space-1);
 }
 .swarmReplyLink {
   margin-top: var(--space-1);
@@ -1323,7 +1324,8 @@
   background: var(--bg-feedback-warning);
   color: var(--fg-secondary);
 }
-.permissionLine > svg {
+.permissionLine > svg,
+.error > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1373,7 +1375,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.permissionAnswers {
+.permissionAnswers,
+.errorActions {
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
