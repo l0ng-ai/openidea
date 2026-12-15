@@ -234,7 +234,7 @@ async function runSelected(arg?: unknown) {
   // otherwise it restarts the running one.
   const target = config.allowParallel
     ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions);
+    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
   if (target) {
     target.rerun?.();
     return;

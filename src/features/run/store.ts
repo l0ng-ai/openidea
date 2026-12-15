@@ -5,6 +5,7 @@
  */
 import { withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
+import { sameRunInstance } from "@/workbench/flutterDevices";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
 import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
@@ -1153,8 +1154,8 @@ async function startRunIn(
   // runs asks before stopping its running instances; rerunning a tab restarts it without asking.
   const others = config.allowParallel
     ? []
-    : state.sessions.filter((s) => s.config.id === config.id && busy(s) && s.id !== session?.id);
-  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id);
+    : state.sessions.filter((s) => sameRunInstance(s.config, config) && busy(s) && s.id !== session?.id);
+  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id, config);
   if (others.length || debugging.length) {
     if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
@@ -1188,8 +1189,8 @@ async function startRunIn(
   if (
     check &&
     !config.allowParallel &&
-    (useRun.getState().sessions.some((s) => s.config.id === config.id && isLive(s)) ||
-      liveDebugSessions(config.id).length)
+    (useRun.getState().sessions.some((s) => sameRunInstance(s.config, config) && isLive(s)) ||
+      liveDebugSessions(config.id, config).length)
   )
     return null;
   const startedAt = Date.now();
@@ -1850,10 +1851,13 @@ export async function stopSession(sessionId: string): Promise<void> {
 }
 
 /** The debugger's live sessions of the configuration `configId`. */
-export function liveDebugSessions(configId: string) {
+export function liveDebugSessions(configId: string, instance?: RunConfig) {
   return useDebugRunSessions
     .getState()
-    .serviceSessions.filter((d) => d.config.id === configId && d.status !== "terminated");
+    .serviceSessions.filter(
+      (d) =>
+        d.config.id === configId && d.status !== "terminated" && (!instance || sameRunInstance(d.config, instance)),
+    );
 }
 
 /**
@@ -1863,8 +1867,8 @@ export function liveDebugSessions(configId: string) {
  */
 export async function stopRunningInstances(config: RunConfig): Promise<boolean> {
   if (config.allowParallel) return true;
-  const runs = useRun.getState().sessions.filter((s) => s.config.id === config.id && isLive(s));
-  const debugging = liveDebugSessions(config.id);
+  const runs = useRun.getState().sessions.filter((s) => sameRunInstance(s.config, config) && isLive(s));
+  const debugging = liveDebugSessions(config.id, config);
   if (!runs.length && !debugging.length) return true;
   if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, runs.length + debugging.length)))
     return false;
