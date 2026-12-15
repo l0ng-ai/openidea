@@ -108,7 +108,7 @@ pub fn shown_tab(window: &WebviewWindow, members: &[WebviewWindow]) -> bool {
     })
 }
 
-fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
+pub(crate) fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
     match (a.tabGroup(), b.tabGroup()) {
         (Some(a), Some(b)) => Retained::as_ptr(&a) == Retained::as_ptr(&b),
         _ => false,
@@ -185,6 +185,8 @@ impl DeferredJoins {
 }
 
 thread_local! {
+    /// Set while `switch_tab_group_now` selects a tab; AppKit posts its will-enter-full-screen then.
+    static SELECTING_TAB: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_JOINS: RefCell<DeferredJoins> = const { RefCell::new(DeferredJoins { anchors: Vec::new() }) };
     static NEXT_SWITCH_GENERATION: Cell<u64> = const { Cell::new(0) };
     static PENDING_TAB_SWITCH: RefCell<Option<PendingTabSwitch>> = const { RefCell::new(None) };
@@ -306,7 +308,9 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
                 .selectedWindow()
                 .is_none_or(|current| !std::ptr::eq(Retained::as_ptr(&current), std::ptr::from_ref(shown)))
         {
+            SELECTING_TAB.set(true);
             group.setSelectedWindow(Some(shown));
+            SELECTING_TAB.set(false);
         }
         // Hide AppKit's tab bar before ordering front so it cannot flash over our tab strip.
         hide_tab_bar(shown);
@@ -323,6 +327,11 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         }
     });
     true
+}
+
+/// Whether `switch_tab_group_now` is selecting a tab right now. Main thread only.
+pub fn selecting_tab() -> bool {
+    SELECTING_TAB.get()
 }
 
 /// Run on the main thread after the fullscreen notification has returned.
