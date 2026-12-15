@@ -381,6 +381,18 @@ export function endpointsChanged() {
   notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
 }
 
+const runConfigurationsListeners = new Set<() => void>();
+export function onRunConfigurationsChanged(listener: () => void): () => void {
+  runConfigurationsListeners.add(listener);
+  return () => {
+    runConfigurationsListeners.delete(listener);
+  };
+}
+/** A plugin's dynamic run configurations changed: `onRunConfigurationsChanged` listeners reload. */
+export function runConfigurationsChanged() {
+  notifyEach(runConfigurationsListeners, (listener) => listener(), "run configurations changed");
+}
+
 export function registerEndpointProvider(p: EndpointProvider): () => void {
   endpointProviders.set(p.id, p);
   endpointsChanged();

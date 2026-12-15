@@ -20,6 +20,7 @@ import { MessagesHost } from "@/workbench/messages";
 import {
   searchCategories,
   onEndpointsChanged,
+  onRunConfigurationsChanged,
   provideNotificationService,
   registerSettingsPage,
   searchEndpoints,
@@ -2641,6 +2642,14 @@ it("asks the plugin for its routes once per plugin and again when they change", 
   handlePluginEvent({ type: "endpointsChanged", pluginId: "routes", root: "/p" });
   expect(changed).toHaveBeenCalledTimes(1);
   stop();
+
+  const runChanged = vi.fn();
+  const stopRun = onRunConfigurationsChanged(runChanged);
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/other" });
+  expect(runChanged).not.toHaveBeenCalled();
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/p" });
+  expect(runChanged).toHaveBeenCalledTimes(1);
+  stopRun();
 
   syncUiContributions([], plugins);
   expect(await searchEndpoints("/p")).toEqual([]);

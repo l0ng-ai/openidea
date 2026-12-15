@@ -359,6 +359,15 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(), HostError> {
         Err(HostError::NotFound("run configuration unavailable".into()))
     }
+    /// Schedules an asynchronous refresh of this plugin's dynamic run configurations (API 1.24).
+    fn refresh_run_configurations(
+        &self,
+        _client: Option<&str>,
+        _explicit_root: Option<&Path>,
+        _invocation_root: Option<&Path>,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
     /// Opens/reuses a keyed terminal, retained across idle instance reclamation; `cwd`
     /// (API 1.18) is a directory relative to the window's project root.
     #[allow(clippy::too_many_arguments)]
@@ -1112,6 +1121,8 @@ pub struct StoreData {
     pub(crate) last_report: Option<Instant>,
     /// One-shot unwind window after a blocking host I/O call times out.
     pub(crate) host_io_grace_used: bool,
+    /// Currently inside a `run-configurations` / `launch-configurations` / `execution-configurations` export call.
+    pub(crate) in_run_configurations: bool,
     /// Fuel budget active for the running call (scales when a background task begins).
     pub(crate) active_fuel: u64,
 }
@@ -1418,6 +1429,7 @@ impl Runtime {
             open_tasks: Vec::new(),
             last_report: None,
             host_io_grace_used: false,
+            in_run_configurations: false,
             active_fuel: setup.limits.fuel,
         };
         let mut store = Store::new(&engine.engine, data);
@@ -1701,6 +1713,17 @@ impl Runtime {
 
     /// Complete configurations from the optional API 1.18 export, else API 1.9, else API 1.4.
     pub fn run_configurations(
+        &mut self,
+        root: String,
+        timeout: Duration,
+    ) -> Result<Vec<crate::PluginRunConfiguration>, CallError> {
+        self.store.data_mut().in_run_configurations = true;
+        let result = self.run_configurations_inner(root, timeout);
+        self.store.data_mut().in_run_configurations = false;
+        result
+    }
+
+    fn run_configurations_inner(
         &mut self,
         root: String,
         timeout: Duration,

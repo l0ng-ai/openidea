@@ -285,8 +285,11 @@ function writeSelected(root: string, id: string | null) {
   }
 }
 
+let loadConfigsSeq = 0;
+
 export async function loadConfigs(): Promise<void> {
   if (useProject.getState().project?.trusted === false) return;
+  const seq = ++loadConfigsSeq;
   const root = useProject.getState().project?.root;
   if (!root) {
     useRun.setState({ configs: [], loaded: false, selectedId: null });
@@ -298,12 +301,12 @@ export async function loadConfigs(): Promise<void> {
   }
   try {
     const [saved] = await Promise.all([call(commands.runConfigs()), loadRunTemplates()]);
-    if (useProject.getState().project?.root !== root) return;
+    if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     // Temporary configs survive reloads (and restarts) until saved or evicted; a saved one wins.
     // They are kept without what settings derived: today's toolchains apply to them, as to the others.
     const kept = readTemporary(root).filter((t) => !saved.some((c) => c.id === t.id));
     const temps = kept.length ? await call(commands.runApplySettings(kept)).catch(() => kept) : kept;
-    if (useProject.getState().project?.root !== root) return;
+    if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     const configs = [...saved, ...temps];
     if (useProject.getState().project?.unity && !configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
       let id = "unity-editor";
@@ -359,6 +362,7 @@ export async function loadConfigs(): Promise<void> {
     });
     if (isRemoteWindow()) void reattachRemoteRuns(root, configs);
   } catch (e) {
+    if (seq !== loadConfigsSeq) return;
     useRun.setState({ loaded: true, loadError: e instanceof Error ? e.message : String(e) });
   }
 }
