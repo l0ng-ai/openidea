@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
-import { IconButton } from "@/ui";
+import { IconButton, isPopupOpen } from "@/ui";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { compareThreeTexts, ThreePaneDiff, type ThreePanes } from "./ThreePaneDiff";
 import styles from "./DiffEditor.module.css";
@@ -34,10 +34,12 @@ export function ThreePaneViewer({
   path,
   labels,
   model,
+  onClose,
 }: {
   path: string;
   labels: ThreePanes<string>;
   model: Model | null;
+  onClose?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const views = useRef<ThreePanes<EditorView> | null>(null);
@@ -82,6 +84,10 @@ export function ThreePaneViewer({
     const nav = navigator.current;
     nav.next = () => step(1);
     nav.prev = () => step(-1);
+    nav.close = () => {
+      onClose?.();
+      return !!onClose;
+    };
     nav.focusOpposite = () => {
       const panes = views.current;
       if (!panes) return false;
@@ -102,6 +108,22 @@ export function ThreePaneViewer({
       ref={root}
       className={styles.root}
       tabIndex={-1}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.defaultPrevented &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey &&
+          !e.nativeEvent.isComposing &&
+          !isPopupOpen() &&
+          navigator.current.close()
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       onFocusCapture={() => {
         setFocusedDiffNavigator(navigator.current);
         setContext("diffEditorFocus", true);
