@@ -514,6 +514,7 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "file structure", "columns"],
         when: "dbTableEditorFocus",
+        keyWhen: "dbTableEditorFocus",
         run: () => activeTableEditor()?.showColumns(),
       },
       {

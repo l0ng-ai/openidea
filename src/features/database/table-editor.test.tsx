@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
-import { getAction, isActionEnabled } from "@/platform/actions";
+import { getAction, isActionEnabled, registerAction } from "@/platform/actions";
 import { activate } from "./index";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
@@ -223,6 +223,39 @@ describe("table editor capabilities", () => {
     expect(screen.getByRole("textbox", { name: "Edit name" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add Row" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" })).toBeTruthy();
+  });
+
+  it("prefers Go to Column over a later File Structure override only in the table (#10270)", async () => {
+    const previous = useKeymap.getState().overrides;
+    const deactivate = activate();
+    const fileStructure = vi.fn();
+    const unregister = registerAction({ id: "navigate.fileStructure", title: "File Structure", run: fileStructure });
+    const uninstall = installKeyboardDispatcher();
+    try {
+      useKeymap.setState({ overrides: { "db.goToColumn": ["Meta+F12"], "navigate.fileStructure": ["Meta+F12"] } });
+      render(
+        <>
+          <TableEditor input={tableInput("source", "app", "users")} />
+          <button>Outside</button>
+        </>,
+      );
+      const shortcut = { key: "F12", code: "F12", metaKey: true };
+      const outside = screen.getByRole("button", { name: "Outside" });
+      act(() => outside.focus());
+      fireEvent.keyDown(outside, shortcut);
+      expect(fileStructure).toHaveBeenCalledTimes(1);
+
+      const grid = await screen.findByRole("grid");
+      act(() => grid.focus());
+      fireEvent.keyDown(grid, shortcut);
+      expect(fileStructure).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText("Search columns")).toBeTruthy();
+    } finally {
+      uninstall();
+      unregister();
+      deactivate();
+      useKeymap.setState({ overrides: previous });
+    }
   });
 
   it("offers Submit and Revert to the keyboard while the grid has focus and edits are pending (#1549)", async () => {
