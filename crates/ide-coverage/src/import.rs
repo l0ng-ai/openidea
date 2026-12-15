@@ -292,6 +292,22 @@ mod tests {
 "#;
 
     #[test]
+    fn rejects_incomplete_reports_instead_of_returning_partial_coverage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("partial.report");
+        for text in [
+            r#"<report><sourcefile name="A.java"><line nr="1" ci="1"/></sourcefile>"#,
+            r#"<coverage><class filename="a.py"><line number="1" hits="1"/></class>"#,
+            "mode: set\nx.go:1.1,2.1 1 1\nx.go:3.1,4.",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let err = import(&path, tmp.path()).unwrap_err();
+            assert!(err.message.contains("partial.report"));
+            assert!(err.message.contains("incomplete"));
+        }
+    }
+
+    #[test]
     fn rejects_go_profiles_over_budget_even_with_repeated_blocks() {
         let tmp = tempfile::tempdir().unwrap();
         let report = tmp.path().join("cover.out");

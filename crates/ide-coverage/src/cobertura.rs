@@ -66,8 +66,9 @@ pub(crate) fn parse_into(xml: &str, base: &Path, acc: &mut Accumulator) -> IdeRe
     let mut source: Option<String> = None;
     let mut file: Option<PathBuf> = None;
     let mut in_methods = false;
+    let mut depth = 0usize;
     loop {
-        match reader.read_event().map_err(|e| IdeError::invalid(e.to_string()))? {
+        match crate::report_event(&mut reader, &mut depth)? {
             Event::Start(e) if e.name().as_ref() == "methods" => in_methods = true,
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
                 "source" => source = Some(String::new()),
@@ -82,7 +83,12 @@ pub(crate) fn parse_into(xml: &str, base: &Path, acc: &mut Accumulator) -> IdeRe
                     let line = number.saturating_sub(1);
                     // coverlet writes `True`.
                     let branches = if attr(&e, "branch").is_some_and(|b| b.eq_ignore_ascii_case("true")) {
-                        attr(&e, "condition-coverage").as_deref().and_then(conditions)
+                        match attr(&e, "condition-coverage") {
+                            Some(text) if text.contains('(') => {
+                                Some(conditions(&text).ok_or_else(|| IdeError::invalid(crate::INCOMPLETE))?)
+                            }
+                            _ => None,
+                        }
                     } else {
                         None
                     };
@@ -166,16 +172,12 @@ mod tests {
     }
 
     #[test]
-    fn keeps_hits_without_invalid_branches() {
-        for conditions in ["3% (3/2)", "0% (0/1025)", "0% (0/4000000000)"] {
+    fn rejects_invalid_branch_counts() {
+        for conditions in ["3% (3/2)", "0% (0/65536)", "0% (0/4000000000)"] {
             let xml = report_with_conditions(conditions);
-            let mut acc = Accumulator { limit: 2, ..Default::default() };
-            parse_into(&xml, Path::new("/p"), &mut acc).unwrap();
-            assert!(!acc.has_branches, "{conditions}");
-            assert_eq!(acc.spent, 2);
-            let suite = acc.finish("Cobertura");
-            let line = &suite.files[0].lines[0];
-            assert_eq!((line.line, line.hits, line.branches_total), (1, 5, 0));
+            let mut acc = Accumulator::default();
+            let err = parse_into(&xml, Path::new("/p"), &mut acc).unwrap_err();
+            assert_eq!(err.message, crate::INCOMPLETE);
         }
     }
 

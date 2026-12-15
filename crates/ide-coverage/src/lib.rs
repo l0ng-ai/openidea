@@ -134,13 +134,18 @@ pub enum CoveragePrepared {
     },
 }
 
+// Charge a unit per line or branch across all reports in a run, including duplicates.
+// Allow large multi-module projects while bounding the number of in-memory map entries.
 const MAX_WORK: u64 = 4_000_000;
+// Sources may live on another machine. Bound a single expansion even without the source:
+// a 100k-line Go block or 65k-way generated switch still fits.
 const MAX_BLOCK_LINES: u64 = 100_000;
-const MAX_LINE_BRANCHES: u32 = 1024;
+const MAX_LINE_BRANCHES: u32 = 65_535;
 /// Go blocks are keyed by their `start,end` text, kept once per covered line; real ones are ~20 bytes.
-const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
-pub(crate) const TOO_LARGE: &str = "The coverage report is too large to read.";
 const MAX_RANGE_LEN: usize = 64;
+const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
+const TOO_LARGE: &str = "The coverage report is too large to read.";
+const INCOMPLETE: &str = "The coverage report is incomplete or contains invalid counts.";
 const PATH_BYTES_PER_UNIT: u64 = 16;
 
 /// Line data merged from one or more report records.
@@ -195,6 +200,10 @@ impl Accumulator {
     /// paths cost memory even with no line data.
     pub(crate) fn declare_file(&mut self, file: &Path) -> IdeResult<()> {
         let bytes = file.as_os_str().len() as u64;
+        // Every line lookup compares this path, and relocation walks its ancestors.
+        if bytes > 4096 {
+            return Err(IdeError::invalid(TOO_LARGE));
+        }
         self.charge(1 + bytes / PATH_BYTES_PER_UNIT)?;
         self.files.entry(file.to_path_buf()).or_default();
         Ok(())
@@ -317,12 +326,37 @@ fn xccov_json(args: &[&str], bundle: &Path) -> IdeResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// quick-xml can reach EOF while elements are still open.
+fn report_event<'a>(
+    reader: &mut quick_xml::Reader<&'a [u8]>,
+    depth: &mut usize,
+) -> IdeResult<quick_xml::events::Event<'a>> {
+    use quick_xml::events::Event;
+    let event = reader.read_event().map_err(|e| IdeError::invalid(e.to_string()))?;
+    match event {
+        Event::Start(_) => *depth += 1,
+        Event::End(_) => *depth = depth.checked_sub(1).ok_or_else(|| IdeError::invalid(INCOMPLETE))?,
+        Event::Eof if *depth != 0 => return Err(IdeError::invalid(INCOMPLETE)),
+        _ => {}
+    }
+    Ok(event)
+}
+
 /// Reads a whole report; one too big to hold in memory fails like an over-budget one.
 pub(crate) fn read_bounded(path: &Path) -> std::io::Result<String> {
-    if std::fs::metadata(path)?.len() > MAX_REPORT_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, TOO_LARGE));
+    use std::io::{Error, ErrorKind, Read};
+    let too_large = || Error::new(ErrorKind::InvalidData, format!("{}: {TOO_LARGE}", path.display()));
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_REPORT_BYTES {
+        return Err(too_large());
     }
-    std::fs::read_to_string(path)
+    let mut text = String::with_capacity(len as usize + 1);
+    file.take(MAX_REPORT_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_REPORT_BYTES {
+        return Err(too_large());
+    }
+    Ok(text)
 }
 
 fn read_report(path: &Path) -> IdeResult<String> {

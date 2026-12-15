@@ -82,8 +82,8 @@ fn attr(e: &BytesStart, name: &str) -> Option<String> {
     e.attributes().flatten().find(|a| a.key.as_ref() == name).map(|a| a.value.into_owned())
 }
 
-fn num(e: &BytesStart, name: &str) -> u32 {
-    attr(e, name).and_then(|v| v.parse().ok()).unwrap_or(0)
+fn num(e: &BytesStart, name: &str) -> IdeResult<u32> {
+    attr(e, name).map_or(Ok(0), |v| v.parse().map_err(|_| IdeError::invalid(crate::INCOMPLETE)))
 }
 
 /// Source file of `package/name` below `module`.
@@ -111,8 +111,9 @@ pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> Ide
     let mut reader = Reader::from_str(xml);
     let mut package = String::new();
     let mut file: Option<PathBuf> = None;
+    let mut depth = 0usize;
     loop {
-        match reader.read_event().map_err(|e| IdeError::invalid(e.to_string()))? {
+        match crate::report_event(&mut reader, &mut depth)? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
                 "package" => package = attr(&e, "name").unwrap_or_default(),
                 "sourcefile" => {
@@ -123,12 +124,15 @@ pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> Ide
                 }
                 "line" => {
                     let Some(f) = file.as_deref() else { continue };
-                    let nr = num(&e, "nr");
+                    let nr = num(&e, "nr")?;
                     if nr == 0 {
                         continue;
                     }
-                    let (ci, mb, cb) = (num(&e, "ci"), num(&e, "mb"), num(&e, "cb"));
-                    let branches = mb.checked_add(cb).filter(|&n| n <= MAX_LINE_BRANCHES).unwrap_or(0);
+                    let (ci, mb, cb) = (num(&e, "ci")?, num(&e, "mb")?, num(&e, "cb")?);
+                    let branches = mb
+                        .checked_add(cb)
+                        .filter(|&n| n <= MAX_LINE_BRANCHES)
+                        .ok_or_else(|| IdeError::invalid(crate::TOO_LARGE))?;
                     acc.charge(1 + u64::from(branches))?;
                     acc.line(f, nr - 1, u64::from(ci));
                     for i in 0..branches {
@@ -189,22 +193,11 @@ mod tests {
     }
 
     #[test]
-    fn keeps_line_without_excessive_branches() {
-        for (mb, cb) in [(MAX_LINE_BRANCHES, 1), (4_000_000_000, 0)] {
-            let mut acc = Accumulator { limit: 3, ..Default::default() };
-            parse_into(&report_with_branches(mb, cb), Path::new("/m"), &mut acc).unwrap();
-            assert_eq!(acc.spent, 3);
-            let suite = acc.finish("JaCoCo");
-            let line = &suite.files[0].lines[0];
-            assert_eq!((line.line, line.hits, line.branches_total), (4, 3, 0));
+    fn rejects_excessive_or_overflowing_branches() {
+        for (mb, cb) in [(MAX_LINE_BRANCHES, 1), (4_000_000_000, 0), (u32::MAX, 1)] {
+            let err = parse(&report_with_branches(mb, cb), Path::new("/m")).unwrap_err();
+            assert_eq!(err, crate::TOO_LARGE);
         }
-    }
-
-    #[test]
-    fn keeps_line_when_branch_count_overflows() {
-        let suite = parse(&report_with_branches(u32::MAX, 1), Path::new("/m")).unwrap();
-        let line = &suite.files[0].lines[0];
-        assert_eq!((line.line, line.hits, line.branches_total), (4, 3, 0));
     }
 
     #[test]
@@ -247,10 +240,10 @@ mod tests {
     fn charges_file_declarations_by_path_length() {
         let mut xml = String::from(r#"<report name="app"><package name="p">"#);
         for n in 0..2 {
-            xml.push_str(&format!(r#"<sourcefile name="{}{n}.java"/>"#, "x".repeat(200_000)));
+            xml.push_str(&format!(r#"<sourcefile name="{}{n}.java"/>"#, "x".repeat(2000)));
         }
         xml.push_str("</package></report>");
-        let mut acc = Accumulator { limit: 10_000, ..Default::default() };
+        let mut acc = Accumulator { limit: 200, ..Default::default() };
         let err = parse_into(&xml, Path::new("/m"), &mut acc).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput);
     }

@@ -11742,6 +11742,7 @@
   "The controls show the scheme's actual appearance; changes override it.": "控件显示方案的实际外观；修改即覆盖方案。",
   "The conversation history could not be loaded for the next agent.": "无法为接手的智能体加载对话历史。",
   "The coordinator adds members as the work needs them. They appear here.": "协调者会按需添加成员，成员会显示在这里。",
+  "The coverage report is incomplete or contains invalid counts.": "覆盖率报告不完整或包含无效的计数。",
   "The coverage report is too large to read.": "覆盖率报告过大，无法读取。",
   "The current branch changed before rebase": "当前分支在变基前已变更",
   "The current branch changed during rebase": "当前分支在变基期间已变更",

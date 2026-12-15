@@ -9,7 +9,7 @@
 //! covers its lines; a line touched by covered and uncovered blocks is partial.
 
 use crate::{Accumulator, MAX_BLOCK_LINES, MAX_RANGE_LEN};
-use ide_core::IdeResult;
+use ide_core::{IdeError, IdeResult};
 use std::path::{Path, PathBuf};
 
 /// File of an import path: below `module` → `module_dir`, absolute paths as they are.
@@ -38,23 +38,26 @@ pub(crate) fn parse(text: &str, module: &str, module_dir: &Path) -> IdeResult<Ac
 }
 
 fn parse_into(text: &str, module: &str, module_dir: &Path, acc: &mut Accumulator) -> IdeResult<()> {
-    for raw in text.lines() {
+    for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with("mode:") {
             continue;
         }
         // `name.go:3.24,5.2 1 1` — the file name may contain ':' only on Windows drives, so split from the right.
         let mut fields = line.rsplitn(3, ' ');
-        let (Some(count), Some(_stmts), Some(loc)) = (fields.next(), fields.next(), fields.next()) else { continue };
-        let Ok(count) = count.parse::<u64>() else { continue };
-        let Some((file, range)) = loc.rsplit_once(':') else { continue };
-        let Some((start, end)) = range.split_once(',') else { continue };
-        let line_of = |s: &str| s.split('.').next().and_then(|l| l.parse::<u32>().ok());
-        let (Some(first), Some(last)) = (line_of(start), line_of(end)) else { continue };
-        let Some(delta) = u64::from(last).checked_sub(u64::from(first)) else { continue };
-        let span = delta + 1;
-        if first == 0 || span > MAX_BLOCK_LINES || range.len() > MAX_RANGE_LEN {
-            continue;
+        let invalid = || IdeError::invalid(crate::INCOMPLETE);
+        let count = fields.next().and_then(|n| n.parse::<u64>().ok()).ok_or_else(invalid)?;
+        let _statements = fields.next().ok_or_else(invalid)?;
+        let (file, range) = fields.next().and_then(|loc| loc.rsplit_once(':')).ok_or_else(invalid)?;
+        let (start, end) = range.split_once(',').ok_or_else(invalid)?;
+        let line_of = |s: &str| s.split_once('.').and_then(|(l, _)| l.parse::<u32>().ok()).ok_or_else(invalid);
+        let (first, last) = (line_of(start)?, line_of(end)?);
+        if first == 0 || last < first {
+            return Err(invalid());
+        }
+        let span = u64::from(last - first) + 1;
+        if span > MAX_BLOCK_LINES || range.len() > MAX_RANGE_LEN {
+            return Err(IdeError::invalid(crate::TOO_LARGE));
         }
         acc.charge(2 * span)?;
         let path = resolve(file, module, module_dir);
@@ -87,10 +90,9 @@ mod tests {
     use ide_core::error::ErrorKind;
 
     #[test]
-    fn skips_blocks_with_oversized_range_text() {
+    fn rejects_blocks_with_oversized_range_text() {
         let text = format!("mode: set\nx.go:1.1,50000.{} 1 1\nx.go:1.1,2.2 1 1\n", "9".repeat(100_000));
-        let acc = parse(&text, "", Path::new("/p")).unwrap();
-        assert_eq!(acc.finish("go").files[0].lines.len(), 2);
+        assert!(parse(&text, "", Path::new("/p")).is_err());
     }
 
     #[test]
@@ -118,21 +120,17 @@ mod tests {
     }
 
     #[test]
-    fn skips_huge_blocks_and_keeps_valid_neighbors() {
+    fn rejects_huge_blocks_even_with_valid_neighbors() {
         let text = "mode: set\nx.go:1.1,4000000000.1 1 1\nx.go:7.1,7.5 1 1\n";
-        let acc = parse(text, "", Path::new("/p")).unwrap();
-        assert_eq!(acc.spent, 3);
-        let suite = acc.finish("go");
-        assert_eq!(suite.files.len(), 1);
-        assert_eq!(suite.files[0].lines_total, 1);
-        assert_eq!(suite.files[0].lines[0].line, 6);
+        assert!(parse(text, "", Path::new("/p")).is_err());
     }
 
     #[test]
     fn limits_blocks_by_inclusive_line_count() {
         let text =
             format!("mode: set\nx.go:2.1,{}.1 1 1\ny.go:2.1,{}.1 1 1\n", MAX_BLOCK_LINES + 1, MAX_BLOCK_LINES + 2);
-        let acc = parse(&text, "", Path::new("/p")).unwrap();
+        let mut acc = Accumulator::default();
+        assert!(parse_into(&text, "", Path::new("/p"), &mut acc).is_err());
         assert_eq!(acc.spent, 2 * MAX_BLOCK_LINES + 1);
         assert_eq!(acc.files.len(), 1);
         assert_eq!(acc.files[Path::new("/p/x.go")].len() as u64, MAX_BLOCK_LINES);
@@ -172,8 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_malformed_lines() {
-        let suite = parse("mode: set\nnot a block\nx.go:a.1,2.1 1 1\n", "", Path::new("/p")).unwrap().finish("go");
-        assert!(suite.files.is_empty());
+    fn rejects_malformed_lines() {
+        assert!(parse("mode: set\nnot a block\nx.go:a.1,2.1 1 1\n", "", Path::new("/p")).is_err());
     }
 }
