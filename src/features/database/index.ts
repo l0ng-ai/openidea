@@ -10,6 +10,7 @@ import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
+import { databaseSearchIndex } from "./search";
 import { activeCellGrid } from "./cellActions";
 import {
   activeTableEditor,
@@ -607,6 +608,7 @@ export function activate(): () => void {
     ]),
   ];
   provideDatabaseService({
+    searchIndex: databaseSearchIndex,
     openConsole,
     openConsoleWith,
     openTableData,
