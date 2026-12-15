@@ -2136,3 +2136,64 @@ describe("non-file tabs and split panes in Back / Forward", () => {
     expect(useTabs.getState().panes[paneE]!.tabs.map((t) => t.input.key)).toEqual(["E", "reply-from-B"]);
   });
 });
+
+describe("closing a focused tab hands focus to its successor", () => {
+  // Fake non-text editor kind: component renders nothing, but the tab's host div gets
+  // data-editor-focus (the real DOM does this for non-text tabs, EditorArea.tsx:818).
+  function registerStubKind() {
+    return registerEditorKind({ kind: "focus-test", title: () => "focus-test", component: () => null });
+  }
+  // Two non-text tabs (no slot views), the second focused inside the pane while the first owns [data-editor-focus].
+  async function openTwoFocusedSecond(backend: ReturnType<typeof createMemoryBackend>) {
+    const stopKind = registerStubKind();
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openInput({ kind: "focus-test", key: "one" }, { focus: false });
+    await ctrl.openInput({ kind: "focus-test", key: "two" }, { focus: false });
+    const pane = useTabs.getState().panes[useTabs.getState().activePane]!;
+    const host = document.createElement("div");
+    host.setAttribute("data-pane-id", pane.id);
+    const successor = document.createElement("div");
+    successor.setAttribute("data-editor-focus", "");
+    successor.tabIndex = -1;
+    const closing = document.createElement("div");
+    closing.tabIndex = -1;
+    host.append(successor, closing);
+    document.body.appendChild(host);
+    onTestFinished(() => {
+      host.remove();
+      stopKind();
+    });
+    return { pane, host, successor, closing };
+  }
+
+  it("closeInput moves focus into the remaining tab", async () => {
+    const { successor, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    expect(document.activeElement).toBe(closing);
+    expect(await ctrl!.closeInput("two")).toBe(true);
+    expect(document.activeElement).toBe(successor);
+    const pane = useTabs.getState().panes[useTabs.getState().activePane]!;
+    expect(pane.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it("closeInput without focus does not steal focus", async () => {
+    await openTwoFocusedSecond(createMemoryBackend({}));
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    onTestFinished(() => elsewhere.remove());
+    elsewhere.focus();
+    expect(await ctrl!.closeInput("two")).toBe(true);
+    expect(document.activeElement).toBe(elsewhere);
+    expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it("closeTab also hands focus over for non-text tabs", async () => {
+    const { pane, successor, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    const target = pane.tabs.find((t) => t.input.key === "two")!;
+    expect(await ctrl!.closeTab(pane.id, target.id)).toBe(true);
+    expect(document.activeElement).toBe(successor);
+    expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+});
