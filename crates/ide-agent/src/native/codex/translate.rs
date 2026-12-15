@@ -712,7 +712,12 @@ fn file_diff(change: &Value) -> Option<Value> {
             (change.pointer("/kind/move_path").and_then(Value::as_str).unwrap_or(path), old, new)
         }
     };
-    Some(json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
+    let mut item = json!({ "type": "diff", "path": path, "oldText": old, "newText": new });
+    match change.pointer("/kind/type").and_then(Value::as_str) {
+        Some("add" | "delete") => item["wholeFile"] = json!(true),
+        _ => item["unifiedDiff"] = json!(diff),
+    }
+    Some(item)
 }
 
 /// The old and new text a unified diff's hunks cover (context included).

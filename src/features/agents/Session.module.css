@@ -2890,6 +2890,9 @@
   background: var(--bg-app);
   overflow: hidden;
 }
+.conversationRow > .toolCard + .toolCard {
+  margin-top: var(--space-2);
+}
 .toolCardFailed {
   border-style: dashed;
   border-color: var(--danger);
@@ -2961,7 +2964,11 @@
   background: var(--bg-tree-hover);
 }
 .toolCardFile {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2981,10 +2988,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-subtle);
-}
-.toolCardMultiName {
-  color: var(--fg-secondary);
-  font-family: var(--agent-font-code, var(--font-mono));
 }
 .toolCardCommand {
   flex: 1 1 auto;
@@ -3015,17 +3018,83 @@
   font-size: var(--agent-fs-small, var(--fs-small));
   line-height: 1.45;
 }
+.previewLines {
+  width: max-content;
+  min-width: 100%;
+}
+.previewLine {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  min-height: 1.45em;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: pre;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.previewLine:hover {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.previewLine:focus-visible {
+  outline-offset: -2px;
+}
+.previewGap {
+  border-top: 1px dashed var(--border-strong);
+  margin-top: var(--space-1);
+}
+.previewNumber,
+.previewSign {
+  user-select: none;
+  color: var(--fg-muted);
+  text-align: right;
+  min-width: 2.5ch;
+}
+.previewSign {
+  min-width: 1ch;
+  margin: 0 var(--space-1-5);
+}
+.inlineDiffAdd .previewSign {
+  color: var(--success);
+}
+.inlineDiffDel .previewSign {
+  color: var(--danger);
+}
+.previewFooter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.previewFooter button {
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  color: var(--link);
+}
+.previewFooter button:hover {
+  text-decoration: underline;
+}
 .inlineDiffLine {
   padding: 0 var(--space-3);
   white-space: pre;
   color: var(--fg-secondary);
 }
 .inlineDiffAdd {
-  background: color-mix(in srgb, var(--diff-inserted) 45%, transparent);
+  background: color-mix(in srgb, var(--diff-inserted) 55%, transparent);
   color: var(--fg);
 }
 .inlineDiffDel {
-  background: color-mix(in srgb, var(--diff-deleted) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--fg);
 }
 .inlineDiffHunk {

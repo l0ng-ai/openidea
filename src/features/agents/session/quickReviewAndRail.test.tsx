@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as MarkdownMod from "../Markdown";
 import { useAgents } from "../store";
 import * as ChangesTabMod from "./ChangesTab";
+import { fragmentLine, parsePreview } from "./EditPreview";
 import { Stream } from "./Stream";
 import { ToolEntry } from "./toolEntries";
 
@@ -45,6 +46,70 @@ describe("Edit card quick review", () => {
     endedMs: 1200,
   };
 
+  it("shows per-file previews without tool output and opens the exact new-side line", () => {
+    const open = vi.spyOn(MarkdownMod, "openPathLink").mockImplementation(() => {});
+    const diff = vi.spyOn(ChangesTabMod, "openChangeDiff").mockResolvedValue();
+    const entry = {
+      ...editEntry,
+      output: null,
+      diffs: [
+        {
+          path: "src/a.txt",
+          added: 2,
+          removed: 1,
+          preview: {
+            numbered: true,
+            truncated: false,
+            patch: "@@ -10,2 +12,2 @@\n keep\n-old\n+new\n@@ -49,0 +50 @@\n+later\n",
+          },
+        },
+        {
+          path: "src/b.txt",
+          added: 1,
+          removed: 0,
+          preview: { numbered: true, truncated: false, patch: "@@ -0,0 +1 @@\n+first\n" },
+        },
+      ],
+    };
+    const task = makeTask();
+    render(<ToolEntry task={task} entry={entry} />);
+    fireEvent.click(screen.getByText("new"));
+    fireEvent.click(screen.getByText("old"));
+    fireEvent.click(screen.getByText("later"));
+    fireEvent.click(screen.getByText("first"));
+    expect(open.mock.calls).toEqual([
+      [{ path: "/repo/src/a.txt", line: 12 }],
+      [{ path: "/repo/src/a.txt", line: 12 }],
+      [{ path: "/repo/src/a.txt", line: 49 }],
+      [{ path: "/repo/src/b.txt", line: 0 }],
+    ]);
+    fireEvent.click(screen.getByText("+1"));
+    expect(diff).toHaveBeenCalledWith(task, "/repo/src/b.txt");
+  });
+
+  it("limits the initial excerpt and keeps unnumbered fragments unnumbered", () => {
+    const patch = "@@ -0,0 +1,10 @@\n" + Array.from({ length: 10 }, (_, i) => "+change" + i).join("\n");
+    const entry = {
+      ...editEntry,
+      output: null,
+      diffs: [{ path: "a.txt", added: 10, removed: 0, preview: { numbered: false, truncated: false, patch } }],
+    };
+    render(<ToolEntry task={makeTask()} entry={entry} />);
+    expect(screen.queryByText("change9")).toBeNull();
+    expect(screen.queryByTitle(/Open at line/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(screen.getByText("change9")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByText("change9")).toBeNull();
+  });
+
+  it("resolves a fragment by its surrounding lines only when unique", () => {
+    const { rows } = parsePreview("@@ -1,2 +1,2 @@\n context\n-before\n+after\n");
+    expect(fragmentLine("after\ncontext\nafter", rows, rows[2]!)).toBe(2);
+    expect(fragmentLine("context\nafter\ncontext\nafter", rows, rows[2]!)).toBeUndefined();
+    expect(fragmentLine("unrelated", rows, rows[2]!)).toBeUndefined();
+  });
+
   it("shows hover Rollback when the file has live changes and jumps on hunk header click", () => {
     const rollbackSpy = vi.spyOn(ChangesTabMod, "rollbackTaskFile").mockResolvedValue(true);
     const openSpy = vi.spyOn(MarkdownMod, "openPathLink").mockImplementation(() => {});
@@ -81,7 +146,7 @@ describe("Edit card quick review", () => {
     fireEvent.click(screen.getByText("App.tsx").closest("summary")!);
     const hunkBtn = screen.getByRole("button", { name: /@@ -10,3 \+12,4 @@/ });
     fireEvent.click(hunkBtn);
-    expect(openSpy).toHaveBeenCalledWith({ path: "/repo/src/App.tsx", line: 12 });
+    expect(openSpy).toHaveBeenCalledWith({ path: "/repo/src/App.tsx", line: 11 });
   });
 });
 
