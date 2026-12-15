@@ -5,6 +5,9 @@
 import { create } from "zustand";
 import type { BuildTool } from "@/platform/ipc";
 
+/** sbt has no `BuildTool`, but its reload has output of its own. */
+export type SyncLogKey = BuildTool | "sbt";
+
 /** Lines kept per tool; a long reload drops its oldest ones. */
 export const MAX_SYNC_LOG_LINES = 10_000;
 /** Lines reach the view at most this often while a reload prints them. */
@@ -18,13 +21,13 @@ export interface SyncLog {
 }
 
 interface SyncLogState {
-  logs: Partial<Record<BuildTool, SyncLog>>;
-  open: Partial<Record<BuildTool, boolean>>;
+  logs: Partial<Record<SyncLogKey, SyncLog>>;
+  open: Partial<Record<SyncLogKey, boolean>>;
 }
 
 export const useSyncLog = create<SyncLogState>(() => ({ logs: {}, open: {} }));
 
-const pending = new Map<BuildTool, string[]>();
+const pending = new Map<SyncLogKey, string[]>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function flush() {
@@ -46,12 +49,12 @@ function flush() {
 }
 
 /** A reload of `tool` starts: the previous output is replaced. */
-export function startSyncLog(tool: BuildTool) {
+export function startSyncLog(tool: SyncLogKey) {
   flush();
   useSyncLog.setState((s) => ({ logs: { ...s.logs, [tool]: { lines: [], running: true, failed: false } } }));
 }
 
-export function appendSyncLog(tool: BuildTool, line: string) {
+export function appendSyncLog(tool: SyncLogKey, line: string) {
   const lines = pending.get(tool);
   if (lines) lines.push(line);
   else pending.set(tool, [line]);
@@ -59,7 +62,7 @@ export function appendSyncLog(tool: BuildTool, line: string) {
 }
 
 /** The reload ended; the output opens by itself when it failed. */
-export function endSyncLog(tool: BuildTool, failed: boolean) {
+export function endSyncLog(tool: SyncLogKey, failed: boolean) {
   flush();
   useSyncLog.setState((s) => {
     const log = s.logs[tool];
@@ -71,7 +74,7 @@ export function endSyncLog(tool: BuildTool, failed: boolean) {
   });
 }
 
-export function setSyncLogOpen(tool: BuildTool, open: boolean) {
+export function setSyncLogOpen(tool: SyncLogKey, open: boolean) {
   useSyncLog.setState((s) => ({ open: { ...s.open, [tool]: open } }));
 }
 

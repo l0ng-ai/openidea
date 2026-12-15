@@ -30,7 +30,7 @@ import { useProject } from "@/platform/project";
 import { hostOs } from "@/platform/remote";
 import { editorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
-import { appendSyncLog, endSyncLog, startSyncLog } from "./syncLog";
+import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
 import {
   gradleRoots,
   mavenGoalConfig,
@@ -995,10 +995,16 @@ export async function syncSbt(): Promise<void> {
   const taskId = "build-sync:sbt";
   const title = "Syncing sbt projects";
   const cancel = () => void commands.cancelRequest(request);
+  startSyncLog("sbt");
   upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
+  let failed = false;
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
-    if (sbtSyncRequest !== request || p.line != null) return;
+    if (sbtSyncRequest !== request) return;
+    if (p.line != null) {
+      appendSyncLog("sbt", p.line);
+      return;
+    }
     upsertTask({ id: taskId, title, message: p.message, fraction: p.fraction, done: false, cancel });
   };
   try {
@@ -1009,6 +1015,7 @@ export async function syncSbt(): Promise<void> {
     useBuild.setState({ model, configs });
     notifications().expire?.("build-sync-sbt");
   } catch (e) {
+    failed = !isCancelled(e);
     if (!isCancelled(e))
       notifications().notify({
         group: "run",
@@ -1023,6 +1030,7 @@ export async function syncSbt(): Promise<void> {
     if (sbtSyncRequest === request) {
       sbtSyncRequest = null;
       useBuild.setState({ sbtSyncing: false });
+      endSyncLog("sbt", failed);
       upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
     }
   }
@@ -1046,6 +1054,7 @@ export function resetBuild() {
     sbtSyncRequest = null;
   }
   removeTask("build-sync:sbt");
+  resetSyncLogs();
   useBuild.setState({
     root: null,
     model: null,
