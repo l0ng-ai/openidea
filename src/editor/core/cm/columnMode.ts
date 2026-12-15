@@ -154,47 +154,49 @@ const applyPendingBlock = EditorState.transactionExtender.of((tr) => {
   return { effects: setBlock.of(block) };
 });
 
+/** A rectangular drag in visible columns, anchored at the initial press. */
+export function blockStyle(view: EditorView, event: MouseEvent, options?: { extend?: boolean }): MouseSelectionStyle {
+  let start = blockPointAt(view, event);
+  let startSel = view.state.selection;
+  let anchor = options?.extend ? blockAnchor(view.state) : null;
+  let mustSelect = !view.hasFocus;
+  return {
+    update(update) {
+      if (!update.docChanged) return;
+      const mapLine = (n: number) =>
+        update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
+      start = { line: mapLine(start.line), col: start.col };
+      if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
+      startSel = startSel.map(update.changes);
+    },
+    get(e, extend, multiple) {
+      if (extend && anchor) {
+        const head = blockPointAt(view, e);
+        const next: Block = {
+          anchorLine: anchor.line,
+          anchorCol: anchor.col,
+          headLine: head.line,
+          headCol: head.col,
+        };
+        const selection = blockSelection(view.state, next);
+        const willDispatch = mustSelect || !selection.eq(view.state.selection);
+        mustSelect = false;
+        if (willDispatch) pendingBlock.set(view.state, next);
+        else pendingBlock.delete(view.state);
+        return selection;
+      }
+      mustSelect = false;
+      pendingBlock.delete(view.state);
+      const ranges = rectangleRanges(view.state, start, blockPointAt(view, e));
+      if (!ranges.length) return startSel;
+      return EditorSelection.create(multiple ? ranges.concat(startSel.ranges) : ranges);
+    },
+  };
+}
+
 /** Mouse rectangular (block) selection in visible columns, for the drags `filter` accepts. */
 export function blockMouseSelection(filter: (e: MouseEvent) => boolean, options?: { extend?: boolean }): Extension {
-  return EditorView.mouseSelectionStyle.of((view, event): MouseSelectionStyle | null => {
-    if (!filter(event)) return null;
-    let start = blockPointAt(view, event);
-    let startSel = view.state.selection;
-    let anchor = options?.extend ? blockAnchor(view.state) : null;
-    let mustSelect = !view.hasFocus;
-    return {
-      update(update) {
-        if (!update.docChanged) return;
-        const mapLine = (n: number) =>
-          update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
-        start = { line: mapLine(start.line), col: start.col };
-        if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
-        startSel = startSel.map(update.changes);
-      },
-      get(e, extend, multiple) {
-        if (extend && anchor) {
-          const head = blockPointAt(view, e);
-          const next: Block = {
-            anchorLine: anchor.line,
-            anchorCol: anchor.col,
-            headLine: head.line,
-            headCol: head.col,
-          };
-          const selection = blockSelection(view.state, next);
-          const willDispatch = mustSelect || !selection.eq(view.state.selection);
-          mustSelect = false;
-          if (willDispatch) pendingBlock.set(view.state, next);
-          else pendingBlock.delete(view.state);
-          return selection;
-        }
-        mustSelect = false;
-        pendingBlock.delete(view.state);
-        const ranges = rectangleRanges(view.state, start, blockPointAt(view, e));
-        if (!ranges.length) return startSel;
-        return EditorSelection.create(multiple ? ranges.concat(startSel.ranges) : ranges);
-      },
-    };
-  });
+  return EditorView.mouseSelectionStyle.of((view, event) => (filter(event) ? blockStyle(view, event, options) : null));
 }
 
 function viewOf(e: MouseEvent): EditorView | null {
