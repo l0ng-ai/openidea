@@ -75,6 +75,9 @@ for (const fragment of [false, true]) {
     await expect(caption.getByText("src", { exact: true })).toHaveCSS("font-size", "12px");
     const sides = viewer.locator(".cm-content");
     await expect(sides.first()).toContainText("const estimate = 3;");
+    // The clipboard text is editable, so changes apply toward it too (<<), as in Compare Files.
+    await expect(sides.first()).toHaveAttribute("contenteditable", "true");
+    await expect(viewer.getByTitle("Apply change to the left (‹‹‹ Replace)").first()).toBeVisible();
     await expect(sides.last()).toContainText("const estimate = 4;");
     const remainingLine = sides.last().getByText("const total =", { exact: false });
     if (fragment) await expect(remainingLine).toBeHidden();
