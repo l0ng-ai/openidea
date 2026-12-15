@@ -128,7 +128,10 @@ export function importEdits(
   const target = (h: string) => columns.find((c) => c.toLowerCase() === h.trim().toLowerCase()) ?? null;
   const map: Array<string | null> = header
     ? (rows[0] ?? []).map(target)
-    : columns.slice(0, Math.max(0, ...rows.map((r) => r.length)));
+    : columns.slice(
+        0,
+        rows.reduce((width, row) => Math.max(width, row.length), 0),
+      );
   const body = header ? rows.slice(1) : rows;
   const edits: DbRowEdit[] = body
     .filter((r) => r.some((v) => v !== ""))

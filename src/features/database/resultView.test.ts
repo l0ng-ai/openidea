@@ -305,6 +305,22 @@ describe("import from file", () => {
     expect(guessSeparator("a;b;c")).toBe(";");
   });
 
+  it("maps a large headerless file by its widest row", () => {
+    const rows = Array<string[]>(1_000_000).fill([""]);
+    rows[0] = ["1"];
+    rows[rows.length - 1] = ["2", "Paris"];
+    const { mapped, edits } = importEdits(rows, ["id", "city", "extra"], false, true);
+    expect(mapped).toEqual(["id", "city"]);
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toEqual({
+      kind: "insert",
+      values: [
+        { column: "id", value: "2" },
+        { column: "city", value: "Paris" },
+      ],
+    });
+  });
+
   it("maps columns by header name or position", () => {
     const parsed = [
       ["CITY", "nope", "id"],
