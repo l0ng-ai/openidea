@@ -260,7 +260,9 @@ fn invocation_in(
     let windows = cfg!(windows);
     let command = config.command.trim();
     let looks_like_shell = command.contains(char::is_whitespace) || command.contains(SHELL_CHARS);
-    if config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
+    let profile_executable =
+        config.kind == "dotnet" && config.extras.params.get("profileExecutable").is_some_and(|host| host == command);
+    if !profile_executable && config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
         return shell_invocation(command, windows, std::env::var("COMSPEC").ok());
     }
     let mut args = config.args.clone();
@@ -456,6 +458,21 @@ fn resolve_program_in(command: &str, cwd: &Path, config: &RunConfig, windows: bo
         }
     }
     path.to_path_buf()
+}
+
+pub(crate) fn resolve_launch_executable(root: &Path, config: &RunConfig, command: &str) -> IdeResult<PathBuf> {
+    let cwd = resolve_cwd(root, config.cwd.as_deref());
+    let env = launch_env(root, config)?;
+    let search = env.vars.get("PATH").map(String::as_str).unwrap_or_default();
+    let search = std::env::join_paths(
+        std::env::split_paths(OsStr::new(search)).filter(|dir| !dir.as_os_str().is_empty()).map(|dir| cwd.join(dir)),
+    )
+    .map_err(|err| IdeError::invalid(err.to_string()))?;
+    let program = resolve_program_in(command, &cwd, config, cfg!(windows), Some(&search));
+    if program == Path::new(command) {
+        return Err(IdeError::not_found(format!("command not found: {command}")));
+    }
+    Ok(program)
 }
 
 /// "Save console output to file": everything shown in the console is also written to `path`.
@@ -1804,6 +1821,31 @@ fn input_writer(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn executable_profile_host_is_not_a_shell_line_even_if_the_file_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("Host App.exe");
+        let command = host.to_string_lossy().into_owned();
+        let mut config = RunConfig {
+            id: "profile".into(),
+            name: "Profile".into(),
+            kind: "dotnet".into(),
+            command: command.clone(),
+            args: Vec::new(),
+            cwd: None,
+            env: BTreeMap::new(),
+            detected: true,
+            is_test: false,
+            debug_adapter: Some("netcoredbg".into()),
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        config.extras.params.insert("profileExecutable".into(), command);
+        let invocation = invocation(&config, dir.path());
+        assert_eq!(invocation.program, host);
+        assert!(!invocation.shell);
+    }
 
     #[cfg(unix)]
     #[test]

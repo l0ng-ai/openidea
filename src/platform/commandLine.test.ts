@@ -1,5 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { parseShellCommand, quotePath } from "./commandLine";
+import { formatArgs, parseShellCommand, parseWindowsArgs, quotePath } from "./commandLine";
+
+describe("parseWindowsArgs", () => {
+  it("closes a quoted path after paired backslashes", () => {
+    expect(parseWindowsArgs(String.raw`-dir "C:\Game Saves\\" -next ""`)).toEqual([
+      "-dir",
+      "C:\\Game Saves\\",
+      "-next",
+      "",
+    ]);
+  });
+
+  it("keeps literal quotes and apostrophes in Windows profile arguments", () => {
+    expect(parseWindowsArgs(String.raw`"a\"b" "say ""hello""" O'Brien`)).toEqual(['a"b', 'say "hello"', "O'Brien"]);
+  });
+
+  it("only treats spaces and tabs as Windows profile argument separators", () => {
+    expect(parseWindowsArgs("left\u00a0right\t-next")).toEqual(["left\u00a0right", "-next"]);
+  });
+
+  it("round trips the arguments field's single quotes alongside native paths", () => {
+    const values = ["", "C:\\My Games\\", "O'Brien", 'say "hello"'];
+    expect(parseWindowsArgs(formatArgs(values), true)).toEqual(values);
+    expect(parseWindowsArgs(String.raw`-project C:\repo\Game.sbproj`, true)).toEqual([
+      "-project",
+      String.raw`C:\repo\Game.sbproj`,
+    ]);
+  });
+});
 
 describe("parseShellCommand", () => {
   it("keeps Windows paths as typed", () => {
