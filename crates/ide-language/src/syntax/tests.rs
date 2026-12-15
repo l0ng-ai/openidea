@@ -90,6 +90,46 @@ fn builtin_outline_covers_ui_toolkit() {
 }
 
 #[test]
+fn builtin_outline_covers_unity_yaml() {
+    let src = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &123456789\nGameObject:\n  m_ObjectHideFlags: 0\n  m_Name: \"Player\"\n  m_Component:\n  - component: {fileID: 987654321}\n--- !u!4 &987654321\nTransform:\n  m_GameObject: {fileID: 123456789}\n";
+    check_outline(
+        "unity-yaml",
+        src,
+        "
+        Class GameObject
+          Variable Player
+        Class Transform
+        ",
+    );
+    let items = syntax().outline(&lang("unity-yaml"), src);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].detail.as_deref(), Some("!u!1 &123456789"));
+    assert_eq!(items[1].detail.as_deref(), Some("!u!4 &987654321"));
+    assert_eq!(items[0].selection_range, Range::new(Pos::new(3, 0), Pos::new(3, 10)));
+    assert_eq!(items[0].children[0].selection_range, Range::new(Pos::new(5, 11), Pos::new(5, 17)));
+    assert_eq!(items[0].range.start, Pos::new(2, 0));
+    let last_line = src.lines().nth(7).unwrap().len() as u32;
+    assert_eq!(items[0].range.end, Pos::new(7, last_line));
+    assert!(items[1].children.is_empty());
+}
+
+#[test]
+fn unity_yaml_highlights_and_outline_work_through_cache() {
+    use ide_core::DocId;
+    use std::sync::Arc;
+
+    let src = "%YAML 1.1\n--- !u!1 &123456789\nGameObject:\n  m_Name: Player\n  m_Component: {fileID: 987654321}\n";
+    let language = lang("unity-yaml");
+    let id = DocId::next();
+    let cache = SyntaxCache::new(Arc::new(Syntax::new()));
+    cache.open(id, &language, 0);
+    assert_eq!(cache.outline(id, &language, 0, src).as_ref(), &syntax().outline(&language, src));
+    let expected = syntax().highlights(&language, src).unwrap();
+    assert!(!expected.data.is_empty());
+    assert_eq!(cache.highlights(id, &language, 0, src), expected);
+}
+
+#[test]
 fn supports_resolves_language_ids_and_grammar_names() {
     let s = syntax();
     for id in ["rust", "typescriptreact", "javascriptreact", "shellscript", "jsonc", "terraform", "makefile", "tsx"] {
