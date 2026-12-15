@@ -270,8 +270,8 @@ describe("table editor capabilities", () => {
       const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
       fireEvent.change(where, { target: { value: "name = 'Ann'", selectionStart: 0 } });
       act(() => grid.focus());
-      expect(isActionEnabled("db.editFilterCriteria")).toBe(true);
-      expect(isActionEnabled("db.editOrdering")).toBe(true);
+      expect(isActionEnabled(getAction("db.editFilterCriteria")!)).toBe(true);
+      expect(isActionEnabled(getAction("db.editOrdering")!)).toBe(true);
 
       await act(() => executeAction("db.editFilterCriteria"));
       expect(document.activeElement).toBe(where);
