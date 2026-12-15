@@ -1163,6 +1163,8 @@
   "Clear Console": "Clear Console",
   "Clear File Color": "Clear File Color",
   "Clear History": "Clear History",
+  "Clear Recent Replacements": "Clear Recent Replacements",
+  "Clear Recent Searches": "Clear Recent Searches",
   "Clear Stashes": "Clear Stashes",
   "Clear Stashes…": "Clear Stashes…",
   "Clear all stashes in this repository? This cannot be undone.": "Clear all stashes in this repository? This cannot be undone.",
