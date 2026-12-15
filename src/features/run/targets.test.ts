@@ -503,6 +503,32 @@ describe("php (PHPUnit)", () => {
     expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
   });
 
+  it("runs uppercase #[Test] methods even when the method shares the class name", () => {
+    const source = [
+      "<?php",
+      "class OrderTest extends TestCase {",
+      "    #[Test]",
+      "    public function Adds() {}",
+      "    #[Test]",
+      "    public function OrderTest() {}",
+      "}",
+    ].join("\n");
+    const rel = "tests/OrderTest.php";
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const [suite, method, sameName] = detectRunTargets(source, rel);
+    expect(targetConfig(suite!, rel, [phpunit], source)?.args).toEqual(["--filter", "/(OrderTest::.*)$/", rel]);
+    expect(targetConfig(method!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::Adds( with data set .*)?)$/",
+      rel,
+    ]);
+    expect(targetConfig(sameName!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::OrderTest( with data set .*)?)$/",
+      rel,
+    ]);
+  });
+
   it("runs a method with --filter ahead of the file", () => {
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const target = detectRunTargets(src, "tests/CalcTest.php")[1]!;

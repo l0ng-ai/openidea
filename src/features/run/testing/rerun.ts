@@ -359,7 +359,7 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = doctestRerunArgs(config.args, paths);
       break;
     case "phpunit":
-      args = phpunitArgs(config.args, { filter: phpunitFilter(paths) });
+      args = phpunitArgs(config.args, { filter: phpunitFilter(paths, "leaf") });
       break;
     case "go":
       args = goArgs(config.args, paths, config.params?.scope === "file" ? config.params.target : undefined);

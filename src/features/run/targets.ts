@@ -750,9 +750,8 @@ export function targetConfig(
     case "python":
       return named(withLast(file.args, (f) => `${f}::${target.path.join("::")}`));
     case "phpunit": {
-      const [cls, method] = [target.path[0]!, target.path[1]];
       const filter = !target.pest
-        ? phpunitFilter([method ? [cls, method] : [cls]])
+        ? phpunitFilter([target.path], target.kind === "test" ? "test" : "suite")
         : target.kind === "suite"
           ? pestFilter(target.path)
           : pestFilter(target.path.slice(0, -1), target.path[target.path.length - 1]);
