@@ -581,6 +581,31 @@ async fn run_configurations_are_listed_a_page_at_a_time_and_filtered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn phpunit_final_methods_have_their_own_run_points() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("composer.json"), r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#).unwrap();
+    let src = [
+        "<?php",
+        "use PHPUnit\\Framework\\Attributes\\Test;",
+        "final class CalcTest extends \\PHPUnit\\Framework\\TestCase {",
+        "    #[Test]",
+        "    final public function adds() {}",
+        "    public function helper() {}",
+        "}",
+    ];
+    std::fs::write(h.root.join("CalcTest.php"), src.join("\n")).unwrap();
+    let found = h.json("get_run_configurations", json!({"filePath": "CalcTest.php"})).await;
+    assert_eq!(
+        found["runPoints"],
+        json!([
+            {"line": 3, "description": "Run 'CalcTest'", "elementText": "CalcTest"},
+            {"line": 5, "description": "Run 'CalcTest::adds'", "elementText": "CalcTest::adds"}
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn run_points_of_a_pest_test_file_are_its_tests() {
     let h = Harness::new();
     h.trust().await;
