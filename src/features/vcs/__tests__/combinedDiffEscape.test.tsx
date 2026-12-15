@@ -31,3 +31,21 @@ it("leaves Esc alone in a combined view embedded in another tab", async () => {
   render(<CombinedDiffView items={entries} tabKey="changes" />);
   expect(await escapeInSecondBlock()).toBe(true);
 });
+
+it("accepts Esc when the preceding tab hands focus to the combined tab", async () => {
+  const input = combinedDiffInput({ items });
+  const { container } = render(
+    <div data-editor-focus="" tabIndex={-1}>
+      <CombinedDiffTab input={input} />
+    </div>,
+  );
+  await screen.findAllByText("after");
+  closeInput.mockClear();
+  container.querySelector<HTMLElement>("[data-editor-focus]")!.focus();
+  const target = document.activeElement!;
+  fireEvent.keyDown(target, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(target, { key: "Escape", shiftKey: true });
+  expect(closeInput).not.toHaveBeenCalled();
+  fireEvent.keyDown(target, { key: "Escape" });
+  expect(closeInput).toHaveBeenCalledExactlyOnceWith(input.key);
+});
