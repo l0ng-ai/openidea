@@ -4,8 +4,7 @@
  */
 import { TestStdout } from "./types";
 
-const MESSAGE_RE = /^\s*##teamcity\[(\w+)((?:\s+[\w.-]+='(?:[^|']|\|.)*')*)\s*\]\s*$/;
-const ATTR_RE = /([\w.-]+)='((?:[^|']|\|.)*)'/g;
+const MESSAGE_START = /^\s*##teamcity\[(\w+)/;
 
 /** TeamCity escapes: `|n` `|r` `|'` `|[` `|]` `||` and `|0xNNNN`. */
 function unescape(value: string): string {
@@ -22,11 +21,36 @@ export interface ServiceMessage {
 
 /** The service message on `line`, or null for any other output. */
 export function serviceMessage(line: string): ServiceMessage | null {
-  const m = MESSAGE_RE.exec(line);
-  if (!m) return null;
   const attrs: Record<string, string> = {};
-  for (const a of (m[2] ?? "").matchAll(ATTR_RE)) attrs[a[1]!] = unescape(a[2]!);
-  return { kind: m[1]!, attrs };
+  const kind = readMessage(line, attrs);
+  return kind ? { kind, attrs } : null;
+}
+
+// A repeated alternative per character exhausts WebKit's regexp stack on large comparisons.
+// Validate the same syntax for the console, without decoding values it will discard.
+function readMessage(line: string, attrs?: Record<string, string>): string | null {
+  const start = MESSAGE_START.exec(line);
+  if (!start) return null;
+  const attribute = /\s+([\w.-]+)='/y;
+  let pos = start[0].length;
+  while (pos < line.length) {
+    attribute.lastIndex = pos;
+    const key = attribute.exec(line);
+    if (!key) break;
+    const valueStart = attribute.lastIndex;
+    pos = valueStart;
+    while (pos < line.length && line[pos] !== "'") {
+      if (line[pos] === "|") {
+        pos++;
+        if (/[\r\n\u2028\u2029]/.test(line[pos] ?? "")) return null;
+      }
+      pos++;
+    }
+    if (pos >= line.length) return null;
+    if (attrs) attrs[key[1]!] = unescape(line.slice(valueStart, pos));
+    pos++;
+  }
+  return /^\s*\]\s*$/.test(line.slice(pos)) ? start[1]! : null;
 }
 
 /**
@@ -38,12 +62,12 @@ export function serviceMessage(line: string): ServiceMessage | null {
 export class TeamcityOutput extends TestStdout {
   constructor(feedLine: (line: string) => void, testOutput = false) {
     super(feedLine, (line) => {
-      if (!MESSAGE_RE.test(line)) return line + "\n";
-      if (!testOutput) return "";
+      if (!testOutput) return readMessage(line) ? "" : line + "\n";
       const message = serviceMessage(line);
-      if (message?.kind === "testStdOut") return message.attrs.out ?? "";
-      if (message?.kind === "testStdErr") return { kind: "stderr", text: message.attrs.out ?? "" };
-      if (message?.kind !== "testFailed") return "";
+      if (!message) return line + "\n";
+      if (message.kind === "testStdOut") return message.attrs.out ?? "";
+      if (message.kind === "testStdErr") return { kind: "stderr", text: message.attrs.out ?? "" };
+      if (message.kind !== "testFailed") return "";
       const failure = (message.attrs.details || message.attrs.message || "").replace(/\n$/, "");
       return failure ? failure + "\n" : "";
     });
