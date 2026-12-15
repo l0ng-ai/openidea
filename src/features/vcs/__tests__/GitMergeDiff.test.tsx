@@ -36,6 +36,19 @@ const input = (path: string) => ({
   },
 });
 describe("historical merge comparison", () => {
+  it("handles Escape when another tab hands the keyboard to the merge comparison", async () => {
+    const close = vi.fn();
+    const { container } = render(
+      <div data-editor-focus="" tabIndex={-1}>
+        <GitMergeDiff input={input("a.ts")} onClose={close} />
+      </div>,
+    );
+    await waitFor(() => expect(container.querySelectorAll(".cm-content")).toHaveLength(3));
+    container.querySelector<HTMLElement>("[data-editor-focus]")!.focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("closes a tab from the navigator or an unclaimed Escape inside a pane", async () => {
     const close = vi.fn();
     const { container, unmount } = render(<GitMergeDiff input={input("a.ts")} onClose={close} />);
