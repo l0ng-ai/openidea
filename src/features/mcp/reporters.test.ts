@@ -1,14 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  kind: "file",
+  editorState() {
+    return {
+      selection: { main: this.selection },
+      doc: { lineAt: () => ({ number: 1, from: 0 }), sliceString: () => "hi" },
+    };
+  },
+  tabsChanged: () => {},
   paths: ["/p/a.txt"],
   selection: { from: 3, to: 5 },
   remote: false,
   root: "/p",
   trusted: true as boolean | undefined,
-  visible: true,
   registryChanged: () => {},
-  tabsChanged: () => {},
   editorChanged: () => {},
   projectChanged: () => {},
   trustChanged: () => {},
@@ -19,17 +25,8 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/editor/api", () => ({
   openEditorPaths: () => state.paths,
-  contextEditor: () => ({
-    path: "/p/a.txt",
-    visible: state.visible,
-    state: {
-      selection: { main: state.selection },
-      doc: {
-        lineAt: () => ({ number: 1, from: 0 }),
-        sliceString: () => "hi",
-      },
-    },
-  }),
+  activeEditor: () =>
+    state.kind === "file" ? { ctx: { path: "/p/a.txt" }, view: { state: state.editorState() } } : null,
   useEditorRegistry: {
     subscribe: (fn: () => void) => {
       state.registryChanged = fn;
@@ -78,10 +75,12 @@ vi.mock("@/workbench/contributions", () => ({
   registerOverlay: () => () => {},
   registerStatusItem: () => () => {},
   editorService: () => ({
+    activeInput: () => ({ kind: state.kind }),
     onOpenTabsChange: (fn: () => void) => {
       state.tabsChanged = fn;
       return () => {};
     },
+    lastTextEditor: () => (state.paths.length ? { path: state.paths[0], state: state.editorState() } : null),
   }),
 }));
 vi.mock("./ConfirmDialog", () => ({ McpConfirmHost: () => null }));
@@ -93,9 +92,9 @@ describe("MCP editor reports", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    state.kind = "file";
     state.paths = ["/p/a.txt"];
     state.selection = { from: 3, to: 5 };
-    state.visible = true;
     state.remote = false;
     state.root = "/p";
     state.trusted = true;
@@ -118,7 +117,6 @@ describe("MCP editor reports", () => {
     expect(state.reportFocused).toHaveBeenCalledWith(
       {
         path: "/p/a.txt",
-        visible: true,
         selection: {
           start: { line: 0, col: 3 },
           end: { line: 0, col: 5 },
@@ -131,28 +129,6 @@ describe("MCP editor reports", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(state.reportOpen).toHaveBeenCalledTimes(1);
     expect(state.reportFocused).toHaveBeenCalledTimes(1);
-  });
-  it("reports the file of a hidden editor with visible: false while a chat tab is active", async () => {
-    state.visible = false;
-    await vi.advanceTimersByTimeAsync(300);
-    expect(state.reportFocused).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "/p/a.txt", visible: false }),
-      true,
-    );
-    state.visible = true;
-    state.registryChanged();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(state.reportFocused).toHaveBeenLastCalledWith(
-      expect.objectContaining({ path: "/p/a.txt", visible: true }),
-      true,
-    );
-  });
-  it("reports the open files again when a tab closes without any editor event", async () => {
-    await vi.advanceTimersByTimeAsync(300);
-    state.paths = [];
-    state.tabsChanged();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(state.reportOpen).toHaveBeenLastCalledWith([]);
   });
   it.each([true, false])("reports window focus %s immediately during continuous editing", async (focused) => {
     vi.mocked(document.hasFocus).mockReturnValue(!focused);
@@ -181,6 +157,32 @@ describe("MCP editor reports", () => {
       focused,
     );
     expect(state.reportOpen).toHaveBeenCalledTimes(1);
+  });
+  it("reports the selection after switching to chat before the debounce and clears it on other tabs", async () => {
+    state.kind = "agent-session";
+    state.registryChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(
+      {
+        path: "/p/a.txt",
+        selectedText: "hi",
+        selection: { start: { line: 0, col: 3 }, end: { line: 0, col: 5 } },
+        agentFallback: true,
+      },
+      true,
+    );
+    state.kind = "settings";
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(null, true);
+    state.kind = "agent-session";
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(expect.objectContaining({ agentFallback: true }), true);
+    state.paths = [];
+    state.tabsChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(null, true);
   });
   it("reports again after reopening the same project", async () => {
     await vi.advanceTimersByTimeAsync(300);

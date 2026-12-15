@@ -45,8 +45,8 @@ async fn window_editor_reports_use_document_language_dirty_state_and_focus() {
         "main",
         Some(ide_host::mcp::FocusedEditor {
             path: path.clone().into(),
-            visible: true,
             selection: Range::default(),
+            agent_fallback: false,
             selected_text: String::new(),
         }),
         true,
@@ -66,18 +66,6 @@ async fn window_editor_reports_use_document_language_dirty_state_and_focus() {
     assert!(workspace.buffer_text_in(Some("main"), &path).unwrap().contains("unsaved"));
     assert!(workspace.buffer_text_in(Some("second"), &path).unwrap().contains("unsaved"));
     assert_eq!(workspace.document_in("main", &path), workspace.document_in("second", &path));
-    // A file hidden behind a chat tab is open but not the active editor.
-    f.host.mcp_reports.set_focused_editor(
-        "main",
-        Some(ide_host::mcp::FocusedEditor {
-            path: path.clone().into(),
-            visible: false,
-            selection: Range::default(),
-            selected_text: String::new(),
-        }),
-        true,
-    );
-    assert!(!workspace.open_editors("main").unwrap()[0].active);
     f.host.mcp_reports.forget_window("main");
     assert!(workspace.open_editors("main").unwrap().is_empty());
 }

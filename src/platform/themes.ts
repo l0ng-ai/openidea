@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ThemeGlass } from "@/bindings";
 
 /** Stable built-in ids shared by settings, quick switch and editor schemes. */
 export const BUILTIN_THEMES = [
@@ -31,6 +32,8 @@ export interface ThemeChoice {
   kind: "light" | "dark";
   /** Who contributes it (a plugin's name); built-in themes have none. */
   origin?: string;
+  /** Glass defaults while the user keeps the theme's (`appearance.glass` unset). */
+  glass?: ThemeGlass;
 }
 
 export const pluginThemeRef = (pluginId: string, themeId: string): PluginThemeRef => `plugin:${pluginId}/${themeId}`;
@@ -49,6 +52,11 @@ export function isThemeChoiceId(value: unknown): value is ThemeChoiceId {
 
 /** Themes of live plugins, offered next to the built-in ones. */
 export const useContributedThemes = create<{ themes: readonly ThemeChoice[] }>(() => ({ themes: [] }));
+
+/** The glass defaults of the theme `id`, while its plugin is live. */
+export function contributedThemeGlass(id: ThemeChoiceId): ThemeGlass | undefined {
+  return useContributedThemes.getState().themes.find((t) => t.id === id)?.glass;
+}
 
 const KINDS_KEY = "openidea.themeKinds";
 

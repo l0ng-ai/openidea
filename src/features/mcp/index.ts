@@ -1,5 +1,5 @@
 /** Window snapshots used by the built-in MCP tools. */
-import { contextEditor, onEditorEvent, openEditorPaths, useEditorRegistry } from "@/editor/api";
+import { activeEditor, onEditorEvent, openEditorPaths, useEditorRegistry } from "@/editor/api";
 import { commands, call, onIdeEvent, ideEventsReady } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
@@ -35,6 +35,7 @@ export function activate(): () => void {
   };
   ready();
   window.addEventListener("beforeunload", unload);
+  const editors = editorService();
   let lastPaths: string | undefined;
   let lastEditor: string | undefined;
   let disposed = false;
@@ -46,8 +47,12 @@ export function activate(): () => void {
     // Restricted Mode refuses these commands; the trust change below reschedules the report.
     if (!project || project.trusted === false) return;
     const paths = openEditorPaths();
-    // The last text editor, so an open chat tab doesn't hide the file; `visible` tells which case it is.
-    const editor = contextEditor();
+    const active = activeEditor();
+    const editor = active
+      ? { path: active.ctx.path, state: active.view.state }
+      : editors.activeInput?.()?.kind === "agent-session"
+        ? editors.lastTextEditor?.()
+        : null;
     const focused = document.hasFocus();
     const selection = editor?.state.selection.main;
     const doc = editor?.state.doc;
@@ -57,7 +62,7 @@ export function activate(): () => void {
       editor && selection && start && end
         ? {
             path: editor.path,
-            visible: editor.visible,
+            ...(!active && { agentFallback: true }),
             selection: {
               start: { line: start.number - 1, col: selection.from - start.from },
               end: { line: end.number - 1, col: selection.to - end.from },
@@ -90,8 +95,7 @@ export function activate(): () => void {
     timer = setTimeout(report, 300);
   };
   schedule();
-  // A background tab that never had an editor closes without any registry or editor event.
-  const offTabs = editorService().onOpenTabsChange?.(schedule);
+  const offTabs = editors.onOpenTabsChange?.(schedule);
   const offRegistry = useEditorRegistry.subscribe(schedule);
   const offEvents = onEditorEvent(schedule);
   const offProject = useProject.subscribe((s, prev) => {

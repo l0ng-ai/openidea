@@ -13,8 +13,11 @@ import { installMonoStack } from "@/platform/fonts";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { applyKeymapSettings } from "@/platform/keymap";
 import { loadSettings, useProject } from "@/platform/project";
+import { contributedThemeGlass, useContributedThemes } from "@/platform/themes";
+import { currentThemeChoice, useThemeOverride } from "@/workbench/theme";
 import {
   applyAppearanceOptions,
+  applySettingsGlass,
   applyLigatures,
   installAltDragGuard,
   installIconFont,
@@ -34,7 +37,7 @@ export function applyRuntimeSettings(
   // The keymap just took effect: probe it once for OS-grabbed shortcuts.
   if (opts.probeSystemHotkeys) void maybeWarnSystemHotkeys();
 
-  applyAppearanceOptions(s, root);
+  applyAppearanceOptions(s, root, contributedThemeGlass(currentThemeChoice()));
   applyLigatures(raw, root);
 
   root.lang = LOCALES[s.appearance.locale].tag;
@@ -62,6 +65,12 @@ export function trackRuntimeSettings(opts: { probeSystemHotkeys?: boolean } = {}
   let reload: ReturnType<typeof setTimeout> | undefined;
   const unsubs = [
     useProject.subscribe((s) => run(s.settings)),
+    // A theme's glass applies while the user keeps it: follow the theme in effect and its plugin.
+    ...[useContributedThemes, useThemeOverride].map((store) =>
+      store.subscribe(() => {
+        if (useProject.getState().settings) applySettingsGlass(current(), contributedThemeGlass(currentThemeChoice()));
+      }),
+    ),
     // One Apply writes several keys: re-read once.
     onIdeEvent("settingsChanged", () => {
       clearTimeout(reload);

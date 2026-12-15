@@ -1,3 +1,4 @@
+import type { EditorState } from "@codemirror/state";
 import { createContext, useContext, useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
@@ -446,8 +447,6 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
-  /** Apply `selection` only when the opened document's text equals this (the file may have changed since the range was taken). */
-  selectionIfText?: string;
   /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
   scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
@@ -511,6 +510,8 @@ export interface EditorService {
   openUntitled?(options?: OpenOptions): Promise<void>;
   /** Path of the focused text editor, if any. */
   activePath(): string | null;
+  /** Most recently active text tab in this window, while still open. */
+  lastTextEditor?(): { path: string; state: EditorState } | null;
   /** Doc id + cursor of the focused text editor. */
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */

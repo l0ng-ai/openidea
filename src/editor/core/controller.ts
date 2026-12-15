@@ -16,10 +16,7 @@ import {
   _provideNavigationHistory,
   _provideOpenEditorPaths,
   _setActiveEditor,
-  _provideTextTabContext,
-  _setLastTextTab,
   focusedCellEditor,
-  useEditorRegistry,
   isLibraryPath,
   markLibraryFile,
   shownLine,
@@ -348,6 +345,7 @@ export class EditorController implements SlotHost {
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
   private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
+  private lastTextTabId: string | null = null;
   private previousPane: string | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
@@ -404,14 +402,6 @@ export class EditorController implements SlotHost {
     this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
-    _provideTextTabContext((tabId) => {
-      const slot = this.slots.get(tabId);
-      if (!slot) return null;
-      // A tab opened under another spelling of a linked file shows that spelling: the open-files list has it too.
-      const tabPath = this.locateTab(tabId)?.tab.input.path;
-      const path = tabPath && tabPath !== slot.model.path && slot.model.paths.has(tabPath) ? tabPath : slot.model.path;
-      return { path, state: slot.currentState(), visible: !!slot.handle };
-    });
     let prevTabs = useTabs.getState();
     this.disposers.push(
       useTabs.subscribe((s, previous) => {
@@ -627,10 +617,10 @@ export class EditorController implements SlotHost {
     this.pinnedNavCaret = null;
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    this.lastTextTabId = null;
     clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
-    _setLastTextTab(null);
     useTabs.setState(initialTabsState(), true);
     useStandaloneEditor.setState({ title: null });
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));
@@ -660,6 +650,7 @@ export class EditorController implements SlotHost {
     for (const [id, slot] of this.slots) {
       if (!live.has(id)) {
         this.slots.delete(id);
+        if (this.lastTextTabId === id) this.lastTextTabId = null;
         if (this.activeSlot === slot) this.setActiveSlot(null);
         // Remember the view state of a file that loses its last tab, so
         // reopening it can come back where it was (IDEA's editor history).
@@ -707,10 +698,6 @@ export class EditorController implements SlotHost {
         }
       }
     }
-
-    // The last text editor goes with its tab: another pane's shown text tab takes over.
-    const lastTab = useEditorRegistry.getState().lastTextTab;
-    if (lastTab && !live.has(lastTab)) _setLastTextTab(this.shownTextTab(next));
 
     // Active editor follows the active pane's active tab.
     const tab = this.activeTabOf(next);
@@ -857,16 +844,6 @@ export class EditorController implements SlotHost {
     }
   }
 
-  /** The active text tab of a pane, the active pane first. */
-  private shownTextTab(s: TabsState): string | null {
-    const panes = [s.activePane, ...paneIds(s).filter((id) => id !== s.activePane)];
-    for (const id of panes) {
-      const tab = s.panes[id]?.tabs.find((t) => t.id === s.panes[id]?.active);
-      if (tab && isTextTab(tab) && this.slots.has(tab.id)) return tab.id;
-    }
-    return null;
-  }
-
   private activeTabOf(s: TabsState = useTabs.getState()): Tab | null {
     const pane = s.panes[s.activePane];
     return pane?.tabs.find((t) => t.id === pane.active) ?? null;
@@ -970,9 +947,6 @@ export class EditorController implements SlotHost {
 
   /** Called by the view host after mounting. */
   onMounted(slot: EditorSlot) {
-    // A tab that was hidden when the last text editor's tab closed has nothing to hand
-    // over until it mounts.
-    if (!useEditorRegistry.getState().lastTextTab) _setLastTextTab(slot.tabId);
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
     if (slot.wantsFocus) {
@@ -987,8 +961,8 @@ export class EditorController implements SlotHost {
     const changed = slot !== this.activeSlot;
     if (changed) this.pinnedNavCaret = null;
     this.activeSlot = slot;
+    if (slot) this.lastTextTabId = slot.tabId;
     _setActiveEditor(slot?.handle ?? null);
-    if (slot) _setLastTextTab(slot.tabId);
     if (changed) {
       _emitEditorEvent({
         type: "activeEditorChanged",
@@ -1738,8 +1712,7 @@ export class EditorController implements SlotHost {
       if (
         o.selection &&
         this.selectionRequests.get(tabId) === generation.sequence &&
-        generation.activation === this.activationGeneration &&
-        (o.selectionIfText === undefined || slot.currentState().doc.toString() === o.selectionIfText)
+        generation.activation === this.activationGeneration
       ) {
         const state = slot.currentState();
         const toOffset = (line: number, col: number) => {
@@ -2665,6 +2638,11 @@ export class EditorController implements SlotHost {
     if (!model || model.closed || model.virtual || isUntitledUri(path)) return null;
     await model.sync.whenIdle();
     return this.manager.backend.copyAs(model.doc, target);
+  }
+
+  lastTextEditor() {
+    const slot = this.lastTextTabId ? this.slots.get(this.lastTextTabId) : null;
+    return slot ? { path: slot.model.path, state: slot.currentState() } : null;
   }
 
   activeCursor() {

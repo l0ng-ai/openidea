@@ -441,6 +441,47 @@ describe("EditorController", () => {
     useProject.setState({ project: null });
   });
 
+  it("keeps the last text tab's live selection across agent tabs until the file closes", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one", "/p/b.ts": "two" }));
+    ctrl.start();
+    const chat = (key: string) => ctrl!.openInput({ kind: "agent-session", key });
+    await chat("first");
+    expect(ctrl.lastTextEditor()).toBeNull();
+    await ctrl.openFile("/p/a.ts", { selection: { line: 0, col: 1, endLine: 0, endCol: 3 } });
+    await chat("first");
+    await chat("second");
+    expect(ctrl.activeSlot).toBeNull();
+    expect(ctrl.lastTextEditor()?.path).toBe("/p/a.ts");
+    expect(ctrl.lastTextEditor()?.state.sliceDoc(1, 3)).toBe("ne");
+    expect(ctrl.lastTextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 3 });
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    await chat("first");
+    expect(ctrl.lastTextEditor()?.path).toBe("/p/b.ts");
+    expect(ctrl.lastTextEditor()?.state.selection.main.empty).toBe(true);
+    await ctrl.closeInput(fileKey("/p/b.ts"));
+    await chat("second");
+    expect(ctrl.lastTextEditor()).toBeNull();
+  });
+
+  it("tracks the selected split independently and drops it on project change", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "abc" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const first = useTabs.getState().activePane;
+    ctrl.split(first, "row");
+    const second = useTabs.getState().activePane;
+    expect(second).not.toBe(first);
+    await ctrl.openFile("/p/a.ts", { pane: second, selection: { line: 0, col: 1, endLine: 0, endCol: 2 } });
+    await ctrl.openInput({ kind: "agent-session", key: "chat" }, { pane: second });
+    expect(ctrl.lastTextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 2 });
+    ctrl.focusPane(first);
+    ctrl.focusPane(second);
+    expect(ctrl.lastTextEditor()?.state.selection.main.empty).toBe(true);
+    onTestFinished(() => useProject.setState({ project: null }));
+    useProject.setState({ project: { root: "/next", name: "next", settings: {} } as never });
+    expect(ctrl.lastTextEditor()).toBeNull();
+  });
+
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
     ctrl.start();

@@ -1742,15 +1742,11 @@ export const commands = {
 	mcpServerTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_tools")),
 	mcpSetFocusedEditor: (editor: {
 	path: IpcPath,
-	/**
-	 *  The file's tab is shown now. `false` while another tab (an agent chat) is active in
-	 *  its pane: the file is then the last text editor the user had. A frontend that
-	 *  doesn't send it reports only shown editors.
-	 */
-	visible?: boolean,
 	/**  Zero-based lines and UTF-16 columns, end exclusive. */
 	selection: Range,
 	selectedText: string,
+	/**  Only get_current_file treats the last text tab as current while an agent tab is active. */
+	agentFallback?: boolean,
 } | null, focused: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_set_focused_editor", { editor, focused })),
 	mcpSetOpenEditors: (paths: IpcPath[]) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_set_open_editors", { paths })),
 	mcpUiReady: (ready: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_ui_ready", { ready })),
@@ -6508,8 +6504,11 @@ export type AppearanceSettings_Deserialize = {
 	mainToolbar?: MainToolbarSettings | null,
 	/**  Appearance › Background Image: an image shown through the IDE window. */
 	backgroundImage?: BackgroundImageSettings,
-	/**  Translucent, blurred surfaces over the background image. */
-	glass?: GlassSettings,
+	/**
+	 *  Translucent, blurred surfaces over the background image. `None` follows the
+	 *  selected theme: its `glass` defaults, or off.
+	 */
+	glass?: GlassSettings | null,
 	/**  Appearance › Presentation Assistant: the name and shortcut of each action run. */
 	presentationAssistant?: PresentationAssistantSettings,
 };
@@ -6604,8 +6603,11 @@ export type AppearanceSettings_Serialize = {
 	mainToolbar: MainToolbarSettings | null,
 	/**  Appearance › Background Image: an image shown through the IDE window. */
 	backgroundImage: BackgroundImageSettings,
-	/**  Translucent, blurred surfaces over the background image. */
-	glass: GlassSettings,
+	/**
+	 *  Translucent, blurred surfaces over the background image. `None` follows the
+	 *  selected theme: its `glass` defaults, or off.
+	 */
+	glass: GlassSettings | null,
 	/**  Appearance › Presentation Assistant: the name and shortcut of each action run. */
 	presentationAssistant: PresentationAssistantSettings,
 };
@@ -11612,15 +11614,11 @@ export type FlutterVersion = {
 
 export type FocusedEditor = {
 	path: IpcPath,
-	/**
-	 *  The file's tab is shown now. `false` while another tab (an agent chat) is active in
-	 *  its pane: the file is then the last text editor the user had. A frontend that
-	 *  doesn't send it reports only shown editors.
-	 */
-	visible?: boolean,
 	/**  Zero-based lines and UTF-16 columns, end exclusive. */
 	selection: Range,
 	selectedText: string,
+	/**  Only get_current_file treats the last text tab as current while an agent tab is active. */
+	agentFallback?: boolean,
 };
 
 export type FoldKind = "region" | "comment" | "imports" | "compact";
@@ -21338,12 +21336,27 @@ export type TextEdit = {
 	new_text: string,
 };
 
-/**  `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}}`. */
+/**  `{"id", "name", "kind", "tokens": {"--bg-app": "#002b36", ...}, "glass"?: {...}}`. */
 export type ThemeDef = {
 	id: string,
 	name: string,
 	kind: ThemeKind,
 	tokens: { [key in string]: string },
+	/**  Appearance › Glass while the theme is selected and the user keeps the theme's glass. */
+	glass?: ThemeGlass | null,
+};
+
+/**  A theme's glass defaults; a value left out keeps the IDE's default. */
+export type ThemeGlass = {
+	enabled?: boolean,
+	/**  Percent, 0–100 (100 is opaque). */
+	uiSolidity?: number | null,
+	/**  Percent, 0–100 (100 is opaque). */
+	popupSolidity?: number | null,
+	/**  Pixels, 0–40. */
+	blur?: number | null,
+	/**  Percent, 100–300. */
+	saturation?: number | null,
 };
 
 export type ThemeKind = "dark" | "light";

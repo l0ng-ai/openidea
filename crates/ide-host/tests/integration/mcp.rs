@@ -293,8 +293,8 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
         "main",
         Some(FocusedEditor {
             path: path.clone().into(),
-            visible: true,
             selection: Range::new(Pos::new(1, 2), Pos::new(1, 4)),
+            agent_fallback: false,
             selected_text: "ed".into(),
         }),
         true,
@@ -314,7 +314,6 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
     let focused = h.json("get_current_file", json!({})).await;
     assert_eq!(focused["selectedText"], "ed");
     assert_eq!(focused["selection"]["startColumn"], 3);
-    assert_eq!(focused["visible"], true);
     let problems = h.json("get_file_problems", json!({"filePath":"src/a.txt","errorsOnly":false})).await;
     assert_eq!(problems["errors"][0]["description"], "reported warning");
     assert_eq!(h.json("get_project_problems", json!({})).await["files"], json!([]), "errors only by default");
@@ -328,67 +327,27 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_hidden_behind_a_chat_tab_is_still_the_current_file_and_not_visible() {
+async fn agent_tab_selection_is_current_only_in_its_window_and_does_not_claim_focus() {
     let h = Harness::new();
-    let path = h.root.join("src/a.txt");
-    h.host.mcp_reports.set_open_editors("main", vec![path.clone()]);
-    h.host.mcp_reports.set_focused_editor(
+    h.host.open_project("other", &h.root).unwrap();
+    let reports = &h.host.mcp_reports;
+    reports.set_focused_editor(
         "main",
         Some(FocusedEditor {
-            path: path.into(),
-            visible: false,
-            selection: Range::new(Pos::new(0, 0), Pos::new(0, 0)),
-            selected_text: String::new(),
+            path: h.root.join("src/a.txt").into(),
+            selection: Range::new(Pos::new(1, 2), Pos::new(1, 4)),
+            selected_text: "ed".into(),
+            agent_fallback: true,
         }),
         true,
     );
     let current = h.json("get_current_file", json!({})).await;
-    assert_eq!((&current["filePath"], &current["visible"]), (&json!("src/a.txt"), &json!(false)));
-    let open = h.json("get_all_open_file_paths", json!({})).await;
-    assert_eq!((&open["activeFilePath"], &open["activeFileVisible"]), (&json!("src/a.txt"), &json!(false)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn editor_tools_answer_for_the_window_of_the_project_used_last() {
-    let h = Harness::new();
-    h.host.open_project("twin", &h.root).unwrap();
-    let report = |window: &str, file: &str| {
-        let path = h.root.join(file);
-        h.host.mcp_reports.set_focused_editor(
-            window,
-            Some(FocusedEditor {
-                path: path.into(),
-                visible: true,
-                selection: Range::new(Pos::new(0, 0), Pos::new(0, 0)),
-                selected_text: String::new(),
-            }),
-            true,
-        );
-    };
-    report("main", "src/a.txt");
-    report("twin", "src/b.txt");
-    // The user moves on to another project's window; the project keeps its last window.
-    h.open_second();
-    h.focus("second");
-    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/b.txt");
-    report("main", "src/a.txt");
-    h.focus("second");
-    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/a.txt");
-    // Closing it hands over to the other window of the project.
-    h.host.close_project("main");
-    assert_eq!(h.json("get_current_file", json!({})).await["filePath"], "src/b.txt");
-    h.host.close_project("twin");
-}
-
-#[test]
-fn a_report_without_visible_means_a_shown_editor() {
-    let editor: FocusedEditor = serde_json::from_value(json!({
-        "path": "/p/a.txt",
-        "selection": { "start": { "line": 0, "col": 0 }, "end": { "line": 0, "col": 0 } },
-        "selectedText": ""
-    }))
-    .unwrap();
-    assert!(editor.visible);
+    assert_eq!(current["filePath"], "src/a.txt");
+    assert_eq!(current["selectedText"], "ed");
+    assert_eq!(current["selection"]["startColumn"], 3);
+    assert_eq!(h.json("get_all_open_file_paths", json!({})).await["activeFilePath"], Value::Null);
+    reports.set_focused_editor("other", None, true);
+    assert_eq!(h.json("get_current_file", json!({})).await, json!({}));
 }
 
 #[tokio::test(flavor = "multi_thread")]

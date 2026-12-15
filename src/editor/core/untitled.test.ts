@@ -17,7 +17,6 @@ const { save } = await import("@/platform/dialog");
 const editorKinds = await import("@/workbench/contributions");
 const { openProject, useProject } = await import("@/platform/project");
 const { commands } = await import("@/platform/ipc");
-const { contextEditor } = await import("@/editor/api");
 const { decideClose } = await import("@/features/app/closeGuard");
 
 type BackendProject = NonNullable<Awaited<ReturnType<typeof commands.projectCurrent>>>;
@@ -112,38 +111,6 @@ describe("untitled editor input", () => {
     const session = serializeSession(useTabs.getState(), {});
     expect(JSON.stringify(session)).toContain("/p/new/dir/hello.rs");
     expect(JSON.stringify(session)).not.toContain("untitled:");
-  });
-
-  it("gives the last text editor the saved path while its tab is hidden", async () => {
-    await ctrl!.openUntitled({ focus: false });
-    const model = await editActive("draft");
-    const slot = ctrl!.slotFor(activeTab().id)!;
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    slot.mount(host);
-    ctrl!.onMounted(slot);
-    slot.unmount();
-    expect(contextEditor()?.path).toBe("untitled:Untitled-1");
-    vi.mocked(save).mockResolvedValue("/p/new/dir/hello.rs");
-    await model.save("explicit");
-    expect(contextEditor()?.path).toBe("/p/new/dir/hello.rs");
-    host.remove();
-  });
-
-  it("gives the last text editor the saved path after its view was remounted", async () => {
-    await ctrl!.openUntitled({ focus: false });
-    const model = await editActive("draft");
-    const slot = ctrl!.slotFor(activeTab().id)!;
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    slot.mount(host);
-    ctrl!.onMounted(slot);
-    slot.unmount();
-    slot.mount(host);
-    vi.mocked(save).mockResolvedValue("/p/new/dir/hello.rs");
-    await model.save("explicit");
-    expect(contextEditor()?.path).toBe("/p/new/dir/hello.rs");
-    host.remove();
   });
 
   it("keeps edits made after a Save As write dirty when retargeting the tab", async () => {

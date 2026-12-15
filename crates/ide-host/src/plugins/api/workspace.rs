@@ -178,8 +178,7 @@ impl PluginWorkspace for HostWorkspace {
     fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = host.project(client).map_err(failed)?;
-        // A file behind another tab (an agent chat) is not the active editor for a plugin.
-        let active = host.mcp_reports.focused(client).filter(|e| e.visible).map(|e| e.path.into_path_buf());
+        let active = host.mcp_reports.focused(client).map(|e| e.path.into_path_buf());
         Ok(host
             .mcp_reports
             .editors(&[client.into()])

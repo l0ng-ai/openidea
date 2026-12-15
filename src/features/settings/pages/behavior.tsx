@@ -6,7 +6,7 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
@@ -54,18 +54,26 @@ import type { PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
-import { BUILTIN_THEMES, useContributedIconThemes, useContributedSchemes } from "@/platform/themes";
+import {
+  BUILTIN_THEMES,
+  useContributedIconThemes,
+  useContributedSchemes,
+  useContributedThemes,
+} from "@/platform/themes";
 import {
   currentThemeChoice,
   originDetail,
+  prefersLight,
   previewTheme,
+  resolveThemeChoice,
   schemeSelectOptions,
+  subscribeScheme,
   themeSelectOptions,
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
-import type { GlassSettingsValid } from "../model/behaviorSchema";
+import { effectiveGlass, type GlassSettingsValid } from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -680,8 +688,22 @@ function BackgroundImageRows() {
 }
 
 /** Appearance › Background Image › Glass: translucent, blurred surfaces over the image. */
+/** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
+function useStagedThemeChoice() {
+  const [theme] = useSetting<string>("appearance.theme");
+  const [syncWithOs] = useSetting<boolean>("appearance.syncWithOs");
+  const [preferredLightTheme] = useSetting<string>("appearance.preferredLightTheme");
+  const [preferredDarkTheme] = useSetting<string>("appearance.preferredDarkTheme");
+  const systemLight = useSyncExternalStore(subscribeScheme, prefersLight, () => false);
+  return resolveThemeChoice({ theme, syncWithOs, preferredLightTheme, preferredDarkTheme }, systemLight);
+}
+
 function GlassRows({ disabled }: { disabled: boolean }) {
-  const [glass, setGlass] = useSetting<GlassSettingsValid>("appearance.glass");
+  // Unset (`null`), the selected theme's glass applies; the first edit makes it the user's own.
+  const [own, setGlass] = useSetting<GlassSettingsValid | null>("appearance.glass");
+  const themeId = useStagedThemeChoice();
+  const themeGlass = useContributedThemes((s) => s.themes.find((t) => t.id === themeId)?.glass);
+  const glass = effectiveGlass(own, themeGlass);
   const set = (patch: Partial<GlassSettingsValid>) => setGlass({ ...glass, ...patch });
   const off = disabled || !glass.enabled;
   const percent = (label: string, value: number, min: number, max: number, apply: (v: number) => void) => (
@@ -702,7 +724,11 @@ function GlassRows({ disabled }: { disabled: boolean }) {
     <>
       <Toggle
         label="Glass surfaces"
-        hint="Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        hint={
+          disabled && themeGlass?.enabled
+            ? "The theme uses glass surfaces: choose an image to show them"
+            : "Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        }
         checked={glass.enabled}
         disabled={disabled}
         onChange={(enabled) => set({ enabled })}
@@ -723,6 +749,21 @@ function GlassRows({ disabled }: { disabled: boolean }) {
           />
         </Row>
         {percent("Saturation", glass.saturation, 100, 300, (saturation) => set({ saturation }))}
+        {themeGlass && own && (
+          <div>
+            <Button
+              size="small"
+              onClick={(e) => {
+                // The button goes away: keep focus in the group, on the Glass surfaces checkbox above it.
+                const group = e.currentTarget.parentElement?.parentElement;
+                group?.previousElementSibling?.querySelector<HTMLInputElement>("input")?.focus();
+                setGlass(null);
+              }}
+            >
+              Use theme defaults
+            </Button>
+          </div>
+        )}
       </Indented>
     </>
   );
