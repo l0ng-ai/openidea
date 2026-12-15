@@ -1247,7 +1247,7 @@ async fn remote_projects_take_a_plugins_project_structure() {
     .await
     .unwrap();
     let contributed = || {
-        host.project("main").is_some_and(|p| {
+        host.project("main").is_ok_and(|p| {
             let effective = p.settings.effective().project_structure;
             p.roots().roots.iter().any(|r| r.path == "java/app")
                 && effective.modules.get("java/app").is_some_and(|m| m.language_level == "17")
