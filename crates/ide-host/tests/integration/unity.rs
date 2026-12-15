@@ -390,3 +390,202 @@ async fn exposes_the_project_model_and_assembly_graph() {
     assert!(ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.is_err());
     host.close_project("main");
 }
+
+/// A minimal com.unity.pipeline server for the project at `root`.
+struct FakePipeline {
+    port: u16,
+    token: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakePipeline {
+    fn start(root: &std::path::Path) -> Self {
+        use std::net::{Ipv4Addr, TcpListener};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let token = "integration-token".to_owned();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let root_text = root.to_string_lossy().into_owned();
+        let (state, auth) = (stop.clone(), token.clone());
+        let thread = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while !state.load(std::sync::atomic::Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break buffer.len(),
+                        Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                    }
+                    if buffer.len() > 1024 * 1024 {
+                        break buffer.len();
+                    }
+                };
+                if buffer.len() < header_end + 4 {
+                    continue;
+                }
+                let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                let request_line = head.lines().next().unwrap_or_default();
+                let path = request_line.split_whitespace().nth(1).unwrap_or_default();
+                let authorization = head
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':')
+                            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+                            .map(|(_, value)| value.trim().to_owned())
+                    })
+                    .unwrap_or_default();
+                let mut body = buffer[header_end + 4..].to_vec();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':')
+                            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while body.len() < content_length {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => body.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let (status, body) = if authorization != format!("Bearer {auth}") {
+                    (401, "{\"error\":\"Unauthorized\"}".to_owned())
+                } else if path == "/api/editor_status" {
+                    (
+                        200,
+                        serde_json::json!({
+                            "status": "ready",
+                            "compiling": false,
+                            "domainReloadInProgress": false,
+                            "playMode": "playing",
+                            "projectPath": root_text,
+                        })
+                        .to_string(),
+                    )
+                } else if path == "/api/exec" {
+                    let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let command = request.get("command").and_then(|v| v.as_str()).unwrap_or_default();
+                    let response = match command {
+                        "script recompile" => serde_json::json!({
+                            "success": true,
+                            "result": {"status": "compiling"},
+                        }),
+                        "script recompile_status" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "status": "completed",
+                                "failed": true,
+                                "errors": [format!("{root_text}/Assets/Player.cs(4,2): error CS1002: ; expected")],
+                                "compilationFailed": true,
+                            },
+                        }),
+                        other => serde_json::json!({"success": false, "error": format!("Command not found: {other}")}),
+                    };
+                    (200, response.to_string())
+                } else {
+                    (404, "{\"error\":\"Not Found\"}".to_owned())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        Self { port, token, stop, thread: Some(thread) }
+    }
+
+    fn open(&self, root: &std::path::Path) {
+        std::fs::create_dir_all(root.join("Library/Pipeline")).unwrap();
+        let descriptor = serde_json::json!({
+            "pid": std::process::id(),
+            "port": self.port,
+            "projectPath": root.to_string_lossy(),
+            "evalToken": self.token,
+            "mode": "editor",
+        });
+        std::fs::write(root.join("Library/Pipeline/.unity-pipeline-port"), descriptor.to_string()).unwrap();
+    }
+}
+
+impl Drop for FakePipeline {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_status_and_recompile_publish_problems() {
+    use ide_core::event::{UnityPipelineState, UnityPlayMode, UnityRecompileResult};
+    use ide_core::{IdeEvent, Severity};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    std::fs::write(root.join("Assets/Player.cs"), "class Player {}\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+    pipeline.open(&root);
+
+    let states = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let diagnostics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen_states, seen_diagnostics) = (states.clone(), diagnostics.clone());
+    let sink: ide_core::SharedSink = Arc::new(move |event| match event {
+        IdeEvent::UnityPipeline { state } => seen_states.lock().unwrap().push(state),
+        IdeEvent::Diagnostics { path, source, items } if source == "unity" => {
+            seen_diagnostics.lock().unwrap().push((path, items));
+        }
+        _ => {}
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    let playing =
+        UnityPipelineState::Connected { play_mode: UnityPlayMode::Playing, compiling: false, domain_reload: false };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ops::unity::unity_pipeline_state(&host, "main").await.unwrap() != playing {
+        assert!(std::time::Instant::now() < deadline, "pipeline did not connect");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(states.lock().unwrap().contains(&playing));
+
+    assert_eq!(
+        ops::unity::unity_recompile_scripts(&host, "main", ide_core::RequestId(2)).await.unwrap(),
+        UnityRecompileResult::Failed { errors: 1 }
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let found =
+            diagnostics.lock().unwrap().iter().find(|(path, _)| path.0 == root.join("Assets/Player.cs")).cloned();
+        if let Some((_, items)) = found {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].severity, Severity::Error);
+            assert_eq!(items[0].code.as_deref(), Some("CS1002"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "compiler diagnostics not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.close_project("main");
+}

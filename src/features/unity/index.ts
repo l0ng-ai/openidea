@@ -2,19 +2,27 @@
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { registerTitleItem, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import {
+  registerStatusItem,
+  registerTitleItem,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
 import { UnityProjectModelView } from "./UnityProjectModelView";
-import { UnityTitleItem } from "./UnityTitleItem";
+import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
 import {
   CAN_PLAY,
   CONNECTED,
   PACKAGE,
+  PIPELINE_CONNECTED,
   PLAYING,
   PROJECT,
   addPackage,
+  recompileScripts,
   sendToUnity,
   useUnity,
   watchUnityEditor,
+  watchUnityPipeline,
 } from "./store";
 
 const connected = () => {
@@ -37,6 +45,14 @@ function trackProject(): () => void {
     dispose = next
       ? [
           watchUnityEditor(),
+          watchUnityPipeline(),
+          registerStatusItem({
+            id: "unity.pipeline",
+            title: "Unity Editor",
+            align: "right",
+            priority: 4,
+            component: UnityPipelineStatus,
+          }),
           registerToolWindow({
             id: "unityProject",
             title: "Unity Project",
@@ -124,6 +140,17 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["import", "compile", "reload"],
         run: () => sendToUnity("refresh"),
+      },
+      {
+        id: "unity.recompile",
+        title: "Recompile Scripts",
+        description: "Saves all files, then has the Unity Editor recompile scripts",
+        category: "Unity",
+        icon: "unity-refresh",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["compile", "reload", "domain", "pipeline"],
+        run: recompileScripts,
       },
       {
         id: "unity.addPackage",
