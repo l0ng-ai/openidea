@@ -411,7 +411,7 @@ export const commands = {
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
 	/**
 	 *  Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
-	 *  (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+	 *  (`am start -D`); else attaches to its running process (`pid`, or one of the app's).
 	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
 	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
 	 *  `stop_app`: the session's end force-stops the app though this didn't start it (a run did).

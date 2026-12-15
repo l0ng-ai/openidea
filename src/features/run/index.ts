@@ -256,8 +256,9 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
 }
 
 async function debugLaunch(config: RunConfig, chain: readonly string[], show?: boolean): Promise<void> {
-  // An Android App is refused in remote development before an emulator is started for it.
-  if (config.kind === ANDROID_KIND && (await androidDebugRefused(config))) return;
+  // An Android App is refused (remote development, no debugger) before an emulator is started for it.
+  const android = config.kind === ANDROID_KIND;
+  if (android && (await androidDebugRefused(config, show))) return;
   config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);
@@ -265,7 +266,8 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     return notifyCwdError(config, e);
   }
   try {
-    config = await onDevice(config, "debug");
+    // An Android App's run gets the device ready itself, where Stop can end the wait for an emulator.
+    if (!android) config = await onDevice(config, "debug");
   } catch (e) {
     notifications().notify({
       group: "run",
@@ -315,7 +317,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     return;
   }
   // An Android App: started with `am start -D` on the chosen device, the JDWP debugger attaches to it.
-  if (config.kind === ANDROID_KIND && getAction("debug.androidApp")) {
+  if (android && getAction("debug.androidApp")) {
     await debugAndroidRun(config, show);
     return;
   }

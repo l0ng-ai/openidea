@@ -73,6 +73,10 @@ export function androidRunConfig(r: AndroidDebugRequest): RunConfig {
   };
 }
 
+/** Why an Android app needs the Kotlin debugger, whatever its sources are. */
+export const androidDebuggerReason = () =>
+  tx("Debugging an Android app needs the Kotlin debugger (kotlin-debug-adapter).");
+
 /** Called once when the session (or its preparation) has ended. */
 function onEnded(id: DebugSessionId, run: () => void) {
   const check = () => {
@@ -89,7 +93,15 @@ function onEnded(id: DebugSessionId, run: () => void) {
  * Debugs `r` on its device. Stop while it waits for the app cancels the wait (the backend
  * force-stops an app it started); a refused or failed start shows in the debug tab's console.
  */
-export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig = androidRunConfig(r)): Promise<void> {
+export async function debugAndroidApp(
+  r: AndroidDebugRequest,
+  config: RunConfig = androidRunConfig(r),
+  options: {
+    show?: boolean;
+    /** Debugs again once a missing debugger is installed; else this same request is repeated. */
+    retry?: () => void;
+  } = {},
+): Promise<void> {
   if (isRemoteWindow()) {
     notifications().notify({
       group: "run",
@@ -99,7 +111,9 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
     });
     return;
   }
-  if (!(await jvmAttachDebuggerReady("", r.module.dir, () => void debugAndroidApp(r, config)))) return;
+  const retry = options.retry ?? (() => void debugAndroidApp(r, config, options));
+  // A run checked this before it started the app, which waits for the debugger by now.
+  if (!r.stopApp && !(await jvmAttachDebuggerReady("", r.module.dir, retry, androidDebuggerReason()))) return;
   let target: AndroidDebugTarget | null = null;
   const stop = () => {
     const t = target;
@@ -108,7 +122,7 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
   };
   let id: DebugSessionId | null = null;
   try {
-    id = await startPreparedSession(config, async (signal, report) => {
+    const prepare = async (signal: AbortSignal, report: (text: string) => void) => {
       const request = nextRequestId();
       const cancel = () => void commands.cancelRequest(request).catch(() => undefined);
       signal.addEventListener("abort", cancel, { once: true });
@@ -128,7 +142,8 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
       } finally {
         signal.removeEventListener("abort", cancel);
       }
-    });
+    };
+    id = await startPreparedSession(config, prepare, { show: options.show, retry });
   } catch (e) {
     stop();
     throw e;

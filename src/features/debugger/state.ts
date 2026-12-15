@@ -960,7 +960,11 @@ const preparations = new Map<DebugSessionId, AbortController>();
 export async function startPreparedSession(
   config: RunConfig,
   prepare: (signal: AbortSignal, report: (text: string, kind?: "system" | "stderr") => void) => Promise<LaunchConfig>,
-  options: { show?: boolean } = {},
+  options: {
+    show?: boolean;
+    /** What "Install and Debug" repeats instead of the prepared launch alone. */
+    retry?: () => void;
+  } = {},
 ): Promise<DebugSessionId | null> {
   const id = --preparationSeq as DebugSessionId;
   const controller = new AbortController();
@@ -1000,6 +1004,7 @@ export async function startPreparedSession(
       runConfig: config,
       preparation: { id, signal: controller.signal },
       show: options.show,
+      retry: options.retry,
     });
   } catch (e) {
     if (controller.signal.aborted || isCancelled(e)) return null;

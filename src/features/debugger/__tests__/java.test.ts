@@ -368,6 +368,8 @@ describe("the debugger for a build tool's JVMs", () => {
       expect(await jvmAttachDebuggerReady("app", "/p", retry)).toBe(false);
       kotlinFiles = false;
       expect(await jvmAttachDebuggerReady("app", "/p", retry)).toBe(true);
+      // An Android app needs it without Kotlin sources too.
+      expect(await jvmAttachDebuggerReady("", "/p", retry, "Android needs it")).toBe(false);
       expect(retry).not.toHaveBeenCalled();
     } finally {
       kotlinFiles = false;
