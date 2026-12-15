@@ -35,6 +35,7 @@ import {
   registerTitleItem,
   registerToolWindow,
   onBuildCompleted,
+  onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
@@ -612,10 +613,21 @@ function useRunningCount(): number | null {
 const CONFIG_FILES =
   /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
+const RELOAD_DEBOUNCE_MS = 300;
+const RELOAD_MAX_WAIT_MS = 1000;
 let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+let reloadFirstAt: number | undefined;
 function scheduleReload() {
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => void loadConfigs(), 300);
+  const now = Date.now();
+  reloadFirstAt ??= now;
+  const remaining = Math.max(0, RELOAD_MAX_WAIT_MS - (now - reloadFirstAt));
+  const delay = Math.min(RELOAD_DEBOUNCE_MS, remaining);
+  reloadTimer = setTimeout(() => {
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
+    void loadConfigs();
+  }, delay);
 }
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
@@ -1578,6 +1590,7 @@ export function activate(): () => void {
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();
     }),
+    onRunConfigurationsChanged(() => scheduleReload()),
     useContextKeys.subscribe((s, prev) => {
       if (prev["build.running"] && !s["build.running"]) scheduleReload();
     }),
@@ -1614,6 +1627,8 @@ export function activate(): () => void {
 
   return () => {
     clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
     disposers.reverse().forEach((d) => d());
     resetRuns();
   };

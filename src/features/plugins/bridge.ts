@@ -10,7 +10,7 @@ import type { PluginEvent, PluginUpdate } from "@/bindings";
 import { useEditorRegistry } from "@/editor/api";
 import { refreshLanguageInfos } from "@/editor/core/cm/languages";
 import { clearBackoffs } from "@/editor/lsp/availability";
-import { endpointsChanged, notifications } from "@/workbench/contributions";
+import { endpointsChanged, notifications, runConfigurationsChanged } from "@/workbench/contributions";
 import { projectViewPaneId, refreshProjectView, selectInProjectView } from "@/workbench/projectViewPanes";
 import { languageListChanged } from "@/platform/languageList";
 import { executeAction } from "@/platform/actions";
@@ -118,6 +118,9 @@ export function handlePluginEvent(e: PluginEvent) {
       break;
     case "endpointsChanged":
       if (e.root === useProject.getState().project?.root) endpointsChanged();
+      break;
+    case "runConfigurationsChanged":
+      if (e.root === useProject.getState().project?.root) runConfigurationsChanged();
       break;
     case "projectViewRefresh":
       refreshProjectView(projectViewPaneId(e.pluginId, e.viewId), e.directory);

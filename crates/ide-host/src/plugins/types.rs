@@ -321,6 +321,10 @@ pub enum PluginEvent {
     /// ask `plugin_endpoints` again.
     #[serde(rename_all = "camelCase")]
     EndpointsChanged { plugin_id: String, root: ide_core::IpcPath },
+    /// The dynamic run configurations `plugin_id` exports for `root` changed:
+    /// reload `run_configs`.
+    #[serde(rename_all = "camelCase")]
+    RunConfigurationsChanged { plugin_id: String, root: ide_core::IpcPath },
     /// The marketplace offers newer versions of installed plugins (announced
     /// once per set of versions).
     UpdatesAvailable { updates: Vec<PluginUpdate> },
@@ -472,6 +476,7 @@ impl PluginEvent {
             | Self::OutputChanged { plugin_id, .. }
             | Self::RevealOutput { plugin_id, .. }
             | Self::EndpointsChanged { plugin_id, .. }
+            | Self::RunConfigurationsChanged { plugin_id, .. }
             | Self::Notification { plugin_id, .. }
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }

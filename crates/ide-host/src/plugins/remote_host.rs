@@ -175,6 +175,14 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
                 && sanitize_web_tab_svg(patch.icon.as_deref(), icon_svg))
             .then_some(event);
         }
+        PluginEvent::RunConfigurationsChanged { plugin_id, root } => {
+            let valid_plugin =
+                !plugin_id.trim().is_empty() && plugin_id.len() <= 128 && !plugin_id.chars().any(char::is_control);
+            let root_str = root.0.to_string_lossy();
+            let valid_root =
+                !root_str.trim().is_empty() && root_str.len() <= 4096 && !root_str.chars().any(char::is_control);
+            return (valid_plugin && valid_root).then_some(event);
+        }
         _ => {}
     }
     let ok = matches!(
@@ -748,5 +756,34 @@ mod tests {
             new_window: true,
         };
         assert!(!forwarded(&open));
+    }
+
+    #[test]
+    fn run_configurations_changed_requires_valid_plugin_and_root() {
+        let valid = PluginEvent::RunConfigurationsChanged {
+            plugin_id: "bazel".into(),
+            root: ide_core::ipc_path::IpcPath("/repo".into()),
+        };
+        assert!(forwarded(&valid));
+        for bad in [
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "".into(),
+                root: ide_core::ipc_path::IpcPath("/repo".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bad\nid".into(),
+                root: ide_core::ipc_path::IpcPath("/repo".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bazel".into(),
+                root: ide_core::ipc_path::IpcPath("".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bazel".into(),
+                root: ide_core::ipc_path::IpcPath("/repo\0".into()),
+            },
+        ] {
+            assert!(!forwarded(&bad), "{bad:?}");
+        }
     }
 }
