@@ -582,7 +582,7 @@ test("edits a shared Markdown prompt without publishing the automation until the
   const dashboard = page.getByTestId("automations-editor");
   await dashboard.getByRole("button", { name: "New Automation" }).click();
   const dialog = page.getByRole("dialog", { name: "New Automation" });
-  const prompt = "/weekly_digest\n\n## Release notes\n\n- Summarize `CHANGELOG.md`.\n\n```text\nline_one\n```\n";
+  const prompt = "/weekly_digest\n\n\n## Release notes\n- Summarize `CHANGELOG.md`.\n\n```text\nline_one\n```\n\n";
   await dialog.getByLabel("Name", { exact: true }).fill("Weekly digest");
   await dialog.getByLabel("Prompt Instructions").fill(prompt);
   await dialog.getByRole("button", { name: "Advanced" }).click();
@@ -633,7 +633,13 @@ test("edits a shared Markdown prompt without publishing the automation until the
   await expect(source).toContainText("Discard this.");
   await page.getByRole("button", { name: "Back to Automation" }).click();
   await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue(/Discard this\./);
+  await page.keyboard.press("Escape");
+  const discard = page.getByRole("dialog", { name: "Unsaved prompt changes" });
+  await expect(discard).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue(/Discard this\./);
   await editDialog.getByRole("button", { name: "Cancel" }).click();
+  await discard.getByRole("button", { name: "Discard Changes" }).click();
   await dashboard.getByRole("button", { name: "Edit Automation" }).click();
   await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue("Report only **new** items.");
   expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(1);
@@ -641,6 +647,7 @@ test("edits a shared Markdown prompt without publishing the automation until the
 
 test("keeps a prompt draft on a second request and remembers its layout separately from Markdown files", async ({
   workbench: page,
+  browserName,
 }) => {
   await openFromTree(page, "README.md");
   const editorOnly = page.getByRole("button", { name: "Editor Only", exact: true });
@@ -654,14 +661,26 @@ test("keeps a prompt draft on a second request and remembers its layout separate
   const open = dialog.getByRole("button", { name: "Open in Editor" });
   const previewOnly = page.getByRole("button", { name: "Preview Only", exact: true });
   await create();
-  await open.click();
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
+  for (let i = 0; i < 8 && !(await open.evaluate((el) => el === document.activeElement)); i++) {
+    // On macOS WebKit, Option-Tab includes buttons when full keyboard access is off.
+    await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+  }
+  await expect(open).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(page.getByLabel("Rich Markdown editor")).toBeFocused();
   await page.keyboard.insertText("/release_notes");
+  await page.keyboard.press("Meta+w");
+  await expect(open).toBeFocused();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("/release_notes");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Rich Markdown editor")).toBeFocused();
   await previewOnly.click();
   await expect(page.getByRole("document", { name: "Markdown preview" })).toHaveText("/release_notes");
   await create();
   await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("/release_notes");
   await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Discard Changes" }).click();
   await expect(editorOnly).toHaveAttribute("aria-pressed", "true");
   await create();
   await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("");

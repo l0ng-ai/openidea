@@ -56,6 +56,7 @@ import {
   AUTOMATION_PROMPT_KIND,
   backToAutomation,
   closeAutomationDialog,
+  confirmDiscardAutomationPrompt,
   openAutomationDialog,
   openAutomationPrompt,
   openAutomations,
@@ -189,7 +190,7 @@ export function activate(): () => void {
         ])
       : () => {},
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root && useAutomations.getState().promptEditor === "tab") {
+      if (s.project?.root !== prev.project?.root && useAutomations.getState().promptEditor !== "inline") {
         closeAutomationDialog();
       }
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) sync(s.project?.root);
@@ -248,7 +249,9 @@ export function activate(): () => void {
       singleton: true,
       keepAlive: true,
       canNavigate: (_input, open) => open,
-      onClose: () => useAutomations.setState({ promptEditor: "returned" }),
+      onClose: () => {
+        if (useAutomations.getState().dialog.open) useAutomations.setState({ promptEditor: "returned" });
+      },
     }),
     registerEditorKind({
       kind: OBSERVABILITY_KIND,
@@ -781,7 +784,7 @@ export function activate(): () => void {
   } catch (error) {
     console.warn("Read Aloud unavailable", error);
   }
-  provideAgentsService({ openTaskWithPrompt });
+  provideAgentsService({ openTaskWithPrompt, confirmDiscardAutomationPrompt });
   return () => {
     provideAgentsService(undefined);
     disposers.reverse().forEach((d) => d());

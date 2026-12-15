@@ -38,7 +38,7 @@ import {
 } from "../highlight";
 import { forwardDraftFocus, useLiveMarkdown } from "../live";
 import { headingLine, resolveLink } from "../render";
-import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
 import { RichEditorHostContext } from "./NodeViews";
 import { RichToolbar } from "./RichToolbar";
 import { createMarkdownTipTapExtensions } from "./schema";
@@ -137,7 +137,12 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const [initial] = useState(() => {
     const blocks: string[] | undefined = draftView ? [] : undefined;
     const doc = markdownToTipTapDoc(currentSource, blocks);
-    return { doc, blocks, originals: draftView ? new WeakMap<ProseMirrorNode, string>() : undefined };
+    return {
+      doc,
+      blocks,
+      spacing: blocks && draftSpacing(currentSource, blocks, doc),
+      originals: draftView ? new WeakMap<ProseMirrorNode, string>() : undefined,
+    };
   });
 
   const syncToBackingEditor = useCallback(
@@ -234,6 +239,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           ed.getJSON(),
           trailingNewlineRef.current,
           originals ? (i) => originals.get(ed.state.doc.child(i)) : undefined,
+          initial.spacing,
         );
         syncToBackingEditorRef.current(nextMd);
       },

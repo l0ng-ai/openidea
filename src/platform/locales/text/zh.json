@@ -3621,6 +3621,7 @@
   "Discard changes and cancel rebase?": "要放弃更改并取消变基吗？",
   "Discard local changes in affected repositories": "丢弃受影响仓库中的本地更改",
   "Discard pending comments": "丢弃待处理评论",
+  "Discard your changes to the automation prompt?": "要放弃对自动化提示词的更改吗？",
   "Discard your edits and reload the staged version?": "要丢弃编辑并重新加载暂存版本吗？",
   "Disconnect": "断开连接",
   "Disconnect from Docker": "断开与 Docker 的连接",
