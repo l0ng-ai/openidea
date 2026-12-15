@@ -4611,6 +4611,19 @@ async fn debug_server_port_maps_to_module() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn java_project_name_comes_from_java_debug_main_class_resolution() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, path) = h.open("Sample.java", "class Sample {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let found = json!([{ "mainClass": "a.Sample", "projectName": "com.example-sample", "filePath": "/p/Sample.java" }]);
+    h.launcher.state("jdtls").respond("workspace/executeCommand", found);
+    assert_eq!(h.mgr.java_project_name(&path, Some("a.Sample")).await.unwrap().as_deref(), Some("com.example-sample"));
+    let sent = h.launcher.state("jdtls").requested("workspace/executeCommand");
+    assert_eq!(sent.last().unwrap()["command"], "vscode.java.resolveMainClass");
+    assert!(sent.last().unwrap()["arguments"][0].as_str().unwrap().starts_with("file://"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn fallback_servers_only_run_when_the_preferred_one_is_missing() {
     // Preferred installed: the alternative is never started.
     let h = harness_with_fallbacks(&[("main", incremental_caps()), ("alt", incremental_caps())], &["alt"]);
