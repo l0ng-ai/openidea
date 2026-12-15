@@ -21,6 +21,7 @@ world plugin {
     import invocation;
     import vcs;
     import build;
+    import project-structure;
     import commit;
     import events;
     import tasks;

@@ -20,6 +20,22 @@ describe("file decorations", () => {
     expect(getFileDecoration("/p/nested/a/b.rs")).toBeUndefined();
   });
 
+  it.each(["a.ts", "b.ts"])("keeps the VCS colour on ancestor folders when %s has an error", (file) => {
+    const vcs = new Map([["/p/src/a.ts", { color: "blue", propagate: true }]]);
+    setFileDecorations("vcs", vcs);
+    setFileDecorations("problems", new Map([[`/p/src/${file}`, { error: true, propagate: true }]]));
+    for (const dir of ["/p/src", "/p"]) {
+      expect(getFileDecoration(dir)).toMatchObject({ color: "blue", error: true });
+    }
+
+    setFileDecorations("vcs", new Map());
+    expect(getFileDecoration("/p/src")).toEqual({ error: true });
+    setFileDecorations("vcs", vcs);
+    setFileDecorations("problems", new Map());
+    expect(getFileDecoration("/p/src")).toEqual({ color: "blue" });
+    setFileDecorations("vcs", new Map());
+  });
+
   it("keeps a plugin note next to the IDE's suffix instead of letting one replace the other", () => {
     setFileDecorations(
       "vcs-root-sync",

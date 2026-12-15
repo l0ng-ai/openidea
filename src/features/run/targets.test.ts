@@ -461,12 +461,113 @@ describe("php (PHPUnit)", () => {
     expect(detectRunTargets(src, "src/Calc.php")).toEqual([]);
   });
 
+  it("keeps test markers on final public methods and off the following helpers", () => {
+    const source = [
+      "<?php",
+      "class CalcTest {",
+      "    #[Test]",
+      "    final public function adds() {}",
+      "    public function helper() {}",
+      "    /** @test */",
+      "    public final function subtracts() {}",
+      "    static final public function testMultiply()",
+      "    {",
+      "    }",
+      "    #[\\PHPUnit\\Framework\\Attributes\\Test]",
+      "    public static final function divides() {}",
+      "    #[Test]",
+      "    final protected function hidden() {}",
+      "    public function other() {}",
+      "    /** @test */",
+      "    static private function testPrivate() {}",
+      "    public function another() {}",
+      "    #[Test]",
+      "    final function implicit() {}",
+      "    public function afterImplicit() {}",
+      "    /** @test */",
+      "    final const RATE = 1;",
+      "    public function afterConstant() {}",
+      "}",
+    ].join("\r\n");
+    const rel = "tests/CalcTest.php";
+    const targets = detectRunTargets(source, rel);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "CalcTest"],
+      [3, "test", "CalcTest/adds"],
+      [6, "test", "CalcTest/subtracts"],
+      [7, "test", "CalcTest/testMultiply"],
+      [11, "test", "CalcTest/divides"],
+    ]);
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const run = targetConfig(targets[1]!, rel, [phpunit], source);
+    expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+  });
+
+  it("runs uppercase #[Test] methods even when the method shares the class name", () => {
+    const source = [
+      "<?php",
+      "class OrderTest extends TestCase {",
+      "    #[Test]",
+      "    public function Adds() {}",
+      "    #[Test]",
+      "    public function OrderTest() {}",
+      "}",
+    ].join("\n");
+    const rel = "tests/OrderTest.php";
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const [suite, method, sameName] = detectRunTargets(source, rel);
+    expect(targetConfig(suite!, rel, [phpunit], source)?.args).toEqual(["--filter", "/(OrderTest::.*)$/", rel]);
+    expect(targetConfig(method!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::Adds( with data set .*)?)$/",
+      rel,
+    ]);
+    expect(targetConfig(sameName!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::OrderTest( with data set .*)?)$/",
+      rel,
+    ]);
+  });
+
   it("runs a method with --filter ahead of the file", () => {
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const target = detectRunTargets(src, "tests/CalcTest.php")[1]!;
     const run = targetConfig(target, "tests/CalcTest.php", [phpunit], src);
     expect(run?.args).toEqual(["--filter", "/(CalcTest::testAdd( with data set .*)?)$/", "tests/CalcTest.php"]);
     expect(run?.command).toBe("vendor/bin/phpunit");
+  });
+
+  it("keeps PHPUnit option values when selecting a file or replacing its filter", () => {
+    const rel = "tests/CalcTest.php";
+    const options = [
+      "vendor/bin/phpunit",
+      "-d",
+      "memory_limit=512M",
+      "--coverage-html=build/html",
+      "--log-junit",
+      "my report.xml",
+    ];
+    const phpunit = cfg({
+      id: "phpunit",
+      kind: "phpunit",
+      command: "php",
+      args: [...options, "--filter", "old", "--coverage-text", "tests"],
+    });
+    expect(testConfigFor(rel, [phpunit], undefined, src)?.args).toEqual([
+      ...options,
+      "--filter",
+      "old",
+      "--coverage-text",
+      rel,
+    ]);
+    const method = detectRunTargets(src, rel)[1]!;
+    expect(targetConfig(method, rel, [phpunit], src)?.args).toEqual([
+      ...options,
+      "--coverage-text",
+      "--filter",
+      "/(CalcTest::testAdd( with data set .*)?)$/",
+      rel,
+    ]);
   });
 });
 

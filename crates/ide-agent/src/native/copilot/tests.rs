@@ -3,7 +3,7 @@ use super::translate::{
     self, EventTranslator, UsageSnapshot, context_usage_from_attribution, context_usage_from_context_info,
     context_usage_from_snapshot,
 };
-use super::{acp_args, acp_fallback_spec, attach, headless_args};
+use super::{acp_args, acp_fallback_spec, attach, build_prompt_payload, headless_args};
 use crate::config;
 use crate::model::{AgentContextCategory, AgentContextUsage};
 use crate::provider::Driver;
@@ -1847,4 +1847,18 @@ fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
             ),
         ]
     );
+}
+
+#[test]
+fn native_copilot_passes_the_editor_context_block_as_text() {
+    let (text, attachments, _) = build_prompt_payload(
+        "s",
+        &[
+            json!({"type": "text", "text": "fix it"}),
+            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+                   "_meta": {"openidea": {"editorContext": true}}}),
+        ],
+    );
+    assert_eq!(text, "fix it\n\n<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>");
+    assert!(attachments.is_empty());
 }

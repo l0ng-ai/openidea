@@ -69,7 +69,7 @@ fn validated_comparison(mut comparison: RevisionComparison, repos: &Repos) -> Re
         id.make_ascii_lowercase();
     }
     for label in [&comparison.left_label, &comparison.right_label].into_iter().flatten() {
-        super::execution::label(label, 256)?;
+        ide_plugin::validate_label(label, 256)?;
     }
     let repo = repository(repos, &comparison.repository)
         .ok_or_else(|| HostError::NotFound("Git repository is outside this project".into()))?;

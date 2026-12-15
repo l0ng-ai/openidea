@@ -441,6 +441,47 @@ describe("EditorController", () => {
     useProject.setState({ project: null });
   });
 
+  it("keeps the last text tab's live selection across agent tabs until the file closes", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one", "/p/b.ts": "two" }));
+    ctrl.start();
+    const chat = (key: string) => ctrl!.openInput({ kind: "agent-session", key });
+    await chat("first");
+    expect(ctrl.lastTextEditor()).toBeNull();
+    await ctrl.openFile("/p/a.ts", { selection: { line: 0, col: 1, endLine: 0, endCol: 3 } });
+    await chat("first");
+    await chat("second");
+    expect(ctrl.activeSlot).toBeNull();
+    expect(ctrl.lastTextEditor()?.path).toBe("/p/a.ts");
+    expect(ctrl.lastTextEditor()?.state.sliceDoc(1, 3)).toBe("ne");
+    expect(ctrl.lastTextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 3 });
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    await chat("first");
+    expect(ctrl.lastTextEditor()?.path).toBe("/p/b.ts");
+    expect(ctrl.lastTextEditor()?.state.selection.main.empty).toBe(true);
+    await ctrl.closeInput(fileKey("/p/b.ts"));
+    await chat("second");
+    expect(ctrl.lastTextEditor()).toBeNull();
+  });
+
+  it("tracks the selected split independently and drops it on project change", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "abc" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const first = useTabs.getState().activePane;
+    ctrl.split(first, "row");
+    const second = useTabs.getState().activePane;
+    expect(second).not.toBe(first);
+    await ctrl.openFile("/p/a.ts", { pane: second, selection: { line: 0, col: 1, endLine: 0, endCol: 2 } });
+    await ctrl.openInput({ kind: "agent-session", key: "chat" }, { pane: second });
+    expect(ctrl.lastTextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 2 });
+    ctrl.focusPane(first);
+    ctrl.focusPane(second);
+    expect(ctrl.lastTextEditor()?.state.selection.main.empty).toBe(true);
+    onTestFinished(() => useProject.setState({ project: null }));
+    useProject.setState({ project: { root: "/next", name: "next", settings: {} } as never });
+    expect(ctrl.lastTextEditor()).toBeNull();
+  });
+
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
     ctrl.start();
@@ -2093,5 +2134,79 @@ describe("non-file tabs and split panes in Back / Forward", () => {
     );
     expect(useTabs.getState().activePane).toBe(paneE);
     expect(useTabs.getState().panes[paneE]!.tabs.map((t) => t.input.key)).toEqual(["E", "reply-from-B"]);
+  });
+});
+
+describe("closing a focused tab hands focus to its successor", () => {
+  // Fake non-text editor kind: component renders nothing, but the tab's host div gets
+  // data-editor-focus (the real DOM does this for non-text tabs, EditorArea.tsx:818).
+  function registerStubKind() {
+    return registerEditorKind({ kind: "focus-test", title: () => "focus-test", component: () => null });
+  }
+  // Mirror EditorSurface: only the active tab exposes a focus target.
+  async function openTwoFocusedSecond(backend: ReturnType<typeof createMemoryBackend>) {
+    const stopKind = registerStubKind();
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openInput({ kind: "focus-test", key: "one" }, { focus: false });
+    await ctrl.openInput({ kind: "focus-test", key: "two" }, { focus: false });
+    const pane = useTabs.getState().panes[useTabs.getState().activePane]!;
+    const host = document.createElement("div");
+    host.setAttribute("data-pane-id", pane.id);
+    const successor = document.createElement("div");
+    const unsubscribe = useTabs.subscribe((state) => {
+      successor.toggleAttribute("data-editor-focus", state.panes[pane.id]?.active === pane.tabs[0]!.id);
+    });
+    successor.tabIndex = -1;
+    const closing = document.createElement("div");
+    closing.tabIndex = -1;
+    closing.setAttribute("data-editor-focus", "");
+    host.append(successor, closing);
+    document.body.appendChild(host);
+    onTestFinished(() => {
+      unsubscribe();
+      host.remove();
+      stopKind();
+    });
+    return { pane, host, successor, closing };
+  }
+
+  it("closeInput moves focus into the remaining tab", async () => {
+    const { successor, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    expect(document.activeElement).toBe(closing);
+    expect(await ctrl!.closeInput("two")).toBe(true);
+    expect(document.activeElement).toBe(successor);
+    const pane = useTabs.getState().panes[useTabs.getState().activePane]!;
+    expect(pane.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it("closeInput without focus does not steal focus", async () => {
+    await openTwoFocusedSecond(createMemoryBackend({}));
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    onTestFinished(() => elsewhere.remove());
+    elsewhere.focus();
+    expect(await ctrl!.closeInput("two")).toBe(true);
+    expect(document.activeElement).toBe(elsewhere);
+    expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it.each(["closeInput", "closeTab"])("%s leaves focus in the active tab when closing a sibling", async (method) => {
+    const { pane, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    const sibling = pane.tabs.find((t) => t.input.key === "one")!;
+    if (method === "closeTab") await ctrl!.closeTab(pane.id, sibling.id);
+    else await ctrl!.closeInput(sibling.input.key);
+    expect(document.activeElement).toBe(closing);
+  });
+
+  it("closeTab also hands focus over for non-text tabs", async () => {
+    const { pane, successor, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    const target = pane.tabs.find((t) => t.input.key === "two")!;
+    expect(await ctrl!.closeTab(pane.id, target.id)).toBe(true);
+    expect(document.activeElement).toBe(successor);
+    expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
   });
 });

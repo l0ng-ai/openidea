@@ -44,6 +44,7 @@ import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
+import { updatePostfixSettings } from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -256,6 +257,33 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("user postfix templates", () => {
+  afterEach(() => updatePostfixSettings({ custom: [] }));
+
+  it("expand like the built-in ones, with their variables suggested", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.java.new",
+          group: "java",
+          key: "new",
+          description: "T name = new T();",
+          body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+          variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+          statement: true,
+        },
+      ],
+    });
+    const doc = "class A { void f() {\n  ModelRoutesVo.new";
+    const v = await editor("java", `${doc}\n} }`, doc.length);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe(
+      "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
+    );
   });
 });
 

@@ -1337,6 +1337,26 @@ fn prompts_become_user_messages() {
     assert!(!new_uuid(false).ends_with(history::STEER_MARK));
 }
 
+#[test]
+fn native_claude_passes_the_editor_context_block_as_text() {
+    let m = user_message(
+        &json!([
+            {"type": "text", "text": "fix it"},
+            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+             "_meta": {"openidea": {"editorContext": true}}},
+        ]),
+        "u1",
+        false,
+    );
+    assert_eq!(
+        m["message"]["content"],
+        json!([
+            {"type": "text", "text": "fix it"},
+            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"},
+        ])
+    );
+}
+
 fn turn(uuids: &[&str], cancelled: bool) -> Turn {
     Turn { uuids: uuids.iter().map(|u| (*u).to_owned()).collect(), done: None, cancelled, failure: None }
 }

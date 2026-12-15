@@ -1455,6 +1455,47 @@ pub struct SdkInfo {
     pub active: bool,
 }
 
+/// Project Structure a plugin contributes (`project-structure.set`, API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureContribution {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// A library of a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    pub name: String,
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    pub path: String,
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A module's dependency in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` or `library`.
+    pub kind: String,
+    pub target: String,
+    pub scope: String,
+    pub exported: bool,
+}
+
 /// Origin of an artifact returned by `build.artifacts` (API 1.21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtifactOrigin {

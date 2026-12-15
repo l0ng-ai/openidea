@@ -854,3 +854,40 @@ test("Git Log keeps Paths visible at desktop width and searches repositories acr
   await page.setViewportSize({ width: 1680, height: 760 });
   await expect(toolbar.getByRole("button", { name: "Paths: acme-slack, acme-perf", exact: true })).toBeVisible();
 });
+
+test("Tab and Shift+Tab move between the Git Log panes without changing the selection", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    window.__ipc.handlers.vcs_commit_files = () => [{ path: "src/orders.ts", kind: "modified", oldPath: null }];
+    const options = "/src/features/vcs/logOptions.ts";
+    const { setLogOptions } = await import(/* @vite-ignore */ options);
+    setLogOptions({ showBranches: true, showDetails: true });
+  });
+  const branches = page.getByRole("tree", { name: "Branches", exact: true });
+  const commits = page.getByRole("listbox", { name: "Commits" });
+  const files = page.getByRole("tree", { name: "Changed files" });
+  const row = commits.getByRole("option").nth(1);
+  await row.click();
+  const file = files.getByRole("treeitem", { name: "orders.ts" });
+  await file.click();
+  await page.getByRole("textbox", { name: "Filter branches and tags" }).press("Tab");
+  await expect(branches).toBeFocused();
+  for (const pane of [commits, files]) {
+    await page.keyboard.press("Tab");
+    await expect(pane).toBeFocused();
+    await expect(pane).toHaveCSS("outline-style", "solid");
+  }
+  for (const pane of [commits, branches]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(pane).toBeFocused();
+  }
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(file).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(async () => {
+    const options = "/src/features/vcs/logOptions.ts";
+    const { setLogOptions } = await import(/* @vite-ignore */ options);
+    setLogOptions({ showBranches: false });
+  });
+  await expect(branches).toHaveCount(0);
+  await commits.press("Tab");
+  await expect(files).toBeFocused();
+});

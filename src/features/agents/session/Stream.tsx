@@ -54,6 +54,7 @@ import { type QuestionAnswer } from "./QuestionForm";
 import { useRowTask } from "./shared";
 import { createStreamFollow } from "./streamFollow";
 import { buildUserTurns, isVisibleUserMessage, PRELOAD_TURNS, TurnRail } from "./TurnRail";
+import { EditCards } from "./toolEntries";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -1013,11 +1014,13 @@ export function Stream({
     });
     return headers;
   }, [rows]);
+  const providers = useAgents((s) => s.providers);
   const renderRow = useCallback(
-    (row: EntryRow) => (
+    (row: EntryRow, author: string) => (
       <Entry
         key={offset + row.index}
         index={row.index}
+        authorBase={row.entry.type === "error" ? (providers.find((p) => p.id === author)?.base ?? author) : undefined}
         task={rowTask}
         sessionKey={key}
         entry={row.entry}
@@ -1033,6 +1036,7 @@ export function Stream({
       />
     ),
     [
+      providers,
       rowTask,
       key,
       turns,
@@ -1097,7 +1101,7 @@ export function Stream({
     return { runPlans: plans, runTurns: turnMap };
   }, [entries, rows, turns]);
   const renderConversationRow = useCallback(
-    (row: ConversationRow): ReactNode =>
+    (row: ConversationRow, author: string): ReactNode =>
       row.kind === "process" ? (
         <ProcessRun
           row={row}
@@ -1112,11 +1116,10 @@ export function Stream({
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
-        renderRow(row)
+        renderRow(row, author)
       ),
     [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, subagent, offset, onDiagramDrawn, renderRow],
   );
-  const providers = useAgents((s) => s.providers);
   // Build markers from all entries so the turn rail still represents the whole conversation
   // when background preloading stops before entry 0.
   const userTurns = useMemo(() => buildUserTurns(entries, offset), [entries, offset]);
@@ -1269,7 +1272,8 @@ export function Stream({
               </div>
             </div>
           )}
-          {renderConversationRow(row)}
+          {renderConversationRow(row, author)}
+          {row.previews && <EditCards task={rowTask} diffs={row.previews} entryIndex={entryEnd ?? index} />}
           {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
           {images.length > 0 && (
             <div className={styles.toolImages}>
@@ -1281,6 +1285,7 @@ export function Stream({
     },
     [
       authorHeaders,
+      rowTask,
       subagent,
       rootCardIndex,
       offset,

@@ -41,6 +41,7 @@ import { NewPopupHost } from "./NewPopup";
 import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { FileNestingDialogHost } from "./FileNestingDialog";
+import { watchUnityTreeDecorations } from "./unityDecorations";
 import { loadHomeDir } from "./home";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
@@ -400,6 +401,7 @@ export function activate(): () => void {
       if (opened.length) notifyProjectViewExpanded(opened);
     }),
     initProjectTypes(),
+    watchUnityTreeDecorations(),
     onIdeEvent("fsChanged", (e) => {
       clearLibraryProbeCache([...e.created, ...e.removed]);
       void applyFsChange(e);

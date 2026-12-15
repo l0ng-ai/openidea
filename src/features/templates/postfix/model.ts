@@ -369,18 +369,56 @@ export const POSTFIX_TEMPLATES: readonly PostfixTemplate[] = [
   ...kotlin,
 ];
 
-export const POSTFIX_GROUPS: Array<{ id: string; title: string }> = [
-  { id: "ts", title: "JavaScript / TypeScript" },
-  { id: "rust", title: "Rust" },
-  { id: "py", title: "Python" },
-  { id: "go", title: "Go" },
-  { id: "zig", title: "Zig" },
-  { id: "java", title: "Java" },
-  { id: "kt", title: "Kotlin" },
+export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] }> = [
+  { id: "ts", title: "JavaScript / TypeScript", langs: TS_LANGS },
+  { id: "rust", title: "Rust", langs: ["rust"] },
+  { id: "py", title: "Python", langs: ["python"] },
+  { id: "go", title: "Go", langs: ["go"] },
+  { id: "zig", title: "Zig", langs: ["zig"] },
+  { id: "java", title: "Java", langs: ["java"] },
+  { id: "kt", title: "Kotlin", langs: ["kotlin"] },
 ];
 
-export function postfixTemplatesFor(language: string, disabled: ReadonlySet<string> = new Set()): PostfixTemplate[] {
-  return POSTFIX_TEMPLATES.filter((t) => t.langs.includes(language) && !disabled.has(t.id));
+/** A postfix template the user added in Settings, for the languages of one group. */
+export interface CustomPostfixTemplate {
+  /** `custom.<group>.<unique>`. */
+  id: string;
+  group: string;
+  key: string;
+  description: string;
+  body: string;
+  variables?: TemplateVariable[];
+  /** Only offered when the expression starts its line. */
+  statement?: boolean;
+}
+
+export function customPostfixTemplate(t: CustomPostfixTemplate): PostfixTemplate {
+  const langs = POSTFIX_GROUPS.find((g) => g.id === t.group)?.langs ?? [];
+  return {
+    id: t.id,
+    key: t.key,
+    description: t.description,
+    langs,
+    body: t.body,
+    variables: t.variables,
+    statement: t.statement,
+  };
+}
+
+/** A usable key: what the expression scanner reads after the dot. */
+export function isPostfixKey(key: string): boolean {
+  return /^[\p{L}_][\p{L}\p{N}_]*$/u.test(key);
+}
+
+/** The templates for `language`: the user's first, so one of theirs wins a key it shares with a built-in. */
+export function postfixTemplatesFor(
+  language: string,
+  disabled: ReadonlySet<string> = new Set(),
+  custom: readonly CustomPostfixTemplate[] = [],
+): PostfixTemplate[] {
+  return [...custom.filter((t) => isPostfixKey(t.key)).map(customPostfixTemplate), ...POSTFIX_TEMPLATES].filter(
+    (t) => t.langs.includes(language) && !disabled.has(t.id),
+  );
 }
 
 // ---------------------------------------------------------------------------

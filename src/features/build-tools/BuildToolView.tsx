@@ -48,6 +48,7 @@ import {
   syncTool,
   useBuild,
 } from "./store";
+import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -490,6 +491,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     <div className={styles.view}>
       <Toolbar tool={tool} selection={selection} />
       <Banner tool={tool} />
+      <SyncOutput tool={tool} />
       <div className={styles.body}>
         <Tree<BuildNode>
           roots={roots}

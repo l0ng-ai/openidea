@@ -8156,6 +8156,51 @@ async fn references_report_a_capped_candidate_search() {
     assert_eq!(refs.incomplete, Some(ReferencesIncomplete::TooManyFiles));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn java_library_scope_requires_server_support_and_an_explicit_request() {
+    const METHOD: &str = "java-analyzer/findUsages";
+    for supported in [false, true] {
+        let mut caps = incremental_caps();
+        if supported {
+            caps["experimental"] = json!({"java-analyzer/findUsagesInLibraries": true});
+        }
+        let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+        let s = h.launcher.state("java-analyzer");
+        let (doc, path) = h.open("App.java", "target();");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":6}});
+        let project = json!({"uri":uri_of(&path), "range":range});
+        let library = json!({"uri":uri_of(&h.root.join("Lib.java")), "range":range});
+        s.respond("textDocument/references", json!([project]));
+        s.respond(METHOD, json!({"usages":[{"location":project},{"location":library}],"complete":false}));
+
+        let search = |libraries| {
+            h.mgr.references_streaming(doc, Pos::new(0, 1), false, true, libraries, Default::default(), None)
+        };
+        let first = search(false).await.unwrap();
+        assert_eq!(first.libraries_skipped, supported);
+        assert_eq!(first.locations.len(), 1);
+        assert!(s.requested(METHOD).is_empty());
+
+        let all = search(true).await.unwrap();
+        assert!(!all.libraries_skipped);
+        if !supported {
+            assert_eq!(all.locations, first.locations);
+            assert!(s.requested(METHOD).is_empty());
+            continue;
+        }
+        assert_eq!(all.locations.len(), 2);
+        assert_eq!(all.incomplete, Some(ReferencesIncomplete::TooManyFiles));
+        assert_eq!(s.requested(METHOD)[0]["scope"], "all");
+        assert_eq!(s.requested(METHOD)[0]["includeDeclaration"], false);
+
+        s.respond(METHOD, json!({"usages": [], "complete": "invalid"}));
+        let malformed = search(true).await.unwrap();
+        assert_eq!(malformed.locations, first.locations);
+        assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
+    }
+}
+
 /// The Java command must participate in the same widening contract as standard LSP.
 #[tokio::test(flavor = "multi_thread")]
 async fn classified_java_references_widen_without_losing_metadata() {

@@ -335,6 +335,22 @@ fn prompts_become_user_input() {
 }
 
 #[test]
+fn native_codex_passes_the_editor_context_block_as_text() {
+    let input = user_input(&json!([
+        {"type": "text", "text": "fix it"},
+        {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+         "_meta": {"openidea": {"editorContext": true}}},
+    ]));
+    assert_eq!(
+        input,
+        vec![
+            json!({"type": "text", "text": "fix it"}),
+            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"}),
+        ]
+    );
+}
+
+#[test]
 fn compact_is_recognized_with_completion_whitespace_and_attachments() {
     // Completion leaves trailing whitespace and images can remain in the prompt. The first
     // text block still names the command; unknown slash-shaped text continues normally.
@@ -2225,6 +2241,27 @@ fn scrub(line: &str, paths: &[(&str, &str)]) -> String {
 fn v_method(line: &str) -> Option<&str> {
     let at = line.find("\"method\":\"")? + 10;
     line[at..].split('"').next()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn configured_http_mcp_server_reaches_codex_thread_config() {
+    let (results, _, _, _) = replay(Scenario::Simple).await;
+    let init = crate::acp::Negotiated::from_initialize(result(&results, "initialize").as_ref().unwrap());
+    let server = crate::AgentMcpServer {
+        transport: crate::McpTransport::Http,
+        url: Some("https://example.com/mcp".into()),
+        headers: [("X-Project".into(), "demo".into())].into(),
+        agents: vec!["codex".into()],
+        ..Default::default()
+    };
+    let configured = crate::mcp::servers_from_settings(&[("docs".into(), server)].into(), &Default::default());
+    let servers = crate::mcp::acp_mcp_servers(&configured, "codex", &init, &Default::default());
+    assert_eq!(
+        mcp_config_with_external(&json!({"mcpServers": servers}), &Default::default()),
+        Some(
+            json!({"mcp_servers": {"docs": {"url": "https://example.com/mcp", "http_headers": {"X-Project": "demo"}}}})
+        )
+    );
 }
 
 #[test]

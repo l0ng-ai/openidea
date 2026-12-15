@@ -115,9 +115,13 @@ impl Providers {
 
     /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
     pub fn languages(&self, kind: ProviderKind) -> Vec<String> {
+        self.languages_for(kind, None)
+    }
+
+    pub(super) fn languages_for(&self, kind: ProviderKind, plugin: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
-        for (_, _, kinds, languages) in self.items.read().iter() {
-            if !kinds.contains(&kind) {
+        for (_, id, kinds, languages) in self.items.read().iter() {
+            if plugin.is_some_and(|p| p != id) || !kinds.contains(&kind) {
                 continue;
             }
             for language in languages {

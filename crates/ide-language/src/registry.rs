@@ -564,7 +564,7 @@ fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
 }
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub fn wildcard_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
@@ -1859,7 +1859,9 @@ mod tests {
                 other => other.unwrap(),
             };
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+            // PowerShell may expand a short Windows temp path (e.g. RUNNER~1).
+            let reported = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(std::fs::canonicalize(reported.trim()).unwrap(), bundle.canonicalize().unwrap());
         }
     }
 

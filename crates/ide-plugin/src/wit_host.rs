@@ -1299,6 +1299,29 @@ impl workspace::HostProject for StoreData {
 }
 
 impl editor::Host for StoreData {
+    fn refresh_line_markers(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-line-markers", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // This signal needs no read grant. Don't probe the filesystem, even for missing files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
         if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require(Capability::EditorRead)) {
             return Ok(Err(error));
@@ -4880,6 +4903,57 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
                     .collect()
             })
             .map_err(to_wit))
+    }
+}
+
+impl bindings::openidea::plugin::project_structure::Host for StoreData {
+    fn set(
+        &mut self,
+        project: Resource<ProjectRes>,
+        structure: bindings::openidea::plugin::project_structure::Structure,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::ProjectStructure) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let structure = crate::StructureContribution {
+            source_roots: structure.source_roots,
+            test_roots: structure.test_roots,
+            resource_roots: structure.resource_roots,
+            test_resource_roots: structure.test_resource_roots,
+            excluded: structure.excluded,
+            libraries: structure
+                .libraries
+                .into_iter()
+                .map(|l| crate::StructureLibrary {
+                    name: l.name,
+                    classes: l.classes,
+                    sources: l.sources,
+                    javadocs: l.javadocs,
+                    scope: l.scope,
+                })
+                .collect(),
+            modules: structure
+                .modules
+                .into_iter()
+                .map(|m| crate::StructureModule {
+                    path: m.path,
+                    jdk: m.jdk,
+                    language_level: m.language_level,
+                    dependencies: m
+                        .dependencies
+                        .into_iter()
+                        .map(|d| crate::StructureDependency {
+                            kind: d.kind,
+                            target: d.target,
+                            scope: d.scope,
+                            exported: d.exported,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))
     }
 }
 
