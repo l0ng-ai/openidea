@@ -423,6 +423,23 @@ describe("detailed Project view suffix", () => {
     expect(ipc.branchInfo).toHaveBeenCalledTimes(2);
   });
 
+  it("does not count nested non-Git changes against a parent Git root", async () => {
+    both(true);
+    const nested = [file("/p/svn/a.ts", "modified"), file("/p/lib/p4/b.ts", "added")];
+    useVcs.setState({
+      roots: ["/p", "/p/lib", "/p/svn", "/p/lib/p4"],
+      kinds: { "/p/svn": "subversion", "/p/lib/p4": "perforce" },
+      status: nested,
+    });
+    dispose = installRootSync();
+    const marker = (path: string) => getFileDecoration(path)?.suffix?.at(-1)?.text;
+    await vi.waitFor(() => expect(marker("/p")).toBeDefined());
+    expect([marker("/p"), marker("/p/lib")]).toEqual(["∅", "∅"]);
+    useVcs.setState({ status: [...nested, file("/p/lib/main.ts", "modified")] });
+    expect([marker("/p"), marker("/p/lib")]).toEqual(["∅", "1 Δ"]);
+    expect(ipc.branchInfo.mock.calls).toEqual([["/p"], ["/p/lib"]]);
+  });
+
   it("shows incoming commits and the fetch mark", async () => {
     const tip = { tracking: { remote: "origin", branch: "dev" }, commit: "abc" };
     ipc.branchInfo.mockImplementation(async (root: string) => ({

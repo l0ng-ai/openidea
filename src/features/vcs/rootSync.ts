@@ -160,7 +160,8 @@ export function installRootSync(): () => void {
     if (!roots.length) return publish(new Map());
     const s = useVcs.getState();
     const detailed = workflowSettings().vcs.git.showSyncDetailsInProjectView;
-    const changed = detailed ? changedByRoot(s.status, roots) : null;
+    // A nested non-Git root still owns its files even though it has no Git decoration.
+    const changed = detailed ? changedByRoot(s.status, s.roots) : null;
     const next = new Map<string, FileDecoration>();
     for (const root of roots) {
       const info = branches.get(root);
