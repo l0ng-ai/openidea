@@ -5,6 +5,7 @@
 
 use crate::source::{FILE, FOLDERS_FILE};
 use ide_core::{IdeError, IdeResult, project_dir};
+use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,8 @@ impl SourcesWatch {
         };
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(e) = res
+                // Reloading opens these files again on Linux. Only a close after writing matters.
+                && (!e.kind.is_access() || e.kind == EventKind::Access(AccessKind::Close(AccessMode::Write)))
                 && e.paths.iter().any(|p| relevant(p))
             {
                 let _ = tx.send(());
@@ -141,16 +144,21 @@ mod tests {
     }
 
     #[test]
-    fn ignores_other_files() {
+    fn ignores_source_reads_and_unrelated_writes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        let config = root.join(".openidea");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join(FILE), "").unwrap();
+        std::fs::write(config.join(FOLDERS_FILE), "").unwrap();
         let (count, on_change) = counting();
         let _watch = SourcesWatch::start(&root, None, on_change).unwrap();
         // FSEvents can deliver the creation of `.openidea/` above after the watch started.
         std::thread::sleep(Duration::from_secs(1));
         let seen = count.load(Ordering::SeqCst);
-        std::fs::write(root.join(".openidea/settings.toml"), "").unwrap();
+        std::fs::read_to_string(config.join(FILE)).unwrap();
+        std::fs::read_to_string(config.join(FOLDERS_FILE)).unwrap();
+        std::fs::write(config.join("settings.toml"), "").unwrap();
         std::fs::write(root.join("main.py"), "").unwrap();
         std::thread::sleep(SETTLE * 3);
         assert_eq!(count.load(Ordering::SeqCst), seen);
