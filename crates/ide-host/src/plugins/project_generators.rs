@@ -37,6 +37,7 @@ impl ExtensionPoint for ProjectGeneratorsPoint {
 
     fn prepare(&self, pkg: &Package, decl: toml::Value) -> Result<Prepared, String> {
         let d: Decl = decode(POINT_ID, decl)?;
+        pkg.manifest.needs_api("contributes.projectGenerators", 24)?;
         check_relative(&d.path, "path")?;
         if d.path.extension().and_then(|e| e.to_str()) != Some("toml") {
             return Err(format!("project generator {:?}: expected a `.toml` file", d.path));
@@ -84,5 +85,31 @@ impl ExtensionPoint for ProjectGeneratorsPoint {
         }
 
         Ok(prepared)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_generators_need_api_1_24_and_derive_their_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("generators")).unwrap();
+        std::fs::write(
+            dir.path().join("generators/demo.toml"),
+            "id = \"plugin-demo\"\nname = \"Demo\"\ngroup = \"Java\"\nicon = \"folder\"\n\n[[steps]]\nlabel = \"Run\"\nprogram = \"demo-cli\"\n",
+        )
+        .unwrap();
+        let package = |api: &str| {
+            let manifest =
+                format!("id = 'test.generators'\nname = 'Generators'\nversion = '1.0.0'\nengines.openidea = '{api}'");
+            Package::new(ide_extension::Manifest::parse(&manifest).unwrap(), dir.path().into())
+        };
+        let decl = || toml::Value::Table(toml::toml! { path = "generators/demo.toml" });
+        let old = ProjectGeneratorsPoint.prepare(&package("^1.23"), decl()).err().unwrap();
+        assert!(old.contains("new in plugin API 1.24"), "{old}");
+        let prepared = ProjectGeneratorsPoint.prepare(&package("^1.24"), decl()).unwrap();
+        assert!(prepared.capabilities.iter().any(|c| c.to_string() == "process:demo-cli"));
     }
 }
