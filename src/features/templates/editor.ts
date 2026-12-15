@@ -241,6 +241,7 @@ type ContextProvider = (state: EditorState, pos: number) => readonly string[];
 export function templatesAt(state: EditorState, pos: number): LiveTemplate[] {
   const { language } = state.facet(templateDoc);
   const contexts = state.languageDataAt<ContextProvider>(TEMPLATE_CONTEXT_KEY, pos).flatMap((f) => f(state, pos));
+  if (language === "csharp" && useProject.getState().project?.unity) contexts.push("unity-csharp");
   return applicableTemplates(liveTemplates(), language, { inCommentOrString: inCommentOrString(state, pos), contexts });
 }
 
