@@ -34,6 +34,12 @@ import { debounce, docOf, lspRequest } from "@/editor/lsp/lsp";
 import { posToOffset } from "@/editor/lsp/positions";
 import { tx } from "@/platform/i18n";
 import {
+  CSHARP_UNUSED_TYPES_INSPECTION,
+  CSHARP_UNUSED_TYPES_PRODUCER,
+  inspectionProfile,
+  subscribeInspectionProfile,
+} from "@/platform/inspections";
+import {
   call,
   commands,
   nextRequestId,
@@ -44,11 +50,13 @@ import {
 } from "@/platform/ipc";
 import { streamSearch } from "@/platform/textSearch";
 
-/** Producer id of the diagnostics. */
-const SOURCE = "csharp-unused-types";
+const SOURCE = CSHARP_UNUSED_TYPES_PRODUCER;
 const DELAY = 1500;
 /** The C# servers (`languages/csharp.toml`): no pass starts while one is starting or busy. */
 const SERVERS = ["roslyn-language-server", "csharp-ls"];
+
+/** Turned off in the inspection profile: no Find Usages is run, and nothing is reported. */
+const enabled = () => inspectionProfile()[CSHARP_UNUSED_TYPES_INSPECTION]?.enabled !== false;
 
 const MESSAGES = new Map<SymbolKind, (name: string) => string>([
   ["class", (name) => tx`Class '${name}' is never used`],
@@ -274,6 +282,8 @@ function install() {
       if ((e.type === "docChanged" || e.type === "docClosed") && CSHARP_PROJECT_FILE.test(e.path)) invalidate();
     }),
     onIdeEvent("docPatched", invalidate),
+    // Turned on again, the editors are checked anew; turned off, each pass clears its editor.
+    subscribeInspectionProfile(invalidate),
     onIdeEvent("workspaceEditApplied", invalidate),
     onIdeEvent("fsChanged", (e) => {
       if ([...e.created, ...e.modified, ...e.removed].some((path) => CSHARP_PROJECT_FILE.test(path))) invalidate();
@@ -419,6 +429,10 @@ class UnusedTypesPlugin {
     const doc = docOf(this.view);
     if (!doc || doc.virtual) return true;
     const path = doc.path;
+    if (!enabled()) {
+      setFileDiagnostics(path, SOURCE, []);
+      return true;
+    }
     const text = this.view.state.doc;
     const wanted = () => current() && !this.closed && this.view.state.doc === text && this.path === path;
     try {

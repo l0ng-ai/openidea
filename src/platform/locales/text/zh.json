@@ -14286,5 +14286,7 @@
   "Class '{name}' is never used": "类 '{name}' 从未被使用",
   "Struct '{name}' is never used": "结构 '{name}' 从未被使用",
   "Interface '{name}' is never used": "接口 '{name}' 从未被使用",
-  "Enum '{name}' is never used": "枚举 '{name}' 从未被使用"
+  "Enum '{name}' is never used": "枚举 '{name}' 从未被使用",
+  "Type is never used": "类型从未被使用",
+  "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Types a framework finds by itself (controllers, middleware, hosted services, handlers, test classes, entry points), partial and static types, types marked [UsedImplicitly] or [PublicAPI] and names used in Razor or XAML files are left out.": "报告解决方案中除类型自身外没有任何代码引用的 C# 类、结构、接口和枚举，在语言服务器加载解决方案后通过“查找用法”检查。框架自行发现的类型（控制器、中间件、托管服务、处理程序、测试类、入口点）、partial 和 static 类型、标记了 [UsedImplicitly] 或 [PublicAPI] 的类型以及在 Razor 或 XAML 文件中使用的名称不会被报告。"
 }

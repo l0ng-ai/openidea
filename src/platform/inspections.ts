@@ -242,6 +242,9 @@ export const PYTHON_REQUIREMENTS_INSPECTION = "builtin:python-requirements";
 /** C / C++ prototypes clangd finds no definition for (`editor/lsp/semantic/cpp/unimplemented.ts`). */
 export const CPP_UNIMPLEMENTED_PRODUCER = "cpp-unimplemented";
 export const CPP_UNIMPLEMENTED_INSPECTION = "builtin:cpp-unimplemented";
+/** C# types no code outside themselves uses (`features/dotnet/unusedTypes.ts`). */
+export const CSHARP_UNUSED_TYPES_PRODUCER = "csharp-unused-types";
+export const CSHARP_UNUSED_TYPES_INSPECTION = "builtin:csharp-unused-types";
 
 /** Conflict markers left in a file by a merge, rebase, cherry-pick or stash that stopped on conflicts. */
 export const CONFLICT_MARKERS_PRODUCER = "merge-conflict-markers";
@@ -306,6 +309,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports C and C++ function declarations (in headers, namespaces and classes) that clangd finds no definition for, once it has indexed the project. Pure virtual, defaulted and deleted functions, operators and Qt signals are left out.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: CSHARP_UNUSED_TYPES_INSPECTION,
+    producer: CSHARP_UNUSED_TYPES_PRODUCER,
+    name: "Type is never used",
+    group: "C#",
+    description:
+      "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Types a framework finds by itself (controllers, middleware, hosted services, handlers, test classes, entry points), partial and static types, types marked [UsedImplicitly] or [PublicAPI] and names used in Razor or XAML files are left out.",
+    defaultLevel: "warning",
   },
   {
     id: "builtin:syntax",

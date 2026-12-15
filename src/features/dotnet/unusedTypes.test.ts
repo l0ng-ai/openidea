@@ -1,6 +1,12 @@
 import { Text } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import type { Location, References } from "@/bindings";
+import {
+  applyProfile,
+  BUILTIN_INSPECTIONS,
+  CSHARP_UNUSED_TYPES_INSPECTION,
+  CSHARP_UNUSED_TYPES_PRODUCER,
+} from "@/platform/inspections";
 import type { OutlineItem, SymbolKind } from "@/platform/ipc";
 import {
   PathViews,
@@ -238,6 +244,17 @@ describe("unused C# types", () => {
     expect(referencesVerdict(references([location("/p/A.cs", t.startLine + 2)]), "/p/A.cs", t)).toBe("unused");
     expect(referencesVerdict(references([location("/p/B.cs", 3)]), "/p/A.cs", t)).toBe("used");
     expect(unusedDiagnostic(t)).toMatchObject({ severity: "warning", unnecessary: true });
+  });
+
+  it("is an inspection the profile can turn off", () => {
+    expect(BUILTIN_INSPECTIONS.find((b) => b.id === CSHARP_UNUSED_TYPES_INSPECTION)).toMatchObject({
+      producer: CSHARP_UNUSED_TYPES_PRODUCER,
+      group: "C#",
+    });
+    const items = [unusedDiagnostic(declaration("CouponIssueActionService"))];
+    expect(applyProfile({}, CSHARP_UNUSED_TYPES_PRODUCER, items)).toEqual(items);
+    const off = { [CSHARP_UNUSED_TYPES_INSPECTION]: { enabled: false } };
+    expect(applyProfile(off, CSHARP_UNUSED_TYPES_PRODUCER, items)).toEqual([]);
   });
 });
 

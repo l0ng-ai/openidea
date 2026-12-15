@@ -10283,5 +10283,7 @@
   "Class '{name}' is never used": "Класс '{name}' нигде не используется",
   "Struct '{name}' is never used": "Структура '{name}' нигде не используется",
   "Interface '{name}' is never used": "Интерфейс '{name}' нигде не используется",
-  "Enum '{name}' is never used": "Перечисление '{name}' нигде не используется"
+  "Enum '{name}' is never used": "Перечисление '{name}' нигде не используется",
+  "Type is never used": "Тип нигде не используется",
+  "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Types a framework finds by itself (controllers, middleware, hosted services, handlers, test classes, entry points), partial and static types, types marked [UsedImplicitly] or [PublicAPI] and names used in Razor or XAML files are left out.": "Сообщает о классах, структурах, интерфейсах и перечислениях C#, на которые в решении нет ссылок вне самого типа; ищется через Find Usages, когда языковой сервер загрузил решение. Не сообщает о типах, которые фреймворк находит сам (контроллеры, middleware, hosted services, обработчики, тестовые классы, точки входа), о partial и static типах, о типах с [UsedImplicitly] или [PublicAPI] и об именах, используемых в файлах Razor или XAML."
 }

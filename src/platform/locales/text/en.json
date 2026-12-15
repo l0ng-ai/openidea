@@ -7470,5 +7470,7 @@
   "Class '{name}' is never used": "Class '{name}' is never used",
   "Struct '{name}' is never used": "Struct '{name}' is never used",
   "Interface '{name}' is never used": "Interface '{name}' is never used",
-  "Enum '{name}' is never used": "Enum '{name}' is never used"
+  "Enum '{name}' is never used": "Enum '{name}' is never used",
+  "Type is never used": "Type is never used",
+  "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Types a framework finds by itself (controllers, middleware, hosted services, handlers, test classes, entry points), partial and static types, types marked [UsedImplicitly] or [PublicAPI] and names used in Razor or XAML files are left out.": "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Types a framework finds by itself (controllers, middleware, hosted services, handlers, test classes, entry points), partial and static types, types marked [UsedImplicitly] or [PublicAPI] and names used in Razor or XAML files are left out."
 }
