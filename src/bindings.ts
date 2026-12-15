@@ -3385,8 +3385,8 @@ export const commands = {
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
 	/**
-	 *  Retry for unavailable repositories: looks for the project's repositories again. A worktree Git
-	 *  unregistered while its events were missed leaves the set; one that is only unreachable stays.
+	 *  Retry for unavailable repositories: drops the linked worktrees Git removed while the watcher
+	 *  couldn't see it; a repository that is only unreachable stays and comes back by itself.
 	 */
 	vcsRefreshRoots: () => typedError<null, IdeError>(__TAURI_INVOKE("vcs_refresh_roots")),
 	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),

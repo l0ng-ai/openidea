@@ -251,15 +251,21 @@ impl Repo {
         Err(self.stale_error())
     }
 
-    /// A linked worktree removed with Git (`git worktree remove`): its folder and its gitdir in the
-    /// main repository's `worktrees` folder are gone while that repository is still there. A
-    /// worktree on a drive that went away keeps its gitdir or loses the main repository with it.
+    /// A linked worktree Git removed (`git worktree remove`, `prune`): its folder and its entry in
+    /// the main repository's `worktrees` folder are certainly gone, and that repository still
+    /// opens. One that is only unreachable (its drive away, a folder that can't be read, the main
+    /// repository gone with it) is not.
     pub fn is_unregistered_worktree(&self) -> bool {
-        let Some(worktrees) = self.git_dir.parent() else { return false };
-        !self.root.exists()
-            && !self.git_dir.exists()
-            && worktrees.file_name().is_some_and(|name| name == "worktrees")
-            && worktrees.parent().is_some_and(|common| common.join("HEAD").is_file())
+        let gone = |path: &Path| matches!(path.try_exists(), Ok(false));
+        if !gone(&self.root) {
+            return false;
+        }
+        let [git_dir, common_dir] = self.inner.lock().unwrap_or_else(|p| p.into_inner()).dirs.clone();
+        git_dir != common_dir
+            && git_dir.parent() == Some(common_dir.join("worktrees").as_path())
+            && gone(&git_dir)
+            // Opened as Restricted Mode opens it: no configuration applies, so nothing of it runs.
+            && gix::open_opts(&common_dir, gix::open::Options::default().filter_config_section(|_| false)).is_ok()
     }
 
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.

@@ -264,16 +264,19 @@ impl Repos {
         Self { repos, primary }
     }
 
-    /// This set plus `kept`, repositories a scan no longer found that are kept anyway.
-    pub fn with_kept(mut self, kept: Vec<Arc<Repo>>, project_root: &Path) -> Self {
-        if kept.is_empty() {
-            return self;
+    /// This set without the linked worktrees Git removed ([`Repo::is_unregistered_worktree`]),
+    /// keeping the others and the primary one; `None` when there are none.
+    pub fn without_unregistered_worktrees(&self, project_root: &Path) -> Option<Self> {
+        let repos: Vec<Arc<Repo>> = self.repos.iter().filter(|r| !r.is_unregistered_worktree()).cloned().collect();
+        if repos.len() == self.repos.len() {
+            return None;
         }
-        self.repos.extend(kept);
-        self.repos.sort_by(|a, b| a.root().cmp(b.root()));
-        let roots: Vec<&Path> = self.repos.iter().map(|r| r.root()).collect();
-        self.primary = innermost(&roots, project_root, false).or(Some(0));
-        self
+        let kept_primary =
+            self.primary.and_then(|i| self.repos.get(i)).and_then(|p| repos.iter().position(|r| Arc::ptr_eq(r, p)));
+        let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
+        let primary =
+            kept_primary.or_else(|| innermost(&roots, project_root, false)).or((!repos.is_empty()).then_some(0));
+        Some(Self { repos, primary })
     }
 
     /// Worktree roots, sorted.
@@ -989,6 +992,31 @@ mod tests {
         assert!(!wt_repo.is_stale(), "a restored worktree is no longer stale");
         assert_eq!(called_roots.into_inner(), vec![root.clone(), wt.clone()]);
         assert!(third.iter().any(|f| f.rel_path.ends_with("wt-dirty.txt")), "{third:?}");
+    }
+
+    #[test]
+    fn retry_drops_only_the_worktrees_git_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join("a.txt"), "1\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+        let removed = root.join("removed");
+        let deleted = root.join("deleted");
+        for (wt, branch) in [(&removed, "removed"), (&deleted, "deleted")] {
+            git(&root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
+        }
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        assert_eq!(repos.all().len(), 3);
+        assert!(repos.without_unregistered_worktrees(&root).is_none());
+
+        git(&root, &["worktree", "remove", removed.to_str().unwrap()]);
+        // Deleted without Git: still registered (prunable), like a worktree whose drive went away.
+        std::fs::remove_dir_all(&deleted).unwrap();
+        let retried = repos.without_unregistered_worktrees(&root).unwrap();
+        assert_eq!(retried.roots(), [root.clone(), deleted.clone()]);
+        assert_eq!(retried.primary().unwrap().root(), root);
     }
 
     #[test]

@@ -93,6 +93,8 @@ pub struct Project {
     /// Held for a whole scan of `backends`, so overlapping scans (project open, trust change)
     /// finish in turn and the last one reads the current trust.
     backend_scan: Arc<Mutex<()>>,
+    /// Held for a whole scan or Retry of `repos`, as `backend_scan` is for `backends`.
+    repo_scan: Arc<Mutex<()>>,
     /// Folders with a working-copy marker that a scan did not make roots (svn missing, a format
     /// it cannot read), with the marker's time then: saving files there does not scan again
     /// until the marker or the svn settings change.
@@ -763,6 +765,7 @@ impl Host {
         }
         let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = providers.into();
         let backend_scan: Arc<Mutex<()>> = Arc::default();
+        let repo_scan: Arc<Mutex<()>> = Arc::default();
         let unresolved_markers: Arc<Mutex<HashMap<PathBuf, Option<std::time::SystemTime>>>> = Arc::default();
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
@@ -817,6 +820,7 @@ impl Host {
             let watcher_weak = watcher_weak.clone();
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
+            let repo_scan = repo_scan.clone();
             let markers: Vec<String> = vcs_providers.iter().filter_map(|p| p.marker().map(str::to_owned)).collect();
             Watcher::start(
                 &root.clone(),
@@ -1005,7 +1009,8 @@ impl Host {
                             &settings,
                             &sink,
                             &build_cache,
-                            trusted.load(Ordering::Acquire),
+                            &trusted,
+                            &repo_scan,
                         );
                     }
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
@@ -1165,10 +1170,18 @@ impl Host {
             let (root, repos, settings, sink) = (root.clone(), repos.clone(), settings.clone(), sink.clone());
             let (build_cache, git_metadata) = (build_cache.clone(), git_metadata.clone());
             let (backends, providers, trust) = (backends.clone(), vcs_providers.clone(), trusted.clone());
-            let scan = backend_scan.clone();
-            let trusted = trusted.load(Ordering::Acquire);
+            let (scan, repo_scan) = (backend_scan.clone(), repo_scan.clone());
             if let Err(error) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
-                scan_repositories(&root, &repos, git_metadata.as_deref(), &settings, &sink, &build_cache, trusted);
+                scan_repositories(
+                    &root,
+                    &repos,
+                    git_metadata.as_deref(),
+                    &settings,
+                    &sink,
+                    &build_cache,
+                    &trust,
+                    &repo_scan,
+                );
                 let backend_scan =
                     BackendScan { backends: &backends, providers: &providers, lock: &scan, trusted: &trust };
                 backend_scan.run(&root, &settings, &sink, &build_cache);
@@ -1223,6 +1236,7 @@ impl Host {
             backends,
             vcs_providers,
             backend_scan,
+            repo_scan,
             unresolved_markers,
             svn,
             external_log_repos: RwLock::default(),
@@ -1726,6 +1740,7 @@ impl Host {
             backends: Arc::default(),
             vcs_providers: Arc::new([]),
             backend_scan: Arc::default(),
+            repo_scan: Arc::default(),
             unresolved_markers: Arc::default(),
             svn: None,
             external_log_repos: RwLock::default(),
@@ -1967,7 +1982,9 @@ fn flutter_tool(root: &Path, settings: &Arc<SettingsStore>, command: &'static st
 }
 
 /// Looks for repositories nested below the project (and the one containing it);
-/// emits `VcsChanged` when the set of roots changed.
+/// emits `VcsChanged` when the set of roots changed. Scans hold `lock` and read the trust once
+/// they have it, so one started earlier can't publish over a later scan or Retry.
+#[allow(clippy::too_many_arguments)]
 fn scan_repositories(
     root: &Path,
     repos: &RwLock<Repos>,
@@ -1975,60 +1992,39 @@ fn scan_repositories(
     settings: &SettingsStore,
     sink: &SharedSink,
     build_cache: &Path,
-    trusted: bool,
+    trusted: &AtomicBool,
+    lock: &Mutex<()>,
 ) {
-    scan_repositories_with(root, repos, git_metadata, settings, sink, build_cache, trusted, false);
-}
-
-/// [`scan_repositories`]; with `keep_unreachable`, a known repository the scan no longer finds
-/// stays (reported unavailable) unless it is confirmed gone, as a worktree Git unregistered is:
-/// one on a drive that went away comes back with the drive.
-#[allow(clippy::too_many_arguments)]
-fn scan_repositories_with(
-    root: &Path,
-    repos: &RwLock<Repos>,
-    git_metadata: Option<&ide_vcs::MetadataWatch>,
-    settings: &SettingsStore,
-    sink: &SharedSink,
-    build_cache: &Path,
-    trusted: bool,
-    keep_unreachable: bool,
-) {
+    let _scan = lock.lock();
+    let trusted = trusted.load(Ordering::Acquire);
     match discover_repositories(root, settings, build_cache, trusted) {
         Ok(found) => {
-            let effective = settings.effective();
-            let found = if keep_unreachable && effective.vcs.git.enabled {
-                let roots = found.roots();
-                let kept = repos
-                    .read()
-                    .all()
-                    .iter()
-                    .filter(|r| {
-                        !roots.iter().any(|f| f == r.root())
-                            && r.check_valid().is_err()
-                            && !r.is_unregistered_worktree()
-                            && !repository_excluded(root, r.root(), &effective.vcs.mappings)
-                    })
-                    .cloned()
-                    .collect();
-                found.with_kept(kept, root)
-            } else {
-                found
-            };
             if found.roots() != repos.read().roots() {
-                if let Some(watch) = git_metadata {
-                    // Restricted Mode decides which mailmaps the watch follows.
-                    for repo in found.all() {
-                        repo.set_execution_allowed(trusted);
-                    }
-                    watch.set_repos(found.all(), root);
-                }
-                *repos.write() = found;
-                sink.emit(IdeEvent::VcsChanged { root: root.to_path_buf().into() });
+                publish_repositories(root, repos, git_metadata, sink, trusted, found);
             }
         }
         Err(e) => tracing::warn!("looking for git repositories: {e}"),
     }
+}
+
+/// Replaces the project's repositories with `found` and tells the views.
+fn publish_repositories(
+    root: &Path,
+    repos: &RwLock<Repos>,
+    git_metadata: Option<&ide_vcs::MetadataWatch>,
+    sink: &SharedSink,
+    trusted: bool,
+    found: Repos,
+) {
+    if let Some(watch) = git_metadata {
+        // Restricted Mode decides which mailmaps the watch follows.
+        for repo in found.all() {
+            repo.set_execution_allowed(trusted);
+        }
+        watch.set_repos(found.all(), root);
+    }
+    *repos.write() = found;
+    sink.emit(IdeEvent::VcsChanged { root: root.to_path_buf().into() });
 }
 
 /// The repository containing `root` and those nested below it or below a content root,
@@ -2230,25 +2226,27 @@ impl Project {
             &self.settings,
             &self.sink,
             &self.build_cache_dir(),
-            self.is_trusted(),
+            &self.trusted,
+            &self.repo_scan,
         );
         self.refresh_backends();
     }
 
-    /// Retry for unavailable repositories: looks for them again, dropping only those confirmed
-    /// gone (see [`scan_repositories_with`]).
-    pub fn retry_repositories(&self) {
-        scan_repositories_with(
+    /// Retry for unavailable repositories: drops the linked worktrees Git removed while the watcher
+    /// couldn't see it, and keeps every other known repository (one that is only unreachable comes
+    /// back by itself). Whether anything was dropped.
+    pub fn retry_repositories(&self) -> bool {
+        let _scan = self.repo_scan.lock();
+        let Some(kept) = self.repos.read().without_unregistered_worktrees(&self.root) else { return false };
+        publish_repositories(
             &self.root,
             &self.repos,
             self.git_metadata.as_deref(),
-            &self.settings,
             &self.sink,
-            &self.build_cache_dir(),
             self.is_trusted(),
-            true,
+            kept,
         );
-        self.refresh_backends();
+        true
     }
 
     /// Looks for the non-Git working copies again: they are found in a trusted project only,
