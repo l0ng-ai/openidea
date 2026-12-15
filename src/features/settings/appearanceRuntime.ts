@@ -16,8 +16,9 @@ import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
+import type { ThemeGlass } from "@/bindings";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
-import type { BackgroundImageValid, GlassSettingsValid } from "./model/behaviorSchema";
+import { effectiveGlass, type BackgroundImageValid, type GlassSettingsValid } from "./model/behaviorSchema";
 
 const FONT_VARS = [
   ["--fs-ui", 0],
@@ -50,8 +51,22 @@ export function applyGlassAppearance(glass: GlassSettingsValid, root: HTMLElemen
   root.style.setProperty("--glass-saturation", `${glass.saturation}%`);
 }
 
-/** Root attributes and CSS variables for the Appearance options. */
-export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = document.documentElement): void {
+/** Appearance › Glass as in effect: the user's or the selected theme's, and only over a background image. */
+export function applySettingsGlass(
+  s: ValidSettings,
+  themeGlass: ThemeGlass | undefined,
+  root: HTMLElement = document.documentElement,
+): void {
+  const glass = effectiveGlass(s.appearance.glass, themeGlass);
+  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!s.appearance.backgroundImage.path }, root);
+}
+
+/** Root attributes and CSS variables for the Appearance options; `themeGlass` is the selected theme's. */
+export function applyAppearanceOptions(
+  s: ValidSettings,
+  root: HTMLElement = document.documentElement,
+  themeGlass?: ThemeGlass,
+): void {
   const a = s.appearance;
   // "Use custom font": family + size; otherwise the theme's.
   const size = a.useCustomFont ? a.uiFontSize : DEFAULT_SETTINGS.appearance.uiFontSize;
@@ -90,7 +105,7 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   applySmoothScrolling(a.smoothScrolling);
   applyBackgroundImage(a.backgroundImage, root);
   // Glass shows the background image through the surfaces; without one it stays off.
-  applyGlassAppearance({ ...a.glass, enabled: a.glass.enabled && !!a.backgroundImage.path }, root);
+  applySettingsGlass(s, themeGlass, root);
 }
 
 // ---------------------------------------------------------------------------

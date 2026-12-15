@@ -322,6 +322,7 @@ export function defineCoreUiPoints(): () => void {
           label: decl.name,
           kind: decl.kind === "light" ? "light" : "dark",
           origin: plugin.name,
+          ...(decl.glass ? { glass: decl.glass } : {}),
         });
         const offScheme = isEditorPalette(decl.tokens)
           ? addContributedScheme({
