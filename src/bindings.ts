@@ -10689,6 +10689,8 @@ export type EditorLaunch_Deserialize = {
 	column?: number | null,
 	endLine?: number | null,
 	endColumn?: number | null,
+	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
+	request?: string | null,
 };
 
 /**
@@ -10703,6 +10705,8 @@ export type EditorLaunch_Serialize = {
 	column?: number | null,
 	endLine?: number | null,
 	endColumn?: number | null,
+	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
+	request?: string | null,
 };
 
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;

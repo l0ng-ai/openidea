@@ -112,6 +112,9 @@ pub struct EditorLaunch {
     pub end_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_column: Option<u32>,
+    /// Echoed in the window's ready report, so the opener ignores a report of an earlier request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 /// Local files to compare with a deployment server (Sync with Deployed).
@@ -4105,6 +4108,7 @@ mod tests {
                 column: None,
                 end_line: None,
                 end_column: None,
+                request: None,
             })),
             ..Default::default()
         };

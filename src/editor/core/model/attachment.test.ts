@@ -506,9 +506,10 @@ describe("a file open under two path spellings (a symlink)", () => {
     left.dispatchLocal({ changes: { from: 0, to: 3, insert: "new" }, userEvent: "input.type" });
     left.dispose();
     await settle();
-    // Kept open without a tab for its unsaved changes, as any closed tab's.
+    // Kept open without a tab for its unsaved changes, as any closed tab's, under its own path.
     expect(left.model.closed).toBe(false);
-    expect(manager.get(canonical)?.getMeta().dirty).toBe(true);
+    expect(manager.byId.get(left.model.doc)?.getMeta().dirty).toBe(true);
+    expect((await manager.acquire(canonical)) === left.model).toBe(true);
     manager.stop();
   });
 
