@@ -4,6 +4,7 @@ import {
   currentIosSimulator,
   iosSimulatorFor,
   refreshIosSimulators,
+  togglePinnedIosSimulator,
   useIosSimulators,
   watchIosSimulators,
 } from "./iosSimulators";
@@ -98,5 +99,37 @@ describe("watchIosSimulators", () => {
     expect(useIosSimulators.getState().root).toBe("/app");
     second();
     expect(useIosSimulators.getState()).toMatchObject({ list: null, root: null });
+  });
+});
+
+describe("togglePinnedIosSimulator", () => {
+  it("keeps pins in pin order, per project, across a reload", () => {
+    localStorage.clear();
+    iosSimulators.mockResolvedValue({ status: "ok", data: [] });
+    const stop = watchIosSimulators("/a");
+    togglePinnedIosSimulator(sim("B"));
+    togglePinnedIosSimulator(sim("A"));
+    expect(useIosSimulators.getState().pinned.map((p) => p.udid)).toEqual(["B", "A"]);
+    togglePinnedIosSimulator(sim("B"));
+    expect(useIosSimulators.getState().pinned.map((p) => p.udid)).toEqual(["A"]);
+    stop();
+
+    const again = watchIosSimulators("/a");
+    expect(useIosSimulators.getState().pinned).toEqual([{ udid: "A", name: "A", runtime: "iOS 27.0" }]);
+    again();
+    const other = watchIosSimulators("/b");
+    expect(useIosSimulators.getState().pinned).toEqual([]);
+    other();
+  });
+
+  it("ignores damaged stored pins", () => {
+    localStorage.setItem(
+      "openidea.ios.pinned:/c",
+      JSON.stringify([{ udid: 1 }, null, { udid: "X", name: "X", runtime: "r" }]),
+    );
+    iosSimulators.mockResolvedValue({ status: "ok", data: [] });
+    const stop = watchIosSimulators("/c");
+    expect(useIosSimulators.getState().pinned).toEqual([{ udid: "X", name: "X", runtime: "r" }]);
+    stop();
   });
 });
