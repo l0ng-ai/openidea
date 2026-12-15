@@ -134,6 +134,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
   const [finding, setFinding] = useState(false);
   const [findFocus, setFindFocus] = useState(0);
+  const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
@@ -146,6 +147,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
+      openTurns: () => setTurnsRequest((n) => n + 1),
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
     [canFocusInput, id],
@@ -234,6 +236,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
               onInspectTurn={!view ? (turn) => openUsage(id, { scope: { kind: "turn", turn } }) : undefined}
               finding={finding}
               findFocus={findFocus}
+              turnsRequest={turnsRequest}
               fontZoom={fontZoom}
               onCloseFind={() => setFinding(false)}
               drafts={drafts}

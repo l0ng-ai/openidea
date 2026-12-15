@@ -292,19 +292,27 @@
   color: var(--fg-strong);
 }
 
-/* Minimal right-edge turn navigation rail for long multi-turn conversations. */
-.turnRail {
+/* Quiet right-edge position rail that expands into a scrollable outline popover on hover. */
+.turnNav {
   position: absolute;
-  top: 50%;
+  top: var(--space-3);
+  bottom: var(--space-3);
   right: var(--space-1-5);
-  transform: translateY(-50%);
-  z-index: 3;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.turnRail {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: var(--space-0-5);
-  max-height: calc(100% - 24px);
-  padding: var(--space-1) 2px;
+  max-height: 100%;
+  /* Left padding acts as an invisible hover bridge between the outline popover and the rail. */
+  padding: var(--space-1-5) 2px var(--space-1-5) var(--space-2);
 }
 .turnRailTick {
   position: relative;
@@ -325,18 +333,21 @@
 }
 .turnRailBar {
   display: block;
-  width: 8px;
+  width: 10px;
   height: 2px;
   border-radius: 1px;
   background: var(--fg-faint);
-  opacity: 0.55;
+  opacity: 0.5;
   transition:
     width var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
 }
 .turnRailTick[data-steered] .turnRailBar {
-  width: 5px;
+  width: 6px;
+}
+.turnNavOpen .turnRailBar {
+  opacity: 0.35;
 }
 .turnRailTick:hover .turnRailBar,
 .turnRailTick:focus-visible .turnRailBar {
@@ -351,62 +362,160 @@
   background: var(--accent);
   opacity: 1;
 }
-.turnRailTick[data-edge="1"] .turnRailBar {
-  opacity: 0.2;
-}
-.turnRailTick[data-edge="2"] .turnRailBar {
-  opacity: 0.35;
-}
-.turnRailMore {
-  flex: none;
-  padding: 0 2px;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: var(--fs-tiny, 11px);
-  line-height: 1.3;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-.turnRailMore:hover {
-  color: var(--fg-strong);
-}
-.turnRailMore:focus-visible {
-  outline: 1px solid var(--focus-ring);
-}
-.turnRailLabel {
-  position: absolute;
-  right: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-1);
-  max-width: 240px;
-  padding: 3px var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+.turnOutline {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(312px, calc(100cqi - 44px));
+  max-height: min(420px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup);
   background: var(--bg-popup);
   box-shadow: var(--shadow-popup);
   color: var(--fg);
-  font-size: var(--fs-tiny, 11px);
-  line-height: 1.3;
-  white-space: nowrap;
-  pointer-events: none;
 }
-.turnRailNum {
+.turnOutlineHeader {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-1) var(--space-1-5);
+}
+.turnOutlineTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 22px;
+  padding: 0 var(--space-1);
+}
+.turnOutlineTitle {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.turnOutlineFilter {
+  width: 100%;
+  min-height: 24px;
+  font-size: var(--fs-small);
+}
+.turnOutlineCount {
   flex: none;
   color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.turnOutlineList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  outline: none;
+}
+.turnOutlineSpacer {
+  position: relative;
+  width: 100%;
+}
+.turnOutlineItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-2) 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.turnOutlineItem:hover {
+  background: var(--bg-tree-hover);
+}
+.turnOutlineItem:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.turnOutlineItemSteered {
+  padding-left: 22px;
+  color: var(--fg-secondary);
+}
+.turnOutlineItemSteered::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+.turnOutlineItemActive {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.turnOutlineItemActive::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.turnOutlineItemHighlighted,
+.turnOutlineItemActive:not(:hover) {
+  background: var(--bg-tree-selected);
+}
+.turnOutlineItemHighlighted:hover,
+.turnOutlineItemActive:hover {
+  background: var(--bg-tree-selected);
+}
+.turnOutlineNum {
+  flex: none;
+  min-width: 34px;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
-.turnRailPreview {
+.turnOutlineItemSteered .turnOutlineNum {
+  color: var(--fg-faint);
+}
+.turnOutlineItemActive .turnOutlineNum {
+  color: var(--link);
+  font-weight: 600;
+}
+.turnOutlineItemActive.turnOutlineItemSteered::after {
+  background: var(--link);
+  opacity: 0.4;
+}
+.turnOutlineText {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turnOutlineEmpty {
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
 }
 @container (max-width: 560px) {
   .turnRail {
     display: none;
+  }
+  .turnNavPinned .turnOutline {
+    width: min(312px, calc(100cqi - 16px));
   }
 }
 /* Your message with its actions, shown on hover. */
