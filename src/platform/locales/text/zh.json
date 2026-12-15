@@ -14266,5 +14266,10 @@
   "C++ source": "C++ 源文件",
   "C source": "C 源文件",
   "C++ header": "C++ 头文件",
-  "Environment file": "环境文件"
+  "Environment file": "环境文件",
+  "Edit postfix template": "编辑后缀模板",
+  "Key": "键",
+  "the expression before the dot,": "点号前的表达式，",
+  "other variables (repeated ones are linked).": "其他变量（重复出现的会联动）。",
+  "Only for an expression at the start of a statement": "仅用于位于语句开头的表达式"
 }

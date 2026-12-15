@@ -7450,5 +7450,10 @@
   "C++ source": "C++ source",
   "C source": "C source",
   "C++ header": "C++ header",
-  "Environment file": "Environment file"
+  "Environment file": "Environment file",
+  "Edit postfix template": "Edit postfix template",
+  "Key": "Key",
+  "the expression before the dot,": "the expression before the dot,",
+  "other variables (repeated ones are linked).": "other variables (repeated ones are linked).",
+  "Only for an expression at the start of a statement": "Only for an expression at the start of a statement"
 }

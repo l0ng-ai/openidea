@@ -270,6 +270,33 @@ describe("settings pages", () => {
     expect(usePostfixSettings.getState().disabled).not.toContain("ts.if");
   });
 
+  it("adds, edits and removes a postfix template of the selected language", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+    expect(screen.getByRole("button", { name: "Remove Template" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
+    const editor = screen.getByRole("region", { name: "Edit postfix template" });
+    fireEvent.change(within(editor).getByRole("textbox", { name: "Key" }), { target: { value: "new" } });
+    fireEvent.change(within(editor).getByRole("textbox", { name: "Template text" }), {
+      target: { value: "$EXPR$ $NAME$ = new $EXPR$();$END$" },
+    });
+    fireEvent.change(within(editor).getByRole("textbox", { name: "NAME expression" }), {
+      target: { value: "suggestVariableName()" },
+    });
+    expect(usePostfixSettings.getState().custom).toEqual([
+      expect.objectContaining({
+        group: "java",
+        key: "new",
+        body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+        variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+      }),
+    ]);
+    expect(screen.getByRole("button", { name: ".new" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Remove Template" }));
+    expect(usePostfixSettings.getState().custom).toEqual([]);
+    expect(screen.queryByRole("region", { name: "Edit postfix template" })).toBeNull();
+  });
+
   it("renders file templates", () => {
     render(<FileTemplatesPage />);
     expect(screen.getByText("Kotlin Class/File")).toBeInTheDocument();
