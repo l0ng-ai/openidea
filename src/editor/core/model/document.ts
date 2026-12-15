@@ -408,6 +408,21 @@ export class DocModel {
     return Object.fromEntries([...this.paths].map((path) => [path, value]));
   }
 
+  /** Forgets the other spellings of its path, keeping `path`; returns them. */
+  dropAliases(): string[] {
+    const dropped = [...this.paths].filter((path) => path !== this.path);
+    if (!dropped.length) return dropped;
+    for (const path of dropped) this.paths.delete(path);
+    const without = <T>(s: Record<string, T>) => {
+      const next = { ...s };
+      for (const path of dropped) delete next[path];
+      return next;
+    };
+    useDocMeta.setState(without, true);
+    useOutline.setState(without, true);
+    return dropped;
+  }
+
   /** The document is also open under `path`, another spelling of its path. */
   addPath(path: string) {
     if (this.paths.has(path)) return;
@@ -1272,7 +1287,13 @@ export class DocumentManager {
       // open without a tab: reopening shows the changes, and Save All and the exit check still
       // cover them. An untitled buffer was asked about when its tab closed.
       // Handoff to an aux editor: the sibling window already references the same document.
-      if (!handoff && model.getMeta().dirty && !isUntitledUri(model.path)) return;
+      if (!handoff && model.getMeta().dirty && !isUntitledUri(model.path)) {
+        // Kept without a tab, it answers only to its own path: another spelling (a symlink) can
+        // lead to another file by the time it is opened again, and is looked up then.
+        if (canRelease())
+          for (const path of model.dropAliases()) if (this.byPath.get(path) === model) this.byPath.delete(path);
+        return;
+      }
       if (!canRelease()) return;
       await model.sync.whenIdle();
       if (!canRelease()) return;
