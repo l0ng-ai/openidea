@@ -10,7 +10,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { getFileDecoration } from "@/workbench/contributions";
-import { installRootSync, rootBranchSuffix } from "../rootSync";
+import { installRootSync, rootBranchSuffix, rootSyncSuffix } from "../rootSync";
 import { useVcs } from "../store";
 
 const info = (head: string | null, upstream: string | null, ahead = 0, behind = 0): BranchInfo => ({
@@ -302,6 +302,42 @@ describe("installRootSync", () => {
   });
 });
 
+describe("rootSyncSuffix", () => {
+  it("labels the separator with the upstream when nothing is ahead, behind or unfetched", () => {
+    const suffix = rootSyncSuffix(info("main", "origin/main"));
+    expect(suffix?.map((s) => s.text)).toEqual(["main", "/", "∅"]);
+    expect(suffix?.[1]?.label).toBe("Up to date with origin/main");
+    expect(suffix?.[2]?.label).toBe("No local changes");
+  });
+
+  it("shows the fetch mark without a count when the upstream has unfetched changes", () => {
+    const suffix = rootSyncSuffix(info("dev", "origin/dev"), 0, true);
+    expect(suffix?.[1]).toMatchObject({
+      text: "",
+      icon: "vcs-incoming",
+      label: "Remote changes available to fetch",
+      color: "var(--git-branch-changed, var(--accent))",
+    });
+    expect(suffix?.[2]?.label).toBeUndefined();
+  });
+
+  it("shows the incoming count before the working-tree marker", () => {
+    const suffix = rootSyncSuffix(info("main", "origin/main", 0, 2), 4);
+    expect(suffix?.map((s) => s.text)).toEqual(["main", "2", "/", "4 Δ"]);
+    expect(suffix?.[1]?.label).toBe("2 incoming commits");
+    expect(suffix?.[3]).toEqual({ text: "4 Δ", label: "4 changed files", color: "var(--vcs-modified)" });
+  });
+
+  it("keeps the branch colours from the scheme for tracking and local branches", () => {
+    expect(rootSyncSuffix(info("dev", "origin/dev"))?.[0]?.color).toBe(COLORS.tracking);
+    expect(rootSyncSuffix(info("master", null))?.[0]?.color).toBe(COLORS.withoutRemote);
+  });
+
+  it("shows nothing for a detached HEAD", () => {
+    expect(rootSyncSuffix(info(null, null))).toBeNull();
+  });
+});
+
 describe("detailed Project view suffix", () => {
   const both = (on: boolean) =>
     useProject.setState({
@@ -348,7 +384,6 @@ describe("detailed Project view suffix", () => {
         },
         {
           text: "/",
-          label: "Up to date with origin/main",
           color: "var(--git-head-tags, var(--accent))",
           ...styleOf("head-tags"),
         },
