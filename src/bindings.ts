@@ -10755,6 +10755,8 @@ export type EditorSettings_Deserialize = {
 	inlineCompletion?: InlineCompletionSettings,
 	/**  Gutter icon groups turned off (`run`, `breakpoints`, `bookmarks`, `vcs`, `blame`). */
 	gutterIconsDisabled?: string[],
+	/**  Opt-in gutter icon groups (off by default, `lambda`) turned on. */
+	gutterIconsEnabled?: string[],
 	showGutterIcons?: boolean,
 	codeStyle?: CodeStyleSettings_Deserialize,
 	encodings?: EncodingSettings_Deserialize,
@@ -10822,6 +10824,8 @@ export type EditorSettings_Serialize = {
 	inlineCompletion: InlineCompletionSettings,
 	/**  Gutter icon groups turned off (`run`, `breakpoints`, `bookmarks`, `vcs`, `blame`). */
 	gutterIconsDisabled: string[],
+	/**  Opt-in gutter icon groups (off by default, `lambda`) turned on. */
+	gutterIconsEnabled: string[],
 	showGutterIcons: boolean,
 	codeStyle: CodeStyleSettings_Serialize,
 	encodings: EncodingSettings_Serialize,

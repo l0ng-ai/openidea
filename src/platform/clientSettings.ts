@@ -48,6 +48,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.codeEditing",
   "editor.inlay",
   "editor.gutterIconsDisabled",
+  "editor.gutterIconsEnabled",
   "editor.showGutterIcons",
   "editor.general.wheelZoom",
   "editor.general.wheelZoomScope",
