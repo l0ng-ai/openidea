@@ -5,7 +5,7 @@
 //! Unity's paths without touching a server.
 
 use crate::types::{CompletionItem, CompletionKind, CompletionList, Hover, Markup};
-use ide_core::{LanguageId, Location, Range, ServerId};
+use ide_core::{LanguageId, Location, Pos, Range, ServerId};
 use ide_language::shader_languages::{self, UnityKind};
 use std::path::{Component, Path, PathBuf};
 
@@ -21,7 +21,7 @@ fn item_kind(kind: UnityKind) -> CompletionKind {
     }
 }
 
-fn completion_item(doc: &shader_languages::SymbolDoc) -> CompletionItem {
+fn completion_item(doc: &shader_languages::SymbolDoc, range: Range) -> CompletionItem {
     CompletionItem {
         label: doc.name.to_string(),
         label_detail: None,
@@ -35,7 +35,7 @@ fn completion_item(doc: &shader_languages::SymbolDoc) -> CompletionItem {
         deprecated: false,
         insert_text: doc.name.to_string(),
         is_snippet: false,
-        replace_range: None,
+        replace_range: Some(range),
         replace_range_tab: None,
         additional_edits: Vec::new(),
         commit_characters: Vec::new(),
@@ -47,9 +47,13 @@ fn completion_item(doc: &shader_languages::SymbolDoc) -> CompletionItem {
 }
 
 /// Completion for a ShaderLab or HLSL document; `None` for other languages.
-pub(crate) fn completion(language: &LanguageId, text: &str, offset: usize) -> Option<CompletionList> {
+pub(crate) fn completion(language: &LanguageId, text: &str, offset: usize, pos: Pos) -> Option<CompletionList> {
     let docs = shader_languages::completion(language.as_str(), text, offset)?;
-    Some(CompletionList { is_incomplete: false, items: docs.into_iter().map(completion_item).collect() })
+    let prefix = shader_languages::word_prefix(text, offset);
+    let start = Pos::new(pos.line, pos.col.saturating_sub(prefix.encode_utf16().count() as u32));
+    let range = Range::new(start, pos);
+    let items = docs.into_iter().map(|doc| completion_item(doc, range)).collect();
+    Some(CompletionList { is_incomplete: false, items })
 }
 
 /// Hover documentation for a ShaderLab or HLSL document.
@@ -138,16 +142,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn completion_replaces_the_whole_prefix() {
+        let text = "/* 𐐀 */ #inc";
+        let list = completion(&LanguageId::new("hlsl"), text, text.len(), Pos::new(0, 13)).unwrap();
+        let item = list.items.iter().find(|item| item.label == "#include").unwrap();
+        let range = item.replace_range.unwrap();
+        assert_eq!(range.start, ide_core::Pos::new(0, 9));
+        assert_eq!(range.end, ide_core::Pos::new(0, 13));
+    }
+
+    #[test]
     fn built_in_completion_items_carry_documentation() {
         let language = LanguageId::new("hlsl");
-        let list = completion(&language, "ler", 3).unwrap();
+        let list = completion(&language, "ler", 3, Pos::new(0, 3)).unwrap();
         let item = list.items.iter().find(|item| item.label == "lerp").unwrap();
         assert_eq!(item.kind, Some(CompletionKind::Function));
         assert_eq!(item.detail.as_deref(), Some("HLSL intrinsic"));
         assert!(item.documentation.as_ref().unwrap().value.contains("Linear interpolation"));
         assert_eq!(item.server, BUILTIN_SERVER);
 
-        assert!(completion(&LanguageId::new("uss"), "col", 3).is_none());
+        assert!(completion(&LanguageId::new("uss"), "col", 3, Pos::new(0, 3)).is_none());
     }
 
     #[test]

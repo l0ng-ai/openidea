@@ -916,12 +916,12 @@ fn nest(text: &str, mut raws: Vec<Raw>) -> Vec<OutlineItem> {
     roots.into_iter().map(|idx| convert(&nodes, &index, idx)).collect()
 }
 
-fn word_prefix(text: &str, offset: usize) -> &str {
+pub fn word_prefix(text: &str, offset: usize) -> &str {
     let offset = offset.min(text.len());
     let mut start = offset;
     while start > 0 {
         let ch = text[..start].chars().next_back().unwrap_or(' ');
-        if ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '#' {
+        if ch.is_alphanumeric() || ch == '_' || ch == '#' {
             start -= ch.len_utf8();
         } else {
             break;
@@ -935,7 +935,7 @@ fn word_at(text: &str, offset: usize) -> Option<(&str, Range)> {
     let mut start = offset;
     while start > 0 {
         let ch = text[..start].chars().next_back()?;
-        if ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '#' {
+        if ch.is_alphanumeric() || ch == '_' || ch == '#' {
             start -= ch.len_utf8();
         } else {
             break;
@@ -944,7 +944,7 @@ fn word_at(text: &str, offset: usize) -> Option<(&str, Range)> {
     let mut end = offset;
     while end < text.len() {
         let ch = text[end..].chars().next()?;
-        if ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '#' {
+        if ch.is_alphanumeric() || ch == '_' || ch == '#' {
             end += ch.len_utf8();
         } else {
             break;

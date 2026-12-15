@@ -2521,7 +2521,7 @@ impl LspManager {
         let snap = self.snapshot(doc)?;
         if snap.servers.is_empty()
             && let Some(list) =
-                unity_shaders::completion(&snap.language, snap.text.as_str(), snap.text.byte_offset(pos))
+                unity_shaders::completion(&snap.language, snap.text.as_str(), snap.text.byte_offset(pos), pos)
         {
             return Ok(list);
         }
