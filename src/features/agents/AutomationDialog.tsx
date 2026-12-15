@@ -43,6 +43,7 @@ import { SkillsPicker } from "./SkillsPicker";
 import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL } from "./composerModel";
 import {
   closeAutomationDialog,
+  confirmDiscardAutomationPrompt,
   defaultAutomationsBackend,
   formatShortTimestamp,
   refreshAutomations,
@@ -752,7 +753,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     <Dialog
       open={dialog.open && promptEditor !== "tab"}
       restoreFocus={() => useAutomations.getState().promptEditor !== "tab"}
-      onClose={closeAutomationDialog}
+      onClose={async () => {
+        if (promptEditor === "inline" || (await confirmDiscardAutomationPrompt())) closeAutomationDialog();
+      }}
       title={editing ? tx("Edit Automation") : tx("New Automation")}
       width={560}
       maxHeight={760}

@@ -650,19 +650,42 @@ function serializeDraftBlock(block: JSONContent): string {
   return parsed?.length === 1 && serializeBlock(parsed[0]!) === markdown ? only.text : markdown;
 }
 
+/** Keep the precise whitespace around draft blocks while editing their contents in place. */
+export function draftSpacing(source: string, blocks: string[], doc: JSONContent) {
+  const types = doc.content?.map((block) => block.type) ?? [];
+  if (blocks.length !== types.length) return;
+  const gaps: string[] = [];
+  let offset = 0;
+  for (const block of blocks) {
+    if (!block) return;
+    const start = source.indexOf(block, offset);
+    if (start < 0 || source.slice(offset, start).trim()) return;
+    gaps.push(source.slice(offset, start));
+    offset = start + block.length;
+  }
+  const end = source.slice(offset);
+  if (end.trim()) return;
+  return { types, gaps, end };
+}
+
 /** Serializes a TipTap document, reusing unchanged source blocks in a draft. */
 export function tipTapDocToMarkdown(
   doc: JSONContent,
   trailingNewline = true,
   originalBlock?: (index: number) => string | undefined,
+  spacing?: ReturnType<typeof draftSpacing>,
 ): string {
   const blocks = doc.content ?? [];
   if (blocks.length === 1 && blocks[0]?.type === "paragraph" && !blocks[0].content?.length) {
     return "";
   }
-  const body = blocks
-    .map(originalBlock ? (block, i) => originalBlock(i) ?? serializeDraftBlock(block) : serializeBlock)
-    .join("\n\n");
+  const rendered = blocks.map(
+    originalBlock ? (block, i) => originalBlock(i) ?? serializeDraftBlock(block) : serializeBlock,
+  );
+  if (spacing && blocks.length === spacing.types.length && blocks.every((b, i) => b.type === spacing.types[i])) {
+    return rendered.map((block, i) => spacing.gaps[i]! + block).join("") + spacing.end;
+  }
+  const body = rendered.join("\n\n");
   if (!body) return "";
   return trailingNewline ? `${body}\n` : body;
 }

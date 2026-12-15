@@ -16,6 +16,7 @@ import type {
   SessionSchedule_Serialize as SessionSchedule,
 } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { ask } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -759,6 +760,26 @@ export function openAutomationDialog(opts?: {
       prefillSettings: opts?.prefillSettings ?? null,
     },
   });
+}
+
+export async function confirmDiscardAutomationPrompt(): Promise<boolean> {
+  const { dialog, draftPrompt, promptEditor } = useAutomations.getState();
+  if (
+    !dialog.open ||
+    promptEditor === "inline" ||
+    draftPrompt === (dialog.editing?.prompt.text ?? dialog.prefillPrompt)
+  )
+    return true;
+  const { button } = await ask({
+    title: tx("Unsaved prompt changes"),
+    body: tx("Discard your changes to the automation prompt?"),
+    buttons: [
+      { id: "discard", label: tx("Discard Changes") },
+      { id: "cancel", label: tx("Cancel"), primary: true },
+    ],
+    icon: "warning",
+  });
+  return button === "discard";
 }
 
 export function closeAutomationDialog(): void {

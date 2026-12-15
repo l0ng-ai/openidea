@@ -1954,6 +1954,7 @@
   "Discard Location": "Discard Location",
   "Discard changes and cancel rebase?": "Discard changes and cancel rebase?",
   "Discard local changes in affected repositories": "Discard local changes in affected repositories",
+  "Discard your changes to the automation prompt?": "Discard your changes to the automation prompt?",
   "Discard your edits and reload the staged version?": "Discard your edits and reload the staged version?",
   "Discover .NET Tests": "Discover .NET Tests",
   "Discover Maven projects automatically": "Discover Maven projects automatically",
