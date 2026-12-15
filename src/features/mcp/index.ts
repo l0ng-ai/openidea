@@ -1,5 +1,5 @@
 /** Window snapshots used by the built-in MCP tools. */
-import { activeEditor, onEditorEvent, openEditorPaths, useEditorRegistry } from "@/editor/api";
+import { contextEditor, onEditorEvent, openEditorPaths, useEditorRegistry } from "@/editor/api";
 import { commands, call, onIdeEvent, ideEventsReady } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
@@ -46,7 +46,8 @@ export function activate(): () => void {
     // Restricted Mode refuses these commands; the trust change below reschedules the report.
     if (!project || project.trusted === false) return;
     const paths = openEditorPaths();
-    const editor = activeEditor();
+    // The last text editor, so an open chat tab doesn't hide the file; `visible` tells which case it is.
+    const editor = contextEditor();
     const focused = document.hasFocus();
     const selection = editor?.view.state.selection.main;
     const doc = editor?.view.state.doc;
@@ -56,6 +57,7 @@ export function activate(): () => void {
       editor && selection && start && end
         ? {
             path: editor.ctx.path,
+            visible: useEditorRegistry.getState().editors.has(editor),
             selection: {
               start: { line: start.number - 1, col: selection.from - start.from },
               end: { line: end.number - 1, col: selection.to - end.from },

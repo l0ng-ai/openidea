@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   remote: false,
   root: "/p",
   trusted: true as boolean | undefined,
+  visible: true,
   registryChanged: () => {},
   editorChanged: () => {},
   projectChanged: () => {},
@@ -15,31 +16,37 @@ const state = vi.hoisted(() => ({
   reportOpen: vi.fn(async () => undefined),
   reportFocused: vi.fn(async () => undefined),
 }));
-vi.mock("@/editor/api", () => ({
-  openEditorPaths: () => state.paths,
-  activeEditor: () => ({
+vi.mock("@/editor/api", () => {
+  const handle = {
     ctx: { path: "/p/a.txt" },
     view: {
       state: {
-        selection: { main: state.selection },
+        get selection() {
+          return { main: state.selection };
+        },
         doc: {
           lineAt: () => ({ number: 1, from: 0 }),
           sliceString: () => "hi",
         },
       },
     },
-  }),
-  useEditorRegistry: {
-    subscribe: (fn: () => void) => {
-      state.registryChanged = fn;
+  };
+  return {
+    openEditorPaths: () => state.paths,
+    contextEditor: () => handle,
+    useEditorRegistry: {
+      getState: () => ({ editors: new Set(state.visible ? [handle] : []) }),
+      subscribe: (fn: () => void) => {
+        state.registryChanged = fn;
+        return () => {};
+      },
+    },
+    onEditorEvent: (fn: () => void) => {
+      state.editorChanged = fn;
       return () => {};
     },
-  },
-  onEditorEvent: (fn: () => void) => {
-    state.editorChanged = fn;
-    return () => {};
-  },
-}));
+  };
+});
 vi.mock("@/platform/project", () => ({
   useProject: {
     getState: () => ({ project: { root: state.root, trusted: state.trusted } }),
@@ -89,6 +96,7 @@ describe("MCP editor reports", () => {
     vi.clearAllMocks();
     state.paths = ["/p/a.txt"];
     state.selection = { from: 3, to: 5 };
+    state.visible = true;
     state.remote = false;
     state.root = "/p";
     state.trusted = true;
@@ -111,6 +119,7 @@ describe("MCP editor reports", () => {
     expect(state.reportFocused).toHaveBeenCalledWith(
       {
         path: "/p/a.txt",
+        visible: true,
         selection: {
           start: { line: 0, col: 3 },
           end: { line: 0, col: 5 },
@@ -123,6 +132,21 @@ describe("MCP editor reports", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(state.reportOpen).toHaveBeenCalledTimes(1);
     expect(state.reportFocused).toHaveBeenCalledTimes(1);
+  });
+  it("reports the file of a hidden editor with visible: false while a chat tab is active", async () => {
+    state.visible = false;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/p/a.txt", visible: false }),
+      true,
+    );
+    state.visible = true;
+    state.registryChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportFocused).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: "/p/a.txt", visible: true }),
+      true,
+    );
   });
   it.each([true, false])("reports window focus %s immediately during continuous editing", async (focused) => {
     vi.mocked(document.hasFocus).mockReturnValue(!focused);

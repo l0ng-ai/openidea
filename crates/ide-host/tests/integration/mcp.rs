@@ -293,6 +293,7 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
         "main",
         Some(FocusedEditor {
             path: path.clone().into(),
+            visible: true,
             selection: Range::new(Pos::new(1, 2), Pos::new(1, 4)),
             selected_text: "ed".into(),
         }),
@@ -313,6 +314,7 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
     let focused = h.json("get_current_file", json!({})).await;
     assert_eq!(focused["selectedText"], "ed");
     assert_eq!(focused["selection"]["startColumn"], 3);
+    assert_eq!(focused["visible"], true);
     let problems = h.json("get_file_problems", json!({"filePath":"src/a.txt","errorsOnly":false})).await;
     assert_eq!(problems["errors"][0]["description"], "reported warning");
     assert_eq!(h.json("get_project_problems", json!({})).await["files"], json!([]), "errors only by default");
@@ -323,6 +325,38 @@ async fn window_reports_supply_editor_selection_and_problems_then_disappear_on_c
     assert_eq!(h.json("get_all_open_file_paths", json!({})).await["openFiles"], json!([]));
     assert_eq!(h.json("get_current_file", json!({})).await, json!({}));
     assert_eq!(h.json("get_project_problems", json!({})).await["files"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_hidden_behind_a_chat_tab_is_still_the_current_file_and_not_visible() {
+    let h = Harness::new();
+    let path = h.root.join("src/a.txt");
+    h.host.mcp_reports.set_open_editors("main", vec![path.clone()]);
+    h.host.mcp_reports.set_focused_editor(
+        "main",
+        Some(FocusedEditor {
+            path: path.into(),
+            visible: false,
+            selection: Range::new(Pos::new(0, 0), Pos::new(0, 0)),
+            selected_text: String::new(),
+        }),
+        true,
+    );
+    let current = h.json("get_current_file", json!({})).await;
+    assert_eq!((&current["filePath"], &current["visible"]), (&json!("src/a.txt"), &json!(false)));
+    let open = h.json("get_all_open_file_paths", json!({})).await;
+    assert_eq!((&open["activeFilePath"], &open["activeFileVisible"]), (&json!("src/a.txt"), &json!(false)));
+}
+
+#[test]
+fn a_report_without_visible_means_a_shown_editor() {
+    let editor: FocusedEditor = serde_json::from_value(json!({
+        "path": "/p/a.txt",
+        "selection": { "start": { "line": 0, "col": 0 }, "end": { "line": 0, "col": 0 } },
+        "selectedText": ""
+    }))
+    .unwrap();
+    assert!(editor.visible);
 }
 
 #[tokio::test(flavor = "multi_thread")]

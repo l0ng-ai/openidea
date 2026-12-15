@@ -45,6 +45,7 @@ async fn window_editor_reports_use_document_language_dirty_state_and_focus() {
         "main",
         Some(ide_host::mcp::FocusedEditor {
             path: path.clone().into(),
+            visible: true,
             selection: Range::default(),
             selected_text: String::new(),
         }),

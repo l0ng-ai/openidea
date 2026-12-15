@@ -1742,6 +1742,12 @@ export const commands = {
 	mcpServerTools: () => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("mcp_server_tools")),
 	mcpSetFocusedEditor: (editor: {
 	path: IpcPath,
+	/**
+	 *  The file's tab is shown now. `false` while another tab (an agent chat) is active in
+	 *  its pane: the file is then the last text editor the user had. A frontend that
+	 *  doesn't send it reports only shown editors.
+	 */
+	visible?: boolean,
 	/**  Zero-based lines and UTF-16 columns, end exclusive. */
 	selection: Range,
 	selectedText: string,
@@ -11583,6 +11589,12 @@ export type FlutterVersion = {
 
 export type FocusedEditor = {
 	path: IpcPath,
+	/**
+	 *  The file's tab is shown now. `false` while another tab (an agent chat) is active in
+	 *  its pane: the file is then the last text editor the user had. A frontend that
+	 *  doesn't send it reports only shown editors.
+	 */
+	visible?: boolean,
 	/**  Zero-based lines and UTF-16 columns, end exclusive. */
 	selection: Range,
 	selectedText: string,

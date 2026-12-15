@@ -170,6 +170,11 @@ interface EditorRegistry {
   contributions: Map<string, EditorContribution>;
   /** Focused text editor, or the last focused one when focus is elsewhere. */
   active: TextEditorHandle | null;
+  /**
+   * The text editor that was last active, kept while a non-text tab (an agent chat) is the
+   * active one. Its view may be detached; read only its path and state.
+   */
+  lastText: TextEditorHandle | null;
   /** All live text editors (one per visible editor pane). */
   editors: Set<TextEditorHandle>;
 }
@@ -177,6 +182,7 @@ interface EditorRegistry {
 export const useEditorRegistry = create<EditorRegistry>(() => ({
   contributions: new Map(),
   active: null,
+  lastText: null,
   editors: new Set(),
 }));
 
@@ -279,6 +285,16 @@ export function activeEditor(): TextEditorHandle | null {
   return useEditorRegistry.getState().active;
 }
 
+/**
+ * The editor that gives the IDE context to an agent: the active text editor, else the
+ * last one that was active, so a chat tab doesn't hide the open file.
+ * Editor actions keep using `activeEditor()`.
+ */
+export function contextEditor(): TextEditorHandle | null {
+  const { active, lastText } = useEditorRegistry.getState();
+  return active ?? lastText;
+}
+
 /** Editors currently showing `path` (split panes may show the same file). */
 export function editorsFor(path: string): TextEditorHandle[] {
   return [...useEditorRegistry.getState().editors].filter((e) => e.ctx.path === path);
@@ -342,7 +358,12 @@ export function _setFocusedCellEditor(view: EditorView | null) {
 // --- called by editor/core only ---------------------------------------------
 
 export function _setActiveEditor(handle: TextEditorHandle | null) {
-  useEditorRegistry.setState({ active: handle });
+  useEditorRegistry.setState(handle ? { active: handle, lastText: handle } : { active: null });
+}
+
+/** Replaces the last text editor when its tab closes (`null`: no text tab is left). */
+export function _setLastTextEditor(handle: TextEditorHandle | null) {
+  useEditorRegistry.setState({ lastText: handle });
 }
 
 export function _addEditor(handle: TextEditorHandle) {

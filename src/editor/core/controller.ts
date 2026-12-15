@@ -16,12 +16,15 @@ import {
   _provideNavigationHistory,
   _provideOpenEditorPaths,
   _setActiveEditor,
+  _setLastTextEditor,
   focusedCellEditor,
+  useEditorRegistry,
   isLibraryPath,
   markLibraryFile,
   shownLine,
   type DocumentAttachmentOptions,
   type NavigationLocation,
+  type TextEditorHandle,
 } from "@/editor/api";
 import {
   clearProjectViewLead,
@@ -696,6 +699,10 @@ export class EditorController implements SlotHost {
       }
     }
 
+    // The last text editor goes with its tab: another pane's visible editor takes over.
+    const lastTab = useEditorRegistry.getState().lastText?.tabId;
+    if (lastTab && !live.has(lastTab)) _setLastTextEditor(this.visibleTextHandle(next));
+
     // Active editor follows the active pane's active tab.
     const tab = this.activeTabOf(next);
     if (prev.activePane !== next.activePane || this.activeTabOf(prev)?.id !== tab?.id) clearProjectViewLead();
@@ -839,6 +846,17 @@ export class EditorController implements SlotHost {
         if (this.activeTabOf()?.id === active.id) this.focus();
       }
     }
+  }
+
+  /** The editor of the active text tab of a pane: the active pane first. */
+  private visibleTextHandle(s: TabsState): TextEditorHandle | null {
+    const panes = [s.activePane, ...paneIds(s).filter((id) => id !== s.activePane)];
+    for (const id of panes) {
+      const tab = s.panes[id]?.tabs.find((t) => t.id === s.panes[id]?.active);
+      const handle = tab && isTextTab(tab) ? this.slots.get(tab.id)?.handle : null;
+      if (handle) return handle;
+    }
+    return null;
   }
 
   private activeTabOf(s: TabsState = useTabs.getState()): Tab | null {

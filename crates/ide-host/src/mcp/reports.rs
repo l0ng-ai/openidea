@@ -18,9 +18,18 @@ pub struct FileProblems {
 #[serde(rename_all = "camelCase")]
 pub struct FocusedEditor {
     pub path: IpcPath,
+    /// The file's tab is shown now. `false` while another tab (an agent chat) is active in
+    /// its pane: the file is then the last text editor the user had. A frontend that
+    /// doesn't send it reports only shown editors.
+    #[serde(default = "shown")]
+    pub visible: bool,
     /// Zero-based lines and UTF-16 columns, end exclusive.
     pub selection: Range,
     pub selected_text: String,
+}
+
+fn shown() -> bool {
+    true
 }
 
 #[derive(Default)]

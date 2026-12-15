@@ -12,6 +12,7 @@ pub fn tools() -> Vec<Tool> {
         Tool::new(
             "get_all_open_file_paths",
             "Returns active editor's and other open editors' file paths relative to the project root.
+`activeFilePath` is the last text editor the user used; `activeFileVisible` is false when another tab, such as this chat, is shown instead.
 
 Use this tool to explore current open editors.",
             open_editors,
@@ -20,6 +21,7 @@ Use this tool to explore current open editors.",
         Tool::new(
             "get_current_file",
             "Returns the focused editor's file and selection reported by the IDE.
+While another tab, such as this chat, is shown, it returns the last text editor the user used and `visible: false`; `visible` is true when the file's tab is shown.
 Selection lines and UTF-16 columns are 1-based, end exclusive.
 Selected text is limited to 65536 UTF-16 units.",
             current_file,
@@ -66,7 +68,8 @@ async fn open_editors(call: Call) -> IdeResult<Output> {
     let open = call.host.mcp_reports.editors(&windows);
     let active = call.host.mcp_reports.focused(call.window()).filter(|e| paths.matches_path(&e.path.0));
     Output::json(json!({
-        "activeFilePath": active.map(|e| call.display(&e.path.0)),
+        "activeFilePath": active.as_ref().map(|e| call.display(&e.path.0)),
+        "activeFileVisible": active.as_ref().map(|e| e.visible),
         "openFiles": open.iter().filter(|p| paths.matches_path(p)).map(|p| call.display(p)).collect::<Vec<_>>(),
     }))
 }
@@ -77,7 +80,7 @@ async fn current_file(call: Call) -> IdeResult<Output> {
     Output::json(match editor {
         None => json!({}),
         Some(e) => json!({
-            "filePath": call.display(&e.path.0), "selectedText": e.selected_text,
+            "filePath": call.display(&e.path.0), "visible": e.visible, "selectedText": e.selected_text,
             "selection": {
                 "startLine": e.selection.start.line + 1, "startColumn": e.selection.start.col + 1,
                 "endLine": e.selection.end.line + 1, "endColumn": e.selection.end.col + 1,
