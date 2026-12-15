@@ -154,47 +154,71 @@ const applyPendingBlock = EditorState.transactionExtender.of((tr) => {
   return { effects: setBlock.of(block) };
 });
 
-/** Mouse rectangular (block) selection in visible columns, for the drags `filter` accepts. */
-export function blockMouseSelection(filter: (e: MouseEvent) => boolean, options?: { extend?: boolean }): Extension {
-  return EditorView.mouseSelectionStyle.of((view, event): MouseSelectionStyle | null => {
-    if (!filter(event)) return null;
-    let start = blockPointAt(view, event);
-    let startSel = view.state.selection;
-    let anchor = options?.extend ? blockAnchor(view.state) : null;
-    let mustSelect = !view.hasFocus;
-    return {
-      update(update) {
-        if (!update.docChanged) return;
-        const mapLine = (n: number) =>
-          update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
-        start = { line: mapLine(start.line), col: start.col };
-        if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
-        startSel = startSel.map(update.changes);
-      },
-      get(e, extend, multiple) {
-        if (extend && anchor) {
-          const head = blockPointAt(view, e);
-          const next: Block = {
-            anchorLine: anchor.line,
-            anchorCol: anchor.col,
-            headLine: head.line,
-            headCol: head.col,
-          };
-          const selection = blockSelection(view.state, next);
-          const willDispatch = mustSelect || !selection.eq(view.state.selection);
-          mustSelect = false;
-          if (willDispatch) pendingBlock.set(view.state, next);
-          else pendingBlock.delete(view.state);
-          return selection;
-        }
+/**
+ * The rectangular-drag selection style for a press at `event`. Built when the drag
+ * starts, or when the rectangular modifier is pressed once the drag is under way
+ * (see `rectOnModifierPress`).
+ */
+export function blockStyle(
+  view: EditorView,
+  event: MouseEvent,
+  options?: { extend?: boolean; additive?: boolean; transform?: boolean },
+): MouseSelectionStyle {
+  let start = blockPointAt(view, event);
+  let startSel = view.state.selection;
+  let anchor = options?.extend ? blockAnchor(view.state) : null;
+  let mustSelect = !view.hasFocus;
+  const pressPos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  return {
+    update(update) {
+      if (!update.docChanged) return;
+      const mapLine = (n: number) =>
+        update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
+      start = { line: mapLine(start.line), col: start.col };
+      if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
+      startSel = startSel.map(update.changes);
+    },
+    get(e, extend, multiple) {
+      if (extend && anchor) {
+        const head = blockPointAt(view, e);
+        const next: Block = {
+          anchorLine: anchor.line,
+          anchorCol: anchor.col,
+          headLine: head.line,
+          headCol: head.col,
+        };
+        const selection = blockSelection(view.state, next);
+        const willDispatch = mustSelect || !selection.eq(view.state.selection);
         mustSelect = false;
-        pendingBlock.delete(view.state);
-        const ranges = rectangleRanges(view.state, start, blockPointAt(view, e));
-        if (!ranges.length) return startSel;
-        return EditorSelection.create(multiple ? ranges.concat(startSel.ranges) : ranges);
-      },
-    };
-  });
+        if (willDispatch) pendingBlock.set(view.state, next);
+        else pendingBlock.delete(view.state);
+        return selection;
+      }
+      mustSelect = false;
+      pendingBlock.delete(view.state);
+      const ranges = rectangleRanges(view.state, start, blockPointAt(view, e));
+      if (!ranges.length) return startSel;
+      // `transform`: the range being dragged becomes the rectangle — its first row covers it,
+      // so it is not left behind as a duplicate. Carets placed before this drag are kept.
+      if (options?.transform === true) {
+        const kept = startSel.ranges.filter((r) => r.anchor !== pressPos);
+        return EditorSelection.create([...ranges, ...kept]);
+      }
+      // A rectangular selection that opted in (`additive`) adds to the carets already there
+      // instead of replacing them: a drag with multiple carets keeps them and appends the
+      // rectangle's ranges as new carets. A single selection is replaced by the rectangle.
+      const additive = multiple || (options?.additive === true && startSel.ranges.length > 1);
+      return EditorSelection.create(additive ? ranges.concat(startSel.ranges) : ranges);
+    },
+  };
+}
+
+/** Mouse rectangular (block) selection in visible columns, for the drags `filter` accepts. */
+export function blockMouseSelection(
+  filter: (e: MouseEvent) => boolean,
+  options?: { extend?: boolean; additive?: boolean },
+): Extension {
+  return EditorView.mouseSelectionStyle.of((view, event) => (filter(event) ? blockStyle(view, event, options) : null));
 }
 
 function viewOf(e: MouseEvent): EditorView | null {
