@@ -2,7 +2,7 @@
 import type { AgentTaskOrganization } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
-import { EMPTY_ORGANIZE, parseOrganize, pruneOrganize, saveOrganize, type TaskOrganize } from "./organize";
+import { parseOrganize, pruneOrganize, saveOrganize, type TaskOrganize } from "./organize";
 import { useAgents } from "./storeState";
 
 type Change = (list: TaskOrganize) => TaskOrganize;
@@ -61,6 +61,9 @@ async function sync(session: Session) {
       const count = session.pending.length;
       const next = session.pending.reduce((list, edit) => edit(list), session.saved);
       const list = pruneOrganize(next, useAgents.getState().tasks.values());
+      // An empty list is what the host itself sent, cached: seeding it would replace another
+      // device's list that has not reached the host yet.
+      const empty = !list.groups.length && !list.pinned.length && !Object.keys(list.order ?? {}).length;
       // A competing window may have won the previous revision. Retry the user's
       // operations against its list, never a stale replacement of the whole list.
       // oxlint-disable-next-line no-await-in-loop
@@ -68,7 +71,7 @@ async function sync(session: Session) {
         commands.agentOrganize(
           session.root,
           Math.max(0, session.revision),
-          !count && list === EMPTY_ORGANIZE ? null : { ...list, order: list.order ?? {} },
+          !count && empty ? null : { ...list, order: list.order ?? {} },
         ),
       );
       if (active !== session) return;
