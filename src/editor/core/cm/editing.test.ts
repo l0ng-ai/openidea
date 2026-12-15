@@ -32,6 +32,7 @@ import { restructuredtextLanguage } from "./restructuredtext";
 import { commentBlock, enterInLineComment, lineCommentStyle } from "./comments";
 import { languages } from "@codemirror/language-data";
 import { java } from "@codemirror/lang-java";
+import { javascript as javascriptLanguage } from "@codemirror/lang-javascript";
 
 /** Brace languages in miniature: one unit deeper after a line ending in `{`. */
 const javascript = () =>
@@ -261,6 +262,18 @@ describe("toggle case", () => {
     expect(v.state.doc.toString()).toBe("foobar");
     toggleCase(v);
     expect(v.state.doc.toString()).toBe("FOOBAR");
+  });
+
+  it("ignores the hex digits of escapes when choosing the direction (#10293)", () => {
+    for (const escape of ["\\u00AF", "\\xFF"]) {
+      const v = make(`"abc${escape}"`, javascriptLanguage());
+      v.dispatch({ selection: EditorSelection.range(0, v.state.doc.length) });
+      ensureSyntaxTree(v.state, v.state.doc.length);
+      toggleCase(v);
+      expect(v.state.doc.toString()).toBe(`"ABC${escape}"`);
+      toggleCase(v);
+      expect(v.state.doc.toString()).toBe(`"abc${escape}"`);
+    }
   });
 
   it("keeps the full selection when case conversion changes its length", () => {
