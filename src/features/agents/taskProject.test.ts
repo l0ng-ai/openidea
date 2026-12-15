@@ -232,6 +232,47 @@ it("ignores a delayed task list from the project the phone left", async () => {
   expect(useAgents.getState().organize.pinned).toEqual([]);
 });
 
+type Organization = { groups: { id: string; name: string }[]; groupOf: Record<string, string>; pinned: string[] };
+/** The project host's task list, as `agent_organize` keeps it: a write lands only at the current revision. */
+function sharedHost() {
+  const lists = new Map<string, [number, Organization]>();
+  backend.organize.mockImplementation((root: string, revision: number, next: Organization | null) => {
+    const [current, saved] = lists.get(root) ?? [0, { groups: [], groupOf: {}, pinned: [] }];
+    if (!next || current !== revision) return Promise.resolve(ok([false, current, saved]));
+    lists.set(root, [current + 1, next]);
+    return Promise.resolve(ok([true, current + 1, next]));
+  });
+  return { list: (root: string) => lists.get(root) };
+}
+
+it("keeps another desktop's groups when this one first synced an empty list", async () => {
+  const host = sharedHost();
+  backend.tasks = records;
+  // Desktop B has no groups: it opens the project twice, from the list it cached the first time.
+  await connect();
+  disconnect();
+  await connect();
+  disconnect();
+  // Desktop A, with the groups it kept before the host shared them, opens the project.
+  localStorage.clear();
+  saveOrganize("/project-a", layout);
+  await connect();
+  expect(useAgents.getState().organize).toEqual(layout);
+  expect(host.list("/project-a")?.[1]).toEqual(layout);
+});
+
+it("still shares an empty list when the last pin is removed", async () => {
+  const host = sharedHost();
+  backend.tasks = records;
+  saveOrganize("/project-a", { groups: [], groupOf: {}, pinned: ["a"] });
+  await connect();
+  expect(host.list("/project-a")).toEqual([1, { groups: [], groupOf: {}, pinned: ["a"], order: {} }]);
+  pinTasks(["a"], false);
+  await vi.waitFor(() =>
+    expect(host.list("/project-a")).toEqual([2, { groups: [], groupOf: {}, pinned: [], order: {} }]),
+  );
+});
+
 it("shares manual unread marks and clears completed tasks read on another device", async () => {
   backend.markUnread.mockResolvedValue(ok(null));
   await connect();

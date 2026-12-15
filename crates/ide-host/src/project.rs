@@ -935,6 +935,9 @@ impl Host {
                     // the signal. A `git clone` / `git init` inside the project already arrives
                     // through the `.git` paths above; this covers the whole tree being brought in.
                     git_dirs |= batch.created.iter().any(|p| p.join(".git").exists());
+                    // A repository folder or symlink removed from the project: removing a symlink
+                    // reports only the link path itself, not a `.git` entry inside it.
+                    git_dirs |= batch.removed.iter().any(|p| known.iter().any(|r| r == p || r.starts_with(p)));
                     // Build files, conventional folders, or linked Git worktrees changed: re-detect roots.
                     let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
                     let touched: Vec<&Path> = touched.collect();
@@ -2013,9 +2016,13 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
 }
 
 fn repository_excluded(project_root: &Path, repo_root: &Path, mappings: &VcsMappings) -> bool {
+    let repo_canon = dunce::canonicalize(repo_root).ok();
     mappings.excluded.iter().any(|entry| {
         let excluded = VcsMappings::resolve(project_root, entry);
-        excluded == repo_root || dunce::canonicalize(excluded).is_ok_and(|path| path == repo_root)
+        excluded == repo_root
+            || dunce::canonicalize(&excluded)
+                .ok()
+                .is_some_and(|path| path == repo_root || repo_canon.as_deref() == Some(path.as_path()))
     })
 }
 
@@ -2376,7 +2383,8 @@ impl Project {
         Ok(Some(self.repos().at_root(repo.root()).cloned().unwrap_or_else(|| Arc::new(repo))))
     }
 
-    /// Resolves a file reached through a symlink under one of the workspace project folders.
+    /// Resolves a file reached through a symlink that is not already directly owned by a
+    /// registered Git repository under one of the workspace project folders.
     pub(crate) fn linked_file_target(&self, path: &Path) -> Option<PathBuf> {
         let project_root = self.root_of(path);
         let relative = path.strip_prefix(&project_root).ok()?;
@@ -2387,9 +2395,17 @@ impl Project {
         if target == path || !target.is_file() {
             return None;
         }
+        // When a registered repository (such as a symlinked repository root) already owns `path`,
+        // only symlinks strictly below that repository's root need the unregistered fallback.
+        let stop = self
+            .repos()
+            .for_path(path)
+            .filter(|repo| path.starts_with(repo.root()))
+            .map(|repo| repo.root().to_path_buf())
+            .unwrap_or(project_root);
         // A different spelling of the same path is not by itself evidence of a symlink.
         path.ancestors()
-            .take_while(|ancestor| *ancestor != project_root.as_path())
+            .take_while(|ancestor| *ancestor != stop.as_path())
             .any(|ancestor| ancestor.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()))
             .then_some(target)
     }
@@ -4312,7 +4328,22 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
     if repos.is_empty() || paths.is_empty() {
         return None;
     }
-    let meta: Vec<(&Path, Option<[PathBuf; 2]>)> = repos.iter().map(|r| (r.root(), r.metadata_dirs().ok())).collect();
+    let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let matches_dir = |path: &Path, raw: &Path, canon: &Path| {
+        path.starts_with(raw)
+            .then_some(raw.as_os_str().len())
+            .or_else(|| path.starts_with(canon).then_some(canon.as_os_str().len()))
+    };
+    let meta: Vec<_> = repos
+        .iter()
+        .map(|r| {
+            let dirs = r.metadata_dirs().ok().map(|[git_dir, common_dir]| {
+                let canon = [canonical(&git_dir), canonical(&common_dir)];
+                ([git_dir, common_dir], canon)
+            });
+            (r.root(), dirs)
+        })
+        .collect();
     let mut matched: Vec<PathBuf> = Vec::new();
     let mut push_unique = |root: &Path| {
         if !matched.iter().any(|r| r == root) {
@@ -4325,15 +4356,15 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
         let best_git_dir = meta
             .iter()
             .filter_map(|(root, dirs)| {
-                let git_dir = &dirs.as_ref()?[0];
-                path.starts_with(git_dir).then_some((*root, git_dir.as_os_str().len()))
+                let (raw, canon) = dirs.as_ref()?;
+                matches_dir(path, &raw[0], &canon[0]).map(|len| (*root, len))
             })
             .max_by_key(|(_, len)| *len);
         // Check whether `path` sits inside any repository's shared `common_dir` outside another
         // worktree's private `git_dir` (e.g. `refs/heads/*`, `packed-refs`, `config`).
         let specific_worktree = meta.iter().any(|(_, dirs)| {
-            let Some([git_dir, common_dir]) = dirs else { return false };
-            git_dir != common_dir && path.starts_with(git_dir)
+            let Some((raw, canon)) = dirs else { return false };
+            canon[0] != canon[1] && matches_dir(path, &raw[0], &canon[0]).is_some()
         });
         let mut hit = false;
         if specific_worktree {
@@ -4346,8 +4377,8 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
             let common_len = meta
                 .iter()
                 .filter_map(|(_, dirs)| {
-                    let common_dir = &dirs.as_ref()?[1];
-                    path.starts_with(common_dir).then_some(common_dir.as_os_str().len())
+                    let (raw, canon) = dirs.as_ref()?;
+                    matches_dir(path, &raw[1], &canon[1])
                 })
                 .max();
             if let Some(best_len) = common_len {
@@ -4372,9 +4403,8 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
                     }
                 } else {
                     for (root, dirs) in &meta {
-                        if let Some([_, common_dir]) = dirs
-                            && common_dir.as_os_str().len() == best_len
-                            && path.starts_with(common_dir)
+                        if let Some((raw, canon)) = dirs
+                            && matches_dir(path, &raw[1], &canon[1]) == Some(best_len)
                         {
                             push_unique(root);
                             hit = true;
@@ -5149,6 +5179,17 @@ mod external_git_metadata_tests {
         assert_eq!(shared, expected);
         // An unmatched path falls back to None (project-wide refresh).
         assert_eq!(super::affected_repo_roots(&repos, &[base.join("unrelated/.git/index")]), None);
+
+        #[cfg(unix)]
+        {
+            let link = base.join("workspace/linked-b");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&repo_b, &link).unwrap();
+            let linked = vec![Arc::new(ide_vcs::Repo::discover(&link).unwrap().unwrap())];
+            // MetadataWatch reports canonical paths from the target's `.git` directory.
+            assert_eq!(super::affected_repo_roots(&linked, &[b_git.join("index")]), Some(vec![link.clone()]));
+            assert_eq!(super::affected_repo_roots(&linked, &[b_git.join("refs/heads/main")]), Some(vec![link]));
+        }
     }
 }
 

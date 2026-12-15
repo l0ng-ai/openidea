@@ -153,7 +153,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
     let mailmap = repo.config_snapshot().string("mailmap.file").and_then(|f| config_file(r, f.as_ref()));
     // Watchers report canonical paths; configured ones may hold `..` (a linked worktree's
     // `commondir`).
-    let inputs = [repo.common_dir().to_path_buf()]
+    let inputs = [r.git_dir.clone(), repo.common_dir().to_path_buf()]
         .into_iter()
         .chain(configured_ignore_revs(r))
         .chain(mailmap)

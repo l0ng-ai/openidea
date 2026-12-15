@@ -9,7 +9,7 @@ import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { shortcutLabel } from "@/platform/keymap";
-import { usePlatform } from "@/platform/platformInfo";
+import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
@@ -473,15 +473,24 @@ function UiOptionsGrid() {
   );
 }
 
+/** Smooth scrolling's hint; on Wayland WebKitGTK 2.54+ animates wheel scrolling itself and ignores the setting. */
+export function smoothScrollingHint(wayland: boolean, webkitVersion: string | null): string {
+  if (wayland && webkitGtkAtLeast(webkitVersion, 2, 54))
+    return "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.";
+  return "Animates each mouse wheel step. Turn it off if scrolling stutters";
+}
+
 /** Linux (with desktop) only: WebKitGTK's wheel animation */
 function SmoothScrollingRow() {
   const linux = usePlatform((s) => s.os === "linux");
+  const wayland = usePlatform((s) => s.wayland);
+  const webkitVersion = usePlatform((s) => s.webkitVersion);
   if (!isTauri() || !linux) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"
       label="Smooth scrolling"
-      hint="Animates each mouse wheel step. Turn it off if scrolling stutters"
+      hint={smoothScrollingHint(wayland, webkitVersion)}
     />
   );
 }

@@ -33,6 +33,7 @@ import { ImageStrip } from "../ImageStrip";
 import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
+import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
@@ -309,7 +310,7 @@ interface StreamProps {
   subagent: SubagentEntry | null;
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
-  onInspectTurn?: (turn: number) => void;
+  traceEntry?: number;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -400,7 +401,7 @@ export function Stream({
   subagent,
   rootCardIndex,
   onOpenSubagent,
-  onInspectTurn,
+  traceEntry,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -1046,7 +1047,7 @@ export function Stream({
     const pendingRuns: number[] = [];
     // Seed currentTurn from the latest non-steered prompt before the rendered slice so a
     // ProcessRun whose prompt is scrolled out of the initial window still maps to its real turn.
-    let currentTurn = 0;
+    let currentTurn = firstTurn(entries);
     const firstRowIndex = rows[0]?.index ?? 0;
     for (let i = firstRowIndex - 1; i >= 0; i--) {
       const e = entries[i];
@@ -1096,14 +1097,14 @@ export function Stream({
           busy={busy}
           thinking={thinking}
           planSteps={runPlans.get(row.index) ?? null}
-          turnIndex={runTurns.get(row.index) ?? 1}
-          onInspectTurn={onInspectTurn}
+          turnIndex={subagent ? undefined : runTurns.get(row.index)}
+          offset={offset}
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, onInspectTurn, onDiagramDrawn, renderRow],
+    [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, subagent, offset, onDiagramDrawn, renderRow],
   );
   const providers = useAgents((s) => s.providers);
   // Build markers from all entries so the turn rail still represents the whole conversation
@@ -1196,6 +1197,38 @@ export function Stream({
       jumpToTurn(target);
     }
   }, [jumpToTurn, start, offset]);
+  // A trace can target a folded tool in a page that hasn't been mounted yet.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !entries || traceEntry == null) return;
+    if (traceEntry < offset) {
+      void loadEarlierEntries(task.id, null, traceEntry);
+      return;
+    }
+    const index = traceEntry - offset;
+    if (index < start) {
+      setShown((n) => Math.max(n, entries.length - index + ENTRY_BATCH));
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      useObservabilityUi.setState({ jump: undefined });
+      const group = [...el.querySelectorAll<HTMLElement>(":scope > [data-entry-index]")].find(
+        (row) =>
+          Number(row.dataset.entryIndex) <= traceEntry &&
+          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= traceEntry,
+      );
+      if (!group) return;
+      follow.release(el.scrollTop);
+      shownRow.current = null;
+      const fold = group.querySelector<HTMLDetailsElement>("details");
+      if (fold && !fold.open) fold.querySelector<HTMLElement>(":scope > summary")?.click();
+      const target = group.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? group;
+      target.scrollIntoView({ block: "center" });
+      follow.release(el.scrollTop);
+      updateJumpVisibility(el);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [traceEntry, task.id, entries, offset, start, follow, updateJumpVisibility]);
   const paintRow = useCallback(
     (row: ConversationRow) => {
       const index = subagent ? (rootCardIndex ?? -1) : offset + row.index;

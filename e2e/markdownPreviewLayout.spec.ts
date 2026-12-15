@@ -464,7 +464,8 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
 
   const preview = page.getByRole("document", { name: "Markdown preview" });
   const copies = preview.getByRole("button", { name: /^(Copy Code|Copied!)$/ });
-  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  // Windows clipboard reads expose CRLF; keep all code whitespace except that platform newline spelling.
+  const readClipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"));
   await expect(copies).toHaveCount(4);
   await expect(preview.locator("pre")).toHaveCount(6);
   await page.mouse.move(0, 0);

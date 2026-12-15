@@ -736,10 +736,11 @@ mod tests {
         let all = repo.log(&crate::LogQuery::default()).unwrap();
         let other = all.iter().find(|c| c.author == "Other Name").expect("the unmapped author stays raw");
         assert_eq!(other.email, "other@example.com");
-        // The User filter lists the canonical identity once, without the variant duplicate.
+        // The User filter lists the canonical identity once, without the variant duplicate,
+        // newest first.
         assert_eq!(
             repo.log_users().unwrap(),
-            ["Canonical Name <canonical@example.com>", "Other Name <other@example.com>"]
+            ["Other Name <other@example.com>", "Canonical Name <canonical@example.com>"]
         );
         // A filter run before the edit finds nothing under the name the edit introduces.
         let renamed = crate::LogQuery { authors: vec!["renamed".into()], summary_only: true, ..Default::default() };
