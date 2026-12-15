@@ -59,6 +59,7 @@ import { activate as database } from "./database";
 import { activate as graphql } from "./graphql";
 import { activate as deployment } from "./deployment";
 import { activate as agents } from "./agents";
+import { activate as idleRelease } from "./idle-release";
 import { activate as vim } from "./vim";
 import { activate as ssh } from "./ssh";
 import { activate as lspMessages } from "./lsp-messages";
@@ -125,6 +126,7 @@ const features: Array<[string, Activate]> = [
   ["graphql", graphql],
   ["deployment", deployment],
   ["agents", agents],
+  ["idle-release", idleRelease],
   ["vim", vim],
   ["ssh", ssh],
   ["lsp-messages", lspMessages],

@@ -1181,6 +1181,8 @@ window_open_projects                         always             desktop      bin
 window_open_remote                           always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
 window_ready_to_close                        always             desktop      bindings async
+window_release_close_pending                 always             desktop      bindings sync
+window_release_webview                       always             desktop      bindings sync
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
 window_start_dictation                       always             desktop      bindings sync

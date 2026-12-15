@@ -3612,6 +3612,16 @@ export const commands = {
 	 *  batch/tab group so they hide together in one frame. Returns `false` if the batch was cancelled.
 	 */
 	windowReadyToClose: () => __TAURI_INVOKE<boolean>("window_ready_to_close"),
+	/**
+	 *  Called by every project window's page once it started (with its project or not): forgets the
+	 *  release, and tells whether a close loaded the page, so it runs the close flow now.
+	 */
+	windowReleaseClosePending: () => __TAURI_INVOKE<boolean>("window_release_close_pending"),
+	/**
+	 *  Navigates this project window to a blank page; `false` when it must stay loaded.
+	 *  `docs`: the documents the page holds open, released with it (the loaded page opens them again).
+	 */
+	windowReleaseWebview: (docs: DocId[]) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_release_webview", { docs })),
 	/**  Appearance › Smooth scrolling for this window's web view (Linux only) */
 	windowSetSmoothScrolling: (enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_smooth_scrolling", { enabled })),
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
@@ -11780,6 +11790,12 @@ export type GeneralSettings = {
 	/**  Save all files after `idle_seconds` without input. */
 	saveOnIdle?: boolean,
 	idleSeconds?: number,
+	/**
+	 *  A project window left unfocused for `release_idle_window_minutes` drops its page to free
+	 *  the WebView's memory; it loads again when focused.
+	 */
+	releaseIdleWindows?: boolean,
+	releaseIdleWindowMinutes?: number,
 	dateFormat?: DateFormatSettings,
 	/**
 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,

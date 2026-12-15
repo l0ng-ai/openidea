@@ -2684,3 +2684,18 @@ fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after(
     assert!(history.restore_deleted(&path, &saved.id).unwrap());
     assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
 }
+
+/// A window that unloads its page releases only documents without unsaved edits.
+#[test]
+fn close_if_clean_keeps_a_dirty_document() {
+    let f = fixture();
+    let path = f.root.join("idle.txt");
+    fs::write(&path, "idle\n").unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    f.docs.edit(doc.id, doc.version, change(0, 0, "x")).unwrap();
+    assert!(!f.docs.close_if_clean(doc.id));
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "xidle\n");
+    f.docs.save(doc.id).unwrap();
+    assert!(f.docs.close_if_clean(doc.id));
+    assert!(f.docs.snapshot(doc.id).is_err());
+}

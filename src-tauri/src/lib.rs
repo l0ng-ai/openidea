@@ -14,6 +14,7 @@ mod commands;
 mod dev;
 mod dictation;
 mod events;
+mod idle_release;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -272,6 +273,7 @@ pub fn run() {
             windows::report_cli_error(app.handle(), error);
         }
         app.manage(application_focus::ApplicationFocus::default());
+        app.manage(idle_release::Released::default());
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
@@ -293,7 +295,7 @@ pub fn run() {
         Ok(())
     })
     .on_window_event(|window, event| match event {
-        tauri::WindowEvent::CloseRequested { .. } => {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             // Close and exit paths are logged: a window that closes on its own is otherwise silent.
             let quitting = window.try_state::<WindowsState>().is_some_and(|w| w.quitting());
             tracing::info!(window = window.label(), quitting, "window close requested");
@@ -303,6 +305,9 @@ pub fn run() {
                 let _ = window.destroy();
                 return;
             }
+            if idle_release::close_requested(window, api) {
+                return;
+            }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
             if let Some(w) = window.try_state::<WindowsState>() {
@@ -310,6 +315,7 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            idle_release::focused(window.app_handle(), window.label());
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);
@@ -373,6 +379,7 @@ pub fn run() {
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.forget(window.label());
             }
+            idle_release::forget(window.app_handle(), window.label());
             if windows::auxiliary_parent(window.label()).is_none() {
                 windows::continue_quit(window.app_handle(), Some(window.label()));
             }

@@ -31,6 +31,7 @@ import {
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
   IDLE_LIMITS,
+  RELEASE_IDLE_WINDOW_LIMITS,
   PROJECT_COLOR_STRENGTH,
   TREE_STICKY_MAX_ROWS,
   type Antialiasing,
@@ -1403,6 +1404,27 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             key: "general.closeTabsWithWindow",
             label: "Close all editor tabs when the window closes",
             hint: "Files left open are not restored the next time that project or a standalone file is opened.",
+          },
+        ],
+      },
+      {
+        title: "Memory",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.releaseIdleWindows",
+            label: "Unload project windows left in the background",
+            hint: "Frees the memory of a window's page; it loads again when you return to it. Windows with unsaved changes, a terminal or something running stay loaded.",
+            children: [
+              {
+                kind: "number",
+                key: "general.releaseIdleWindowMinutes",
+                label: "After not being focused for",
+                ...RELEASE_IDLE_WINDOW_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
           },
         ],
       },

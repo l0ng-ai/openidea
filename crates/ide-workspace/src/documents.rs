@@ -954,6 +954,17 @@ impl Documents {
         }
     }
 
+    /// Closes `doc` unless it has unsaved changes, in one step so an edit cannot land between the
+    /// check and the close; `false` when it stays open.
+    pub fn close_if_clean(&self, doc: DocId) -> bool {
+        let _operation = self.operations.lock();
+        if self.is_dirty(doc).unwrap_or(true) {
+            return false;
+        }
+        self.close(doc);
+        true
+    }
+
     /// Releases client-held document references when a remote window disconnects:
     /// clean documents close so external changes on disk are picked up cleanly on
     /// reopen, while dirty buffers remain registered (`refs = 0`) so reconnecting

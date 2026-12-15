@@ -1,0 +1,114 @@
+/**
+ * With `general.releaseIdleWindows` on, a project window left unfocused for `general.releaseIdleWindowMinutes` drops its
+ * page to free the WebView's memory, unless something in it could not come back. The backend keeps
+ * the project open and loads the page again when the window is focused or closed
+ * (`src-tauri/src/idle_release.rs`).
+ */
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { inputDirty } from "@/editor/core/model/customDocuments";
+import { getContext } from "@/platform/context";
+import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { startupLaunchHandled, useProject } from "@/platform/project";
+import { isRemoteWindow } from "@/platform/remote";
+import { maybeEditorService, runningAgentTasks, runningProcesses, useContributions } from "@/workbench/contributions";
+
+/** A window that cannot release now tries again this much later. */
+const RETRY_MS = 5 * 60_000;
+
+/** Documents the backend reports dirty in this window, like the close guard tracks them. */
+const dirtyDocs = new Set<number>();
+/** A Run or Debug session ran in this page: its console and results live only here. */
+let ranSomething = false;
+
+/** Minutes a window may stay unfocused before it unloads; 0 when the setting is off. */
+export function idleReleaseMinutes(
+  settings: { general?: { releaseIdleWindows?: boolean; releaseIdleWindowMinutes?: number } } | null,
+): number {
+  const general = settings?.general;
+  if (general?.releaseIdleWindows !== true) return 0;
+  const minutes = general.releaseIdleWindowMinutes;
+  return typeof minutes === "number" && Number.isFinite(minutes) && minutes >= 1 ? minutes : 30;
+}
+
+/** What the page alone holds that a reload would lose: unsaved edits, drafts, an open dialog, output. */
+function holdsPageState(): boolean {
+  const { project, lightEdit } = useProject.getState();
+  if (!project || lightEdit || isRemoteWindow() || ranSomething || dirtyDocs.size) return true;
+  if (document.querySelector('[aria-modal="true"]') || getContext()["agentDraftUnsaved"]) return true;
+  const editor = maybeEditorService();
+  if (!editor || editor.dirtyDocumentIds?.().length || editor.untitledDirtyDocumentIds?.().length) return true;
+  // Only file tabs and kinds saved with the editor session come back; a custom document may hold edits.
+  const kinds = useContributions.getState().editorKinds;
+  return (editor.openTabs?.() ?? []).some(
+    ({ input }) => (input.kind !== "file" && !kinds.get(input.kind)?.restorable) || inputDirty(input, kinds),
+  );
+}
+
+/** Whether loading this window again loses nothing: what it shows is saved, nothing unsaved or running. */
+export async function canRelease(): Promise<boolean> {
+  if (holdsPageState()) return false;
+  const [processes, agents, terminals] = await Promise.all([
+    runningProcesses().catch(() => null),
+    runningAgentTasks().catch(() => null),
+    // A loaded page starts its local shells anew: any session (idle, SSH, a CLI tab) would be lost.
+    commands.termList().catch(() => null),
+  ]);
+  if (!processes || !agents || !terminals || processes.length || agents.length || terminals.length) return false;
+  // Edits made while the queries ran.
+  return !holdsPageState();
+}
+
+export function activate(): (() => void) | void {
+  if (!isTauri()) return;
+  const win = getCurrentWindow();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped by focus, settings and disposal: a pending attempt from before gives up. */
+  let generation = 0;
+  let focused = document.hasFocus();
+  const minutes = () => idleReleaseMinutes(useProject.getState().settings);
+  const schedule = (ms?: number) => {
+    clearTimeout(timer);
+    const gen = ++generation;
+    if (focused || !minutes()) return;
+    timer = setTimeout(() => void attempt(gen), ms ?? minutes() * 60_000);
+  };
+  const attempt = async (gen: number) => {
+    const current = () => gen === generation && !focused && !document.hasFocus() && minutes() > 0;
+    if (!current()) return;
+    if (
+      (await canRelease()) &&
+      current() &&
+      (await call(commands.windowReleaseWebview(maybeEditorService()?.documentIds?.() ?? [])).catch(() => false))
+    )
+      return;
+    if (gen === generation) schedule(RETRY_MS);
+  };
+  const offs = [
+    onIdeEvent("docDirty", (e) => {
+      if (e.dirty) dirtyDocs.add(e.doc);
+      else dirtyDocs.delete(e.doc);
+    }),
+    onIdeEvent("runExited", () => (ranSomething = true)),
+    onIdeEvent("debug", () => (ranSomething = true)),
+    useProject.subscribe((s, prev) => {
+      if (idleReleaseMinutes(s.settings) !== idleReleaseMinutes(prev.settings)) schedule();
+    }),
+  ];
+  const offFocus = win.onFocusChanged(({ payload }) => {
+    focused = payload;
+    schedule();
+  });
+  schedule();
+  // Once the page is usable (its project back or not): the backend forgets the release, and a close
+  // that loaded the page runs now through the page's own close flow.
+  void startupLaunchHandled()
+    .then(() => commands.windowReleaseClosePending())
+    .then((close) => (close ? win.close() : undefined))
+    .catch(() => {});
+  return () => {
+    generation++;
+    clearTimeout(timer);
+    for (const off of offs) off();
+    void offFocus.then((off) => off());
+  };
+}

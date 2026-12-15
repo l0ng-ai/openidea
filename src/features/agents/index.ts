@@ -135,6 +135,16 @@ export function activate(): () => void {
   };
   sync(useProject.getState().project?.root);
   const disposers = [
+    // An unsent draft or a stash with images keeps the window loaded (idle-release):
+    // storage drops images, caps text and is shared by every window.
+    useAgents.subscribe((s) =>
+      setContext(
+        "agentDraftUnsaved",
+        s.queuedEdits.size > 0 ||
+          [...s.composers.values()].some((d) => d.text.trim() || d.images.length || d.files.length) ||
+          s.stashes.some((e) => e.images?.length),
+      ),
+    ),
     activateTaskWindows(),
     trackPromptHistory(),
     trackNetworkOnline(),

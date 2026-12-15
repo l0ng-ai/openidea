@@ -124,7 +124,10 @@ pub(crate) async fn open_project(window: Window, path: PathBuf) -> IdeResult<Pro
         .map_err(|e| IdeError::internal(e.to_string()))??;
     let info = ide_host::ops::project::opened_info(opened);
     let _ = window.set_title(&info.display_name);
-    if let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), window.label()) {
+    // A released window loading again keeps the group the user left it in.
+    if !crate::idle_release::restoring(window.app_handle(), window.label())
+        && let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), window.label())
+    {
         tracing::warn!(%error, "cannot merge project window into existing window");
     }
     window.state::<AppState>().sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
