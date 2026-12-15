@@ -76,10 +76,17 @@ export async function refreshIosSimulators() {
 }
 
 /** Loads the project's simulators until the returned function is called. */
+/** The chooser can be mounted more than once (title bar copies); the store is shared, so the last one out resets it. */
+let watchers = 0;
+
 export function watchIosSimulators(root: string): () => void {
-  useIosSimulators.setState({ root, preferred: storedSimulator(root), list: null, error: null, busy: null });
+  if (watchers++ === 0 || useIosSimulators.getState().root !== root) {
+    useIosSimulators.setState({ root, preferred: storedSimulator(root), list: null, error: null, busy: null });
+  }
   void refreshIosSimulators();
-  return () => useIosSimulators.setState({ list: null, error: null, root: null, busy: null });
+  return () => {
+    if (--watchers === 0) useIosSimulators.setState({ list: null, error: null, root: null, busy: null });
+  };
 }
 
 export function selectIosSimulator(udid: string) {
