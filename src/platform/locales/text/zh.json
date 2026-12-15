@@ -14248,5 +14248,10 @@
   "Disabled for this project (enabled globally)": "在此项目中已禁用（全局已启用）",
   "Disabled for project": "此项目已禁用",
   "Markdown preview could not be loaded.": "Markdown 预览加载失败。",
-  "Debugging an Android app needs the Kotlin debugger (kotlin-debug-adapter).": "调试 Android 应用需要 Kotlin 调试器（kotlin-debug-adapter）。"
+  "Debugging an Android app needs the Kotlin debugger (kotlin-debug-adapter).": "调试 Android 应用需要 Kotlin 调试器（kotlin-debug-adapter）。",
+  "C/C++ Source File": "C/C++ 源文件",
+  "C/C++ Header File": "C/C++ 头文件",
+  "C++ source": "C++ 源文件",
+  "C source": "C 源文件",
+  "C++ header": "C++ 头文件"
 }
