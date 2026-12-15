@@ -1003,9 +1003,10 @@ function logRepositoryScope(state: LogState) {
   const candidates = tabRoots.length
     ? tabRoots
     : f.repositories?.length
-      ? unavailableRoots.length
-        ? f.repositories.filter((r) => !unavailableRoots.includes(r))
-        : f.repositories
+      ? // A repository Retry dropped is neither registered nor unavailable.
+        f.repositories.filter((r) =>
+          registeredRoots.length ? registeredRoots.includes(r) : !unavailableRoots.includes(r),
+        )
       : registeredRoots.length
         ? registeredRoots
         : [f.path || f.paths?.length ? projectRepo : currentRepo()];

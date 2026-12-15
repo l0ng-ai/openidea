@@ -106,6 +106,15 @@ afterEach(async () => {
   await reloadLog();
 });
 
+describe("Repositories filter", () => {
+  it("reads nothing from a selected repository the project no longer has", async () => {
+    useVcs.setState({ roots: ["/repo"], unavailableRoots: [] });
+    useGitLog.setState({ filters: { ...emptyFilters(), repositories: ["/external/wt"] } });
+    await reloadLog();
+    expect(api.log.mock.calls.map(([repo]) => repo)).not.toContain("/external/wt");
+  });
+});
+
 describe("Not Cherry-Picked Commits", () => {
   it("compares each editor range against the other branch and retains its range through filter changes", async () => {
     ensureEditorLog("compare:incoming", "release", {
