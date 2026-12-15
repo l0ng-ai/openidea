@@ -42,6 +42,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(4);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
+/// Enough for the base64-encoded largest screenshot plus the JSON result envelope.
+const CAPTURE_READ_LIMIT: usize = ((MAX_SCREENSHOT_BYTES + 2) / 3) * 4 + 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 const POLL: Duration = Duration::from_secs(1);
@@ -227,7 +229,7 @@ impl PipelineClient {
     }
 
     pub fn status(&self) -> Result<EditorStatus, PipelineError> {
-        let response = self.request("GET", "/api/editor_status", None, STATUS_TIMEOUT)?;
+        let response = self.request("GET", "/api/editor_status", None, STATUS_TIMEOUT, READ_LIMIT)?;
         let body = expected_json(response, "editor status")?;
         let status: StatusResponse =
             serde_json::from_value(body).map_err(|error| PipelineError::Protocol(error.to_string()))?;
@@ -255,8 +257,18 @@ impl PipelineClient {
         parameters: Value,
         timeout: Duration,
     ) -> Result<ExecResponse, PipelineError> {
+        self.exec_with_limit(command, parameters, timeout, READ_LIMIT)
+    }
+
+    fn exec_with_limit(
+        &self,
+        command: &str,
+        parameters: Value,
+        timeout: Duration,
+        read_limit: usize,
+    ) -> Result<ExecResponse, PipelineError> {
         let body = json!({ "command": command, "parameters": parameters }).to_string();
-        let response = self.request("POST", "/api/exec", Some(body.as_bytes()), timeout)?;
+        let response = self.request("POST", "/api/exec", Some(body.as_bytes()), timeout, read_limit)?;
         if response.status == 401 {
             return Err(PipelineError::Unauthorized);
         }
@@ -366,12 +378,14 @@ impl PipelineClient {
             UnityScreenshotView::Game => "capture game_view",
             UnityScreenshotView::Scene => "capture scene_view",
         };
-        let response = self.exec_with_timeout(command, json!({}), timeout).map_err(|error| match error {
-            PipelineError::Timeout(_) => {
-                PipelineError::Timeout(format!("Unity did not finish capturing the {} view in time", view_label(view)))
-            }
-            other => other,
-        })?;
+        let response =
+            self.exec_with_limit(command, json!({}), timeout, CAPTURE_READ_LIMIT).map_err(|error| match error {
+                PipelineError::Timeout(_) => PipelineError::Timeout(format!(
+                    "Unity did not finish capturing the {} view in time",
+                    view_label(view)
+                )),
+                other => other,
+            })?;
         let value = checked_result(response)?;
         parse_capture_response(view, &value)
     }
@@ -394,6 +408,7 @@ impl PipelineClient {
         path: &str,
         body: Option<&[u8]>,
         timeout: Duration,
+        read_limit: usize,
     ) -> Result<HttpResponse, PipelineError> {
         if self.cancel.is_cancelled() {
             return Err(PipelineError::Unavailable("Cancelled".into()));
@@ -420,13 +435,15 @@ impl PipelineClient {
             stream.write_all(body).map_err(request_error)?;
         }
         stream.flush().map_err(request_error)?;
-        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }).map_err(request_error)
+        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }, read_limit).map_err(request_error)
     }
 }
 
 fn request_error(error: io::Error) -> PipelineError {
     if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
         PipelineError::Timeout("The Unity Editor did not respond in time".to_owned())
+    } else if error.kind() == io::ErrorKind::InvalidData && error.to_string() == "response body is too large" {
+        PipelineError::Protocol(error.to_string())
     } else {
         PipelineError::Transport(error.to_string())
     }
@@ -447,6 +464,14 @@ fn view_slug(view: UnityScreenshotView) -> &'static str {
 }
 
 fn parse_capture_response(view: UnityScreenshotView, value: &Value) -> Result<CapturedImage, PipelineError> {
+    parse_capture_response_with_limit(view, value, MAX_SCREENSHOT_BYTES)
+}
+
+fn parse_capture_response_with_limit(
+    view: UnityScreenshotView,
+    value: &Value,
+    max_bytes: usize,
+) -> Result<CapturedImage, PipelineError> {
     let label = view_label(view);
     if let Some(encoding) = field_str(value, &["encoding"]).map(str::trim).filter(|encoding| !encoding.is_empty())
         && !encoding.eq_ignore_ascii_case("png")
@@ -457,13 +482,17 @@ fn parse_capture_response(view: UnityScreenshotView, value: &Value) -> Result<Ca
         .map(str::trim)
         .filter(|data| !data.is_empty())
         .ok_or_else(|| PipelineError::Protocol(format!("the {label} view capture response contained no image")))?;
+    let max_encoded = ((max_bytes + 2) / 3) * 4;
+    if base64.len() > max_encoded {
+        return Err(PipelineError::Protocol(format!("the {label} view screenshot is too large")));
+    }
     let bytes = STANDARD
         .decode(base64)
         .map_err(|error| PipelineError::Protocol(format!("invalid {label} view screenshot image data: {error}")))?;
     if bytes.is_empty() || !bytes.starts_with(PNG_SIGNATURE) {
         return Err(PipelineError::Protocol(format!("the {label} view screenshot is not a valid PNG image")));
     }
-    if bytes.len() > MAX_SCREENSHOT_BYTES {
+    if bytes.len() > max_bytes {
         return Err(PipelineError::Protocol(format!("the {label} view screenshot is too large")));
     }
     Ok(CapturedImage {
@@ -484,7 +513,7 @@ fn save_screenshot(root: &Path, view: UnityScreenshotView, bytes: &[u8]) -> io::
     let dir = temp.join("openidea-screenshots");
     std::fs::create_dir_all(&dir)?;
     let dir = dunce::canonicalize(&dir)?;
-    if !dir.starts_with(&root) {
+    if !dir.starts_with(&temp) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the screenshot folder is outside the workspace"));
     }
     for _ in 0..8 {
@@ -644,8 +673,12 @@ fn invalid_response() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid or oversized Unity Pipeline response")
 }
 
-fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
-    let mut stream = BufReader::new(stream.take((READ_LIMIT + 128 * 1024) as u64));
+fn response_too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "response body is too large")
+}
+
+fn read_http_response(stream: impl Read, limit: usize) -> io::Result<HttpResponse> {
+    let mut stream = BufReader::new(stream.take(limit.saturating_add(128 * 1024) as u64));
     let mut buffer = Vec::new();
     while !buffer.ends_with(b"\r\n\r\n") {
         if stream.by_ref().take(64 * 1024).read_until(b'\n', &mut buffer)? == 0 || buffer.len() > 64 * 1024 {
@@ -685,8 +718,8 @@ fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
             if size == 0 {
                 break;
             }
-            if size > READ_LIMIT - body.len() {
-                return Err(invalid_response());
+            if size > limit.saturating_sub(body.len()) {
+                return Err(response_too_large());
             }
             let start = body.len();
             body.resize(start + size, 0);
@@ -698,15 +731,15 @@ fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
             }
         }
     } else if let Some(length) = content_length {
-        if length > READ_LIMIT {
-            return Err(invalid_response());
+        if length > limit {
+            return Err(response_too_large());
         }
         body.resize(length, 0);
         stream.read_exact(&mut body)?;
     } else {
-        stream.take(READ_LIMIT as u64 + 1).read_to_end(&mut body)?;
-        if body.len() > READ_LIMIT {
-            return Err(invalid_response());
+        stream.by_ref().take(limit as u64 + 1).read_to_end(&mut body)?;
+        if body.len() > limit {
+            return Err(response_too_large());
         }
     }
     Ok(HttpResponse { status, body })

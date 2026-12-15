@@ -666,12 +666,12 @@ fn recompile_survives_disconnects_and_publishes_compiler_errors() {
 fn reads_chunked_once_and_rejects_oversized_or_truncated_responses() {
     let chunked = |body: &str| {
         let response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body}");
-        read_http_response(response.as_bytes())
+        read_http_response(response.as_bytes(), READ_LIMIT)
     };
     assert_eq!(chunked("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap().body, b"Wikipedia");
     assert!(chunked("4\r\nWi").is_err());
     assert!(chunked("ffffffffffffffff\r\n").is_err());
-    assert!(read_http_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}"[..]).is_err());
+    assert!(read_http_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}"[..], READ_LIMIT).is_err());
 }
 
 #[test]
@@ -1138,6 +1138,73 @@ fn times_out_a_hung_capture() {
 }
 
 #[test]
+fn captures_screenshot_responses_larger_than_the_standard_body_limit() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let mut png = PNG_SIGNATURE.to_vec();
+    png.resize(13 * 1024 * 1024, 0);
+    let encoded = STANDARD.encode(&png);
+    assert!(encoded.len() > READ_LIMIT, "encoded screenshot must exceed the standard body limit");
+    assert!(encoded.len() < CAPTURE_READ_LIMIT);
+    {
+        let mut state = server.state.lock();
+        state.capture_responses = VecDeque::from([json!({
+            "success": true,
+            "result": {
+                "width": 3840,
+                "height": 2160,
+                "encoding": "png",
+                "base64": encoded,
+                "bytes": png.len(),
+                "source": "screen",
+            },
+        })]);
+    }
+    let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
+    let screenshot = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap();
+    assert_eq!(screenshot.view, UnityScreenshotView::Game);
+    assert_eq!((screenshot.width, screenshot.height), (3840, 2160));
+    let path = screenshot.path.into_path_buf();
+    assert_eq!(std::fs::read(path).unwrap(), png);
+}
+
+#[test]
+fn reports_an_oversized_capture_response_as_invalid_protocol_data() {
+    let temp = project();
+    let root = temp.path();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    write_descriptor(root, port, "token", &root.to_string_lossy());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 4096];
+        let _ = stream.read(&mut request);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            CAPTURE_READ_LIMIT + 1
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    });
+    let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
+    let error = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Protocol);
+    assert_eq!(error.message, "response body is too large");
+    server.join().unwrap();
+}
+
+#[test]
+fn rejects_screenshots_over_the_configured_size_limit() {
+    let value = json!({"encoding": "png", "base64": TINY_PNG, "width": 1, "height": 1});
+    let error = parse_capture_response_with_limit(UnityScreenshotView::Game, &value, 16).unwrap_err();
+    assert!(matches!(error, PipelineError::Protocol(message) if message == "the Game view screenshot is too large"));
+    assert!(parse_capture_response_with_limit(UnityScreenshotView::Game, &value, MAX_SCREENSHOT_BYTES).is_ok());
+    assert!(CAPTURE_READ_LIMIT >= ((MAX_SCREENSHOT_BYTES + 2) / 3) * 4);
+}
+
+#[test]
 fn reports_a_server_side_capture_timeout() {
     let temp = project();
     let root = temp.path();
@@ -1175,6 +1242,21 @@ fn rejects_a_screenshot_folder_outside_the_workspace() {
     let error = save_screenshot(root, UnityScreenshotView::Game, &STANDARD.decode(TINY_PNG).unwrap()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_a_screenshot_folder_symlinked_outside_temp() {
+    use std::os::unix::fs::symlink;
+    let temp = project();
+    let root = temp.path();
+    let other = root.join("Library/screenshots");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(root.join("Temp")).unwrap();
+    symlink(&other, root.join("Temp/openidea-screenshots")).unwrap();
+    let error = save_screenshot(root, UnityScreenshotView::Game, &STANDARD.decode(TINY_PNG).unwrap()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
 }
 
 #[test]

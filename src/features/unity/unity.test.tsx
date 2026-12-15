@@ -492,4 +492,19 @@ describe("Unity controls", () => {
     expect(mocks.notify).not.toHaveBeenCalled();
   });
 
+  it("clears Unity console output when the project changes or stops watching", () => {
+>>>>>>> b699dadd0 (fix(unity): allow large screenshot responses and harden capture paths)
+    open("/Game");
+    pipelineState(pipelineConnected());
+    const pending = deferred<void>();
+    mocks.openFile.mockImplementationOnce(() => pending.promise);
+    const request = executeAction("unity.captureSceneView");
+    await waitFor(() => expect(mocks.openFile).toHaveBeenCalledTimes(1));
+    open("/AnotherGame");
+    pipelineState(pipelineConnected());
+    pending.reject(new Error("Unsupported image"));
+    await request;
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
 });

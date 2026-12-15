@@ -26,6 +26,7 @@ export async function captureUnityScreenshot(view: UnityScreenshotView): Promise
   try {
     await editorService().openFile(screenshot.path, { focus: true });
   } catch (err) {
+    if (session !== projectSession()) return;
     notifications().notify({
       group: "unity",
       level: "warning",
