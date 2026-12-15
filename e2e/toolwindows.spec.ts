@@ -358,21 +358,30 @@ test("Maximize Active View toggles both split editors and tool windows from one 
   await settings.getByRole("button", { name: "OK", exact: true }).click();
   await expect(settings).toBeHidden();
 
-  // Focus the first split pane and press ⌘D: hides tool windows and squeezes the sibling pane to minimum.
-  await panes.nth(0).locator(".cm-content").click();
+  // Activate Project first so restoring the layout could replay its earlier focus request.
+  await page.keyboard.press("Meta+1");
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+  const editor = panes.nth(0).locator(".cm-content");
+  await editor.click();
   const initialFirstWidth = (await panes.nth(0).boundingBox())!.width;
   const initialSecondWidth = (await panes.nth(1).boundingBox())!.width;
-  await page.keyboard.press("Meta+d");
-  await expect(page.getByRole("region", { name: "Project" })).toBeHidden();
-  await expect.poll(async () => Math.round((await panes.nth(1).boundingBox())!.width)).toBeLessThanOrEqual(125);
-  expect((await panes.nth(0).boundingBox())!.width).toBeGreaterThan(initialFirstWidth + 200);
 
-  // Second ⌘D restores both tool windows and the previous split widths.
-  await page.keyboard.press("Meta+d");
-  await expect(page.getByRole("region", { name: "Project" })).toBeVisible();
-  await expect
-    .poll(async () => Math.abs((await panes.nth(1).boundingBox())!.width - initialSecondWidth))
-    .toBeLessThan(20);
+  // A third ⌘D must maximize the same pane without another click.
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await page.keyboard.press("Meta+d");
+    await expect(page.getByRole("region", { name: "Project" })).toBeHidden();
+    await expect.poll(async () => Math.round((await panes.nth(1).boundingBox())!.width)).toBeLessThanOrEqual(125);
+    expect((await panes.nth(0).boundingBox())!.width).toBeGreaterThan(initialFirstWidth + 200);
+
+    await page.keyboard.press("Meta+d");
+    await expect(page.getByRole("region", { name: "Project" })).toBeVisible();
+    await expect
+      .poll(async () => Math.abs((await panes.nth(1).boundingBox())!.width - initialSecondWidth))
+      .toBeLessThan(20);
+    // Tool windows take focus a frame after they appear.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(editor).toBeFocused();
+  }
 
   // In a tool window, ⌘D maximizes and restores that tool window.
   await page.getByRole("tree", { name: "Project" }).click();
