@@ -657,6 +657,16 @@ mod tests {
     }
 
     #[test]
+    fn unity_yaml_highlights_signed_anchors_after_non_ascii_text() {
+        let src = "  m_Name: 𐐀\r\n--- !u!114 &-987654321 stripped\r\n  ref: {fileID: -34}\n";
+        let got = spans("unity-yaml", src);
+        for number in ["-987654321", "-34"] {
+            assert!(got.contains(&(number.to_owned(), SyntaxHighlightKind::Number)), "{got:?}");
+        }
+        assert!(got.contains(&("stripped".to_owned(), SyntaxHighlightKind::Keyword)));
+    }
+
+    #[test]
     fn highlights_unity_yaml_headers_markers_ids_and_guids() {
         use SyntaxHighlightKind as K;
         let src = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &123456789 stripped\nGameObject:\n  m_Name: Player\n  m_Component:\n  - component: {fileID: 987654321}\n--- !u!114 &555\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: 0123456789abcdef0123456789abcdef, type: 3}\n  m_Other: {guid: 0123456789ABCDEF0123456789abcdef}\n";

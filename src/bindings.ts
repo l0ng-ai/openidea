@@ -933,8 +933,8 @@ export const commands = {
 	docFlutterOutline: (doc: DocId) => typedError<OutlineItem[] | null, IdeError>(__TAURI_INVOKE("doc_flutter_outline", { doc })),
 	docFolding: (doc: DocId) => typedError<FoldRange[], IdeError>(__TAURI_INVOKE("doc_folding", { doc })),
 	/**
-	 *  Tree-sitter highlighting for languages the UI has no CodeMirror mode for;
-	 *  empty when the grammar has no highlights query or the document is large.
+	 *  Tree-sitter/built-in highlighting for languages the UI has no CodeMirror
+	 *  mode for (or supplements); empty without a query/parser or on large documents.
 	 */
 	docHighlights: (doc: DocId) => typedError<SyntaxHighlights, IdeError>(__TAURI_INVOKE("doc_highlights", { doc })),
 	/**

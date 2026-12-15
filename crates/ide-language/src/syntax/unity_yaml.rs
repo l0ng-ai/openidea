@@ -8,7 +8,7 @@
 //! with its class ID and named objects.
 
 use super::highlight::SyntaxHighlightKind;
-use super::lines::LineIndex;
+use super::lines::{LineIndex, utf16_len};
 use ide_core::{OutlineItem, SymbolKind};
 
 struct Line<'a> {
@@ -16,17 +16,15 @@ struct Line<'a> {
     text: &'a str,
 }
 
-fn lines(text: &str) -> Vec<Line<'_>> {
+fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
     let mut at = 0;
-    text.split_inclusive('\n')
-        .map(|raw| {
-            let start = at;
-            at += raw.len();
-            let text = raw.strip_suffix('\n').unwrap_or(raw);
-            let text = text.strip_suffix('\r').unwrap_or(text);
-            Line { start, text }
-        })
-        .collect()
+    text.split_inclusive('\n').map(move |raw| {
+        let start = at;
+        at += raw.len();
+        let text = raw.strip_suffix('\n').unwrap_or(raw);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        Line { start, text }
+    })
 }
 
 struct DocMarker {
@@ -34,7 +32,7 @@ struct DocMarker {
     marker_end: usize,
     class_id_start: usize,
     class_id_end: usize,
-    /// `&` position, then digits start and end.
+    /// `&` position, then signed file ID start and end.
     file_id: Option<(usize, usize, usize)>,
     stripped: Option<(usize, usize)>,
 }
@@ -62,12 +60,9 @@ fn document_marker(line: &str) -> Option<DocMarker> {
     if cursor < bytes.len() && bytes[cursor] == b'&' {
         let amp = cursor;
         cursor += 1;
-        let digits = cursor;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
-            cursor += 1;
-        }
-        if cursor > digits {
-            file_id = Some((amp, digits, cursor));
+        if let Some((start, end)) = number_span(line, cursor) {
+            file_id = Some((amp, start, end));
+            cursor = end;
         }
     }
     while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
@@ -270,22 +265,19 @@ fn collect_highlights(line: &Line, out: &mut Vec<Token>) {
 
 /// `[from, to, kind]` UTF-16 triples for `text`; see [`super::SyntaxHighlights::data`].
 pub(crate) fn highlights(text: &str) -> Vec<u32> {
+    // Tokens arrive in source order. Convert each gap just once and reuse one line's scratch space.
     let mut tokens = Vec::new();
+    let mut data = Vec::new();
+    let mut byte = 0;
+    let mut offset = 0;
     for line in lines(text) {
         collect_highlights(&line, &mut tokens);
-    }
-    tokens.sort_by_key(|t| (t.start, t.end));
-    let lines = LineIndex::new(text);
-    let mut data = Vec::with_capacity(tokens.len() * 3);
-    let mut covered = 0;
-    for token in tokens {
-        if token.start < covered || token.end <= token.start {
-            continue;
+        for token in tokens.drain(..) {
+            let start = offset + utf16_len(&text[byte..token.start]);
+            offset = start + utf16_len(&text[token.start..token.end]);
+            byte = token.end;
+            data.extend([start, offset, token.kind as u32]);
         }
-        covered = token.end;
-        let kind =
-            SyntaxHighlightKind::ALL.iter().position(|k| *k == token.kind).expect("highlight kind is in ALL") as u32;
-        data.extend([lines.utf16_at(token.start) as u32, lines.utf16_at(token.end) as u32, kind]);
     }
     data
 }
@@ -360,17 +352,14 @@ fn named_objects(lines: &[Line<'_>], from: usize, to: usize, index: &LineIndex) 
 /// Structure outline: one item per `--- !u!` document (named by its root type,
 /// with class/file IDs in the detail) and a child per named object (`m_Name`).
 pub(crate) fn outline(text: &str) -> Vec<OutlineItem> {
-    let lines = lines(text);
+    let lines: Vec<_> = lines(text).filter(|line| !line.text.trim().is_empty()).collect();
     let index = LineIndex::new(text);
     let starts: Vec<usize> =
         lines.iter().enumerate().filter_map(|(i, line)| document_marker(line.text).map(|_| i)).collect();
     let mut items = Vec::new();
     for (n, &start_idx) in starts.iter().enumerate() {
         let next = starts.get(n + 1).copied().unwrap_or(lines.len());
-        let mut end_idx = next.saturating_sub(1);
-        while end_idx > start_idx && lines[end_idx].text.trim().is_empty() {
-            end_idx -= 1;
-        }
+        let end_idx = next - 1;
         let marker_line = &lines[start_idx];
         let marker = document_marker(marker_line.text).expect("document start");
         let class_id = &marker_line.text[marker.class_id_start..marker.class_id_end];

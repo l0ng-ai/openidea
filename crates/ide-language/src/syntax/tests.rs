@@ -114,6 +114,23 @@ fn builtin_outline_covers_unity_yaml() {
 }
 
 #[test]
+fn unity_yaml_respects_the_parse_limit() {
+    let language = lang("unity-yaml");
+    let mut src = String::from("--- !u!1 &1\nGameObject:\n  m_Name: Player\n");
+    src.push_str(&" ".repeat(MAX_PARSE_BYTES));
+    assert!(syntax().outline(&language, &src).is_empty());
+    assert!(syntax().highlights(&language, &src).is_none());
+}
+
+#[test]
+fn unity_yaml_handles_signed_anchors_and_utf16_names() {
+    let src = "--- !u!114 &-987654321 stripped\r\nMonoBehaviour:\r\n  m_Name: \"Pilot 𐐀\"\r\n";
+    let items = syntax().outline(&lang("unity-yaml"), src);
+    assert_eq!(items[0].detail.as_deref(), Some("!u!114 &-987654321"));
+    assert_eq!(items[0].children[0].selection_range, Range::new(Pos::new(2, 11), Pos::new(2, 19)));
+}
+
+#[test]
 fn unity_yaml_highlights_and_outline_work_through_cache() {
     use ide_core::DocId;
     use std::sync::Arc;
