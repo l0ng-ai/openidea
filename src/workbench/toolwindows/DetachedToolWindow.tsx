@@ -133,7 +133,18 @@ export function ToolWindowSurface({
         return;
       }
       if (dispose) return;
-      const root = child.document.getElementById("tool-window");
+      let root: HTMLElement | null;
+      try {
+        root = child.document.getElementById("tool-window");
+      } catch {
+        // The host showed an error page or another origin in the window: it cannot hold the panel.
+        window.clearInterval(timer);
+        if (live) {
+          live = false;
+          failed();
+        }
+        return;
+      }
       if (!root) {
         if (Date.now() - started > 10000) failed();
         return;
@@ -208,7 +219,12 @@ export function ToolWindowSurface({
   }, [id, mode, scope, surface]);
   useLayoutEffect(() => {
     const child = popup.current;
-    if (child && !child.closed && child.document === doc) child.document.title = title;
+    if (!child || child.closed) return;
+    try {
+      if (child.document === doc) child.document.title = title;
+    } catch {
+      // The window loaded another origin (an error page); the open effect docks it back.
+    }
   }, [doc, title]);
   useLayoutEffect(() => {
     if (request?.id === id) popup.current?.focus();
