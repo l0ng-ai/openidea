@@ -112,6 +112,9 @@ pub struct Project {
     external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
+    /// The roots language servers serve besides the project folder (content roots, workspace
+    /// projects); a file's framework UI mode looks for markers up to the one holding it.
+    framework_roots: FrameworkRoots,
     /// Last reported trust state of attached workspace members, so trust changes on an
     /// attached-only root still emit `ProjectTrustChanged` for the workspace window.
     pub(crate) member_trust: RwLock<BTreeMap<PathBuf, bool>>,
@@ -374,7 +377,8 @@ impl Host {
             None => self.languages.fork(),
         });
         languages.set_file_types(FileTypes::from_settings(&settings.effective().files, Some(&root)));
-        let documents = documents(&sink, &languages, Some(&root));
+        let framework_roots: FrameworkRoots = Arc::new(RwLock::new(language_server_roots(&root, extra_roots.clone())));
+        let documents = documents(&sink, &languages, Some(&root), &framework_roots);
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings.effective(), Some(&root)));
         let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &root)?);
         {
@@ -1225,6 +1229,7 @@ impl Host {
             detected_roots,
             external_roots,
             member_excludes,
+            framework_roots,
             member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
@@ -1657,7 +1662,7 @@ impl Host {
         let effective = settings.effective();
         let languages = Arc::new(self.languages.fork());
         languages.set_file_types(FileTypes::from_settings(&effective.files, None));
-        let documents = documents(&sink, &languages, None);
+        let documents = documents(&sink, &languages, None, &FrameworkRoots::default());
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, None));
         let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &dir)?);
         let index = ProjectIndex::unindexed(&dir, languages.clone(), self.syntax(), sink.clone())?;
@@ -1726,6 +1731,7 @@ impl Host {
             detected_roots: Arc::default(),
             external_roots: Arc::default(),
             member_excludes: Arc::default(),
+            framework_roots: Arc::default(),
             member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
@@ -1871,15 +1877,39 @@ impl Project {
 }
 
 /// The documents of a project whose languages and UI modes `languages` detects,
-/// looking for frameworks' root markers up to `root` (anywhere for loose files).
-fn documents(sink: &SharedSink, languages: &Arc<LanguageRegistry>, root: Option<&Path>) -> Arc<Documents> {
-    let (detect, modes, root) = (languages.clone(), languages.clone(), root.map(Path::to_path_buf));
+/// looking for frameworks' root markers up to the root holding the file, as language
+/// servers do: `root` or the deepest of `roots` (anywhere for loose files).
+fn documents(
+    sink: &SharedSink,
+    languages: &Arc<LanguageRegistry>,
+    root: Option<&Path>,
+    roots: &FrameworkRoots,
+) -> Arc<Documents> {
+    let (detect, modes, root, roots) =
+        (languages.clone(), languages.clone(), root.map(Path::to_path_buf), roots.clone());
     Arc::new(
         Documents::new(sink.clone(), Box::new(move |p: &Path, first: Option<&str>| detect.detect(p, first)))
             .with_ui_mode_detection(Box::new(move |p: &Path, lang: &LanguageId| {
+                let root = root.as_deref().map(|root| framework_root(root, &roots.read(), p));
                 modes.framework_ui_mode(lang, p, root.as_deref())
             })),
     )
+}
+
+type FrameworkRoots = Arc<RwLock<Vec<PathBuf>>>;
+
+/// The root whose frameworks `path` belongs to: the deepest of `roots` holding it (a workspace
+/// project beside the project folder, a content root), else the project folder, as
+/// `LspManager::project_root_for` picks a language server's.
+fn framework_root(root: &Path, roots: &[PathBuf], path: &Path) -> PathBuf {
+    roots
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(root))
+        .filter(|r| path.starts_with(r))
+        .max_by_key(|r| r.components().count())
+        .unwrap_or(root)
+        .to_path_buf()
 }
 
 /// Data sources edited on disk outside the Database tool window (by hand, by a coding
@@ -2801,7 +2831,13 @@ impl Project {
             self.sink.emit(IdeEvent::ProjectRootsChanged { root: self.root.clone().into() });
         }
         let (roots, excludes) = (self.content_roots(), self.exclude_globs());
-        self.lsp.set_content_roots(language_server_roots(&self.root, roots.clone()));
+        let server_roots = language_server_roots(&self.root, roots.clone());
+        if *self.framework_roots.read() != server_roots {
+            *self.framework_roots.write() = server_roots.clone();
+            // A template of a workspace project added or removed changes its framework mode.
+            self.documents.redetect_languages();
+        }
+        self.lsp.set_content_roots(server_roots);
         self.lsp.set_java_build_exclusions(&excludes);
         self.lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
             &self.root,
