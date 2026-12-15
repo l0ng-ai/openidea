@@ -11791,8 +11791,9 @@ export type GeneralSettings = {
 	saveOnIdle?: boolean,
 	idleSeconds?: number,
 	/**
-	 *  A project window left unfocused for `release_idle_window_minutes` drops its page to free
-	 *  the WebView's memory; it loads again when focused.
+	 *  A project window out of sight (hidden, minimized, on macOS also fully covered) and unfocused
+	 *  for `release_idle_window_minutes` drops its page to free the WebView's memory; it loads
+	 *  again when shown or focused.
 	 */
 	releaseIdleWindows?: boolean,
 	releaseIdleWindowMinutes?: number,
