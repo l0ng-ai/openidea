@@ -55,7 +55,7 @@ import {
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
-import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
+import { loadBranches, rescanRepositories, useAnyGit, useVcs } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 
 /** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
@@ -392,7 +392,7 @@ export function LogView() {
                   <Button
                     disabled={vcsLoading}
                     onClick={() => {
-                      void refreshNow();
+                      void rescanRepositories();
                       void executeAction("project.refresh");
                     }}
                   >

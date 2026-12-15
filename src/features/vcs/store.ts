@@ -448,6 +448,17 @@ async function runScheduled(): Promise<void> {
  * promise always settles after a refresh that started after this call, so callers
  * that await it read the state their operation produced.
  */
+/**
+ * Retry for unreachable repositories: looks for the project's repositories again, then reads the
+ * status. A worktree removed while its watcher events were missed only leaves the cached set
+ * through a rescan.
+ */
+export function rescanRepositories(): Promise<void> {
+  return call(commands.vcsRefreshRoots())
+    .catch(() => undefined)
+    .then(() => refreshNow());
+}
+
 export function refreshNow(): Promise<void> {
   // A file confirmation can request status immediately after an operation queued a refresh.
   // Consume that timer and its watcher paths in the same full read.

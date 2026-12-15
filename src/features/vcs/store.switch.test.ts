@@ -14,6 +14,7 @@ import {
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
+  rescanRepositories,
   scheduleRefresh,
   selectRepo,
   useVcs,
@@ -88,6 +89,21 @@ afterEach(() => {
   vi.mocked(isTauri).mockReset();
   useProject.setState(useProject.getInitialState(), true);
   useVcs.setState(useVcs.getInitialState(), true);
+});
+
+it("reads the status for Retry only once the repositories were looked for again", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  const rescan = deferred<Ok<null>>();
+  const refresh = vi.spyOn(commands, "vcsRefreshRoots").mockReturnValue(rescan.promise);
+  vi.mocked(commands.vcsRoots).mockClear();
+  const retried = rescanRepositories();
+  await Promise.resolve();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(commands.vcsRoots).not.toHaveBeenCalled();
+  rescan.resolve(ok(null));
+  await retried;
+  expect(commands.vcsRoots).toHaveBeenCalled();
 });
 
 it("updates the notification as conflicts are resolved and reopened", () => {

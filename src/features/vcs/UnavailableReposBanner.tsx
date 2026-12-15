@@ -1,8 +1,7 @@
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { Icon, T } from "@/ui";
-import { refreshNow, repoName, useVcs } from "./store";
+import { repoName, rescanRepositories, useVcs } from "./store";
 import styles from "./common.module.css";
 
 /** Banner shown in Commit and Git Log views while one or more mapped repositories are unreachable. */
@@ -25,11 +24,7 @@ export function UnavailableReposBanner() {
         className={styles.linkButton}
         disabled={loading}
         onClick={() => {
-          // Look for the repositories again first: one removed while its events were missed is
-          // only dropped by a rescan, not by reading the cached set.
-          void call(commands.vcsRefreshRoots())
-            .catch(() => undefined)
-            .then(() => refreshNow());
+          void rescanRepositories();
           void executeAction("project.refresh");
         }}
       >
