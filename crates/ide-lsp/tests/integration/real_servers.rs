@@ -2323,3 +2323,89 @@ async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
     .await;
     secondary.shutdown_all().await;
 }
+
+/// Project and Libraries with java-analyzer: a library class used by other classes of its
+/// jar (a Minecraft screen registered by `MenuScreens`), by name and through a subclass.
+/// Needs a java-analyzer that announces `java-analyzer/findUsagesInLibraries`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires OPENIDEA_TEST_JAVA_ANALYZER (with findUsagesInLibraries), javac and jar on PATH"]
+async fn java_analyzer_finds_usages_in_libraries() {
+    let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("lib-src/demo/Screen.java", "package demo;\npublic class Screen {\n  public void draw() {}\n}\n");
+    write("lib-src/demo/Furnace.java", "package demo;\npublic class Furnace extends Screen {}\n");
+    write(
+        "lib-src/demo/Menus.java",
+        "package demo;\npublic class Menus {\n  static final Object FURNACE = (Runnable) Screen::new;\n}\n",
+    );
+    write(
+        "lib-src/demo/Kitchen.java",
+        "package demo;\npublic class Kitchen {\n  void cook(Furnace f) { f.draw(); }\n}\n",
+    );
+    let source = "package app;\nimport demo.Screen;\nclass App {\n  void run(Screen s) { s.draw(); }\n}\n";
+    let app = write("src/app/App.java", source);
+    write("java-analyzer.toml", "[[module]]\nname = \"app\"\nsources = [\"src\"]\nclasspath = [\"lib/*.jar\"]\n");
+    std::fs::create_dir(root.join("lib")).unwrap();
+    let run = |command: &mut std::process::Command| assert!(command.current_dir(&root).status().unwrap().success());
+    run(std::process::Command::new("javac")
+        .args(["-d", "classes"])
+        .args(["Screen", "Furnace", "Menus", "Kitchen"].map(|name| format!("lib-src/demo/{name}.java"))));
+    run(std::process::Command::new("jar").args(["--create", "--file", "lib/demo.jar", "-C", "classes", "."]));
+
+    let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "java-analyzer");
+    java.language_servers[0].command = analyzer;
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![java]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &app, &LanguageId::new("java"), 1, source);
+    retry("java-analyzer ready", Duration::from_secs(60), || {
+        let status = last_status(&events, "java-analyzer");
+        async move { matches!(status, Some((ServerStatus::Ready, _))).then_some(()) }
+    })
+    .await;
+    let usages = |doc, pos, libraries| {
+        let mgr = &mgr;
+        async move {
+            let found =
+                mgr.references_streaming(doc, pos, false, true, libraries, Default::default(), None).await.unwrap();
+            let mut files: Vec<String> =
+                found.locations.iter().map(|l| l.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            files.sort();
+            files.dedup();
+            (files, found.libraries_skipped)
+        }
+    };
+    let class = Pos::new(3, source.lines().nth(3).unwrap().find("Screen").unwrap() as u32);
+    let method = Pos::new(3, source.lines().nth(3).unwrap().find("draw").unwrap() as u32);
+    let project = retry("project usages", Duration::from_secs(60), || async {
+        let found = usages(doc, class, false).await;
+        (!found.0.is_empty()).then_some(found)
+    })
+    .await;
+    assert_eq!(project, (vec!["App.java".to_owned()], true));
+    let (files, skipped) = usages(doc, class, true).await;
+    assert!(!skipped);
+    assert!(["App.java", "Furnace.java", "Menus.java"].iter().all(|f| files.iter().any(|x| x == f)), "{files:?}");
+    let (files, _) = usages(doc, method, true).await;
+    assert!(["App.java", "Kitchen.java"].iter().all(|f| files.iter().any(|x| x == f)), "{files:?}");
+    // The classes opened for a search are closed again.
+    assert_eq!(usages(doc, class, false).await.0, ["App.java"]);
+
+    // Asked from the library class itself, which belongs to no module.
+    let found = mgr.goto(doc, class, GotoKind::Definition).await.unwrap();
+    let screen = found[0].path.to_path_buf();
+    let text = std::fs::read_to_string(&screen).unwrap();
+    let in_library = DocId::next();
+    mgr.did_open(in_library, &screen, &LanguageId::new("java"), 1, &text);
+    let (line, column) = text.lines().enumerate().find_map(|(i, l)| Some((i, l.find("class Screen")? + 6))).unwrap();
+    let (files, _) = usages(in_library, Pos::new(line as u32, column as u32), true).await;
+    assert!(files.iter().any(|f| f == "Menus.java"), "{files:?}");
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
