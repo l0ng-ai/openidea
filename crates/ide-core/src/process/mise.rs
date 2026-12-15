@@ -192,7 +192,9 @@ mod tests {
         std::fs::write(&wrapper, format!("endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & {launch}\r\n"))
             .unwrap();
         std::fs::write(shims.join("node.exe"), "").unwrap();
-        let path = std::env::join_paths(std::iter::once(&shims).chain(std::iter::repeat_n(&root, 500))).unwrap();
+        let padding = "x".repeat(crate::process::CMD_ENV_LIMIT);
+        let path = std::env::join_paths([shims.as_path(), &root, Path::new(&padding)]).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
         let (program, expanded) = mise_launch_target(&shim, &shims, None, |args| match args {
             ["env", "--json"] => {
                 Some(serde_json::json!({"Path": path.to_str().unwrap(), "CUSTOM": "project"}).to_string())
@@ -205,6 +207,7 @@ mod tests {
         cmd.arg("--stdio");
         apply(&mut cmd, &program, expanded);
         assert_eq!(cmd.get_program(), node);
+        let entry = dunce::canonicalize(&entry).unwrap();
         assert!(cmd.get_args().eq([entry.as_os_str(), OsStr::new("--stdio")]));
         assert!(cmd.get_envs().any(|(key, value)| key == "CUSTOM" && value == Some(OsStr::new("project"))));
 
