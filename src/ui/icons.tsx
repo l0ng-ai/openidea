@@ -1351,8 +1351,7 @@ const EXT_ICONS = table({
   "file-word": "doc docx rtf odt",
   "file-pdf": "pdf",
   "file-rst": "rst",
-  "file-yaml":
-    "yaml yml asset scene unity prefab mat anim controller overridecontroller lighting shadervariants",
+  "file-yaml": "yaml yml asset scene unity prefab mat anim controller overridecontroller lighting shadervariants",
   "file-toml": "toml",
   "file-text": "txt text",
   "file-log": "log",
