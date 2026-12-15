@@ -6751,7 +6751,6 @@
   "No CMake profiles. Click + to add one.": "沒有 CMake 設定。點選 + 新增。",
   "CMake presets": "CMake 預設",
   "Use CMakePresets.json": "使用 CMakePresets.json",
-  "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "尚未儲存：在編輯或新增設定之前，會使用專案中已設定的建置目錄（沒有時使用 build/）。",
   "Profile settings": "設定設定",
   "Build type": "建置型別",
   "Generator": "產生器",
@@ -9588,7 +9587,6 @@
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "來自 CMakePresets.json：唯讀。複製它（Ctrl+D）即可編輯自己的設定檔。",
   "Let CMake decide": "由 CMake 決定",
   "Quote arguments containing spaces. Build options go to cmake --build; use -- before native build tool options.": "包含空格的參數請加引號。建置選項會傳給 cmake --build；原生建置工具的選項前請加 --。",
-  "Presets are listed with the profiles, disabled until enabled.": "預設會與設定檔一起列出，啟用前處於停用狀態。",
   "Toolchains": "工具鏈",
   "Toolchain actions": "工具鏈操作",
   "The first toolchain is the default one; a CMake profile can choose another.": "第一個工具鏈為預設工具鏈；CMake 設定檔可以選擇其他工具鏈。",
@@ -9700,5 +9698,7 @@
   "Show Bytecode": "顯示位元組碼",
   "Shows the javap output of the compiled class at the caret": "顯示游標處已編譯類別的 javap 輸出",
   "{name} is not compiled yet": "{name} 尚未編譯",
-  "{name} changed since it was compiled": "{name} 在編譯後已變更"
+  "{name} changed since it was compiled": "{name} 在編譯後已變更",
+  "Not saved yet: CMake presets are used when the project has them. Otherwise the build directories already configured in the project (else build/) are used.": "尚未儲存：專案有 CMake 預設時會使用這些預設；否則使用專案中已設定的建置目錄（沒有時使用 build/）。",
+  "Presets are enabled until you clear Enable profile.": "預設會先啟用，取消「啟用設定檔」後就不再使用。"
 }

@@ -95,9 +95,9 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 - **CTest**：先构建，再执行 `ctest --test-dir <构建目录> --output-on-failure`。CTest 运行的每个测试都会列在测试树中，失败的测试附带其输出。
 - **Build &lt;目标&gt;**：每个可执行目标和库目标（静态库、共享库、模块库、对象库）各一个；另外每个可执行目标还有一个运行配置。运行目标前会先构建它。
 
-目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。接口库、工具目标（例如 Qt 的 `*_autogen`）以及 CMake 自己添加的目标（`ZERO_CHECK`、`ALL_BUILD`）不会生成配置。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
+目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。CMake 已经生成的 Ninja 构建也会列出目标，即使该目录还没有 File API 回复，构建目录在源码树之外时也一样。接口库、工具目标（例如 Qt 的 `*_autogen`）以及 CMake 自己添加的目标（`ZERO_CHECK`、`ALL_BUILD`）不会生成配置。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
 
-没有已保存的配置也没有启用的预设时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
+没有已保存的配置，并且没有预设或所有预设都已关闭时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
 
 **重新加载 CMake 项目**（在 **构建 › CMake**、“查找操作”和标题栏的 CMake 配置切换器中）会重新配置当前配置，刷新其目标和 `compile_commands.json`。**重置缓存并重新加载 CMake 项目** 会先删除构建目录中的 `CMakeCache.txt` 和 `CMakeFiles`。配置输出显示在运行窗口中。
 
@@ -122,7 +122,7 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 
 #### CMake 预设
 
-项目根目录的 `CMakePresets.json` 或 `CMakeUserPresets.json` 中，每个可见且 `condition` 成立的配置预设都会列在已保存的配置之后。与 CLion 一样，预设是只读的，并且**在启用之前处于停用状态**；复制预设即可得到可编辑的配置。
+项目根目录的 `CMakePresets.json` 或 `CMakeUserPresets.json` 中，每个可见且 `condition` 成立的配置预设都会列在已保存的配置之后。预设是只读的。在你选择启用哪些预设之前，每个可见预设都是启用的，因此工程会用其中第一个（或当前配置）及其 `binaryDir` 来构建。取消 **启用配置** 可让某个预设不再使用；全部取消后，会重新使用项目里找到的构建目录。复制预设即可得到可编辑的配置。
 
 - **CMake Configure** 执行 `cmake --preset <名称> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`。构建目录是预设的 `binaryDir`；没有时 IDE 会加上 `-B build/<名称>`。
 - **CMake Build** 和 **Build &lt;目标&gt;** 使用该配置预设的第一个构建预设执行 `cmake --build --preset <构建预设>`；没有构建预设时，像普通配置一样构建目录。

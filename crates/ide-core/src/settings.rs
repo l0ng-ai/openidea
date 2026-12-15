@@ -929,9 +929,12 @@ pub struct CMakeSettings {
     /// `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
     /// configure preset whose condition holds is listed after the explicit profiles.
     pub ignore_presets: bool,
-    /// Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
-    /// disabled until enabled here.
-    pub enabled_presets: Vec<String>,
+    /// Configure presets (by name) enabled as profiles. Absent: every visible preset is enabled,
+    /// so a project that builds through `CMakePresets.json` is recognized without a settings
+    /// change. `Some` is the user's selection and may be empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub enabled_presets: Option<Vec<String>>,
     /// The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
     /// empty or unknown = the first enabled one.
     pub active_profile: String,

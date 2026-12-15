@@ -7434,5 +7434,7 @@
   "C/C++ Header File": "C/C++ Header File",
   "C++ source": "C++ source",
   "C source": "C source",
-  "C++ header": "C++ header"
+  "C++ header": "C++ header",
+  "Not saved yet: CMake presets are used when the project has them. Otherwise the build directories already configured in the project (else build/) are used.": "Not saved yet: CMake presets are used when the project has them. Otherwise the build directories already configured in the project (else build/) are used.",
+  "Presets are enabled until you clear Enable profile.": "Presets are enabled until you clear Enable profile."
 }

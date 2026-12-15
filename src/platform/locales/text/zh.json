@@ -7373,7 +7373,6 @@
   "Not reviewed": "未审查",
   "Not reviewed by you": "您未审查",
   "Not running": "未运行",
-  "Not saved yet: until a profile is edited or added, the build directories already configured in the project (else build/) are used.": "尚未保存：在编辑或添加配置之前，使用项目中已配置的构建目录（没有时使用 build/）。",
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "尚未保存：在编辑或添加工具链之前，使用 PATH 中找到的工具。",
   "Not set": "未设置",
   "Not set up": "未配置",
@@ -8212,7 +8211,6 @@
   "Preserve files timestamps": "保留文件时间戳",
   "Preserves the full conversation transcript while reclaiming clean Git worktrees on disk.": "完整保留会话对话记录，同时回收磁盘上无文件改动的 Git worktree。",
   "Preset": "预设",
-  "Presets are listed with the profiles, disabled until enabled.": "预设与配置一同列出，启用之前处于禁用状态。",
   "Preset…": "预设…",
   "Press Enter to copy action ID": "按 Enter 复制操作 ID",
   "Press Enter to evaluate": "按 Enter 键求值",
@@ -14253,5 +14251,7 @@
   "C/C++ Header File": "C/C++ 头文件",
   "C++ source": "C++ 源文件",
   "C source": "C 源文件",
-  "C++ header": "C++ 头文件"
+  "C++ header": "C++ 头文件",
+  "Not saved yet: CMake presets are used when the project has them. Otherwise the build directories already configured in the project (else build/) are used.": "尚未保存：项目带有 CMake 预设时使用这些预设；否则使用项目中已配置的构建目录（没有时使用 build/）。",
+  "Presets are enabled until you clear Enable profile.": "预设默认启用，取消“启用配置”后不再使用。"
 }

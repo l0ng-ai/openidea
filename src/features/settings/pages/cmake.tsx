@@ -206,11 +206,14 @@ export function CMakeProfiles() {
     index >= profiles.length ? shownPresets[index - profiles.length] : undefined;
   const current: CMakeProfileValid | ListedProfile | undefined = preset ?? profiles[index];
   const presetName = preset?.preset?.configure;
-  const on = enabledPresets ?? [];
+  // Absent until the user chooses: every visible preset is enabled.
+  const explicit = Array.isArray(enabledPresets) ? enabledPresets : undefined;
+  const presetNames = shownPresets.flatMap((p) => (p.preset?.configure ? [p.preset.configure] : []));
+  const enabledNames = explicit ?? presetNames;
   const enabled = (i: number) =>
     i < profiles.length
       ? profiles[i]!.enabled !== false
-      : on.includes(shownPresets[i - profiles.length]?.preset?.configure ?? "");
+      : enabledNames.includes(shownPresets[i - profiles.length]?.preset?.configure ?? "");
   const id = useId();
   const update = (patch: Partial<CMakeProfileValid>) =>
     setProfiles(profiles.map((p, i) => (i === index ? { ...p, ...patch } : p)));
@@ -229,8 +232,10 @@ export function CMakeProfiles() {
     setSelected(to);
   };
   const setEnabled = (value: boolean) => {
-    if (presetName) setEnabledPresets(value ? [...on, presetName] : on.filter((n) => n !== presetName));
-    else update({ enabled: value });
+    if (presetName) {
+      const next = value ? [...enabledNames, presetName] : enabledNames.filter((n) => n !== presetName);
+      setEnabledPresets([...new Set(next)]);
+    } else update({ enabled: value });
   };
   const onListKey = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
@@ -332,8 +337,8 @@ export function CMakeProfiles() {
         {saved === undefined && (
           <div className={styles.note}>
             <T>
-              Not saved yet: until a profile is edited or added, the build directories already configured in the project
-              (else build/) are used.
+              Not saved yet: CMake presets are used when the project has them. Otherwise the build directories already
+              configured in the project (else build/) are used.
             </T>
           </div>
         )}
@@ -438,7 +443,7 @@ export function CMakeProfiles() {
           <Toggle label="Use CMakePresets.json" checked={!ignore} onChange={(use) => setIgnore(!use)} />
           {error && <div className={`${styles.note} ${styles.error}`}>{error}</div>}
           <div className={styles.note}>
-            <T>Presets are listed with the profiles, disabled until enabled.</T>
+            <T>Presets are enabled until you clear Enable profile.</T>
           </div>
         </Section>
       )}

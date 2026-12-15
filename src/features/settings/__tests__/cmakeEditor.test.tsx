@@ -159,6 +159,22 @@ it("disables, moves and removes saved profiles", async () => {
   expect(staged().map((p) => p.name)).toEqual(["B"]);
 });
 
+it("enables every preset until one is turned off", async () => {
+  presets.result = presetProfiles(["dev", "release"]);
+  useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
+  render(
+    <PageContext.Provider value={CMAKE_CONTEXT}>
+      <CMakeProfiles />
+    </PageContext.Provider>,
+  );
+  await screen.findByRole("option", { name: /^release/ });
+  fireEvent.click(screen.getByRole("option", { name: /^release/ }));
+  const enable = screen.getByRole("checkbox", { name: "Enable profile" });
+  expect(enable).toBeChecked();
+  await userEvent.click(enable);
+  expect(useSettingsDialog.getState().staged["project|cmake.enabledPresets"]?.value).toEqual(["dev"]);
+});
+
 it("shows why the presets file cannot be used", async () => {
   presets.result = { status: "ok", data: { profiles: [], presetsError: "duplicate preset 'dev'" } };
   useSettingsDialog.setState({ base: validateSettings({}), staged: {} });
