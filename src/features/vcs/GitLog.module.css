@@ -519,7 +519,7 @@
   --ref-color: var(--vcs-added);
 }
 .refRemote {
-  --ref-color: var(--syn-annotation);
+  --ref-color: var(--vcs-log-ref-remote);
 }
 .refTag {
   --ref-color: var(--fg-subtle);

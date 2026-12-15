@@ -337,7 +337,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-300 themeable tokens: 147 in the UI theme file, 153 in the editor colour scheme file.
+301 themeable tokens: 148 in the UI theme file, 153 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -411,6 +411,7 @@ a token.
 |---|---|---|
 | `--vcs-modified` | `#70aeff` | `#0033b3` |
 | `--vcs-added` | `#73bd79` | `#067d17` |
+| `--vcs-log-ref-remote` | `#b78cf2` | `#8250c4` |
 | `--vcs-deleted` | `#6f737a` | `#6c707e` |
 | `--vcs-untracked` | `#e88f89` | `#b23247` |
 | `--vcs-ignored` | `#d69a6b` | `#8c4f00` |
