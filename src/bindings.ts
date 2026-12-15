@@ -13013,7 +13013,12 @@ export type IndentConfig = IndentConfig_Serialize | IndentConfig_Deserialize;
 
 export type IndentConfig_Deserialize = {
 	"tab-size": number,
+} | {
+	tabSize: number,
+} & {
 	"insert-spaces": boolean,
+} | {
+	insertSpaces: boolean,
 };
 
 export type IndentConfig_Serialize = {
