@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_are_listed_disabled_until_enabled_and_the_active_profile_comes_first() {
+    fn presets_are_enabled_until_turned_off_and_the_active_profile_comes_first() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(profiles(root.path(), &CMakeSettings::default(), &[]), None);
         write(
