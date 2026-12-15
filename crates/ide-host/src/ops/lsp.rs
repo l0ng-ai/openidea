@@ -4635,9 +4635,9 @@ mod revision_tests {
     #[test]
     fn a_changed_line_lands_on_the_line_that_still_holds_the_word() {
         use super::*;
-        let revision = "head\n_ = a.Signal.Send(envelope)\ntail\n";
-        let working = "head\ntSend := time.Now()\nif err := a.Signal.Send(envelope); err != nil {\n}\ntail\n";
-        let path = std::path::PathBuf::from("C:/repo/src/Main.go");
+        let revision = "head\n_ = b.Handle(request)\ntail\n";
+        let working = "head\nstarted := clock()\nif err := b.Handle(request); err != nil {\n}\ntail\n";
+        let path = std::path::PathBuf::from("C:/repo/src/service.go");
         let mut refs = References::default();
         refs.locations.push(Location {
             path: path.clone().into(),
@@ -4646,7 +4646,7 @@ mod revision_tests {
         });
         map_revision_references(&mut refs, revision, working, &path);
         // The segment's first line is a pure insertion without the word; the
-        // rewrite below it still calls `Signal.Send`.
+        // rewrite below it still calls `b.Handle`.
         assert_eq!(refs.locations.len(), 1);
         assert_eq!(refs.locations[0].range.start.line, 2);
         assert!(refs.locations[0].range.start.col > 0);
@@ -4655,9 +4655,9 @@ mod revision_tests {
     #[test]
     fn a_hit_whose_word_the_working_copy_lacks_is_dropped() {
         use super::*;
-        let revision = "head\n_ = a.Signal.Send(envelope)\ntail\n";
-        let working = "head\ntSend := time.Now()\nfoo()\ntail\n";
-        let path = std::path::PathBuf::from("C:/repo/src/Main.go");
+        let revision = "head\n_ = b.Handle(request)\ntail\n";
+        let working = "head\nstarted := clock()\nfoo()\ntail\n";
+        let path = std::path::PathBuf::from("C:/repo/src/service.go");
         let mut refs = References::default();
         refs.locations.push(Location {
             path: path.clone().into(),
