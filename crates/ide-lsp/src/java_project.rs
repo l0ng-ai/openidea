@@ -5,6 +5,7 @@ use crate::library_source;
 use crate::server::{Running, Server};
 use crate::types::LibrarySourceOrigin;
 use crate::{ErrorKind, LspManager, Target, uri};
+use ide_core::ipc_path::to_ipc;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -147,9 +148,10 @@ impl LspManager {
             let doc = result
                 .ok_or_else(|| IdeError::not_found(format!("{} could not resolve {}", server.name, path.display())))?;
             // Go-to-definition also opens these materialized file URIs as ordinary editor paths.
-            return uri::uri_to_path(&doc.uri)
-                .map(|path| path.to_string_lossy().into_owned())
-                .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")));
+            // The UI compares path strings (`fileKey`), and sessions restore `/`-separated paths,
+            // so return the same IPC spelling as every other backend path. A native `C:\...`
+            // here would open the same source twice after a restart.
+            return resolved_class_file_path(&doc.uri);
         }
         // A preferred server found missing only now exposes the jdtls fallback.
         if self.java_served_by_jdtls(jdtls_route) {
@@ -433,6 +435,14 @@ fn binary(server: &Server) -> PathBuf {
     server.resolved_binary.read().clone().unwrap_or_else(|| server.effective_config().command.into())
 }
 
+/// The editor path for a materialized `java-analyzer/classFile` document. IPC paths are
+/// `/`-separated on every OS, matching session restore and the UI's path comparisons.
+fn resolved_class_file_path(uri: &str) -> IdeResult<String> {
+    uri::uri_to_path(uri)
+        .map(|path| to_ipc(&path))
+        .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")))
+}
+
 /// Whether the server tells when it imported the project. java-analyzer, which a user may
 /// configure under jdtls' name, does not.
 pub(crate) fn reports_import(server: &Server) -> bool {
@@ -451,6 +461,26 @@ mod tests {
     use ide_core::event::ServerStatus;
     use ide_language::LanguageRegistry;
     use std::sync::Arc;
+
+    #[test]
+    fn class_file_uri_roundtrips_to_an_ipc_path() {
+        let path = std::env::temp_dir().join("java-analyzer").join("module-info.java");
+        let uri = crate::uri::path_to_uri_string(&path);
+        assert_eq!(resolved_class_file_path(&uri).unwrap(), to_ipc(&path));
+        assert!(resolved_class_file_path("jdt://contents/x/module-info.class").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn class_file_uri_uses_forward_slashes_on_windows() {
+        assert_eq!(
+            resolved_class_file_path(
+                "file:///C:/Users/u/AppData/Local/java-analyzer/sources/stubs/abc/module-info.java"
+            )
+            .unwrap(),
+            "C:/Users/u/AppData/Local/java-analyzer/sources/stubs/abc/module-info.java"
+        );
+    }
 
     #[test]
     fn missing_java_analyzer_leaves_jdtls_to_serve_the_module() {
