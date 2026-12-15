@@ -2484,7 +2484,7 @@
   "Font options": "Font options",
   "Font size: {0} px": "Font size: {0} px",
   "Fonts, color schemes, code style, inspections and spelling.": "Fonts, color schemes, code style, inspections and spelling.",
-  "For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.": "For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.",
+  "For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM. The environment file is a script (sh, or a batch file on Windows) whose variables CMake, the build and the programs it runs get.": "For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM. The environment file is a script (sh, or a batch file on Windows) whose variables CMake, the build and the programs it runs get.",
   "For a company registry such as Nexus or Artifactory: installing tools and agents never retries against the public npm registry when the configured one refuses or misses a package, and the IDE fetches nothing from Maven Central, npm, PyPI or crates.io itself (the JUnit launcher, dependency version completion).": "For a company registry such as Nexus or Artifactory: installing tools and agents never retries against the public npm registry when the configured one refuses or misses a package, and the IDE fetches nothing from Maven Central, npm, PyPI or crates.io itself (the JUnit launcher, dependency version completion).",
   "For read-only access, use a database account with read-only privileges.": "For read-only access, use a database account with read-only privileges.",
   "For the imports the TypeScript server adds.": "For the imports the TypeScript server adds.",
@@ -7449,5 +7449,6 @@
   "C/C++ Header File": "C/C++ Header File",
   "C++ source": "C++ source",
   "C source": "C source",
-  "C++ header": "C++ header"
+  "C++ header": "C++ header",
+  "Environment file": "Environment file"
 }
