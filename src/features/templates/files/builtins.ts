@@ -243,6 +243,28 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     kinds: [{ id: "module", label: "Module", body: "module $PROJECT_NAME$\n\ngo 1.20\n" }],
   },
   {
+    id: "cpp-source",
+    name: "C/C++ Source File",
+    icon: "file-cpp",
+    extension: "cpp",
+    nameStyle: "asis",
+    kinds: [
+      { id: "cpp", label: "C++ source", body: "$END$\n" },
+      { id: "c", label: "C source", body: "$END$\n", extension: "c", icon: "file-c" },
+    ],
+  },
+  {
+    id: "cpp-header",
+    name: "C/C++ Header File",
+    icon: "file-h",
+    extension: "h",
+    nameStyle: "asis",
+    kinds: [
+      { id: "h", label: "Header", body: "#pragma once\n\n$END$\n" },
+      { id: "hpp", label: "C++ header", body: "#pragma once\n\n$END$\n", extension: "hpp" },
+    ],
+  },
+  {
     id: "zig",
     name: "Zig File",
     icon: "file-zig",
