@@ -1483,6 +1483,17 @@ pub struct StructureModule {
     pub path: String,
     pub jdk: Option<String>,
     pub language_level: Option<String>,
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A module's dependency in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` or `library`.
+    pub kind: String,
+    pub target: String,
+    pub scope: String,
+    pub exported: bool,
 }
 
 /// Origin of an artifact returned by `build.artifacts` (API 1.21).

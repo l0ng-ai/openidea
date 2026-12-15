@@ -356,7 +356,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                                                                       |
 | `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                                                                               |
 | `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`), API 1.23 (`maven_projects`, `maven_dependencies`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only |
-| `project.structure`      | high   | API 1.24 (`Project::set_structure`): contribute source, test and excluded folders, libraries and module JDKs, merged under the user's Project Structure and kept out of the settings file; trusted projects only                       |
+| `project.structure`      | high   | API 1.24 (`Project::set_structure`): contribute source, test and excluded folders, libraries, module JDKs and module dependencies, merged under the user's Project Structure and kept out of the settings file; trusted projects only  |
 | `build.run`              | high   | API 1.23 (`reload_maven`, `run_maven`): reload Maven projects and run, debug, or save Maven goal configurations through the IDE's Maven runner; trusted projects only                                                                  |
 | `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
@@ -470,15 +470,16 @@ file tree, diff preview and read-only snapshots.
 - **Project Structure from a plugin (`project.structure`).** A build-tool plugin (Bazel,
   Buck, Pants) gives the IDE the project model it knows with
   `Project::set_structure(&ProjectStructure)` (`project-structure.set`): source, test and
-  resource roots, excluded folders, libraries with their source jars, and a module's JDK and
-  language level. The host keeps it in memory, never in `.openidea/settings.toml`, merges it
+  resource roots, excluded folders, libraries with their source jars, and a module's JDK,
+  language level and dependencies (`StructureDependency`: `kind` `module` or `library`, a
+  `target` module path or library name, `scope`, `exported`). The host keeps it in memory, never in `.openidea/settings.toml`, merges it
   under the user's own Project Structure (a folder the user marked keeps the user's mark, an
   unmarked folder stays unmarked, a user library or module of the same name wins) and applies
   it without a reopen: roots and the index, External Libraries and the language servers
   follow. The windows show contributed folders as detected from `plugin:<id>`. Calling it
   again replaces the contribution, an empty one clears it, and disabling or uninstalling the
-  plugin removes it. A folder outside the project, a duplicate library, an unknown scope or a
-  JDK `Project::sdks(Some("jdk"))` doesn't list is `Error::Invalid`. High risk; trusted
+  plugin removes it. A folder outside the project, a duplicate library, an unknown scope, a
+  dependency on a library the contribution doesn't define, or a JDK `Project::sdks(Some("jdk"))` doesn't list is `Error::Invalid`. High risk; trusted
   projects only.
 
 ### API 1.23

@@ -1163,6 +1163,20 @@ pub struct StructureModule {
     /// A JDK path [`crate::Project::sdks`] lists for `jdk`.
     pub jdk: Option<String>,
     pub language_level: Option<String>,
+    /// What the module depends on, in classpath order.
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A dependency of a [`StructureModule`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` (`target` is another module's path) or `library` (`target` is a library name).
+    pub kind: String,
+    pub target: String,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+    /// Whether modules depending on this one see it too.
+    pub exported: bool,
 }
 
 /// Origin of an artifact returned by [`crate::Project::artifacts`] (API 1.21).

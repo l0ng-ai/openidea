@@ -1,13 +1,14 @@
 //! Contributes Project Structure (API 1.24) as a build-tool plugin does after a sync.
 use openidea_plugin::{
-    Error, Invocation, Plugin, ProjectStructure, StructureLibrary, StructureModule, register_plugin,
+    Error, Invocation, Plugin, ProjectStructure, StructureDependency, StructureLibrary, StructureModule,
+    register_plugin,
 };
 
 #[derive(Default)]
 struct Structure;
 
 /// One entry per line: `source|test|resources|test-resources|excluded <folder>`,
-/// `library <name>|<classes>|<sources>|<scope>` or `module <path>|<jdk>|<language level>`.
+/// `library <name>|<classes>|<sources>|<scope>` or `module <path>|<jdk>|<language level>|<kind>:<target>,…`.
 fn parse(arg: &str) -> Result<ProjectStructure, Error> {
     let mut s = ProjectStructure::default();
     for line in arg.lines().filter(|l| !l.trim().is_empty()) {
@@ -30,7 +31,18 @@ fn parse(arg: &str) -> Result<ProjectStructure, Error> {
                 javadocs: Vec::new(),
                 scope: field(3),
             }),
-            "module" => s.modules.push(StructureModule { path: field(0), jdk: some(1), language_level: some(2) }),
+            "module" => s.modules.push(StructureModule {
+                path: field(0),
+                jdk: some(1),
+                language_level: some(2),
+                dependencies: field(3)
+                    .split(',')
+                    .filter_map(|d| {
+                        let (kind, target) = d.split_once(':')?;
+                        Some(StructureDependency { kind: kind.into(), target: target.into(), ..Default::default() })
+                    })
+                    .collect(),
+            }),
             other => return Err(Error::Invalid(format!("unknown entry kind {other:?}"))),
         }
     }

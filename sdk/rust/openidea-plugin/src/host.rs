@@ -1314,6 +1314,16 @@ mod imp {
                     path: m.path.clone(),
                     jdk: m.jdk.clone(),
                     language_level: m.language_level.clone(),
+                    dependencies: m
+                        .dependencies
+                        .iter()
+                        .map(|d| ps::ModuleDependency {
+                            kind: d.kind.clone(),
+                            target: d.target.clone(),
+                            scope: d.scope.clone(),
+                            exported: d.exported,
+                        })
+                        .collect(),
                 })
                 .collect(),
         };

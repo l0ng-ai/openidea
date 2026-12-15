@@ -31,6 +31,19 @@ interface project-structure {
         jdk: option<string>,
         /// `8`, `11`, `17`, `21`, …
         language-level: option<string>,
+        /// What the module depends on, in classpath order.
+        dependencies: list<module-dependency>,
+    }
+
+    record module-dependency {
+        /// `module` (`target` is another module's path) or `library` (`target` is a library
+        /// name); anything else is `invalid`.
+        kind: string,
+        target: string,
+        /// `compile` (also when empty), `test`, `runtime` or `provided`; anything else is `invalid`.
+        scope: string,
+        /// Whether modules depending on this one see it too.
+        exported: bool,
     }
 
     record structure {

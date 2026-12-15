@@ -59,7 +59,7 @@ async fn a_contribution_applies_live_and_stays_out_of_the_settings_file() {
     assert_eq!(indexed(&host, "gen.txt"), 1);
     let guava = to_ipc(&root.join("lib/guava.jar"));
     let structure = format!(
-        "source java/app\ntest javatests/app\nexcluded out\nlibrary guava|{guava}||compile\nmodule java/app||17\n"
+        "source java/app\ntest javatests/app\nexcluded out\nlibrary guava|{guava}||compile\nmodule java/app||17|library:guava,module:javatests/app\n"
     );
     set(&plugins, &root, &structure).unwrap();
 
@@ -73,6 +73,9 @@ async fn a_contribution_applies_live_and_stays_out_of_the_settings_file() {
     let effective = project.settings.effective().project_structure;
     assert_eq!(effective.libraries.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["guava"]);
     assert_eq!(effective.modules["java/app"].language_level, "17");
+    let deps: Vec<_> =
+        effective.modules["java/app"].dependencies.iter().map(|d| (d.kind.as_str(), d.target.as_str())).collect();
+    assert_eq!(deps, [("library", "guava"), ("module", "javatests/app")]);
     // The windows see the folders as detected from the plugin, and not in their settings.
     let detected = project.roots().detected;
     let from_plugin =

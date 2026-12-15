@@ -4936,7 +4936,21 @@ impl bindings::openidea::plugin::project_structure::Host for StoreData {
             modules: structure
                 .modules
                 .into_iter()
-                .map(|m| crate::StructureModule { path: m.path, jdk: m.jdk, language_level: m.language_level })
+                .map(|m| crate::StructureModule {
+                    path: m.path,
+                    jdk: m.jdk,
+                    language_level: m.language_level,
+                    dependencies: m
+                        .dependencies
+                        .into_iter()
+                        .map(|d| crate::StructureDependency {
+                            kind: d.kind,
+                            target: d.target,
+                            scope: d.scope,
+                            exported: d.exported,
+                        })
+                        .collect(),
+                })
                 .collect(),
         };
         Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))

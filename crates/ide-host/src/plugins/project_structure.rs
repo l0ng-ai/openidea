@@ -1,7 +1,9 @@
 //! `project-structure.set` (API 1.24): Project Structure a plugin contributes, checked and
 //! turned into the settings type the IDE already reads.
 
-use ide_core::settings::{DependencyScope, ModuleStructureSettings, ProjectLibrary, ProjectStructureSettings};
+use ide_core::settings::{
+    DependencyScope, ModuleDependency, ModuleStructureSettings, ProjectLibrary, ProjectStructureSettings,
+};
 use ide_plugin::{HostError, StructureContribution};
 use std::path::{Component, Path};
 
@@ -46,12 +48,8 @@ pub(super) fn checked(
         if libraries.iter().any(|l| l.name == library.name) {
             return invalid(format!("two libraries are named {:?}", library.name));
         }
-        let scope = match library.scope.as_str() {
-            "" | "compile" => DependencyScope::Compile,
-            "test" => DependencyScope::Test,
-            "runtime" => DependencyScope::Runtime,
-            "provided" => DependencyScope::Provided,
-            other => return invalid(format!("library {:?}: unknown scope {other:?}", library.name)),
+        let Some(scope) = scope(&library.scope) else {
+            return invalid(format!("library {:?}: unknown scope {:?}", library.name, library.scope));
         };
         libraries.push(ProjectLibrary {
             name: library.name,
@@ -77,10 +75,29 @@ pub(super) fn checked(
                 return invalid(format!("module {:?}: {jdk:?} is not a JDK the IDE lists", module.path));
             }
         }
+        let mut dependencies = Vec::with_capacity(module.dependencies.len());
+        for dependency in module.dependencies {
+            let what = |m: &str| format!("module {:?}: dependency {:?}: {m}", module.path, dependency.target);
+            let Some(scope) = scope(&dependency.scope) else {
+                return invalid(what("unknown scope"));
+            };
+            let target = match dependency.kind.as_str() {
+                "library" if libraries.iter().any(|l| l.name == dependency.target) => dependency.target.clone(),
+                "library" => return invalid(what("no library of the contribution has this name")),
+                "module" => match project_relative(&dependency.target) {
+                    Some(p) if p.is_empty() => ".".to_owned(),
+                    Some(p) => p,
+                    None => return invalid(what("not a folder inside the project")),
+                },
+                other => return invalid(what(&format!("unknown kind {other:?}"))),
+            };
+            dependencies.push(ModuleDependency { kind: dependency.kind, target, scope, exported: dependency.exported });
+        }
         let key = if path.is_empty() { ".".to_owned() } else { path };
         let settings = ModuleStructureSettings {
             jdk,
             language_level: module.language_level.unwrap_or_default(),
+            dependencies,
             ..Default::default()
         };
         if modules.insert(key, settings).is_some() {
@@ -99,6 +116,17 @@ pub(super) fn checked(
     })
 }
 
+/// A library's or dependency's scope; empty is `compile`.
+fn scope(scope: &str) -> Option<DependencyScope> {
+    Some(match scope {
+        "" | "compile" => DependencyScope::Compile,
+        "test" => DependencyScope::Test,
+        "runtime" => DependencyScope::Runtime,
+        "provided" => DependencyScope::Provided,
+        _ => return None,
+    })
+}
+
 /// `folder` normalized (`/`-separated, `""` for the root), unless it is absolute or leaves
 /// the project.
 fn project_relative(folder: &str) -> Option<String> {
@@ -110,7 +138,7 @@ fn project_relative(folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ide_plugin::{StructureLibrary, StructureModule};
+    use ide_plugin::{StructureDependency, StructureLibrary, StructureModule};
 
     #[test]
     fn folders_stay_inside_the_project_and_libraries_and_jdks_are_checked() {
@@ -123,6 +151,15 @@ mod tests {
                 path: ".".into(),
                 jdk: Some("/jdks/21".into()),
                 language_level: Some("21".into()),
+                dependencies: vec![
+                    StructureDependency {
+                        kind: "library".into(),
+                        target: "junit".into(),
+                        scope: "test".into(),
+                        exported: false,
+                    },
+                    StructureDependency { kind: "module".into(), target: "./lib/".into(), ..Default::default() },
+                ],
             }],
             ..Default::default()
         };
@@ -130,6 +167,15 @@ mod tests {
         assert_eq!(s.source_roots, ["java/app", "lib"]);
         assert_eq!(s.libraries[0].scope, DependencyScope::Test);
         assert_eq!((s.modules["."].jdk.as_str(), s.modules["."].language_level.as_str()), ("/jdks/21", "21"));
+        let deps = &s.modules["."].dependencies;
+        assert_eq!(
+            (deps[0].kind.as_str(), deps[0].target.as_str(), deps[0].scope),
+            ("library", "junit", DependencyScope::Test)
+        );
+        assert_eq!(
+            (deps[1].kind.as_str(), deps[1].target.as_str(), deps[1].scope),
+            ("module", "lib", DependencyScope::Compile)
+        );
         let bad = |change: fn(&mut StructureContribution)| {
             let mut s = ok.clone();
             change(&mut s);
@@ -141,6 +187,10 @@ mod tests {
         assert!(bad(|s| s.libraries.push(s.libraries[0].clone())));
         assert!(bad(|s| s.libraries[0].scope = "shaded".into()));
         assert!(bad(|s| s.modules[0].jdk = Some("/usr/lib/jvm/other".into())));
+        assert!(bad(|s| s.modules[0].dependencies[0].target = "hamcrest".into()));
+        assert!(bad(|s| s.modules[0].dependencies[0].kind = "sdk".into()));
+        assert!(bad(|s| s.modules[0].dependencies[1].target = "../other".into()));
+        assert!(bad(|s| s.modules[0].dependencies[1].scope = "shaded".into()));
         // No JDK named: the list isn't asked for.
         let mut no_jdk = ok;
         no_jdk.modules[0].jdk = None;
