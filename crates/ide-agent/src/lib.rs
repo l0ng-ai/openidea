@@ -7718,9 +7718,17 @@ impl Task {
         } else {
             Vec::new()
         };
+        blocks(prompt, &contents, self.editor_note(prompt).await)
+    }
+
+    async fn editor_note(&self, prompt: &AgentPrompt) -> Option<String> {
+        let editor = prompt_editor(prompt)?;
         // Tasks saved before per-task roots have none: they ran in the backend's project.
         let (cwd, root) = {
             let s = self.state.lock();
+            if s.active_scheduled_turn.is_some() || s.task.automation.is_some() {
+                return None;
+            }
             (
                 s.task.cwd.0.clone(),
                 s.task
@@ -7730,21 +7738,18 @@ impl Task {
                     .unwrap_or_else(|| self.shared.paths.project_root.clone()),
             )
         };
-        // A file outside the projects of the task is none of the agent's business.
-        let others = self.shared.workspace_roots.read().clone().map(|hook| hook()).unwrap_or_default();
-        let known = prompt.editor.as_ref().is_some_and(|e| {
-            [cwd.as_path(), root.as_path()]
-                .into_iter()
-                .chain(others.iter().map(PathBuf::as_path))
-                .any(|r| e.path.0.starts_with(r))
-        });
-        let editor = if known {
-            let prompt = prompt.clone();
-            tokio::task::spawn_blocking(move || editor_context_note(&prompt, &cwd, Some(&root))).await.ok().flatten()
-        } else {
-            None
-        };
-        blocks(prompt, &contents, editor)
+        // Looking up attached projects and checking a worktree can both touch the filesystem.
+        let roots = self.shared.workspace_roots.read().clone();
+        tokio::task::spawn_blocking(move || {
+            let path = &editor.path.0;
+            let known = path.starts_with(&cwd)
+                || path.starts_with(&root)
+                || roots.is_some_and(|hook| hook().iter().any(|r| path.starts_with(r)));
+            known.then(|| editor_context_text(&editor, &cwd, Some(&root)))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// What a failed request means for the user: signed out, out of quota, or the agent's message.
@@ -9628,17 +9633,18 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
     out
 }
 
-/// The `<ide-context>` text for `prompt`, if it has an open file to tell about. A slash
-/// command goes through as typed, alone, for the agent to run, so it gets none; a message
-/// that merely starts with a path (`/tmp/x.rs fails`) is not one, as in the composer.
-fn editor_context_note(prompt: &AgentPrompt, cwd: &Path, project_root: Option<&Path>) -> Option<String> {
+/// Leave slash commands alone. A path such as `/tmp/x.rs` is not a command.
+fn prompt_editor(prompt: &AgentPrompt) -> Option<EditorContext> {
+    let editor = prompt.editor.as_ref()?;
+    if editor.path.0.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
     let first = prompt.text.split_whitespace().next().unwrap_or_default();
     let command = first.strip_prefix('/').is_some_and(|word| {
         word.starts_with(|c: char| c.is_ascii_alphabetic())
             && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
     });
-    let editor = prompt.editor.as_ref().filter(|_| !command)?;
-    Some(editor_context_text(editor, cwd, project_root))
+    (!command).then(|| editor.clone())
 }
 
 /// What the `<ide-context>` block says about the open file. The path is the one the agent

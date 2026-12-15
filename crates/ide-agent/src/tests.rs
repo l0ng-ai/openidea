@@ -3481,15 +3481,37 @@ async fn editor_context_of_a_file_outside_the_task_projects_is_not_sent() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let sent = agent.prompts.lock().last().cloned().unwrap();
     assert_eq!(sent.as_array().map(Vec::len), Some(1), "{sent}");
+    let editor = editor_at(&task.cwd.0.join("../outside.rs"), true, false);
+    mgr.prompt(&task.id, AgentPrompt { editor: Some(editor), ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(sent.as_array().map(Vec::len), Some(1), "{sent}");
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_turns_omit_editor_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let editor = editor_at(&task.cwd.0.join("src/lib.rs"), false, false);
+    let prompt = AgentPrompt { editor: Some(editor), ..text("again") };
+    mgr.prompt_scheduled(&task.id, prompt, ScheduledTurnMeta::default()).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(sent, json!([{ "type": "text", "text": "again" }]));
     shut_down(&mgr, &agent).await;
 }
 
 #[test]
 fn editor_context_is_not_added_to_a_slash_command() {
     let editor = Some(editor_at(Path::new("/p/a.rs"), true, false));
-    let said = |text: &str| {
-        editor_context_note(&AgentPrompt { editor: editor.clone(), ..self::text(text) }, Path::new("/p"), None)
-    };
+    let said = |text: &str| prompt_editor(&AgentPrompt { editor: editor.clone(), ..self::text(text) });
     assert!(said("/triage dry-run").is_none());
     assert!(said("look at this").is_some());
 }
@@ -3516,9 +3538,7 @@ fn editor_context_keeps_a_backslash_of_a_unix_file_name() {
 #[test]
 fn editor_context_only_a_command_word_makes_a_slash_command() {
     let editor = Some(editor_at(Path::new("/p/a.rs"), true, false));
-    let said = |text: &str| {
-        editor_context_note(&AgentPrompt { editor: editor.clone(), ..self::text(text) }, Path::new("/p"), None)
-    };
+    let said = |text: &str| prompt_editor(&AgentPrompt { editor: editor.clone(), ..self::text(text) });
     assert!(said("/review now").is_none());
     assert!(said("/triage").is_none());
     assert!(said("/tmp/x.rs fails to compile").is_some());
