@@ -121,7 +121,8 @@ const BEHAVIOR_OPTIONS: Array<[ToggleOption, string]> = [
   ["previewTab", "Enable Preview Tab"],
 ];
 
-export const OPTION_LABELS = [...APPEARANCE_OPTIONS, FOLDERS_FIRST, ...BEHAVIOR_OPTIONS];
+const META_WARNINGS: [ToggleOption, string] = ["showUnityMetaWarnings", "Show Missing Meta Warnings"];
+export const OPTION_LABELS = [...APPEARANCE_OPTIONS, FOLDERS_FIRST, ...BEHAVIOR_OPTIONS, META_WARNINGS];
 
 /** Header controls of the Project tool window. */
 export function ProjectHeaderActions() {
@@ -169,6 +170,7 @@ export function useProjectHeaderMenu(): MenuItem[] {
     run: () => flipToggle(key),
   });
   const unity = useProjectTree((s) => s.mode === "unity");
+  const unityProject = useProjectTree((s) => !!s.unity);
   return [
     {
       label: "Behavior",
@@ -180,6 +182,7 @@ export function useProjectHeaderMenu(): MenuItem[] {
         ...(unity
           ? [option("showUnityMeta", "Show Meta Files"), option("showUnityGenerated", "Show Generated Files")]
           : []),
+        ...(unityProject ? [option(...META_WARNINGS)] : []),
         ...APPEARANCE_OPTIONS.map(([key, label]) => option(key, label)),
         { kind: "separator" },
         { id: "project.fileNesting", label: "File Nesting…", run: openFileNestingDialog },

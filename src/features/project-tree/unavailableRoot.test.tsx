@@ -24,7 +24,6 @@ function wrapFs(base: MemoryFs, isMissing: () => boolean): ProjectFs {
       if (isMissing()) return Promise.reject(new IpcError({ kind: "notFound", message: `missing: ${path}` }));
       return base.readDir(path);
     },
-    readText: (path) => base.readText(path),
     createFile: (p) => base.createFile(p),
     createFileBytes: (p, d) => base.createFileBytes(p, d),
     createDir: (p) => base.createDir(p),

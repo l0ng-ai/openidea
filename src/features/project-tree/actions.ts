@@ -246,6 +246,7 @@ export function registerProjectActions(): () => void {
     id: `project.option.${key}`,
     title: tx`Project View: ${txPart(label)}`,
     category: "View",
+    ...(key === "showUnityMetaWarnings" ? { when: "unity.project", visibleWhen: "unity.project" } : {}),
     // IDEA's former name of Always Select Opened File.
     keywords: ["project", "tree", "toggle", ...(key === "autoscrollFromSource" ? ["autoscroll from source"] : [])],
     toggled: () => isToggled(key),

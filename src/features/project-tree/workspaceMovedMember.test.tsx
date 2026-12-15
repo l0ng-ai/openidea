@@ -23,7 +23,6 @@ function fs(): ProjectFs {
   return {
     readDir: (path) =>
       gone(path) ? Promise.reject(new IpcError({ kind: "notFound", message: `missing: ${path}` })) : mem.readDir(path),
-    readText: (path) => mem.readText(path),
     createFile: (p) => mem.createFile(p),
     createFileBytes: (p, d) => mem.createFileBytes(p, d),
     createDir: (p) => mem.createDir(p),

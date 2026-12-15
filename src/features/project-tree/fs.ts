@@ -14,8 +14,6 @@ import { isInside, joinPath, nameOf, parentOf } from "./paths";
 
 export interface ProjectFs {
   readDir(path: string): Promise<FileEntry[]>;
-  /** Reads a text file without opening a document (used by lightweight tree probes). */
-  readText(path: string): Promise<string>;
   createFile(path: string): Promise<void>;
   /** Creates `path` with `data`; fails when it exists. */
   createFileBytes(path: string, data: Uint8Array): Promise<void>;
@@ -34,7 +32,6 @@ export interface ProjectFs {
 
 export const tauriFs: ProjectFs = {
   readDir: (path) => call(commands.fsReadDir(path)),
-  readText: (path) => call(commands.fsReadText(path)),
   createFile: async (path) => {
     await call(commands.fsCreateFile(path));
     notifyFileOperation({ kind: "created", paths: [path] });
@@ -126,7 +123,6 @@ const isFolder = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && 
 /** Minimal in-memory file system with the backend's semantics (no overwrite, folders first). */
 export class MemoryFs implements ProjectFs {
   readonly nodes = new Map<string, MemNode>();
-  private readonly texts = new Map<string, string>();
   ignored = new Set<string>();
   /** Called after every mutation with the changed paths (simulates the watcher). */
   onChange?: (e: { created: string[]; modified: string[]; removed: string[] }) => void;
@@ -138,7 +134,6 @@ export class MemoryFs implements ProjectFs {
       else {
         this.mkdirp(parentOf(path));
         this.nodes.set(path, { kind: "file", size: content.length });
-        this.texts.set(path, content);
       }
     }
     for (const [path, target] of Object.entries(links)) {
@@ -169,13 +164,6 @@ export class MemoryFs implements ProjectFs {
     }
     // The loop only exits on a non-link entry (or a missing one).
     return { path: p, node: n as ResolvedNode | undefined };
-  }
-
-  async readText(at: string): Promise<string> {
-    const { path, node } = this.resolve(at);
-    if (!node) throw err("notFound", `${path} not found`);
-    if (node.kind !== "file") throw err("invalidInput", `${at} is not a file`);
-    return this.texts.get(path) ?? "";
   }
 
   async readDir(at: string): Promise<FileEntry[]> {
@@ -230,7 +218,6 @@ export class MemoryFs implements ProjectFs {
     if (this.nodes.has(path)) throw err("alreadyExists", `${path} already exists`);
     this.mkdirp(parentOf(path));
     this.nodes.set(path, { kind: "file", size: 0 });
-    this.texts.set(path, "");
     this.emit({ created: [path] });
   }
 
@@ -238,7 +225,6 @@ export class MemoryFs implements ProjectFs {
     if (this.nodes.has(path)) throw err("alreadyExists", `${path} already exists`);
     this.mkdirp(parentOf(path));
     this.nodes.set(path, { kind: "file", size: data.length });
-    this.texts.delete(path);
     this.emit({ created: [path] });
   }
 
@@ -256,14 +242,8 @@ export class MemoryFs implements ProjectFs {
     for (const p of [...this.nodes.keys()]) {
       if (p !== from && !isInside(p, from)) continue;
       const n = this.nodes.get(p)!;
-      const dest = to + p.slice(from.length);
-      const text = this.texts.get(p);
       this.nodes.delete(p);
-      this.nodes.set(dest, n);
-      if (text !== undefined) {
-        this.texts.delete(p);
-        this.texts.set(dest, text);
-      }
+      this.nodes.set(to + p.slice(from.length), n);
     }
     this.emit({ created: [to], removed: [from] });
   }
@@ -271,19 +251,12 @@ export class MemoryFs implements ProjectFs {
   async delete(path: string) {
     if (!this.nodes.has(path)) throw err("notFound", `${path} not found`);
     const deleted = [...this.nodes].filter(([p]) => p === path || isInside(p, path));
-    const deletedTexts = new Map(
-      deleted.flatMap(([p]) => (this.texts.has(p) ? [[p, this.texts.get(p)!] as const] : [])),
-    );
-    for (const [p] of deleted) {
-      this.nodes.delete(p);
-      this.texts.delete(p);
-    }
+    for (const [p] of deleted) this.nodes.delete(p);
     this.emit({ removed: [path] });
     return async () => {
       if (this.nodes.has(path)) return [path];
       this.mkdirp(parentOf(path));
       for (const [p, node] of deleted) this.nodes.set(p, node);
-      for (const [p, text] of deletedTexts) this.texts.set(p, text);
       this.emit({ created: deleted.map(([p]) => p) });
       return [];
     };
@@ -294,10 +267,7 @@ export class MemoryFs implements ProjectFs {
     if (this.nodes.has(to)) throw err("alreadyExists", `${to} already exists`);
     for (const p of [...this.nodes.keys()]) {
       if (p !== from && !isInside(p, from)) continue;
-      const dest = to + p.slice(from.length);
-      this.nodes.set(dest, { ...this.nodes.get(p)! });
-      const text = this.texts.get(p);
-      if (text !== undefined) this.texts.set(dest, text);
+      this.nodes.set(to + p.slice(from.length), { ...this.nodes.get(p)! });
     }
     this.emit({ created: [to] });
   }
