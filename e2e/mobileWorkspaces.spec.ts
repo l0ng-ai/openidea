@@ -448,6 +448,8 @@ test("Resume stays inset when a pending request adds a second action", async ({ 
 });
 
 test("resume and switch same-named projects in two taps without disconnecting on failure", async ({ page }, info) => {
+  // Two full phone launches plus the failed switch and retry can exceed 30 s on CI.
+  test.slow();
   await boot(page);
   await connect(page, /Studio Mac/);
   await button(page, "Back").tap();
