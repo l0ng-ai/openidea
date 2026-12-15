@@ -154,8 +154,10 @@ fn cmake_version(cmake: &Path) -> Option<CmakeVersion> {
     if let Some(version) = cache.get(cmake) {
         return *version;
     }
-    let version = std::process::Command::new(cmake)
+    let mut command = std::process::Command::new(cmake);
+    let version = ide_core::process::prepare(&mut command)
         .arg("--version")
+        .stdin(std::process::Stdio::null())
         .output()
         .ok()
         .filter(|out| out.status.success())

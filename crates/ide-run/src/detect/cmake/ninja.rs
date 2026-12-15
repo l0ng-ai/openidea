@@ -11,12 +11,35 @@ use std::path::{Path, PathBuf};
 /// The codemodel of `build` when it was configured for `root` and CMake's Ninja generator
 /// wrote `build.ninja`. `None` for any other generator, a missing cache, or another project.
 pub(super) fn codemodel(build: &Path, root: &Path) -> Option<CodeModel> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    /// Detection runs often and a large project's `build.ninja` runs to tens of megabytes: it is
+    /// read again only once CMake rewrites it.
+    type Key = (PathBuf, PathBuf);
+    type Read = (SystemTime, u64, Option<CodeModel>);
+    static CACHE: Mutex<Option<HashMap<Key, Read>>> = Mutex::new(None);
     let path = build.join("build.ninja");
-    if !path.is_file() || !configured_here(build, root) {
+    let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
+    if !configured_here(build, root) {
         return None;
     }
-    let text = fs::read_to_string(path).ok()?;
-    let lines = logical_lines(&text);
+    let stamp = (meta.modified().ok()?, meta.len());
+    let key = (path.clone(), root.to_path_buf());
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if let Some((modified, len, model)) = cache.get(&key)
+        && (*modified, *len) == stamp
+    {
+        return model.clone();
+    }
+    let model = fs::read_to_string(&path).ok().and_then(|text| parse(&text, root));
+    cache.insert(key, (stamp.0, stamp.1, model.clone()));
+    model
+}
+
+fn parse(text: &str, root: &Path) -> Option<CodeModel> {
+    let lines = logical_lines(text);
     let mut targets: Vec<Target> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -64,7 +87,7 @@ pub(super) fn codemodel(build: &Path, root: &Path) -> Option<CodeModel> {
     }
     Some(CodeModel {
         source: Some(root.to_path_buf()),
-        configurations: vec![Configuration { name: configuration(&text), targets }],
+        configurations: vec![Configuration { name: configuration(text), targets }],
     })
 }
 
