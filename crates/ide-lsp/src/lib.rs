@@ -1011,7 +1011,7 @@ impl LspManager {
             && (root
                 .strip_prefix(&self.project_root)
                 .is_ok_and(|rel| self.java_build_exclusions.read().is_excluded(rel))
-                || root.ancestors().take_while(|dir| *dir != project).any(ide_core::project_roots::is_gitfile_checkout))
+                || root.ancestors().take_while(|dir| *dir != project).any(ide_core::project_roots::is_linked_worktree))
         {
             return (project.to_path_buf(), None);
         }

@@ -3362,14 +3362,14 @@ fn java_import_exclusions(
     if scan {
         // Root detection knows registered worktrees even in hidden folders.
         // Also cover gitfiles whose gitdir isn't available to this checkout.
-        use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, is_gitfile_checkout};
+        use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, is_linked_worktree};
         let checkouts = discover_matching_skipping(
             root,
             SEARCH_DEPTH,
             true,
             &ide_core::CancellationToken::new(),
             crate::ops::build::skip_build_dir(root, settings),
-            |dir| dir != root && is_gitfile_checkout(dir),
+            |dir| dir != root && is_linked_worktree(dir),
         );
         for dir in checkouts {
             if let Ok(rel) = dir.strip_prefix(root) {

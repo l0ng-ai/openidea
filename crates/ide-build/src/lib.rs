@@ -521,7 +521,7 @@ mod tests {
     fn jvm_discovery_skips_nested_git_files_but_accepts_an_opened_worktree() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        for dir in ["app", "wt1", "sub/wt2/app", "src"] {
+        for dir in ["app", "lib", "wt1", "sub/wt2/app", "src"] {
             let dir = root.join(dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
@@ -531,11 +531,13 @@ mod tests {
             std::fs::write(root.join(dir).join(".git"), "gitdir: ../.git/worktrees/topic").unwrap();
         }
         std::fs::create_dir(root.join("app/.git")).unwrap();
+        // A submodule's .git file points into `modules/`: it is part of the project.
+        std::fs::write(root.join("lib/.git"), "gitdir: ../.git/modules/lib").unwrap();
         let model = load(root, &root.join("cache"), None);
         let maven = model.maven.unwrap();
-        assert_eq!(maven.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["app/pom.xml"]);
-        assert_eq!(model.gradle.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["app"]);
-        assert_eq!(gradle::linked_dirs_cached(root, &Default::default()), ["app"]);
+        assert_eq!(maven.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["app/pom.xml", "lib/pom.xml"]);
+        assert_eq!(model.gradle.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["app", "lib"]);
+        assert_eq!(gradle::linked_dirs_cached(root, &Default::default()), ["app", "lib"]);
         assert_eq!(maven::load(&root.join("wt1")).projects[0].pom, "pom.xml");
         assert_eq!(gradle::build_dir(&root.join("wt1")), Some(root.join("wt1")));
     }
