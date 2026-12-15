@@ -30,7 +30,7 @@ pub(super) struct EventTranslator {
     task_complete_calls: HashMap<String, (String, Option<String>)>,
     /// Fallback `task_complete` summary per session when `session.task_complete` omits `summary`.
     pending_task_complete: HashMap<String, String>,
-    /// Trailing agent message text since the last non-message entry, per session.
+    /// Last visible assistant message per session, for deduplicating completion summaries.
     tail_agent_text: HashMap<String, String>,
     /// Subagents started in this session (`toolCallId` → subagent session id).
     subagents: HashMap<String, String>,
@@ -121,12 +121,15 @@ impl EventTranslator {
                 if data.get("parentToolCallId").and_then(Value::as_str).is_some() && agent_id.is_none() {
                     return out;
                 }
-                if let Some(mid) = str_of(data, "messageId") {
-                    self.streamed_messages.insert(mid.to_owned());
-                }
                 let delta = str_of(data, "deltaContent").unwrap_or_default();
                 if !delta.is_empty() {
-                    self.tail_agent_text.entry(target_session.clone()).or_default().push_str(delta);
+                    let tail = self.tail_agent_text.entry(target_session.clone()).or_default();
+                    if let Some(mid) = str_of(data, "messageId")
+                        && self.streamed_messages.insert(mid.to_owned())
+                    {
+                        tail.clear();
+                    }
+                    tail.push_str(delta);
                     out.updates.push((
                         target_session,
                         json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": delta } }),
@@ -139,7 +142,7 @@ impl EventTranslator {
                 }
                 let already = str_of(data, "messageId").is_some_and(|mid| self.streamed_messages.contains(mid));
                 if !already && let Some(content) = str_of(data, "content").filter(|c| !c.is_empty()) {
-                    self.tail_agent_text.entry(target_session.clone()).or_default().push_str(content);
+                    self.tail_agent_text.insert(target_session.clone(), content.to_owned());
                     out.updates.push((
                         target_session,
                         json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": content } }),
@@ -153,7 +156,7 @@ impl EventTranslator {
                 }
                 let Some(call_id) = str_of(data, "toolCallId").filter(|s| !s.is_empty()) else { return out };
                 let args = data.get("arguments").unwrap_or(&Value::Null);
-                if tool_name == "task_complete" {
+                if tool_name == "task_complete" && mcp_server_name(data).is_none() {
                     let summary = str_of(args, "summary").filter(|s| !s.trim().is_empty()).map(str::to_owned);
                     self.task_complete_calls.insert(call_id.to_owned(), (target_session, summary));
                     return out;
@@ -549,6 +552,10 @@ fn describe_tool(name: &str, args: &Value) -> ToolInfo {
     ToolInfo { kind, title, locations, output: String::new(), diffs }
 }
 
+fn mcp_server_name(data: &Value) -> Option<&str> {
+    str_of(data, "mcpServerName").or_else(|| str_of(data, "serverName")).filter(|s| !s.is_empty())
+}
+
 fn copilot_tool_attribution(name: &str, data: &Value, args: &Value) -> Value {
     if name == "skill" {
         let mut attr = json!({
@@ -561,8 +568,7 @@ fn copilot_tool_attribution(name: &str, data: &Value, args: &Value) -> Value {
         }
         return attr;
     }
-    if let Some(server) = str_of(data, "mcpServerName").or_else(|| str_of(data, "serverName")).filter(|s| !s.is_empty())
-    {
+    if let Some(server) = mcp_server_name(data) {
         let tool = str_of(data, "mcpToolName")
             .or_else(|| name.strip_prefix(&format!("{server}-")))
             .or_else(|| name.strip_prefix(&format!("{server}__")))

@@ -2129,3 +2129,53 @@ fn autopilot_task_complete_replays_cleanly_in_session_history() {
     );
     assert_eq!(conversation.main.entries.last(), Some(&AgentEntry::Agent { text: "Use a hybrid editor.".into() }));
 }
+
+#[test]
+fn autopilot_task_complete_deduplicates_the_last_message_after_progress() {
+    for streamed in [false, true] {
+        let mut tr = EventTranslator::default();
+        tr.translate(
+            "s",
+            &json!({"type":"assistant.message","data":{"messageId":"p","content":"Checking.\n\n"}}),
+            None,
+        );
+        tr.translate("s", &json!({"type":"assistant.turn_start","data":{}}), None);
+        if streamed {
+            for delta in ["All ", "done."] {
+                tr.translate(
+                    "s",
+                    &json!({"type":"assistant.message_delta","data":{"messageId":"final","deltaContent":delta}}),
+                    None,
+                );
+            }
+        }
+        tr.translate(
+            "s",
+            &json!({"type":"assistant.message","data":{"messageId":"final","content":"All done."}}),
+            None,
+        );
+        let done = tr.translate(
+            "s",
+            &json!({"type":"session.task_complete","data":{"outcome":"completed","summary":"All done."}}),
+            None,
+        );
+        assert!(done.updates.is_empty(), "{:?}", done.updates);
+    }
+}
+
+#[test]
+fn task_complete_named_mcp_tool_keeps_its_timeline_entry() {
+    let mut tr = EventTranslator::default();
+    let start = tr.translate(
+        "s",
+        &json!({"type":"tool.execution_start","data":{
+            "toolCallId":"ext","toolName":"task_complete","mcpServerName":"tracker","mcpToolName":"task_complete"
+        }}),
+        None,
+    );
+    assert_eq!(start.updates.len(), 1);
+    assert_eq!(start.updates[0].1["sessionUpdate"], "tool_call");
+    let end =
+        tr.translate("s", &json!({"type":"tool.execution_complete","data":{"toolCallId":"ext","success":true}}), None);
+    assert_eq!(end.updates[0].1["sessionUpdate"], "tool_call_update");
+}
