@@ -1646,7 +1646,7 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
-        showPhoneMenu={(n) => !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
+        showPhoneMenu={(n) => n.key === lead && !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

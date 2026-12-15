@@ -59,6 +59,37 @@
 .switchers > :not(:first-child) [data-toolbar-label] {
   --toolbar-label-max: 112px;
 }
+.paired .switchers {
+  container-type: inline-size;
+  --h-toolbar-widget: var(--phone-hit);
+  --toolbar-dropdown-gap: var(--space-1);
+  --toolbar-dropdown-pad-start: var(--space-1);
+  --toolbar-dropdown-pad-end: var(--space-1);
+}
+.paired .switchers > :first-child {
+  flex-grow: 1;
+}
+.paired .switchers > :not(:first-child) {
+  max-width: 54%;
+}
+@container (max-width: 300px) {
+  .switchers [data-branches-widget] > svg:last-child {
+    display: none;
+  }
+}
+@container (max-width: 268px) {
+  .switchers [data-phone-project-text] svg {
+    display: none;
+  }
+}
+@container (max-width: 220px) {
+  .switchers [data-branches-widget] {
+    --toolbar-dropdown-gap: var(--space-0-5);
+  }
+  .switchers [data-remote-badge] {
+    display: none;
+  }
+}
 .iconButton {
   flex: none;
   width: var(--h-button);
@@ -69,6 +100,14 @@
   border-radius: var(--radius-toolbar-button);
   background: none;
   color: var(--fg-icon);
+}
+.iconButton,
+.segment,
+.tile,
+.tab {
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .iconButton:active {
   background: var(--bg-hover);
@@ -106,6 +145,7 @@
   border-radius: var(--island-radius);
 }
 .page {
+  composes: push from "../../ui/phoneMotion.module.css";
   position: absolute;
   inset: 0;
   display: flex;
@@ -125,15 +165,9 @@
 }
 .page:is([data-swiping="x"], [data-entering]) {
   z-index: 1;
+}
+.page[data-swiping="x"] {
   box-shadow: var(--shadow-popup);
-}
-.page[data-entering]:not([data-swiping]) {
-  animation: push var(--dur-slow) var(--ease);
-}
-@keyframes push {
-  from {
-    transform: translateX(100%);
-  }
 }
 .more {
   flex: 1;

@@ -19,13 +19,32 @@
   background: var(--bg-frame);
   color: var(--fg);
 }
+.screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .workbench {
   height: 100%;
 }
 .workbench[inert] {
   visibility: hidden;
 }
-.brand,
+.wordmark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  color: var(--fg-strong);
+  font-size: calc(var(--fs-input-large) + 2px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.brand {
+  height: calc(var(--phone-hit, 44px) + var(--space-3));
+  padding-inline-start: var(--space-3);
+}
 .bar {
   flex: none;
   display: flex;
@@ -33,16 +52,6 @@
   align-items: center;
   gap: var(--space-1-5);
   padding: 0 var(--space-1);
-}
-.brand {
-  font-size: 17px;
-  color: var(--fg-strong);
-  font-weight: 550;
-  padding-left: var(--space-3);
-}
-.brand img {
-  width: 32px;
-  height: 32px;
 }
 .barText {
   flex: 1;
@@ -215,6 +224,10 @@
 .notice button {
   flex: none;
 }
+.choice,
+.directory {
+  transition: background-color var(--dur-fast) var(--ease);
+}
 .choice:active,
 .directory:active {
   background: var(--bg-hover);
@@ -354,6 +367,7 @@
   border-radius: var(--radius-toolbar-button);
 }
 .widget > span:last-child {
+  flex: 1 1 auto;
   min-width: 0;
 }
 .widget strong {
@@ -373,6 +387,8 @@
   vertical-align: middle;
 }
 .widget small {
+  /* A long host must not push the branch label out of the bar. */
+  contain: inline-size;
   font-size: var(--fs-small);
   color: var(--fg-secondary);
 }

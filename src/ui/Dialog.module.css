@@ -407,9 +407,17 @@
   align-items: stretch;
   background: var(--bg-app);
 }
-.sheetBackdrop:not(.bottomBackdrop),
-.bottomBackdrop .dialog.sheet {
-  animation: presentSheet var(--dur-slow) var(--ease);
+.sheetBackdrop:not(.bottomBackdrop) {
+  animation: presentPage var(--dur) var(--ease);
+}
+@keyframes presentPage {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-2));
+  }
+}
+:global(:root[data-form-factor="phone"]) .dialog:not(.sheet) {
+  animation-name: fade;
 }
 /* Over the dialog's own size (a search popup's fixed height). */
 .dialog.sheet {
@@ -427,11 +435,12 @@
 .sheetHeader {
   flex: none;
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 36px;
+  --sheet-hit: var(--phone-hit, 44px);
+  grid-template-columns: var(--sheet-hit) minmax(0, 1fr) var(--sheet-hit);
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-height: 48px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1);
   border-bottom: 1px solid var(--border);
 }
 .sheetTitle {
@@ -444,8 +453,9 @@
 }
 /* Flat icon buttons in the foreground colour, as the toolbar's: ✕ / ‹ on the left, ✓ (the default button) on the right. */
 .sheetRound {
-  width: 36px;
-  height: 36px;
+  transition: background-color var(--dur-fast) var(--ease);
+  width: var(--sheet-hit);
+  height: var(--sheet-hit);
   display: grid;
   place-items: center;
   border: 0;
@@ -462,22 +472,34 @@
 .sheetRound:disabled {
   opacity: 0.4;
 }
-.sheetSpacer {
-  width: 36px;
-}
 
 .sheetBackdrop.bottomBackdrop {
   /* A submenu sheet can sit over an anchored popup. */
   z-index: var(--z-popup);
   align-items: flex-end;
+  background: transparent;
+}
+.bottomBackdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: var(--bg-scrim);
+  animation: fade var(--dur) var(--ease);
+  pointer-events: none;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
 }
 @keyframes presentSheet {
   from {
-    transform: translateY(100%);
+    opacity: 0;
+    transform: translateY(var(--space-3));
   }
 }
 .bottomBackdrop .dialog.sheet {
+  animation: presentSheet var(--dur) var(--ease);
   height: auto !important;
   max-height: calc(100% - env(safe-area-inset-top) - var(--space-4)) !important;
   padding-top: 0;

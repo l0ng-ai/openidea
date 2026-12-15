@@ -33,6 +33,20 @@ test("phone tool window actions have room for a fingertip", async ({ page }) => 
   await checkAction("Go to DDL");
 });
 
+test("More keeps tool locations stable after opening a tool", async ({ page }) => {
+  await page.goto("/");
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const problems = page.getByRole("button", { name: "Problems", exact: true });
+  await more.tap();
+  await expect(problems).toBeVisible();
+  const before = await problems.boundingBox();
+  await problems.tap();
+  await expect(page.getByRole("button", { name: "Next Occurrence" })).toBeVisible();
+  await more.tap();
+  await expect(problems).toBeVisible();
+  expect(await problems.boundingBox()).toEqual(before);
+});
+
 test("the last Git action stays reachable on a narrow phone", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto("/");

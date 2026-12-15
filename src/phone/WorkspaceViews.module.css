@@ -27,16 +27,8 @@
 .home .brand:has(> button:first-child) {
   padding-left: var(--space-1);
 }
-.brand img {
-  width: 31px;
-  height: 31px;
-}
 .brand h1 {
-  margin: 0 auto 0 var(--space-1);
-  color: var(--fg-strong);
-  font-size: 17px;
-  font-weight: 550;
-  letter-spacing: -0.025em;
+  margin: 0 auto 0 0;
 }
 .brand button:last-child,
 .buttons button,
@@ -166,7 +158,7 @@
 }
 .selected .open:has(+ .shortcuts) {
   gap: var(--space-2);
-  padding-inline-end: 0;
+  padding-inline-end: var(--space-2);
 }
 .open .avatar {
   width: 32px;
@@ -201,30 +193,42 @@
   color: var(--fg-strong);
   letter-spacing: -0.01em;
 }
-.line:has([data-remote-kind="devContainer"]) {
-  flex-wrap: wrap;
+.projectName {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .ellipsis {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.path,
+.location,
 .meta,
 .marker {
   font-size: calc(var(--fs-small) - 0.5px);
   color: var(--fg-secondary);
   overflow-wrap: anywhere;
 }
+.location {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-0-5) var(--space-1-5);
+}
+.location b {
+  font-weight: 500;
+}
 .path {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  /* Keep the checkout directory visible when the parent path is long. */
+  direction: rtl;
+  text-align: left;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.path b {
-  font-weight: 500;
+  font-size: var(--fs-tiny);
 }
 .meta {
   gap: var(--space-1);
@@ -238,8 +242,15 @@
 .meta .state {
   min-width: 0;
 }
-.meta .ellipsis {
-  flex-shrink: 2;
+.projectMeta {
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+.branch {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-1);
 }
 .open .marker {
   max-width: 30%;
@@ -257,6 +268,10 @@
 }
 .row .resume {
   padding-inline: var(--space-2);
+}
+/* Balance the space below the pending label inside its full-height touch target. */
+.resume:not(:only-child) {
+  margin-block-start: var(--space-3);
 }
 .row .connect {
   padding-inline: var(--space-3);
@@ -329,7 +344,6 @@
 }
 .sheet[data-phone-sheet] [data-dialog-titlebar],
 .details[data-phone-sheet] [data-dialog-titlebar] {
-  grid-template-columns: var(--h-button) minmax(0, 1fr) var(--h-button);
   min-height: 54px;
   font-size: 16px;
 }
@@ -341,11 +355,6 @@
 }
 .sheet [data-dialog-titlebar] > [aria-hidden] {
   display: none;
-}
-.sheet [data-dialog-titlebar] button,
-.details [data-dialog-titlebar] button {
-  width: var(--h-button);
-  height: var(--h-button);
 }
 .description {
   padding: var(--space-2) var(--space-3);
@@ -392,7 +401,7 @@
   border-radius: var(--radius-selection);
   font-size: var(--fs-input-large);
 }
-.command > svg:last-child,
+.command > svg:not(:first-child),
 .hop small,
 .command > small {
   margin-inline-start: auto;
@@ -482,6 +491,9 @@
 }
 .buttons .forget {
   color: var(--danger);
+}
+:is(.open, .host, .command) {
+  transition: background-color var(--dur-fast) var(--ease);
 }
 :is(.open, .host, .command):not(:disabled):active {
   background: var(--bg-tree-hover);

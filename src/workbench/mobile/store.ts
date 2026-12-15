@@ -10,7 +10,7 @@ import { createContext, type ReactNode } from "react";
 import { create } from "zustand";
 import { useToolWindowLayout } from "../toolwindows/store";
 import { maybeEditorService } from "../contributions";
-import { recordPageUse, useMobileTabs } from "./tabs";
+import { useMobileTabs } from "./tabs";
 
 export type MobilePage = "agents" | "editor" | "git" | "database" | "more" | `tool:${string}`;
 
@@ -76,7 +76,6 @@ export const useMobileShell = create<MobileShellState>(() => ({
 export function setMobilePage(page: MobilePage) {
   const s = useMobileShell.getState();
   if (s.page !== page || s.returnTo) useMobileShell.setState({ page, returnTo: null, pushed: null });
-  if (s.page !== page) recordPageUse(page);
 }
 
 /** Shows the editor over the current page for tab `key` (`opened`: a tab that was not open before). */
@@ -103,7 +102,6 @@ let closing = 0;
 function followToolWindow(id: string) {
   const page = pageOfToolWindow(id);
   if (page === "git") {
-    if (useMobileShell.getState().page !== "git") recordPageUse(page);
     useMobileShell.setState({ page, gitView: id as GitView });
   } else setMobilePage(page);
 }

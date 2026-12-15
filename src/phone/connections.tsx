@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import logo from "@/assets/openidea-logo.svg";
 import { Button, Icon, IconButton, Input, Spinner, Tabs, T, type IconName } from "@/ui";
 import { tx, useTx } from "@/platform/i18n";
 import { basename, dirname } from "@/platform/project";
@@ -12,6 +11,16 @@ import { SshSetup } from "./SshSetup";
 import { cancelPhoneConnect, invokeOn, phoneError, phonePair, previewPairing, type PhoneSession } from "./route";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
 import styles from "./PhoneGate.module.css";
+
+export function PhoneBrand({ loading = false }: { loading?: boolean }) {
+  return (
+    <header className={clsx(styles.brand, styles.wordmark)}>
+      <Icon name="openidea-mark" size={24} />
+      OpenIDEA
+      {loading && <Spinner label={tx("Loading…")} />}
+    </header>
+  );
+}
 
 export function PageBar({
   title,
@@ -300,10 +309,7 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
       {destination || preview || onCancel ? (
         <PageBar title={destination ? t(destinations[destination]) : t("Add Connection")} back={back} />
       ) : (
-        <header className={styles.brand}>
-          <img alt="" src={logo} />
-          OpenIDEA
-        </header>
+        <PhoneBrand />
       )}
       <div className={styles.panel}>
         {!destination && !preview && (

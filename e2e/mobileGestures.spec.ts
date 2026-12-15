@@ -79,6 +79,29 @@ test("swiping back from Font keeps the Settings sheet and its expanded tree", as
   expect(await leftmost).toBeGreaterThan(190);
 });
 
+test("phone settings fades in near its final position and restores focus on close", async ({ page }) => {
+  await page.goto("/");
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await page.addStyleTag({ content: "[data-dialog-backdrop] { animation-play-state: paused !important }" });
+  await settings.focus();
+  await settings.press("Enter");
+  const backdrop = page.locator("[data-dialog-backdrop]");
+  await expect(backdrop).toBeAttached();
+  const motion = await backdrop.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      y: new DOMMatrixReadOnly(style.transform).m42,
+      opacity: Number(style.opacity),
+      duration: el.getAnimations()[0]?.effect?.getTiming().duration,
+    };
+  });
+  expect(motion).toEqual({ y: 8, opacity: 0, duration: 140 });
+  await backdrop.evaluate((el) => el.getAnimations()[0]!.finish());
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).tap();
+  await expect(backdrop).toHaveCount(0);
+  await expect(settings).toBeFocused();
+});
+
 test("a back swipe takes over an unfinished push without jumping or drifting", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Settings", exact: true }).tap();
@@ -89,7 +112,8 @@ test("a back swipe takes over an unfinished push without jumping or drifting", a
   await dialog.getByRole("treeitem", { name: "Font", exact: true }).tap();
   const detail = dialog.locator("[data-phone-detail]");
   const start = (await detail.boundingBox())!.x;
-  expect(start).toBeGreaterThan(50);
+  expect(start).toBeGreaterThan(0);
+  expect(start).toBeLessThan(12);
   const touch = await finger(page);
   await touch.down(5);
   await touch.move(55);

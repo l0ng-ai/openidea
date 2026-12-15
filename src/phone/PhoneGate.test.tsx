@@ -241,7 +241,7 @@ it("refreshes connections and reports a host forget failure after disconnecting"
   expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(2);
 });
 
-async function pickProject(host = false) {
+async function pickProject(host = false, initialization?: Promise<void>) {
   vi.mocked(phoneStatus).mockResolvedValue({
     desktops: host ? [] : desktops,
     hosts: host ? [box] : [],
@@ -260,7 +260,15 @@ async function pickProject(host = false) {
   const open = vi.mocked(reopenOnPhone).mockResolvedValue(data);
   function App() {
     const visible = useProject((s) => !s.project);
-    return <PhoneGate visible={visible} onOpened={async (project) => useProject.setState({ project })} />;
+    return (
+      <PhoneGate
+        visible={visible}
+        onOpened={async (project) => {
+          await initialization;
+          useProject.setState({ project });
+        }}
+      />
+    );
   }
   render(
     <>
@@ -272,6 +280,24 @@ async function pickProject(host = false) {
   await screen.findByText("app");
   return { open, data };
 }
+
+it("keeps the project list visible without accepting a second choice during initialization", async () => {
+  let finish!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const { data, open } = await pickProject(false, ready);
+  const row = screen.getByText("app");
+  fireEvent.click(row);
+  await waitFor(() => expect(row.closest("[inert]")).not.toBeNull());
+  expect(row).toBeVisible();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  await act(async () => finish());
+  expect(useProject.getState().project).toBe(data);
+  expect(open).toHaveBeenCalledOnce();
+  expect(row).not.toBeInTheDocument();
+});
 
 it.each(["offline", "disconnected", "resume", "host"])(
   "restores the same mounted project on %s without opening the picker",

@@ -25,7 +25,7 @@ import {
   withHosts,
   type Catalog,
 } from "./catalog";
-import { AddConnection, FolderBrowser, ThroughDesktop } from "./connections";
+import { AddConnection, FolderBrowser, PhoneBrand, ThroughDesktop } from "./connections";
 import { HostProjects } from "./HostProjects";
 import { forgetInboxHost, forgetInboxWorkspace, moveInboxWorkspace, pendingCount, usePhoneInbox } from "./inbox";
 import { PhoneInbox, PhoneInboxBanner } from "./PhoneInbox";
@@ -66,7 +66,7 @@ type Screen =
   | HostScreen;
 
 type Target = TaskTarget | "pending";
-type Operation = { message: string; retry: () => void; host?: PhoneHost; error?: string };
+type Operation = { message: string; retry: () => void; host?: PhoneHost; error?: string; initializing?: boolean };
 type PhoneEvent = { connection: number; view: number | null; event: IdeEvent };
 
 export function PhoneGate({
@@ -247,11 +247,14 @@ export function PhoneGate({
         await invokeOn(next, "mobile_retain_project");
       if (id !== attempt.current || windows.current !== old) return false;
       staging.current = null;
-      setOperation(undefined);
       if (old) {
+        setOperation(undefined);
         windows.park();
         useProject.setState({ project: null, lightEdit: false });
-      } else setScreen({ kind: "loading" });
+      } else {
+        // Keep the picker visible but inert once the handoff can no longer be cancelled.
+        setOperation({ ...request, initializing: true });
+      }
       // Route initial workbench calls to the candidate. Don't retire an alternate route
       // or persist the new Resume target until workbench initialization has succeeded.
       windows.current = candidate;
@@ -640,6 +643,7 @@ export function PhoneGate({
   const onBack = useEffectEvent(() => {
     if (!showing) return false;
     if (isPopupOpen()) return backFromPopup();
+    if (operation?.initializing) return true;
     if (screen.kind === "add") {
       const up = gate.current?.querySelector<HTMLButtonElement>("[data-back]");
       if (!up) return false;
@@ -658,7 +662,7 @@ export function PhoneGate({
     window.addEventListener("openidea:android-back", android);
     window.addEventListener("keydown", key);
     const swipe =
-      isIOSDevice() && gate.current
+      isIOSDevice() && !operation?.initializing && gate.current
         ? installSwipe(gate.current, {
             axis: "x",
             accept: (touch, event) =>
@@ -672,7 +676,7 @@ export function PhoneGate({
       window.removeEventListener("openidea:android-back", android);
       window.removeEventListener("keydown", key);
     };
-  }, [showing]);
+  }, [showing, operation?.initializing]);
 
   const entries = catalog.entries.filter((e) => !e.hidden || windows.live.has(e.key));
   const alerts = <PhoneInbox workspaces={entries} onOpen={open} />;
@@ -700,7 +704,7 @@ export function PhoneGate({
           </Button>
         </div>
       ) : (
-        <Button onClick={cancel}>
+        <Button onClick={cancel} disabled={operation.initializing}>
           <T>Cancel</T>
         </Button>
       )}
@@ -725,7 +729,7 @@ export function PhoneGate({
         aria-expanded={picker}
         aria-label={`${current.name} · ${detail}`}
         aria-description={t("Switch Project…")}
-        title={t("Switch Project…")}
+        title={detail}
         onClick={() => void executeAction("phone.projectsAndConnections")}
       >
         <ProjectBadge name={current.name} path={badgeLocation(current)} />
@@ -734,7 +738,7 @@ export function PhoneGate({
             <span>{current.name}</span>
             <Icon name="chevron-down" size={14} />
           </strong>
-          <small>{detail}</small>
+          <small>{current.hostName}</small>
         </span>
       </button>
     );
@@ -760,80 +764,78 @@ export function PhoneGate({
         <div ref={gate} className={styles.gate} data-phone-bar-surface="">
           {visible && <MessagesHost />}
           {notice}
-          {screen.kind === "loading" && (
-            <div className={styles.empty}>
-              <Spinner size={24} />
-            </div>
-          )}
-          {screen.kind === "home" && (
-            <WorkspaceHome
-              key={screen.tab}
-              hosts={catalog.hosts}
-              workspaces={workspaces}
-              resume={resume}
-              onConnect={(host) => void selectHost(host)}
-              onFolder={(host) => void selectHost(host, "folder")}
-              onForget={forget}
-              onOpen={open}
-              onPin={(w) => changeEntry(w)}
-              onRemove={(w) => changeEntry(w, true)}
-              onAllow={grant}
-              onAdd={() => setScreen({ kind: "add" })}
-              onRename={rename}
-              onAlerts={(host) => setScreen({ kind: "alerts", host })}
-              initialTab={screen.tab}
-              onBack={current ? workbench : undefined}
-              inbox={alerts}
-              pending={pending}
-            />
-          )}
-          {screen.kind === "alerts" && (
-            <PhoneInbox workspaces={entries} onOpen={open} onBack={() => home("hosts")} settingsHost={screen.host} />
-          )}
-          {screen.kind === "add" && (
-            <AddConnection
-              hosts={catalog.hosts}
-              initial={screen.through ? "via" : undefined}
-              onCancel={catalog.hosts.length ? () => home("hosts") : undefined}
-              onConnected={paired}
-              onThrough={(host) => void selectHost(host, "via")}
-            />
-          )}
-          {screen.kind === "projects" && (
-            <HostProjects
-              host={screen.host}
-              session={screen.session}
-              offline={!!screen.offline}
-              projects={picking.filter((w) => !screen.paths || screen.paths.includes(w.path))}
-              via={screen.paths ? picking.find((w) => screen.paths?.includes(w.path))?.hostName : undefined}
-              onBack={back}
-              onOpen={open}
-              onAllow={grant}
-              onRefresh={() => void selectHost(screen.host)}
-              onFolder={() => setScreen({ ...screen, kind: "folder" })}
-              onForget={() => void forget(screen.host)}
-              onPin={(w) => changeEntry(w)}
-              onRemove={(w) => changeEntry(w, true)}
-              onClose={(w) => void close(w, screen.session)}
-              pending={pending}
-            />
-          )}
-          {screen.kind === "via" && (
-            <ThroughDesktop
-              host={screen.host}
-              projects={picking}
-              onSelect={(paths) => setScreen({ ...screen, kind: "projects", paths })}
-              onBack={back}
-            />
-          )}
-          {screen.kind === "folder" && (
-            <FolderBrowser
-              host={screen.host}
-              session={screen.session}
-              onBack={back}
-              onSelect={(path) => void open(projectAt(screen.host, path))}
-            />
-          )}
+          <div className={styles.screen} inert={operation?.initializing}>
+            {screen.kind === "loading" && <PhoneBrand loading />}
+            {screen.kind === "home" && (
+              <WorkspaceHome
+                key={screen.tab}
+                hosts={catalog.hosts}
+                workspaces={workspaces}
+                resume={resume}
+                onConnect={(host) => void selectHost(host)}
+                onFolder={(host) => void selectHost(host, "folder")}
+                onForget={forget}
+                onOpen={open}
+                onPin={(w) => changeEntry(w)}
+                onRemove={(w) => changeEntry(w, true)}
+                onAllow={grant}
+                onAdd={() => setScreen({ kind: "add" })}
+                onRename={rename}
+                onAlerts={(host) => setScreen({ kind: "alerts", host })}
+                initialTab={screen.tab}
+                onBack={current && !visible ? workbench : undefined}
+                inbox={alerts}
+                pending={pending}
+              />
+            )}
+            {screen.kind === "alerts" && (
+              <PhoneInbox workspaces={entries} onOpen={open} onBack={() => home("hosts")} settingsHost={screen.host} />
+            )}
+            {screen.kind === "add" && (
+              <AddConnection
+                hosts={catalog.hosts}
+                initial={screen.through ? "via" : undefined}
+                onCancel={catalog.hosts.length ? () => home("hosts") : undefined}
+                onConnected={paired}
+                onThrough={(host) => void selectHost(host, "via")}
+              />
+            )}
+            {screen.kind === "projects" && (
+              <HostProjects
+                host={screen.host}
+                session={screen.session}
+                offline={!!screen.offline}
+                projects={picking.filter((w) => !screen.paths || screen.paths.includes(w.path))}
+                via={screen.paths ? picking.find((w) => screen.paths?.includes(w.path))?.hostName : undefined}
+                onBack={back}
+                onOpen={open}
+                onAllow={grant}
+                onRefresh={() => void selectHost(screen.host)}
+                onFolder={() => setScreen({ ...screen, kind: "folder" })}
+                onForget={() => void forget(screen.host)}
+                onPin={(w) => changeEntry(w)}
+                onRemove={(w) => changeEntry(w, true)}
+                onClose={(w) => void close(w, screen.session)}
+                pending={pending}
+              />
+            )}
+            {screen.kind === "via" && (
+              <ThroughDesktop
+                host={screen.host}
+                projects={picking}
+                onSelect={(paths) => setScreen({ ...screen, kind: "projects", paths })}
+                onBack={back}
+              />
+            )}
+            {screen.kind === "folder" && (
+              <FolderBrowser
+                host={screen.host}
+                session={screen.session}
+                onBack={back}
+                onSelect={(path) => void open(projectAt(screen.host, path))}
+              />
+            )}
+          </div>
         </div>
       )}
       {picker && current && (

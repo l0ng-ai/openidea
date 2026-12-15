@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import logo from "@/assets/openidea-logo.svg";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { tx, useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
@@ -32,6 +31,7 @@ import {
 import { ProjectBadge, RemoteKindTag } from "@/workbench/ProjectBadge";
 import mobile from "@/workbench/mobile/MobileShell.module.css";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
+import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
 
 type HomeTab = "workspaces" | "inbox" | "hosts";
@@ -305,10 +305,9 @@ function ProjectButton({
       <ProjectBadge name={w.name} path={badgeLocation(w)} className={mode === "home" ? styles.avatar : undefined} />
       <span className={styles.text}>
         <span className={styles.line}>
-          <span className={styles.ellipsis} title={w.name}>
+          <span className={styles.projectName} title={w.name}>
             {w.name}
           </span>
-          {(mode !== "host" || w.via) && <Transport kind={kind} />}
           {mode === "host" && !!pending && (
             <Badge dot tone="warning">
               {t("Needs Input")}
@@ -316,22 +315,27 @@ function ProjectButton({
           )}
         </span>
         {showPath && (
-          <span className={styles.path}>
-            <b>{location}</b>:{w.displayPath}
+          <span className={styles.location}>
+            <b>{location}</b>
+            {(mode !== "host" || w.via) && <Transport kind={kind} />}
           </span>
         )}
-        {(branch || status) && (
-          <span className={styles.meta}>
+        {(branch || status || showPath) && (
+          <span className={clsx(styles.meta, styles.projectMeta)}>
             {branch && (
-              <>
+              <span className={styles.branch}>
                 <Icon name="branch" size={14} />
                 <span className={styles.ellipsis} title={branch}>
                   {branch}
                 </span>
-              </>
+              </span>
             )}
-            {branch && status && " · "}
             {status && <span className={styles.state}>{status}</span>}
+            {showPath && (
+              <span className={styles.path}>
+                <bdi dir="ltr">{w.displayPath}</bdi>
+              </span>
+            )}
           </span>
         )}
       </span>
@@ -840,8 +844,10 @@ export function WorkspaceHome(props: HomeProps) {
     <div className={styles.home}>
       <header className={clsx(mobile.appBar, styles.brand)}>
         {onBack && <IconButton icon="chevron-left" title="Back to Project" iconSize={19} onClick={onBack} />}
-        <img src={logo} alt="" draggable={false} />
-        <h1>OpenIDEA</h1>
+        <h1 className={gate.wordmark}>
+          <Icon name="openidea-mark" size={24} />
+          OpenIDEA
+        </h1>
         <Button variant="ghost" icon="plus" onClick={onAdd}>
           Add Connection
         </Button>

@@ -9,6 +9,12 @@ test("phone Settings gives the Font options and preview a usable height", async 
   await settingsButton.tap();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
+  const actions = dialog.locator("[data-dialog-titlebar] button");
+  await expect(actions).toHaveCount(2);
+  for (const button of await actions.all()) {
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
   await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
   const fontItem = dialog.getByRole("treeitem", { name: "Font", exact: true });
   await fontItem.tap();

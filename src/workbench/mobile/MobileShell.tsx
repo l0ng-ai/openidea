@@ -20,6 +20,7 @@ import { T } from "@/ui/T";
 import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
 import { installSwipe, isIOSDevice } from "@/ui/swipe";
+import { dismissPhoneSurface, phoneDetail } from "@/ui/phoneMotion";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { Balloons } from "../Notifications";
@@ -335,7 +336,7 @@ export function MobileShell() {
   // Tool windows stay mounted once shown, so a page keeps its state when the user comes back.
   const [visited, setVisited] = useState<string[]>([]);
   const [switchers, setSwitchers] = useState<HTMLDivElement | null>(null);
-  useToolbarLabelWidth(switchers);
+  useToolbarLabelWidth(phone ? null : switchers);
   if (current && windows.has(current) && !visited.includes(current)) setVisited([...visited, current]);
 
   useEffect(() => installMobileShellFollow(), []);
@@ -353,7 +354,6 @@ export function MobileShell() {
     return tw ? toolWindowTitle(tw) : tx(fallback);
   };
   const unavailable = useToolWindowAvailability((s) => s.unavailable);
-  const usage = useMobileTabs((s) => s.usage);
   const destinations: Destination[] = [
     windows.has("agents") && {
       slot: "agents",
@@ -374,7 +374,7 @@ export function MobileShell() {
       .map((tw): Destination => ({ slot: `tool:${tw.id}`, label: toolWindowTitle(tw), icon: tw.icon, badgeOf: tw })),
   ].filter((d): d is Destination => !!d);
   const bySlot = new Map(destinations.map((d) => [d.slot, d]));
-  destinations.sort((a, b) => compareSlots(usage, a.slot, b.slot, (s) => bySlot.get(s)?.label ?? s));
+  destinations.sort(compareSlots);
   const tabs: Tab[] = [
     ...pinned.flatMap((item): Tab[] => {
       const d = bySlot.get(item);
@@ -421,7 +421,7 @@ export function MobileShell() {
     previous.current = page;
     const el = active.current;
     // Only a push has direction. Switching tabs and revealing the page after a swipe are immediate.
-    if (!el || from === page || !(returnTo === from || (offBar && from === "more"))) return;
+    if (!el || page === "editor" || from !== "more" || !offBar) return;
     el.dataset.entering = "";
     const clear = (event?: AnimationEvent) => {
       if (!event || event.target === el) el.removeAttribute("data-entering");
@@ -433,7 +433,7 @@ export function MobileShell() {
       el.removeEventListener("animationend", clear);
       el.removeEventListener("animationcancel", clear);
     };
-  }, [page, returnTo, offBar]);
+  }, [page, offBar]);
   useEffect(() => {
     if (!isIOSDevice()) return;
     return installSwipe(window, {
@@ -446,8 +446,7 @@ export function MobileShell() {
         if (!canGoBack()) return null;
         const layer = isPopupOpen() ? topPopupElement() : active.current;
         if (!layer) return null;
-        const details = layer.querySelectorAll<HTMLElement>("[data-phone-detail]");
-        const detail = details[details.length - 1];
+        const detail = phoneDetail(layer);
         if (detail) return detail;
         if (layer === active.current) return layer;
         return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
@@ -462,7 +461,12 @@ export function MobileShell() {
       {nav ? (
         // A tool window at a sub-page: the top bar is its navigation bar.
         <header className={clsx(styles.appBar, styles.navBar)}>
-          <button type="button" className={styles.iconButton} aria-label={tx("Back")} onClick={nav.back}>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={tx("Back")}
+            onClick={() => dismissPhoneSurface(active.current, nav.back, true)}
+          >
             <Icon name="chevron-left" size={22} />
           </button>
           <div className={styles.navTitle}>
@@ -477,7 +481,12 @@ export function MobileShell() {
       ) : (
         <header className={styles.appBar}>
           {offBar || returnTo ? (
-            <button type="button" className={styles.iconButton} aria-label={tx("Back")} onClick={back}>
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={tx("Back")}
+              onClick={returnTo ? back : () => back && dismissPhoneSurface(active.current, back, true)}
+            >
               <Icon name="chevron-left" size={22} />
             </button>
           ) : null}

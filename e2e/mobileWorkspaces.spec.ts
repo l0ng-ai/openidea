@@ -326,6 +326,47 @@ test.describe("narrow Android phone", () => {
   });
 });
 
+test("a long host label leaves room for the project and Git branch", async ({ page }) => {
+  await boot(page);
+  await connect(page, /Studio Mac/);
+  await button(page, /Open checkout-api/)
+    .first()
+    .tap();
+  const project = widget(page, /checkout-api.*Studio Mac/);
+  await expect(project).toBeVisible();
+  await page.evaluate(async () => {
+    const phone = "/src/platform/phoneWorkspace.ts";
+    const vcs = "/src/features/vcs/store.ts";
+    const { useActiveWorkspace } = await import(/* @vite-ignore */ phone);
+    const { useVcs } = await import(/* @vite-ignore */ vcs);
+    const root = "/work/checkout-api";
+    useActiveWorkspace.setState({
+      current: { ...useActiveWorkspace.getState().current, hostName: "Development Laptop (3)" },
+    });
+    useVcs.setState({
+      available: true,
+      roots: [root],
+      root,
+      repo: root,
+      branch: {
+        head: "develop",
+        headCommit: "1111111",
+        upstream: "origin/develop",
+        ahead: 2,
+        behind: 1,
+        operation: null,
+      },
+    });
+  });
+  const branch = page.locator('[data-branches-widget="toolbar"] [data-toolbar-label]');
+  await expect(branch).toHaveText("develop");
+  await page.evaluate(() => document.fonts.ready);
+  for (const text of [page.locator("[data-phone-project-text] strong span"), branch]) {
+    await expect(text).toBeVisible();
+    expect(await text.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+});
+
 test("choose a desktop as the intermediary and keep the second hop explicit", async ({ page }, info) => {
   await boot(page);
   await button(page, "Add Connection").tap();
@@ -381,6 +422,31 @@ test("a desktop grant and a direct route to the same verified checkout share a p
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
+test("Resume stays inset when a pending request adds a second action", async ({ page }) => {
+  await boot(page);
+  await connect(page, /Studio Mac/);
+  await button(page, /Open checkout-api/)
+    .first()
+    .tap();
+  await widget(page, /checkout-api.*Studio Mac/).tap();
+  await button(page, "Workspaces and Hosts").tap();
+  const resume = button(page, "Resume");
+  const pending = button(page, "1 needs you");
+  await expect(pending).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const row = page.locator("div:has(> [data-workspace-row])").filter({ has: resume });
+  for (const width of [320, 402]) {
+    await page.setViewportSize({ width, height: 740 });
+    const card = (await row.boundingBox())!;
+    const primary = (await resume.boundingBox())!;
+    const secondary = (await pending.boundingBox())!;
+    expect(primary.y - card.y).toBeGreaterThanOrEqual(8);
+    expect(primary.height).toBeGreaterThanOrEqual(44);
+    expect(secondary.y).toBeGreaterThanOrEqual(primary.y + primary.height);
+    expect(secondary.height).toBeGreaterThanOrEqual(44);
+  }
+});
+
 test("resume and switch same-named projects in two taps without disconnecting on failure", async ({ page }, info) => {
   await boot(page);
   await connect(page, /Studio Mac/);
@@ -402,6 +468,9 @@ test("resume and switch same-named projects in two taps without disconnecting on
   await project.tap();
   await expect(page.getByRole("dialog", { name: "Switch Project" })).toBeVisible();
   await photo(page, info, "08-switch-project");
+  const homeIcon = await button(page, "Workspaces and Hosts").locator("svg").first().boundingBox();
+  const closeIcon = await button(page, "Close Project…").locator("svg").boundingBox();
+  expect(closeIcon!.x).toBe(homeIcon!.x);
   await page.evaluate(() => {
     const { handlers } = window.__ipc;
     const connect = handlers.phone_connect!;
