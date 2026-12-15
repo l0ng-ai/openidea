@@ -2524,7 +2524,7 @@ impl LspManager {
             let text = snap.text.as_str();
             let offset = snap.text.byte_offset(pos);
             if let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
-                .or_else(|| unity_ui::completion(&snap.language, text, offset))
+                .or_else(|| unity_ui::completion(&snap.language, text, offset, pos))
             {
                 return Ok(list);
             }

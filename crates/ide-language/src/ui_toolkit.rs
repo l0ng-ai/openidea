@@ -184,6 +184,9 @@ pub fn completion(language: &str, text: &str, offset: usize) -> Option<Vec<&'sta
 
 /// Hover documentation for the USS property or UXML element/attribute under `offset`.
 pub fn hover(language: &str, text: &str, offset: usize) -> Option<(String, Range)> {
+    if !matches!(language, USS | UXML) {
+        return None;
+    }
     let (word, range) = word_at(text, offset)?;
     let doc = match language {
         USS => USS_PROPERTIES.iter().find(|doc| doc.name.eq_ignore_ascii_case(word))?,
@@ -262,7 +265,7 @@ fn uxml_completion_context(text: &str, offset: usize) -> Option<UxmlContext> {
     Some(if inside.chars().any(char::is_whitespace) { UxmlContext::Attribute } else { UxmlContext::Element })
 }
 
-fn word_prefix(text: &str, offset: usize) -> &str {
+pub fn word_prefix(text: &str, offset: usize) -> &str {
     let offset = offset.min(text.len());
     let mut start = offset;
     while start > 0 {
