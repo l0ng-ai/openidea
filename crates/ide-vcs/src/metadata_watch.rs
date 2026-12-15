@@ -151,6 +151,37 @@ impl MetadataWatch {
         }
     }
 
+    /// Stops watching the main repositories of `removed`, linked worktrees Git removed, that no
+    /// repository in `kept` belongs to. Reads nothing but their paths, so a kept repository that
+    /// is away keeps its watches.
+    pub fn forget_repos(&self, removed: &[Arc<Repo>], kept: &[Arc<Repo>]) {
+        let watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        // A removed worktree's git directory is `<common>/worktrees/<id>`.
+        let commons: Vec<PathBuf> = removed
+            .iter()
+            .filter_map(|r| r.git_dir.parent()?.parent().map(Path::to_path_buf))
+            .filter(|common| !kept.iter().any(|k| k.git_dir.starts_with(common)))
+            .map(|common| dunce::canonicalize(&common).unwrap_or(common))
+            .collect();
+        if commons.is_empty() {
+            return;
+        }
+        let gone: Vec<PathBuf> = {
+            let mut dirs = self.dirs.lock().unwrap_or_else(|e| e.into_inner());
+            let gone: Vec<PathBuf> =
+                dirs.keys().filter(|d| commons.iter().any(|c| d.starts_with(c))).cloned().collect();
+            for dir in &gone {
+                dirs.remove(dir);
+            }
+            gone
+        };
+        // Not holding `dirs` while notify unwatches, as in `set_repos`.
+        let mut watcher = watcher;
+        for dir in &gone {
+            let _ = watcher.unwatch(dir);
+        }
+    }
+
     pub fn watched_dirs(&self) -> Vec<PathBuf> {
         self.dirs.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
     }

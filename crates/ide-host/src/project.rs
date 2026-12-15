@@ -2202,19 +2202,29 @@ impl Project {
     /// Retry for unavailable repositories: drops the linked worktrees Git removed and keeps every
     /// other known repository (one that is only unreachable comes back by itself). The roots dropped.
     pub fn retry_repositories(&self) -> Vec<PathBuf> {
+        // Bound first: the read lock must not last through the disk checks.
+        let snapshot = self.repos.read().clone();
+        let removed = snapshot.unregistered_worktrees();
+        if removed.is_empty() {
+            return Vec::new();
+        }
         // As in `discover_repositories`: a set with Directory Mappings went through `Repos::mapped`.
         let mapped = !self.settings.effective().vcs.mappings.is_empty();
-        // Taken from the current set under its lock, so a set a scan published meanwhile only loses these.
+        // Removed from the current set, so a set a scan published meanwhile only loses these.
         let mut repos = self.repos.write();
-        let Some(kept) = repos.without_unregistered_worktrees(mapped.then_some(self.root.as_path())) else {
+        let Some(kept) = repos.without(&removed, mapped.then_some(self.root.as_path())) else {
             return Vec::new();
         };
         let roots = kept.roots();
         let dropped = repos.roots().into_iter().filter(|r| !roots.contains(r)).collect();
-        // The metadata watches stay: a kept repository that is away now can't list its git
-        // directories, and nothing would watch them again once it is back.
+        let kept_repos = kept.all().to_vec();
         *repos = kept;
         drop(repos);
+        // Not `set_repos`: a kept repository that is away can't list its git directories now, and
+        // nothing would watch them again once it is back.
+        if let Some(watch) = &self.git_metadata {
+            watch.forget_repos(&removed, &kept_repos);
+        }
         self.sink.emit(IdeEvent::VcsChanged { root: self.root.clone().into() });
         dropped
     }
@@ -5236,8 +5246,8 @@ mod external_git_metadata_tests {
         }
     }
 
-    /// Retry drops a worktree Git removed without unwatching another mapped repository that is
-    /// away: nothing would watch its metadata again once it is back.
+    /// Retry drops a worktree Git removed and stops watching its main repository, without
+    /// unwatching another mapped repository that is away: nothing would watch it again once back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retry_keeps_watching_a_repository_that_is_away() {
         let temp = tempfile::tempdir().unwrap();
@@ -5268,13 +5278,16 @@ mod external_git_metadata_tests {
         project.refresh_repositories();
         let watch = project.git_metadata.clone().unwrap();
         let b_git_dir = dunce::canonicalize(main_b.join(".git/worktrees/wt-b")).unwrap();
+        let a_common = dunce::canonicalize(main_a.join(".git")).unwrap();
         assert!(watch.watched_dirs().contains(&b_git_dir));
+        assert!(watch.watched_dirs().contains(&a_common));
 
         git(main_a, &["worktree", "remove", wt_a.to_str().unwrap()]);
         std::fs::rename(wt_b, base.join("away")).unwrap();
         assert_eq!(project.retry_repositories(), std::slice::from_ref(wt_a));
         assert_eq!(project.repos().roots(), [project_dir.clone(), wt_b.clone()]);
         assert!(watch.watched_dirs().contains(&b_git_dir));
+        assert!(!watch.watched_dirs().iter().any(|d| d.starts_with(&a_common)));
         host.close_project("main");
     }
 
