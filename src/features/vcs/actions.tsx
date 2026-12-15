@@ -349,7 +349,7 @@ async function showSourceDiff(source: DiffSource) {
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
   if (data) await movedToDiffWindow(data);
-  else if (source.show) await source.show();
+  else if (source.show) await source.show({ newWindow: true });
   else notifySelectChangedFile();
 }
 

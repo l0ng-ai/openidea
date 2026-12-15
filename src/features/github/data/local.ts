@@ -159,7 +159,7 @@ export function inOrder<F extends { filename: string }>(files: readonly F[], ord
 export async function openPullRequestFileDiff(
   number: number,
   path: string,
-  opts: { line?: number; side?: "left" | "right"; order?: readonly string[] } = {},
+  opts: { line?: number; side?: "left" | "right"; order?: readonly string[]; preview?: boolean } = {},
 ): Promise<void> {
   const [pr, files] = await Promise.all([
     loadPullRequestData(number, "details"),
@@ -178,7 +178,8 @@ export async function openPullRequestFileDiff(
     all.map((f) => fileDiffData(pr, f, revs)),
     all.findIndex((f) => f.filename === path),
   );
-  await executeAction("vcs.openDiff", opts.line == null ? data : { ...data, line: opts.line, lineSide: opts.side });
+  const target = opts.line == null ? data : { ...data, line: opts.line, lineSide: opts.side };
+  await executeAction("vcs.openDiff", opts.preview ? { ...target, preview: true } : target);
 }
 
 /** "View Pull Request in Browser" and other links. */
