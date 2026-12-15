@@ -595,6 +595,13 @@ async fn run_points_of_a_pest_test_file_are_its_tests() {
         "    });",
         "",
         "    it('rejects a skipped status', fn () => true);",
+        "    /*",
+        "    describe('disabled', function () {",
+        "    */",
+        "    arch /* rule */ (",
+        "        // Description",
+        "        'is final' /* note */",
+        "    )->expect(Parcel::class)->toBeFinal();",
         "});",
     ];
     std::fs::write(h.root.join("tests/Shipping/ParcelTest.php"), parcel.join("\n")).unwrap();
@@ -611,6 +618,7 @@ async fn run_points_of_a_pest_test_file_are_its_tests() {
             (3, "Run 'parcel'"),
             (4, "Run 'parcel → it bills the volumetric weight'"),
             (8, "Run 'parcel → it rejects a skipped status'"),
+            (12, "Run 'parcel → is final'"),
         ],
         "{found}"
     );
@@ -1701,9 +1709,13 @@ const MAIN_RS: &str = "fn main() {\n    let a = price(1);\n    show(a);\n}\nfn s
 const C_RS: &str = "fn helper() {\n    price(2);\n}\n";
 const LIBRARY_URI: &str = "jar:file:///lib.jar!/Caller.class";
 
-/// A language server for `rust` that knows the call hierarchy of the files above.
+/// A language server for `rust` that knows the call hierarchy and implementation targets.
 struct CallServer {
     root: PathBuf,
+    started: tokio::sync::Notify,
+    cancelled: tokio::sync::Notify,
+    release: std::sync::mpsc::SyncSender<()>,
+    wait: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl CallServer {
@@ -1747,15 +1759,61 @@ impl CallServer {
 }
 
 impl ide_jsonrpc::Handler for CallServer {
-    fn on_notification(&self, _: &str, _: Value) {}
+    fn on_notification(&self, method: &str, _: Value) {
+        if method == "$/cancelRequest" {
+            let _ = self.release.try_send(());
+        }
+    }
     fn on_request(&self, method: &str, p: Value) -> Result<Value, (i64, String)> {
         let item = p["item"]["name"].as_str().unwrap_or_default();
         Ok(match method {
             "initialize" => json!({"capabilities": {
                 "textDocumentSync": {"openClose": true, "change": 1},
                 "callHierarchyProvider": true,
+                "implementationProvider": true,
                 "documentSymbolProvider": true,
             }}),
+            "textDocument/implementation" if p["position"] == json!({"line":0,"character":13}) => {
+                let item = self.item("helper");
+                json!([{"uri":item["uri"],"range":item["selectionRange"]}])
+            }
+            "textDocument/implementation" if p["position"] == json!({"line":1,"character":7}) => {
+                let links = ["show", "helper", "main", "Caller", "show"].map(|name| {
+                    let item = self.item(name);
+                    json!({"targetUri":item["uri"],"targetRange":item["range"],"targetSelectionRange":item["selectionRange"]})
+                });
+                Value::Array(links.into())
+            }
+            "textDocument/implementation" if p["position"] == json!({"line":0,"character":7}) => {
+                let uri = self.uri("src/large.rs");
+                let locations = (0..=1000).rev().map(|i| {
+                    let line = i + 18999;
+                    let end = if i == 1000 { 20000 } else { 9 };
+                    json!({"uri":uri,"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":end}}})
+                });
+                Value::Array(locations.collect())
+            }
+            "textDocument/implementation" if p["position"] == json!({"line":0,"character":1}) => {
+                let mut locations = Vec::new();
+                let mut add = |path, line| {
+                    let pos = json!({"line":line,"character":0});
+                    locations.push(json!({"uri":self.uri(path),"range":{"start":pos,"end":pos}}));
+                };
+                add("src/main.rs", 0);
+                add("src/main.rs", 99);
+                add("src/missing.rs", 0);
+                add("../external.rs", 0);
+                #[cfg(unix)]
+                add("src/link.rs", 0);
+                Value::Array(locations)
+            }
+            "textDocument/implementation" if p["position"] == json!({"line":0,"character":2}) => {
+                self.started.notify_one();
+                if self.wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                    self.cancelled.notify_one();
+                }
+                Value::Null
+            }
             "textDocument/prepareCallHierarchy" => self.prepare(&p),
             "callHierarchy/incomingCalls" if item == "price" => json!([
                 self.call("main", "from", &[(1, 12, 17)]),
@@ -1781,6 +1839,11 @@ impl ide_jsonrpc::Handler for CallServer {
 
 /// The harness with the files above and [`CallServer`] serving them.
 async fn call_hierarchy_harness() -> (Harness, tokio::task::JoinHandle<()>) {
+    let (h, accept, _) = navigation_harness().await;
+    (h, accept)
+}
+
+async fn navigation_harness() -> (Harness, tokio::task::JoinHandle<()>, Arc<CallServer>) {
     let h = Harness::new();
     h.trust().await;
     for (path, text) in [("src/lib.rs", LIB_RS), ("src/main.rs", MAIN_RS), ("other/c.rs", C_RS)] {
@@ -1789,7 +1852,15 @@ async fn call_hierarchy_harness() -> (Harness, tokio::task::JoinHandle<()>) {
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = Arc::new(CallServer { root: h.root.clone() });
+    let (release, wait) = std::sync::mpsc::sync_channel(1);
+    let calls = Arc::new(CallServer {
+        root: h.root.clone(),
+        started: Default::default(),
+        cancelled: Default::default(),
+        release,
+        wait: std::sync::Mutex::new(wait),
+    });
+    let server = calls.clone();
     let accept = tokio::spawn(async move {
         let mut peers = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
@@ -1802,7 +1873,167 @@ async fn call_hierarchy_harness() -> (Harness, tokio::task::JoinHandle<()>) {
     h.host.project("main").unwrap().lsp.set_servers_hook(Box::new(move |language, _| {
         if language.as_str() == "rust" { vec![cfg.clone()] } else { Vec::new() }
     }));
-    (h, accept)
+    (h, accept, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_use_the_providers_utf16_position() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let source = h.root.join("src/api.rs");
+    std::fs::write(&source, "/*📦*/ trait Price {}\r\n").unwrap();
+    let result = h.json("find_implementations", json!({"filePath":source,"line":1,"column":14})).await;
+    assert_eq!(
+        result,
+        json!({"total":1,"items":[{"filePath":"other/c.rs",
+        "startLine":1,"startColumn":4,"endLine":1,"endColumn":10,"lineText":"fn helper() {"}]})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_filter_and_sort_method_links_before_paging() {
+    let (h, _server) = call_hierarchy_harness().await;
+    std::fs::write(h.root.join("src/api.rs"), "trait Price {\n    fn amount();\n}\n").unwrap();
+    let mut args = json!({"filePath":"src/api.rs","line":2,"column":8,"limit":1});
+    let first = h.json("find_implementations", args.clone()).await;
+    assert_eq!(
+        first,
+        json!({"total":4,"nextOffset":1,"more":true,"items":[
+        {"filePath":LIBRARY_URI,"startLine":3,"startColumn":5,"endLine":3,"endColumn":11}]})
+    );
+    args["paths"] = json!(["!other/"]);
+    args["offset"] = json!(1);
+    let last = h.json("find_implementations", args.clone()).await;
+    assert_eq!(
+        last,
+        json!({"total":2,"items":[{"filePath":"src/main.rs","startLine":5,
+        "startColumn":4,"endLine":5,"endColumn":8,"lineText":"fn show(v: u64) {}"}]})
+    );
+    args["paths"] = json!(["other/"]);
+    assert_eq!(h.json("find_implementations", args).await, json!({"total":1,"items":[]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_bound_pages_and_snippets_even_for_full_line_ranges() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let text = format!("{}{}", "fn f() {}\r\n".repeat(19_999), "x".repeat(20_000));
+    std::fs::write(h.root.join("src/large.rs"), text).unwrap();
+    let mut args = json!({"filePath":"src/lib.rs","line":1,"column":8,"offset":1000});
+    let last = h.json("find_implementations", args.clone()).await;
+    assert_eq!(last["total"], 1001);
+    assert_eq!(last["items"][0]["startLine"], 20000);
+    assert_eq!(last["items"][0]["endColumn"], 20001);
+    assert_eq!(last["items"][0]["lineText"], format!("{}…", "x".repeat(100)));
+    assert!(last.get("more").is_none() && last.get("nextOffset").is_none());
+    args["offset"] = json!(0);
+    for (limit, count) in [(None, 100), (Some(1), 1), (Some(100), 100), (Some(1000), 1000), (Some(1001), 1000)] {
+        if let Some(n) = limit {
+            args["limit"] = json!(n);
+        }
+        let page = h.json("find_implementations", args.clone()).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), count);
+        assert_eq!(page["items"][0]["lineText"], "fn f() {}");
+        assert_eq!(page["nextOffset"], count);
+        assert_eq!(page["more"], true);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_read_only_available_lines_in_allowed_roots_including_unsaved_edits() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let external = h.root.parent().unwrap().join("external.rs");
+    std::fs::write(&external, "outside").unwrap();
+    #[cfg(unix)]
+    {
+        let other = external.with_file_name("other.rs");
+        std::fs::write(&other, "linked").unwrap();
+        std::os::unix::fs::symlink(other, h.root.join("src/link.rs")).unwrap();
+    }
+    let project = h.host.project("main").unwrap();
+    let doc = project.documents.open(&h.root.join("src/main.rs")).unwrap();
+    project
+        .documents
+        .edit(doc.id, doc.version, ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "pub ".into() }] })
+        .unwrap();
+    let found = h.json("find_implementations", json!({"filePath":"src/lib.rs","line":1,"column":2})).await;
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), if cfg!(unix) { 5 } else { 4 });
+    assert!(items.iter().any(|i| i["filePath"] == ide_core::ipc_path::to_ipc(&external)));
+    let lines: Vec<_> = items.iter().filter_map(|i| i["lineText"].as_str()).collect();
+    assert_eq!(lines, ["pub fn main() {"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_cancel_the_server_request_close_the_document_and_allow_retry() {
+    let (h, _accept, server) = navigation_harness().await;
+    let project = h.host.project("main").unwrap();
+    let source = h.root.join("src/lib.rs");
+    let (host, root) = (h.host.clone(), h.root.clone());
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        Registry::new(host).call(
+            &root,
+            "find_implementations",
+            r#"{"filePath":"src/lib.rs","line":1,"column":3}"#,
+            token,
+        )
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        server.started.notified().await;
+        cancel.cancel();
+        server.cancelled.notified().await;
+        let error = pending.await.unwrap().unwrap_err();
+        assert!(matches!(error, ide_mcp::ToolCallError::Failed(e) if e == ide_core::IdeError::cancelled().message));
+        assert!(project.documents.by_path(&source).is_none());
+        let retry = h.json("find_implementations", json!({"filePath":"src/lib.rs","line":1,"column":14})).await;
+        assert_eq!(retry["total"], 1);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_distinguish_empty_results_from_invalid_requests() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let at_end = json!({"filePath":"src/lib.rs","line":3,"column":2});
+    assert_eq!(h.json("find_implementations", at_end.clone()).await, json!({"items":[],"total":0}));
+    for (key, value, reason) in [
+        ("line", json!(-1), "positive"),
+        ("line", json!(0), "positive"),
+        ("column", json!(-1), "positive"),
+        ("column", json!(0), "positive"),
+        ("line", json!(99), "out of bounds"),
+        ("column", json!(3), "out of bounds"),
+        ("line", json!(4294967296_u64), "positive"),
+        ("column", json!(4294967296_u64), "positive"),
+        ("limit", json!(-1), "limit"),
+        ("limit", json!(0), "limit"),
+        ("offset", json!(-1), "offset"),
+        ("paths", json!(["!"]), "Exclude"),
+        ("paths", json!(["["]), "glob"),
+        ("filePath", json!("../external.rs"), "outside"),
+    ] {
+        let mut args = at_end.clone();
+        args[key] = value;
+        let error = h.error("find_implementations", args.clone()).await;
+        assert!(error.contains(reason), "{args}: {error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implementations_are_read_only_and_report_missing_support() {
+    let h = Harness::new();
+    let registry = Registry::new(h.host.clone());
+    let tools = registry.tools(&h.root).unwrap();
+    let tool = tools.iter().find(|t| t.name == "find_implementations").unwrap();
+    assert!(tool.read_only && !tool.destructive);
+    assert_eq!(tool.input_schema["required"], json!(["filePath", "line", "column"]));
+    let args = json!({"filePath":"src/a.txt","line":1,"column":1});
+    let error = h.error("find_implementations", args.clone()).await;
+    assert!(error.contains("implementation"), "{error}");
+    h.set("disabledTools", json!(["find_implementations"]));
+    assert!(registry.tools(&h.root).unwrap().iter().all(|t| t.name != "find_implementations"));
+    assert!(h.error("find_implementations", args).await.contains("turned off"));
 }
 
 fn names(result: &Value) -> Vec<&str> {

@@ -54,6 +54,20 @@ export async function javaProjectName(root: string): Promise<string> {
   return baseName(root);
 }
 
+/** The name jdtls imported the Java project at `projectRoot` under, asked from the server (java-debug's
+ * main-class resolution): jdtls names a Maven project after a configurable template, so the POM
+ * alone can't tell. The files decide when the server finds no main class to answer with.
+ */
+async function debugProjectName(projectRoot: string, mainClass?: string): Promise<string> {
+  try {
+    const named = await call(commands.javaProjectName(projectRoot, mainClass ?? null));
+    if (named) return named;
+  } catch {
+    // An older jdtls or a project it hasn't imported: the files still name it.
+  }
+  return javaProjectName(projectRoot);
+}
+
 /** A child module's own part of its POM: its <artifactId> follows the <parent> block, which names the parent. */
 const ownPom = (pom: string) => pom.replace(/<parent>[\s\S]*?<\/parent>/, "");
 
@@ -243,7 +257,9 @@ export async function javaLaunchConfig(
   // classes compiled outside the language server's build (plain folders, custom outputs).
   const projectRoot = info.projectRoot ?? join(root, module);
   // A launch from a dependency-only POM names no project: java-debug finds the main class's own.
-  const project = (await isPomOnlyModule(projectRoot)) ? undefined : await javaProjectName(projectRoot);
+  const project = (await isPomOnlyModule(projectRoot))
+    ? undefined
+    : await debugProjectName(projectRoot, parsed.mainClass);
   return {
     name: rc.name,
     adapter: JAVA_ADAPTER,
@@ -316,8 +332,8 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
   const port = await debugServer(target.module);
   // java-debug resolves the Java project for Evaluate from `mainClass` only when the class is in
   // a project it imported; a JDWP attach cannot even see the main class, so name the project the
-  // language server imported (the directory name of the module it opened).
-  const project = await javaProjectName(cwd);
+  // language server imported for the module.
+  const project = await debugProjectName(cwd);
   return {
     name: target.name,
     adapter: JAVA_ADAPTER,

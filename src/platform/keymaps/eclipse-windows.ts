@@ -177,6 +177,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "toolwindow.services": ["Shift+Alt+H"],
   "vcs.changelist.move": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "vcs.unshelveSilently": [],
   "navigate.gotoBookmark1": [],
   "toolwindow.resizeLeft": [],

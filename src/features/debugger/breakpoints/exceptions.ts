@@ -84,6 +84,14 @@ export const BUILTIN_FILTERS: Record<string, ExceptionFilter[]> = {
   ],
   "java-debug": [seed("caught", "Caught Exceptions"), seed("uncaught", "Uncaught Exceptions")],
   "js-debug": [seed("all", "Caught Exceptions"), seed("uncaught", "Uncaught Exceptions")],
+  "php-debug": [
+    seed("Notice", "Notices"),
+    seed("Warning", "Warnings"),
+    seed("Error", "Errors"),
+    seed("Deprecated", "Deprecations"),
+    seed("Exception", "Exceptions"),
+    seed("*", "Everything"),
+  ],
   netcoredbg: [
     seed("user-unhandled", "User-Unhandled Exceptions", false, true),
     seed("all", "All Exceptions", false, true),

@@ -149,11 +149,11 @@ describe("Diff toolbar", () => {
     localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
     const mounted = render(<DiffEditor input={input} />);
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
-    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", imageHighlight: true }));
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", imageMode: "swipe" }));
     fireEvent.click(screen.getByRole("button", { name: "Unified Viewer" }));
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!)).toMatchObject({
       mode: "unified",
-      imageHighlight: true,
+      imageMode: "swipe",
     });
     mounted.unmount();
     localStorage.removeItem("openidea.vcs.diffOptions");

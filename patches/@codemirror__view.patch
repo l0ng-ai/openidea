@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f46d565aa3716de5650757b6d593683207..0829e3151c67520af4839ef3144cd4bf7034d3dd 100644
+index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd5be9d35f 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3134,6 +3134,20 @@ class DocView {
@@ -148,6 +148,18 @@ index a16387f46d565aa3716de5650757b6d593683207..0829e3151c67520af4839ef3144cd4bf
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
+@@ -6641,9 +6722,9 @@ class ViewState {
+         let { top } = this.heightMap.lineAt(from, QueryType.ByPos, this.heightOracle, 0, 0);
+         let { bottom } = this.heightMap.lineAt(to, QueryType.ByPos, this.heightOracle, 0, 0);
+         let { visibleTop, visibleBottom } = this;
+-        return (from == 0 || top <= visibleTop - Math.max(10 /* VP.MinCoverMargin */, Math.min(-bias, 250 /* VP.MaxCoverMargin */))) &&
++        return (from == 0 || top <= visibleTop - Math.max(150 /* VP.MinCoverMargin */, Math.min(-bias, 250 /* VP.MaxCoverMargin */))) &&
+             (to == this.state.doc.length ||
+-                bottom >= visibleBottom + Math.max(10 /* VP.MinCoverMargin */, Math.min(bias, 250 /* VP.MaxCoverMargin */))) &&
++                bottom >= visibleBottom + Math.max(150 /* VP.MinCoverMargin */, Math.min(bias, 250 /* VP.MaxCoverMargin */))) &&
+             (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
+     }
+     mapLineGaps(gaps, changes) {
 @@ -6699,6 +6780,14 @@ class ViewState {
              }
              gaps.push(gap);
@@ -203,8 +215,18 @@ index a16387f46d565aa3716de5650757b6d593683207..0829e3151c67520af4839ef3144cd4bf
                      backgroundColor: "Highlight !important"
                  }
              } : {}
+@@ -11670,7 +11765,8 @@ const gutterView = ViewPlugin.fromClass(class {
+             // faster.
+             let vpA = this.prevViewport, vpB = update.view.viewport;
+             let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
+-            this.syncGutters(vpOverlap < (vpB.to - vpB.from) * 0.8);
++            // WebKitGTK paints a reinserted sticky gutter one frame late.
++            this.syncGutters(browser.linux ? false : vpOverlap < (vpB.to - vpB.from) * 0.8);
+         }
+         if (update.geometryChanged) {
+             let min = (this.view.contentHeight / this.view.scaleY) + "px";
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..346ab5994e07d28074051e9ffd3cdf7228c018ed 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3e884c30b 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3130,6 +3130,20 @@ class DocView {
@@ -353,6 +375,18 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..346ab5994e07d28074051e9ffd3cdf72
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
+@@ -6636,9 +6717,9 @@ class ViewState {
+         let { top } = this.heightMap.lineAt(from, QueryType.ByPos, this.heightOracle, 0, 0);
+         let { bottom } = this.heightMap.lineAt(to, QueryType.ByPos, this.heightOracle, 0, 0);
+         let { visibleTop, visibleBottom } = this;
+-        return (from == 0 || top <= visibleTop - Math.max(10 /* VP.MinCoverMargin */, Math.min(-bias, 250 /* VP.MaxCoverMargin */))) &&
++        return (from == 0 || top <= visibleTop - Math.max(150 /* VP.MinCoverMargin */, Math.min(-bias, 250 /* VP.MaxCoverMargin */))) &&
+             (to == this.state.doc.length ||
+-                bottom >= visibleBottom + Math.max(10 /* VP.MinCoverMargin */, Math.min(bias, 250 /* VP.MaxCoverMargin */))) &&
++                bottom >= visibleBottom + Math.max(150 /* VP.MinCoverMargin */, Math.min(bias, 250 /* VP.MaxCoverMargin */))) &&
+             (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
+     }
+     mapLineGaps(gaps, changes) {
 @@ -6694,6 +6775,14 @@ class ViewState {
              }
              gaps.push(gap);
@@ -408,3 +442,13 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..346ab5994e07d28074051e9ffd3cdf72
                      backgroundColor: "Highlight !important"
                  }
              } : {}
+@@ -11665,7 +11760,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+             // faster.
+             let vpA = this.prevViewport, vpB = update.view.viewport;
+             let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
+-            this.syncGutters(vpOverlap < (vpB.to - vpB.from) * 0.8);
++            // WebKitGTK paints a reinserted sticky gutter one frame late.
++            this.syncGutters(browser.linux ? false : vpOverlap < (vpB.to - vpB.from) * 0.8);
+         }
+         if (update.geometryChanged) {
+             let min = (this.view.contentHeight / this.view.scaleY) + "px";

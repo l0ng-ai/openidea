@@ -583,6 +583,26 @@ pub fn parse_port(v: &Value) -> Option<u16> {
     v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).and_then(|p| u16::try_from(p).ok())
 }
 
+/// `vscode.java.resolveMainClass` → the Java project `main_class` belongs to, or, without a match,
+/// the one project every main class it found belongs to.
+pub fn parse_main_class_project(v: &Value, main_class: Option<&str>) -> Option<String> {
+    let items = v.as_array()?;
+    fn project(item: &Value) -> Option<&str> {
+        item.get("projectName").and_then(Value::as_str).filter(|s| !s.is_empty())
+    }
+    if let Some(main_class) = main_class
+        && let Some(name) = items
+            .iter()
+            .find(|item| item.get("mainClass").and_then(Value::as_str) == Some(main_class))
+            .and_then(project)
+    {
+        return Some(name.to_owned());
+    }
+    let mut names = items.iter().filter_map(project);
+    let first = names.next()?;
+    names.all(|name| name == first).then(|| first.to_owned())
+}
+
 /// `java.project.getSettings` → the project's VM install location, if any.
 pub fn parse_vm_location(v: &Value) -> Option<PathBuf> {
     v.get("org.eclipse.jdt.ls.core.vm.location").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from)
@@ -721,8 +741,18 @@ impl LspManager {
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
-            if let Err(e) = mgr.java_configure_compiler(&server, &run).await {
-                tracing::warn!("jdtls: cannot apply compiler defaults: {e}");
+            mgr.sync_generated_sources(&server, &run).await;
+            let compiler_changed = match mgr.java_configure_compiler(&server, &run).await {
+                Ok(changed) => changed,
+                Err(e) => {
+                    tracing::warn!("jdtls: cannot apply compiler defaults: {e}");
+                    false
+                }
+            };
+            // Closed files that received diagnostics before import/compiler/generated-sources
+            // settled would otherwise keep stale errors until opened.
+            if compiler_changed || mgr.has_closed_java_diagnostics(&server) {
+                mgr.refresh_java_diagnostics(&server, &run, true).await;
             }
             // The extension only queues bounded, low-priority work; this request
             // never waits for the configuration index itself to be built.
@@ -753,6 +783,48 @@ impl LspManager {
         });
     }
 
+    fn has_closed_java_diagnostics(&self, server: &Server) -> bool {
+        let open: HashSet<PathBuf> = self.docs.lock().values().map(|d| d.path.clone()).collect();
+        server
+            .diagnostics_snapshot()
+            .into_iter()
+            .any(|(path, _)| path.extension().is_some_and(|e| e == "java") && !open.contains(&path))
+    }
+
+    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, include_closed: bool) {
+        let mut uris: Vec<String> = {
+            let docs = self.docs.lock();
+            docs.values()
+                .filter(|d| {
+                    d.language.as_str() == "java"
+                        && d.path.is_absolute()
+                        && d.servers.iter().any(|a| a.server.id == server.id)
+                })
+                .map(|d| crate::uri::path_to_uri_string(&d.path))
+                .collect()
+        };
+        if include_closed {
+            let mut seen: HashSet<String> = uris.iter().cloned().collect();
+            for (path, _) in server.diagnostics_snapshot() {
+                if path.is_absolute() && path.extension().is_some_and(|e| e == "java") {
+                    let uri = crate::uri::path_to_uri_string(&path);
+                    if seen.insert(uri.clone()) {
+                        uris.push(uri);
+                    }
+                }
+            }
+        }
+        for uri in uris {
+            let params = json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
+            let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
+            if let Ok(Err(e)) | Err(e) =
+                tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
+            {
+                tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+            }
+        }
+    }
+
     /// jdtls reports `ProjectStatus` when an import or project update ends (a POM
     /// change, a Maven sync, other Maven profiles), but does not check open documents
     /// again against the new classpath: their errors would stay until the next edit.
@@ -760,17 +832,6 @@ impl LspManager {
     /// Attach generated Maven sources before refreshing either, so both see the new classpath.
     pub(crate) fn java_projects_updated(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
         self.forget_document_symbols(None);
-        let uris: Vec<String> = self
-            .docs
-            .lock()
-            .values()
-            .filter(|d| {
-                d.language.as_str() == "java"
-                    && d.path.is_absolute()
-                    && d.servers.iter().any(|a| a.server.id == server.id)
-            })
-            .map(|d| crate::uri::path_to_uri_string(&d.path))
-            .collect();
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
@@ -779,16 +840,7 @@ impl LspManager {
             for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
                 mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
             }
-            for uri in uris {
-                let params =
-                    json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
-                let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
-                if let Ok(Err(e)) | Err(e) =
-                    tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
-                {
-                    tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
-                }
-            }
+            mgr.refresh_java_diagnostics(&server, &run, true).await;
         });
     }
 
@@ -1608,6 +1660,15 @@ impl LspManager {
         Ok(port)
     }
 
+    /// The name jdtls imported the Java project of `path` under, as java-debug reports it for the
+    /// main classes there. jdtls names a Maven project after a configurable template
+    /// (`[groupId]-[artifactId]` since 1.64), so the name can't be derived from the POM.
+    pub async fn java_project_name(&self, path: &Path, main_class: Option<&str>) -> IdeResult<Option<String>> {
+        let uri = crate::uri::path_to_uri_string(path);
+        let v = self.jdtls_command(path, "vscode.java.resolveMainClass", vec![json!(uri)]).await?;
+        Ok(parse_main_class_project(&v, main_class))
+    }
+
     /// The module path whose jdtls started the debug server on `port`.
     pub fn java_debug_server_module(&self, port: u16) -> Option<PathBuf> {
         self.debug_servers.lock().get(&port).cloned()
@@ -2210,6 +2271,22 @@ mod tests {
             module_paths: vec![s(&root.join("api/target/classes"))],
         };
         assert_eq!(missing_outputs(&cp, &root), [deleted, root.join("api/target/classes")]);
+    }
+
+    #[test]
+    fn main_class_project_names_the_project_jdtls_imported() {
+        let item = |main: &str, project: &str| json!({ "mainClass": main, "projectName": project, "filePath": "/p/Main.java" });
+        let found =
+            json!([item("com.example.Demo", "com.example-corona"), item("com.example.Tool", "com.example-tools")]);
+        assert_eq!(parse_main_class_project(&found, Some("com.example.Demo")).as_deref(), Some("com.example-corona"));
+        // No main class to match (an attach) or an unknown one: only an unambiguous project.
+        assert_eq!(parse_main_class_project(&found, None), None);
+        assert_eq!(parse_main_class_project(&found, Some("com.example.Other")), None);
+        let one = json!([item("a.Main", "com.example-corona"), item("a.Other", "com.example-corona")]);
+        assert_eq!(parse_main_class_project(&one, None).as_deref(), Some("com.example-corona"));
+        assert_eq!(parse_main_class_project(&json!([item("a.Main", "")]), None), None);
+        assert_eq!(parse_main_class_project(&json!([]), None), None);
+        assert_eq!(parse_main_class_project(&Value::Null, Some("a.Main")), None);
     }
 
     #[test]

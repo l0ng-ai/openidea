@@ -724,6 +724,29 @@ it("netcoredbg launches the evaluated DLL with resolved profile arguments, env a
   expect(launchConfigFor({ ...c, params: {} }, "/repo")).toBeNull();
 });
 
+it("netcoredbg uses the Executable profile host and preserves Windows argument paths", () => {
+  usePlatform.setState({ os: "windows" });
+  const host = String.raw`C:\Program Files\Host\Host.exe`;
+  const path = String.raw`C:\repo\Game.sbproj`;
+  const config = rc({
+    kind: "dotnet",
+    command: "dotnet",
+    debugAdapter: "netcoredbg",
+    cwd: "C:/repo",
+    params: {
+      targetPath: host,
+      profileExecutable: host,
+      profileArgs: String.raw`-dir "C:\Game Saves\\" -next`,
+    },
+  });
+  expect(launchConfigFor(config, "C:/repo")).toMatchObject({
+    program: host,
+    args: ["-dir", "C:\\Game Saves\\", "-next"],
+  });
+  const override = { ...config, params: { ...config.params, programArgs: `-project ${path}` } };
+  expect(launchConfigFor(override, "C:/repo")).toMatchObject({ program: host, args: ["-project", path] });
+});
+
 describe("Go debug target resolution inputs", () => {
   it("preserves import paths and multiple source files for Go to resolve", () => {
     const imported = launchConfigFor(

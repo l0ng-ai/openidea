@@ -84,6 +84,19 @@ it("asks in a remote window when only the server has a trust decision, and recor
   expect(remoteDecide).toHaveBeenCalledWith(false, false);
 });
 
+it("returns a timed out trust decision to the remote open for retry", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  decide.mockResolvedValueOnce({ status: "error", error: { kind: "timedOut", message: "timeout" } });
+  const opening = confirmProjectTrust("/srv/app").catch((error: unknown) => error);
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  await act(async () => {
+    expect(await opening).toMatchObject({ kind: "timedOut" });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("answers a remote open's prompt while the window is already opening the project (#8302)", async () => {
   remoteSession();
   useProject.setState({ openingPath: "/srv/app" });

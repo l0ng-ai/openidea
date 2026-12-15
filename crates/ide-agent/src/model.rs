@@ -603,6 +603,19 @@ pub struct AgentToolDiff {
     pub path: IpcPath,
     pub added: u32,
     pub removed: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preview: Option<AgentDiffPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDiffPreview {
+    /// Unified hunks from this call, independent of subsequent edits.
+    pub patch: String,
+    /// Fragment comparisons have no reliable file coordinates.
+    pub numbered: bool,
+    pub truncated: bool,
 }
 
 /// What a subagent is doing, as its parent reports it.

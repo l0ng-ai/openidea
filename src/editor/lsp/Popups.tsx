@@ -199,9 +199,9 @@ function previewLayout(
     side: stacked ? ("stacked" as const) : right ? ("right" as const) : ("left" as const),
     listMaxHeight,
     previewWidth: stacked ? list.width : Math.min(PREVIEW_WIDTH, right ? roomRight : roomLeft),
-    previewMaxHeight: Math.min(
-      previewHeight,
-      stacked ? room - PREVIEW_GAP - Math.min(list.height, listMaxHeight) : room,
+    // Whole pixels: a fractional list height must not push a stacked preview past the window edge.
+    previewMaxHeight: Math.floor(
+      Math.min(previewHeight, stacked ? room - PREVIEW_GAP - Math.ceil(Math.min(list.height, listMaxHeight)) : room),
     ),
   };
 }

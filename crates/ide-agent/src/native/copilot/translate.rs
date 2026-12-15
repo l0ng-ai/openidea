@@ -465,7 +465,7 @@ fn describe_tool(name: &str, args: &Value) -> ToolInfo {
             let path = str_of(args, "path").unwrap_or_default();
             let new = str_of(args, "file_text").unwrap_or_default();
             if !path.is_empty() {
-                diffs.push(json!({ "type": "diff", "path": path, "oldText": "", "newText": new }));
+                diffs.push(json!({ "type": "diff", "path": path, "oldText": "", "newText": new, "wholeFile": true }));
             }
             let label = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("file");
             ("edit", format!("Create {label}"))

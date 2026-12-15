@@ -120,6 +120,10 @@ Test results are read from the JUnit XML reports Maven and Gradle write, so pass
 
 See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
+### Show Bytecode
+
+**View › Show Bytecode** opens the `javap -c -p -v` output of the class at the caret in a read-only tab. Nested classes show their own class file (`Outer$Inner`); a local or anonymous class shows its enclosing class. The class file comes from the module's build output and `javap` from the module's JDK. When the class is not compiled yet, or its source changed after it was compiled, a notification offers **Build Module** instead of showing outdated bytecode.
+
 ## Debugging
 
 Java debugging uses Microsoft java-debug inside jdtls, and Kotlin debugging uses Kotlin Debug Adapter. You can debug:

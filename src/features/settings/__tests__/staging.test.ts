@@ -3,6 +3,7 @@ import type { Settings } from "@/platform/ipc";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { SUPPORTED_LOCALES } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
+import { registerActions } from "@/platform/actions";
 import { DEFAULT_SETTINGS, getAt, setAt, validateSettings } from "../model/schema";
 import { DEFAULT_PAGE } from "../model/staging";
 import { lastSettingsPage, rememberSettingsPage } from "../model/lastPage";
@@ -41,6 +42,20 @@ describe("settings staging", () => {
   beforeEach(() => {
     useProject.setState({ settings: structuredClone(DEFAULT_SETTINGS) as Settings, project: null });
     openSettings("editor.general");
+  });
+
+  it("checks for updates once an applied channel change is saved", async () => {
+    const run = vi.fn();
+    const off = registerActions([{ id: "app.checkForUpdates", title: "Check", run }]);
+    stage("general.updates", "global", "general.autoCheckUpdates", false);
+    await applySettings(fakeBackend().deps);
+    expect(run).not.toHaveBeenCalled();
+
+    const channel = useSettingsDialog.getState().base.general.updateChannel === "stable" ? "nightly" : "stable";
+    stage("general.updates", "global", "general.updateChannel", channel);
+    await applySettings(fakeBackend().deps);
+    expect(run).toHaveBeenCalledTimes(1);
+    off();
   });
 
   it("stages edits without writing and shows staged values", () => {

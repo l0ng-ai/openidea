@@ -14,7 +14,8 @@ export function toggleCaret(start: EditorSelection, anchor: number, head: number
       // selection collapses to its caret instead of vanishing.
       if (start.ranges.length > 1) {
         const ranges = start.ranges.filter((_, i) => i !== hit);
-        return EditorSelection.create(ranges, Math.min(start.mainIndex, ranges.length - 1));
+        const main = hit < start.mainIndex ? start.mainIndex - 1 : Math.min(start.mainIndex, ranges.length - 1);
+        return EditorSelection.create(ranges, main);
       }
       return EditorSelection.single(head);
     }

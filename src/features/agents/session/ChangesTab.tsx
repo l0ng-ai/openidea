@@ -713,14 +713,19 @@ async function changeDiffData(
   const right = task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree";
   // A file the task added or deleted has one side only, shown alone.
   const added = kind === "added" || kind === "untracked";
-  const base = added
-    ? null
-    : await call(commands.agentBaseText(task.id, path, scope === "turn" ? "lastTurn" : null)).catch(() => null);
+  let left: DiffData["left"];
+  if (added) {
+    left = { type: "text", text: "", label: baseLabel, absent: true };
+  } else if (scope === "turn") {
+    // The last turn can change while the diff is open. Keep its snapshot for the whole chain.
+    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).catch(() => null);
+    left = { type: "text", text: base ?? "", label: baseLabel };
+  } else {
+    left = { type: "agentBase", task: task.id, label: baseLabel };
+  }
   return {
     path,
-    left: added
-      ? { type: "text", text: "", label: baseLabel, absent: true }
-      : { type: "text", text: base ?? "", label: baseLabel },
+    left,
     right:
       kind === "deleted"
         ? { type: "text", text: "", label: right, absent: true }

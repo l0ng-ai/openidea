@@ -746,6 +746,28 @@ describe("completion requests", () => {
     expect(backend.completion).toHaveBeenCalledTimes(2);
   });
 
+  it("invalidates cached and pending MySQL completion on either Schemas scope change", async () => {
+    const mysql: DataSource = { ...pg, driver: "mysql" };
+    savedSources = [mysql, other];
+    await loadSources();
+    await loadCompletion("pg");
+    await loadCompletion("pg2");
+    const restricted = { ...mysql, introspection: { allDatabases: false, databases: ["shop"] } };
+    await saveSource(restricted, undefined);
+    expect(useDatabase.getState().completion.pg).toBeUndefined();
+    const old = deferred();
+    backend.completion.mockReturnValueOnce(old.promise);
+    const pending = loadCompletion("pg");
+    await saveSource(
+      { ...mysql, introspection: { ...restricted.introspection, allSchemas: false, schemas: [] } },
+      undefined,
+    );
+    old.resolve(ok(completion));
+    expect(await pending).toBeNull();
+    expect(useDatabase.getState().completion.pg2).toEqual(completion);
+    expect(useDatabase.getState().connected.has("pg")).toBe(true);
+  });
+
   it("drops only the edited JDBC completion model when its schema rules change", async () => {
     const jdbc: DataSource = { ...pg, driver: "jdbc", introspection: { allSchemas: false, schemas: ["APP_*"] } };
     savedSources = [jdbc, other];

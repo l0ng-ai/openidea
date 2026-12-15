@@ -1018,6 +1018,7 @@ describe("EditorController", () => {
         "-",
         "navigate.callHierarchy",
         "navigate.typeHierarchy",
+        "navigate.methodHierarchy",
       ]);
     } finally {
       hideContextMenu();
@@ -1096,6 +1097,37 @@ describe("EditorController", () => {
       expect(special(false, EditorSelection.single(3))[0]).toBe("code.pasteAsPlainText");
     } finally {
       useProject.setState({ settings });
+      hideContextMenu();
+      slot.unmount();
+      host.remove();
+    }
+  });
+
+  it("includes copyPasteSpecial menu group contributions in Copy / Paste Special", async () => {
+    const path = "/p/api.http";
+    ctrl = new EditorController(createMemoryBackend({ [path]: "GET https://example.test/\n" }));
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const slot = ctrl.activeSlot!;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = slot.mount(host);
+    vi.spyOn(view, "posAtCoords").mockReturnValue(null);
+    const dispose = registerMenuGroup({
+      id: "test.copyPasteSpecial",
+      menus: ["copyPasteSpecial"],
+      items: (_menu, ctx) => (ctx.line === 0 ? [{ kind: "action", action: "http.copyAsCurl" }] : []),
+    });
+    try {
+      ctrl.onContextMenu(slot, new MouseEvent("contextmenu"));
+      const copy = useContextMenuStore
+        .getState()
+        .menu!.items.find((item) => "label" in item && item.label === "Copy / Paste Special");
+      expect(copy).toMatchObject({
+        submenu: expect.arrayContaining([{ kind: "separator" }, { kind: "action", action: "http.copyAsCurl" }]),
+      });
+    } finally {
+      dispose();
       hideContextMenu();
       slot.unmount();
       host.remove();

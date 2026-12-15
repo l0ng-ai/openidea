@@ -902,6 +902,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.superMethod",
   "navigate.callHierarchy",
   "navigate.typeHierarchy",
+  "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
   "navigate.nextMethod",

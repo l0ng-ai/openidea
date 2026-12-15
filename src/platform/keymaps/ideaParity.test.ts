@@ -52,6 +52,8 @@ describe("IDEA keymap parity", () => {
     ["db.showDiagram", ["Meta+Alt+Shift+U"], ["Ctrl+Alt+Shift+U"]],
     // ShowUmlDiagramPopup shares Unshelve Silently's shortcut, which needs the Shelf to have focus.
     ["db.showDiagramPopup", ["Meta+Alt+U"], ["Ctrl+Alt+U"]],
+    // MethodHierarchy shares Shelve Silently's shortcut, which needs the Commit or Git tool window.
+    ["navigate.methodHierarchy", ["Meta+Shift+H"], ["Ctrl+Shift+H"]],
     ["python.console.executeSelection", ["Alt+Shift+E"], ["Alt+Shift+E"]],
     ["window.next", ["Meta+Alt+`"], ["Ctrl+Alt+]"]],
     ["window.previous", ["Meta+Alt+Shift+`"], ["Ctrl+Alt+["]],

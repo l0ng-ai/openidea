@@ -246,20 +246,32 @@ fn v1_diffs(diff: &Value) -> Vec<Value> {
             let path = str_of(change, "path")?;
             // Patch paths can be relative to the repository.
             let same = |p: &str| !p.is_empty() && (p == path || path.ends_with(&format!("/{p}")));
-            let (old, new) =
-                files.iter().find(|f| same(&f.0)).map(|f| (f.1.as_str(), f.2.as_str())).unwrap_or_default();
-            Some(json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
+            let file = files.iter().filter(|f| same(&f.path)).max_by_key(|f| f.path.len());
+            let mut item = json!({ "type": "diff", "path": path, "oldText": "", "newText": "" });
+            if let Some(file) = file {
+                item["oldText"] = json!(file.old);
+                item["newText"] = json!(file.new);
+                item["unifiedDiff"] = json!(file.patch);
+            }
+            Some(item)
         })
         .collect()
 }
 
-/// `(path, old text, new text)` of each file in a git patch, from its hunks.
-fn patch_files(patch: &str) -> Vec<(String, String, String)> {
-    let mut files: Vec<(String, String, String)> = Vec::new();
+#[derive(Default)]
+struct PatchedFile {
+    path: String,
+    old: String,
+    new: String,
+    patch: String,
+}
+
+fn patch_files(patch: &str) -> Vec<PatchedFile> {
+    let mut files: Vec<PatchedFile> = Vec::new();
     let mut in_hunk = false;
     for line in patch.lines() {
         if line.starts_with("diff --git ") {
-            files.push((String::new(), String::new(), String::new()));
+            files.push(Default::default());
             in_hunk = false;
             continue;
         }
@@ -272,16 +284,16 @@ fn patch_files(patch: &str) -> Vec<(String, String, String)> {
             if path != "/dev/null"
                 && let Some(f) = files.last_mut()
             {
-                f.0 = path.to_owned();
+                f.path = path.to_owned();
             }
             continue;
         }
         if line.starts_with("@@") {
             in_hunk = true;
-            continue;
         }
         let Some(f) = files.last_mut().filter(|_| in_hunk) else { continue };
-        let (old, new) = (&mut f.1, &mut f.2);
+        push_line(&mut f.patch, line);
+        let (old, new) = (&mut f.old, &mut f.new);
         match line.as_bytes().first() {
             Some(b'-') => push_line(old, &line[1..]),
             Some(b'+') => push_line(new, &line[1..]),

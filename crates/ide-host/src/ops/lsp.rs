@@ -1483,6 +1483,10 @@ pub(super) async fn virtual_document_content(
         let document = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
+    if crate::ops::java::bytecode::is_bytecode_uri(uri) {
+        let document = crate::ops::java::bytecode::bytecode_virtual_document(host, window, uri).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
+    }
     host.project(window)?.lsp.virtual_document_with_provider(uri).await
 }
 
