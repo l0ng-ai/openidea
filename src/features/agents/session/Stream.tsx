@@ -54,6 +54,7 @@ import { type QuestionAnswer } from "./QuestionForm";
 import { useRowTask } from "./shared";
 import { createStreamFollow } from "./streamFollow";
 import { buildUserTurns, isVisibleUserMessage, PRELOAD_TURNS, TurnRail } from "./TurnRail";
+import { EditCards } from "./toolEntries";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -1270,6 +1271,7 @@ export function Stream({
             </div>
           )}
           {renderConversationRow(row)}
+          {row.previews && <EditCards task={rowTask} diffs={row.previews} entryIndex={entryEnd ?? index} />}
           {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
           {images.length > 0 && (
             <div className={styles.toolImages}>
@@ -1281,6 +1283,7 @@ export function Stream({
     },
     [
       authorHeaders,
+      rowTask,
       subagent,
       rootCardIndex,
       offset,
