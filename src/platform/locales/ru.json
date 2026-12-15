@@ -483,6 +483,7 @@
   "menu.statusBarWidgets": "Виджеты строки состояния",
   "menu.code.quickDefinition": "Быстрое определение",
   "menu.code.quickTypeDefinition": "Быстрое определение типа",
+  "menu.view.showBytecode": "Показать байт-код",
   "menu.localHistory.recentChanges": "Недавние изменения",
   "menu.diff.compareWithClipboard": "Сравнить с буфером обмена",
   "menu.view.quickSwitchScheme": "Быстрое переключение схемы…",

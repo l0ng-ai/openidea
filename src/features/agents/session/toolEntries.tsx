@@ -16,6 +16,7 @@ import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask, useAgents } from "../store";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
+import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
@@ -280,121 +281,130 @@ export const ToolEntry = memo(function ToolEntry({
 
   // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, hover actions, inline diff body).
   if (isEditCard) {
-    const primary = entry.diffs[0]!;
-    const primaryName = basename(primary.path);
-    const primaryFull = isAbsolute(primary.path) ? primary.path : `${task.cwd}/${primary.path}`;
-    const relFull = shortTitle(task, primary.path);
-    const slash = relFull.lastIndexOf("/");
-    const relDir = slash > 0 ? relFull.slice(0, slash) : "";
-    const liveChange = liveChanges?.find(
-      (c) => c.path === primary.path || c.path === primaryFull || c.relPath === relFull,
-    );
-    const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
-    const cardHead = (
-      <>
-        <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
-        <button
-          type="button"
-          className={styles.toolCardFile}
-          title={primary.path}
-          onClick={(e) => {
-            e.preventDefault();
-            openLocation(primary.path);
-          }}
-        >
-          {primaryName}
-        </button>
-        {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
-        {entry.diffs.map((d) => (
+    const renderEdit = (diff: (typeof entry.diffs)[number], index: number) => {
+      const output = index === entry.diffs.length - 1 ? entry.output : null;
+      const fileName = basename(diff.path);
+      const fullPath = isAbsolute(diff.path) ? diff.path : `${task.cwd}/${diff.path}`;
+      const openDiff = () => {
+        void openChangeDiff(task, fullPath);
+      };
+      const relFull = shortTitle(task, diff.path);
+      const slash = relFull.lastIndexOf("/");
+      const relDir = slash > 0 ? relFull.slice(0, slash) : "";
+      const liveChange = liveChanges?.find((c) => c.path === diff.path || c.path === fullPath || c.relPath === relFull);
+      const deleted = entry.kind === "delete" || liveChange?.kind === "deleted";
+      const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
+      const cardHead = (
+        <>
+          <Icon name={fileIconName(fileName, diff.path)} size={14} className={styles.toolKindIcon} />
           <button
-            key={d.path}
             type="button"
-            className={styles.toolDiff}
-            title={d.path}
+            className={styles.toolCardFile}
+            title={diff.path}
             onClick={(e) => {
               e.preventDefault();
-              void openChangeDiff(task, d.path);
+              if (deleted) openDiff();
+              else openLocation(diff.path);
             }}
           >
-            {entry.diffs.length > 1 && <span className={styles.toolCardMultiName}>{basename(d.path)} </span>}
-            {d.added > 0 && <span className={styles.added}>+{d.added}</span>}{" "}
-            {d.removed > 0 && <span className={styles.removed}>−{d.removed}</span>}
+            {fileName}
           </button>
-        ))}
-        <span className={styles.toolEnd}>
-          {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
-          {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
-          <span className={styles.toolCardAction}>
-            {canQuickReview && task.isolation === "worktree" && (
-              <IconButton
-                size="small"
-                icon="check"
-                title="Accept Changes"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void acceptTaskFile(task, liveChange.relPath);
-                }}
-              />
-            )}
-            {canQuickReview && (
-              <IconButton
-                size="small"
-                icon="revert"
-                title={
-                  task.expiredCheckpoints?.baseline
-                    ? "File rollback is unavailable because this checkpoint expired."
-                    : "Rollback Changes"
-                }
-                disabled={task.expiredCheckpoints?.baseline}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void rollbackTaskFile(task, liveChange.relPath);
-                }}
-              />
-            )}
-            <IconButton
-              size="small"
-              icon="external-link"
-              title="Open Diff"
+          {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
+          {(diff.added > 0 || diff.removed > 0) && (
+            <button
+              type="button"
+              className={styles.toolDiff}
+              title={tx("Open Diff")}
               onClick={(e) => {
                 e.preventDefault();
-                e.stopPropagation();
-                void openChangeDiff(task, primary.path);
+                openDiff();
               }}
-            />
+            >
+              {diff.added > 0 && <span className={styles.added}>+{diff.added}</span>}{" "}
+              {diff.removed > 0 && <span className={styles.removed}>−{diff.removed}</span>}
+            </button>
+          )}
+          <span className={styles.toolEnd}>
+            {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+            {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
+            <span className={styles.toolCardAction}>
+              {canQuickReview && task.isolation === "worktree" && (
+                <IconButton
+                  size="small"
+                  icon="check"
+                  title="Accept Changes"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void acceptTaskFile(task, liveChange.relPath);
+                  }}
+                />
+              )}
+              {canQuickReview && (
+                <IconButton
+                  size="small"
+                  icon="revert"
+                  title={
+                    task.expiredCheckpoints?.baseline
+                      ? "File rollback is unavailable because this checkpoint expired."
+                      : "Rollback Changes"
+                  }
+                  disabled={task.expiredCheckpoints?.baseline}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void rollbackTaskFile(task, liveChange.relPath);
+                  }}
+                />
+              )}
+              <IconButton
+                size="small"
+                icon="external-link"
+                title="Open Diff"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openDiff();
+                }}
+              />
+            </span>
           </span>
-        </span>
-      </>
-    );
-    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
-    if (!entry.output) {
+        </>
+      );
+      const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+      const showOutput = output && output.trim() !== diff.preview?.patch.trim();
+      const body = diff.preview || showOutput;
       return (
-        <div className={cardClass} data-entry-index={entryIndex}>
-          <div className={styles.toolCardHeader}>{cardHead}</div>
+        <div className={cardClass} data-entry-index={entryIndex} key={`${entry.id}:${diff.path}:${index}`}>
+          {!body ? (
+            <div className={styles.toolCardHeader}>{cardHead}</div>
+          ) : (
+            <Fold
+              className={styles.toolDetails}
+              defaultOpen={!!diff.preview}
+              open={live || expandToolOutput}
+              summary={
+                <summary className={styles.toolCardHeader}>
+                  <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+                  {cardHead}
+                </summary>
+              }
+            >
+              {diff.preview && (
+                <EditPreview path={fullPath} preview={diff.preview} openDiff={openDiff} deleted={deleted} />
+              )}
+              {showOutput && (
+                <InlineDiffOutput
+                  text={output}
+                  onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(diff.path, line - 1) : undefined}
+                />
+              )}
+            </Fold>
+          )}
         </div>
       );
-    }
-    return (
-      <div className={cardClass} data-entry-index={entryIndex}>
-        <Fold
-          className={styles.toolDetails}
-          open={live || expandToolOutput}
-          summary={
-            <summary className={styles.toolCardHeader}>
-              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
-              {cardHead}
-            </summary>
-          }
-        >
-          <InlineDiffOutput
-            text={entry.output}
-            onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(primary.path, line) : undefined}
-          />
-        </Fold>
-      </div>
-    );
+    };
+    return <>{entry.diffs.map(renderEdit)}</>;
   }
 
   // Weight 2B: Execute / Terminal card (command header, exit code, duration, Open in Terminal action).

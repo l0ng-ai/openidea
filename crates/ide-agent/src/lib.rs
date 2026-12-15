@@ -41,6 +41,7 @@ pub mod skills;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
+mod tool_diff;
 mod worktree;
 
 pub use automation::*;

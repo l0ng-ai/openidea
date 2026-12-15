@@ -595,6 +595,13 @@ async fn run_points_of_a_pest_test_file_are_its_tests() {
         "    });",
         "",
         "    it('rejects a skipped status', fn () => true);",
+        "    /*",
+        "    describe('disabled', function () {",
+        "    */",
+        "    arch /* rule */ (",
+        "        // Description",
+        "        'is final' /* note */",
+        "    )->expect(Parcel::class)->toBeFinal();",
         "});",
     ];
     std::fs::write(h.root.join("tests/Shipping/ParcelTest.php"), parcel.join("\n")).unwrap();
@@ -611,6 +618,7 @@ async fn run_points_of_a_pest_test_file_are_its_tests() {
             (3, "Run 'parcel'"),
             (4, "Run 'parcel → it bills the volumetric weight'"),
             (8, "Run 'parcel → it rejects a skipped status'"),
+            (12, "Run 'parcel → is final'"),
         ],
         "{found}"
     );

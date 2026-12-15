@@ -112,6 +112,9 @@ pub struct EditorLaunch {
     pub end_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_column: Option<u32>,
+    /// Echoed in the window's ready report, so the opener ignores a report of an earlier request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 /// Local files to compare with a deployment server (Sync with Deployed).
@@ -1630,7 +1633,7 @@ impl Holds {
     fn of_remote(remote: &RemoteLaunch) -> Self {
         match &remote.target {
             RemoteTarget::Wsl { distro } => Holds::Wsl { distro: distro.clone(), path: remote.path.clone() },
-            RemoteTarget::Ssh { .. } | RemoteTarget::DevContainer { .. } => Holds::Other,
+            RemoteTarget::Ssh { .. } | RemoteTarget::DevContainer { .. } | RemoteTarget::Iroh { .. } => Holds::Other,
         }
     }
 
@@ -2896,7 +2899,7 @@ fn project_popup(
     let builder = WebviewWindowBuilder::new(
         app,
         format!("toolwindow-{owner}-{serial}"),
-        tauri::WebviewUrl::External(url.clone()),
+        tauri::WebviewUrl::App(format!("tool-window.html#{mode}-{serial}").into()),
     )
     .window_features(features)
     .title("OpenIDEA")
@@ -2906,6 +2909,7 @@ fn project_popup(
     })
     .on_navigation(move |next| tool_window_navigation(&target, next))
     .on_new_window(open_popup_in_browser);
+    let builder = webview_profile(app, builder);
     let builder = if mode == "float" { builder.parent(&parent) } else { Ok(builder) };
     match builder.and_then(|b| b.build()) {
         Ok(window) => NewWindowResponse::Create { window },
@@ -4104,6 +4108,7 @@ mod tests {
                 column: None,
                 end_line: None,
                 end_column: None,
+                request: None,
             })),
             ..Default::default()
         };

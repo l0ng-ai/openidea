@@ -37,6 +37,7 @@ import { loadHomeDir } from "./home";
 import {
   AUTOMATIONS_KIND,
   CHANGES_KIND,
+  USAGE_KIND,
   COMPARE_KIND,
   HOME_KIND,
   MCP_PAGE,
@@ -57,7 +58,7 @@ import {
   setAutomatedRunFilter,
   useAutomations,
 } from "./automationsModel";
-import { openWorkspaceObservability, useObservabilityUi } from "./observabilityModel";
+import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
 import { sendPaths, sendSelection, trackEditorCopies } from "./references";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -330,6 +331,17 @@ export function activate(): () => void {
       keepAlive: true,
     }),
     registerEditorKind({
+      kind: USAGE_KIND,
+      component: lazyComponent(() => import("./SessionUsageInspector").then((m) => m.SessionUsageEditor)),
+      title: (input) => {
+        const title = useAgents.getState().tasks.get((input.data as { task: string }).task)?.title;
+        return title ? tx("Usage: {task}").replace("{task}", title) : tx("Session Usage & Trace");
+      },
+      icon: () => "toolwindow-profiler",
+      canNavigate: (input, open) => open || useAgents.getState().tasks.has((input.data as { task: string }).task),
+      onClose: (input) => releaseClosedTaskCache((input.data as { task: string }).task),
+    }),
+    registerEditorKind({
       kind: CHANGES_KIND,
       component: lazyComponent(() => import("./session/ChangesTab").then((m) => m.ChangesTab)),
       title: (input) => {
@@ -453,6 +465,16 @@ export function activate(): () => void {
         run: () => focusedSession()?.openFind(),
       },
       {
+        id: "agents.jumpToTurn",
+        title: "Go to Turn…",
+        description: "Opens the conversation turn outline to filter and jump to any user message.",
+        category: "Agents",
+        icon: "list",
+        when: "agentSessionFocus",
+        keywords: ["turn", "outline", "jump", "navigate", "history", "conversation"],
+        run: () => focusedSession()?.openTurns?.(),
+      },
+      {
         id: "agents.focusInput",
         title: "Focus Agent Input",
         description:
@@ -475,16 +497,21 @@ export function activate(): () => void {
       {
         id: "agents.showUsage",
         title: "Show Agent Session Usage",
-        description: "Toggles the Session Usage & Trace Inspector for the active agent task.",
+        description: "Open session usage and trace in an editor tab.",
         category: "Agents",
         icon: "toolwindow-profiler",
         when: "projectOpen",
         keywords: ["observability", "usage", "trace", "waterfall", "mcp", "skills", "memory", "plugins"],
         enabled: ({ arg }) =>
           typeof arg === "string" ||
+          isTurnUsageTarget(arg) ||
           maybeEditorService()?.activeInput?.()?.kind === SESSION_KIND ||
           !!useAgents.getState().docked,
         run: ({ arg }) => {
+          if (isTurnUsageTarget(arg)) {
+            openSessionUsage(arg.task, arg.facet, { kind: "turn", turn: arg.turn }, arg.focusEntry);
+            return;
+          }
           const input = maybeEditorService()?.activeInput?.();
           const task =
             typeof arg === "string"
@@ -492,7 +519,7 @@ export function activate(): () => void {
               : input?.kind === SESSION_KIND
                 ? (input.data as { task: string }).task
                 : useAgents.getState().docked;
-          if (task) useObservabilityUi.getState().toggleInspector(task);
+          if (task) openSessionUsage(task);
         },
       },
       {
@@ -716,6 +743,17 @@ export function activate(): () => void {
     disposers.reverse().forEach((d) => d());
     disconnect();
   };
+}
+
+function isTurnUsageTarget(arg: unknown): arg is TurnUsageTarget {
+  if (!arg || typeof arg !== "object") return false;
+  const target = arg as Partial<TurnUsageTarget>;
+  return (
+    typeof target.task === "string" &&
+    typeof target.turn === "number" &&
+    ["trace", "mcp", "skills", "memory", "plugins"].includes(target.facet ?? "") &&
+    (target.focusEntry == null || typeof target.focusEntry === "number")
+  );
 }
 
 function swarmTarget(arg: unknown) {

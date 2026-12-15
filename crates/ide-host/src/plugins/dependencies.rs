@@ -11,22 +11,43 @@ use std::sync::Arc;
 pub(super) type PendingChanges = Arc<parking_lot::Mutex<BTreeSet<String>>>;
 
 impl PluginHost {
-    /// The plan for the plugins as they are now. Plugins that are switched off,
-    /// broken or being uninstalled cannot be depended on.
+    /// The plan for the plugins as they are now in the host (enabled globally or in
+    /// any currently open project). Plugins that are switched off, broken or being
+    /// uninstalled cannot be depended on.
     fn dependency_plan(&self) -> Plan {
-        self.with_nodes(|_, plan| plan.clone())
+        self.with_nodes_for(None, true, |_, plan| plan.clone())
+    }
+
+    /// Dependency plan evaluated for a specific project scope (`None` = global).
+    pub(super) fn project_dependency_plan(&self, project_key: Option<&str>) -> Plan {
+        self.with_nodes_for(project_key, false, |_, plan| plan.clone())
     }
 
     fn with_nodes<R>(&self, f: impl FnOnce(&[Node<'_>], &Plan) -> R) -> R {
+        self.with_nodes_for(None, true, f)
+    }
+
+    fn with_nodes_for<R>(
+        &self,
+        project_key: Option<&str>,
+        host_scope: bool,
+        f: impl FnOnce(&[Node<'_>], &Plan) -> R,
+    ) -> R {
         let plugins: Vec<Arc<LoadedPlugin>> = self.plugins.read().values().cloned().collect();
-        let disabled = self.state.lock().disabled.clone();
         let nodes: Vec<Node<'_>> = plugins
             .iter()
-            .map(|p| Node {
-                id: p.id(),
-                version: &p.manifest().version,
-                depends: &p.manifest().depends,
-                enabled: !disabled.contains(p.id()) && !p.invalid && !p.meta.lock().uninstalling,
+            .map(|p| {
+                let active = if host_scope {
+                    self.should_start_in_host(p)
+                } else {
+                    self.is_plugin_enabled_for_key(p, project_key)
+                };
+                Node {
+                    id: p.id(),
+                    version: &p.manifest().version,
+                    depends: &p.manifest().depends,
+                    enabled: active && !p.invalid && !p.meta.lock().uninstalling,
+                }
             })
             .collect();
         let plan = plan(&nodes);
@@ -150,13 +171,15 @@ impl PluginHost {
         }
     }
 
-    /// `[[depends]]` with their state, who needs this plugin, and its extension points.
-    pub(super) fn relations(
+    /// `[[depends]]` with their state, who needs this plugin, and its extension points
+    /// evaluated for `project_key` (`None` = global).
+    pub(super) fn relations_for(
         &self,
         plugin: &LoadedPlugin,
+        project_key: Option<&str>,
     ) -> (Vec<DependencyInfo>, Vec<DependentInfo>, Vec<ExtensionPointInfo>) {
-        let disabled = self.state.lock().disabled.clone();
         let plugins = self.plugins.read();
+        let enabled_in_scope = |p: &LoadedPlugin| self.is_plugin_enabled_for_key(p, project_key);
         let depends = plugin
             .manifest()
             .depends
@@ -167,7 +190,7 @@ impl PluginHost {
                     id: p.id(),
                     version: &p.manifest().version,
                     depends: &[],
-                    enabled: !disabled.contains(p.id()) && !p.invalid,
+                    enabled: enabled_in_scope(p) && !p.invalid,
                 });
                 let stuck = found.is_some_and(|p| {
                     matches!(p.status(), PluginStatus::Failed | PluginStatus::NeedsConsent | PluginStatus::Blocked)
@@ -187,7 +210,7 @@ impl PluginHost {
                 id: p.id(),
                 version: &p.manifest().version,
                 depends: &p.manifest().depends,
-                enabled: !disabled.contains(p.id()) && !p.invalid,
+                enabled: enabled_in_scope(p) && !p.invalid,
             })
             .collect();
         let needing = dependents(&all, plugin.id())
@@ -196,7 +219,7 @@ impl PluginHost {
             .map(|p| DependentInfo {
                 id: p.id().to_owned(),
                 name: p.manifest().name.clone(),
-                enabled: !disabled.contains(p.id()),
+                enabled: enabled_in_scope(p),
             })
             .collect();
         let points = self

@@ -503,3 +503,75 @@ for (const theme of ["light", "dark"] as const) {
     await expect(panel.locator('[data-seq="2"]')).toBeFocused();
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  test(`opens a changed line from an inline agent diff in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 740 });
+    await page.goto("/");
+    await page.getByRole("tree", { name: "Project" }).waitFor();
+    const path = TASK.cwd + "/src/limits.ts";
+    await page.evaluate(
+      async ({ task, path, theme }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const backendPath = "/src/editor/core/backend.ts";
+        const themePath = "/src/workbench/theme.ts";
+        await (await import(themePath)).setTheme(theme);
+        const store = await import(storePath);
+        (await import(backendPath))
+          .docBackend()
+          .files.set(path, "// Request limits\n\nexport const maxLength = 1000;\n");
+        const entry = {
+          type: "tool",
+          id: "edit",
+          kind: "edit",
+          status: "completed",
+          title: "Edit limits.ts",
+          locations: [path],
+          output: null,
+          diffs: [
+            {
+              path,
+              added: 1,
+              removed: 1,
+              preview: {
+                numbered: true,
+                truncated: false,
+                patch: "@@ -3 +3 @@\n-export const maxLength = 4000;\n+export const maxLength = 1000;\n",
+              },
+            },
+          ],
+        };
+        const entries = [
+          { type: "user", text: "Reduce the request limit to 1000.", attachments: [], steered: false },
+          { type: "thought", text: "Checking limits." },
+          entry,
+          { type: "agent", text: "Updated the request limit." },
+        ];
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          providers: [],
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, entries]]),
+          unread: new Set(),
+          docked: null,
+        });
+        store.dockTask(task.id);
+      },
+      { task: TASK, path, theme },
+    );
+    const line = page.getByRole("button").filter({ hasText: "maxLength = 1000" });
+    await expect(line).toBeVisible();
+    await expect(line.locator(".tok-keyword").first()).toBeVisible();
+    await line.focus();
+    await line.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const contributionsPath = "/src/workbench/contributions.ts";
+          return (await import(contributionsPath)).editorService().activeCursor();
+        }),
+      )
+      .toMatchObject({ path, line: 2, col: 0 });
+  });
+}

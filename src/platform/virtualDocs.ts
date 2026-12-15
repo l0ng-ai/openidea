@@ -26,19 +26,44 @@ export function untitledTitle(uri: string): string {
   return isUntitledUri(uri) ? uri.slice(UNTITLED_SCHEME.length) : uri;
 }
 
-/** A file at a Git revision, as the VCS views open it: `git-revision:<hex of its JSON>/<name>`. */
-export function gitRevisionOf(uri: string): { repo: string; revision: string; path: string } | null {
-  const hex = /^git-revision:([0-9a-fA-F]+)\//.exec(uri)?.[1];
+/** The JSON a `<scheme>:<hex of its JSON>/<name>` URI carries. */
+function hexJsonOf(uri: string, scheme: string): Record<string, unknown> | null {
+  const hex = uri.startsWith(scheme) ? /^([0-9a-fA-F]+)\//.exec(uri.slice(scheme.length))?.[1] : undefined;
   if (!hex || hex.length % 2) return null;
   try {
     const bytes = Uint8Array.from(hex.match(/../g)!, (h) => parseInt(h, 16));
-    const v = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-    return typeof v.repo === "string" && typeof v.revision === "string" && typeof v.path === "string"
-      ? { repo: v.repo, revision: v.revision, path: v.path }
-      : null;
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+/** A file at a Git revision, as the VCS views open it: `git-revision:<hex of its JSON>/<name>`. */
+export function gitRevisionOf(uri: string): { repo: string; revision: string; path: string } | null {
+  const v = hexJsonOf(uri, "git-revision:");
+  return v && typeof v.repo === "string" && typeof v.revision === "string" && typeof v.path === "string"
+    ? { repo: v.repo, revision: v.revision, path: v.path }
+    : null;
+}
+
+/** What a Show Bytecode document disassembles, from its `javap:` URI. */
+export function bytecodeOf(uri: string): { classFile: string; binaryName: string } | null {
+  const v = hexJsonOf(uri, "javap:");
+  return v && typeof v.classFile === "string" && typeof v.binaryName === "string"
+    ? { classFile: v.classFile, binaryName: v.binaryName }
+    : null;
+}
+
+/** The package of a Show Bytecode document's class, `""` in the default package. */
+export function bytecodePackage(binaryName: string): string {
+  return binaryName.slice(0, Math.max(0, binaryName.lastIndexOf(".")));
+}
+
+/** Show Bytecode's document of a compiled class: `javap:<hex of its JSON>/<Class>.javap`. */
+export function bytecodeUri(module: string, classFile: string, binaryName: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ module, classFile, binaryName }));
+  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `javap:${encoded}/${encodeURIComponent(binaryName.slice(binaryName.lastIndexOf(".") + 1))}.javap`;
 }
 
 /** Last path segment of a URI (without query / fragment), e.g. `SpringApplication.class`. */
@@ -67,6 +92,9 @@ export function virtualContainer(uri: string): string {
   // `c74989a1 › web › src`: the revision, then the file's folders.
   const revision = gitRevisionOf(uri);
   if (revision) return [revision.revision.slice(0, 8), ...revision.path.split("/").slice(0, -1)].join(" › ");
+  // `javap › com.acme`: the class's package.
+  const bytecode = bytecodeOf(uri);
+  if (bytecode) return ["javap", bytecodePackage(bytecode.binaryName)].filter(Boolean).join(" › ");
   const scheme = uri.slice(0, uri.indexOf(":"));
   // `jar:///…/spring-boot-3.5.16.jar!/org/springframework/boot/X.class` → `spring-boot-3.5.16.jar › org.springframework.boot`
   const jar = scheme === "jar" ? /^jar:(?:file:)?(?:\/\/)?(.*?)!\/(.*)$/.exec(uri.split(/[?#]/)[0]!) : null;

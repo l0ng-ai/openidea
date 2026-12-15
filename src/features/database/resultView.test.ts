@@ -305,6 +305,16 @@ describe("import from file", () => {
     expect(guessSeparator("a;b;c")).toBe(";");
   });
 
+  it("ignores separators in quoted fields of the first record", () => {
+    const text = '1;"Austin, TX, US"\n2;"Denver, CO, US"';
+    expect(guessSeparator(text)).toBe(";");
+    expect(parseDelimited(text, guessSeparator(text))[0]).toEqual(["1", "Austin, TX, US"]);
+    expect(guessSeparator('id;"city, state"')).toBe(";");
+    expect(guessSeparator('\uFEFF"one, ""two"",\r\nthree"\tid\r\n1\t2')).toBe("\t");
+    expect(guessSeparator('id,"a;b;c"')).toBe(",");
+    expect(guessSeparator('12" screen;size\r1,2,3,4')).toBe(";");
+  });
+
   it("maps a large headerless file by its widest row", () => {
     const rows = Array<string[]>(1_000_000).fill([""]);
     rows[0] = ["1"];

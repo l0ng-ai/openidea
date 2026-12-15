@@ -108,11 +108,32 @@ export function parseGridPaste(text: string, selectedColumns: number): string[][
   return parseDelimited(text, "\t");
 }
 
-/** The separator of delimited text: tab when its first line has more tabs than commas or semicolons. */
+/** Count separators outside quoted fields in the first record, preferring commas on a tie. */
 export function guessSeparator(text: string): string {
-  const first = text.slice(0, text.search(/\r?\n|$/));
-  const count = (c: string) => first.split(c).length - 1;
-  return [",", "\t", ";"].reduce((best, c) => (count(c) > count(best) ? c : best), ",");
+  const counts = new Map([
+    [",", 0],
+    ["\t", 0],
+    [";", 0],
+  ]);
+  let quoted = false;
+  let fieldStart = true;
+  for (let i = text.charCodeAt(0) === 0xfeff ? 1 : 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === "\r" || ch === "\n") break;
+    else if (counts.has(ch)) {
+      counts.set(ch, counts.get(ch)! + 1);
+      fieldStart = true;
+    } else {
+      quoted = fieldStart && ch === '"';
+      fieldStart = false;
+    }
+  }
+  let best = ",";
+  for (const [sep, count] of counts) if (count > counts.get(best)!) best = sep;
+  return best;
 }
 
 /**

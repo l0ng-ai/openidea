@@ -80,6 +80,7 @@ export function projectViewRoots(map: ReadonlyMap<string, ProjectViewRootContrib
 // in `paths[0]`, the target directory (features/templates: file templates, http-client: HTTP Request).
 // `copyPath` is the Copy Path/Reference… chooser: more things to copy for a file (features/vcs: its
 // link on the Git remote), each item's `preview` the copied text.
+// `copyPasteSpecial` is the editor's Copy / Paste Special › submenu (http-client: Convert to cURL and Copy).
 
 export type ContextMenuId =
   | "editor"
@@ -93,7 +94,8 @@ export type ContextMenuId =
   | "stopProcess"
   | "selectIn"
   | "new"
-  | "copyPath";
+  | "copyPath"
+  | "copyPasteSpecial";
 
 /**
  * Entries of open menu slots: the native main menu's (src-tauri/src/menu.rs

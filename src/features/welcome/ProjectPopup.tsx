@@ -10,6 +10,7 @@ import { call, commands, isTauri, type OpenProject } from "@/platform/ipc";
 import { HighlightedText, Icon, IconButton, PickerPopup, SearchField, showContextMenu, type IconName, T } from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
 import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
+import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } from "./recent";
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
@@ -250,13 +251,19 @@ function ProjectRow({ m, active, closed = false }: { m: RecentMatch; active: boo
         className={styles.badge}
         missing={!!m.project.missing}
       />
-      <span className={styles.text} title={unavailableTitle(m.project)}>
-        <HighlightedText
-          className={clsx(styles.name, (m.project.missing || closed) && styles.unavailable)}
-          text={m.project.name}
-          indices={m.nameMatch}
-          tone={active ? "accent" : "strong"}
-        />
+      <span
+        className={styles.text}
+        title={unavailableTitle(m.project) ?? (m.remote ? `${m.remote.kindLabel}: ${m.displayPath}` : undefined)}
+      >
+        <span className={styles.top}>
+          <HighlightedText
+            className={clsx(styles.name, (m.project.missing || closed) && styles.unavailable)}
+            text={m.project.name}
+            indices={m.nameMatch}
+            tone={active ? "accent" : "strong"}
+          />
+          {m.remote && <RemoteKindTag kind={m.remote.kind} label={m.remote.kindLabel} />}
+        </span>
         <HighlightedText className={styles.path} text={m.displayPath} indices={m.pathMatch} />
         {m.project.branch && (
           <span className={styles.metadata}>

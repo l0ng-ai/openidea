@@ -234,9 +234,14 @@ describe("EditorController disk conflict notification", () => {
     const { backend, editor, slot, doc, conflict } = await editedConflict();
     ipc.isTauri.mockReturnValue(true);
     onTestFinished(() => void ipc.isTauri.mockReturnValue(false));
-    vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
     const load = conflict();
     const id = doc();
+    vi.spyOn(light, "openLightweightEditor").mockResolvedValue({
+      label: "editor-main-1",
+      path: "/p/a.ts",
+      ok: true,
+      doc: id,
+    });
     // The lightweight editor window opens the same document before this window lets go of it.
     await backend.open("/p/a.ts");
     const state = useTabs.getState();
@@ -353,6 +358,31 @@ describe("EditorController", () => {
     ctrl.onBlur(slot);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(save).toHaveBeenCalledWith("auto");
+  });
+
+  it("keeps a dirty file closed with autosave off under the path it was first opened under, and a link that still leads to it rejoins it", async () => {
+    useProject.setState({ project: null, settings: { files: { autoSave: false } } as never });
+    onTestFinished(() => useProject.setState({ project: null, settings: null }));
+    const backend = createMemoryBackend({ "/p/lib/a.ts": "one\n" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation((path) => open(path === "/p/app/a.ts" ? "/p/lib/a.ts" : path));
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile("/p/lib/a.ts", { focus: false });
+    await ctrl.openFile("/p/app/a.ts", { focus: false });
+    const linked = ctrl.activeSlot!;
+    const model = linked.model;
+    await ctrl.closeInput(fileKey("/p/lib/a.ts"));
+    linked.dispatchLocal({ changes: { from: 0, insert: "two " }, userEvent: "input.type" });
+    await ctrl.closeInput(fileKey("/p/app/a.ts"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ctrl.manager.byId.get(model.doc)).toBe(model);
+    expect([...model.paths]).toEqual(["/p/lib/a.ts"]);
+    expect(ctrl.manager.get("/p/app/a.ts")).toBeUndefined();
+    await ctrl.openFile("/p/app/a.ts", { focus: false });
+    expect(ctrl.activeSlot!.model).toBe(model);
+    expect(ctrl.activeSlot!.currentState().doc.toString()).toBe("two one\n");
+    expect(useDocMeta.getState()["/p/app/a.ts"]?.dirty).toBe(true);
   });
 
   it("gives a tab opened under another spelling of a path the same document under its own path", async () => {
@@ -1097,6 +1127,37 @@ describe("EditorController", () => {
       expect(special(false, EditorSelection.single(3))[0]).toBe("code.pasteAsPlainText");
     } finally {
       useProject.setState({ settings });
+      hideContextMenu();
+      slot.unmount();
+      host.remove();
+    }
+  });
+
+  it("includes copyPasteSpecial menu group contributions in Copy / Paste Special", async () => {
+    const path = "/p/api.http";
+    ctrl = new EditorController(createMemoryBackend({ [path]: "GET https://example.test/\n" }));
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const slot = ctrl.activeSlot!;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = slot.mount(host);
+    vi.spyOn(view, "posAtCoords").mockReturnValue(null);
+    const dispose = registerMenuGroup({
+      id: "test.copyPasteSpecial",
+      menus: ["copyPasteSpecial"],
+      items: (_menu, ctx) => (ctx.line === 0 ? [{ kind: "action", action: "http.copyAsCurl" }] : []),
+    });
+    try {
+      ctrl.onContextMenu(slot, new MouseEvent("contextmenu"));
+      const copy = useContextMenuStore
+        .getState()
+        .menu!.items.find((item) => "label" in item && item.label === "Copy / Paste Special");
+      expect(copy).toMatchObject({
+        submenu: expect.arrayContaining([{ kind: "separator" }, { kind: "action", action: "http.copyAsCurl" }]),
+      });
+    } finally {
+      dispose();
       hideContextMenu();
       slot.unmount();
       host.remove();

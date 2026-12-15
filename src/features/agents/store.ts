@@ -62,6 +62,8 @@ import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
   CHANGES_KIND,
+  USAGE_KIND,
+  usageKey,
   COMPARE_KIND,
   SWARM_KIND,
   swarmKey,
@@ -759,7 +761,10 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   for (const t of editors.openTabs?.() ?? []) {
     const task = (t.input.data as { task?: string } | undefined)?.task;
     if (
-      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === SWARM_KIND) &&
+      (t.input.kind === SESSION_KIND ||
+        t.input.kind === CHANGES_KIND ||
+        t.input.kind === USAGE_KIND ||
+        t.input.kind === SWARM_KIND) &&
       task &&
       !useAgents.getState().tasks.has(task)
     ) {
@@ -916,9 +921,11 @@ function closeTaskTabs(taskId: string) {
   const editors = editorService();
   const close = editors.closeInput;
   if (!close) return;
-  const closeChanges = editors.openTabs?.().some((t) => t.input.key === changesKey(taskId));
-  const first = close(sessionKey(taskId));
-  if (closeChanges) void Promise.resolve(first).then(() => close(changesKey(taskId)));
+  const tabs = editors.openTabs?.();
+  let pending = Promise.resolve(close(sessionKey(taskId)));
+  for (const key of [changesKey(taskId), usageKey(taskId)]) {
+    if (tabs?.some((t) => t.input.key === key)) pending = pending.then(() => close(key));
+  }
 }
 
 function isTaskOpenInUi(taskId: string): boolean {
@@ -926,7 +933,7 @@ function isTaskOpenInUi(taskId: string): boolean {
   if (s.docked === taskId) return true;
   const batchId = s.tasks.get(taskId)?.batch?.id ?? null;
   return (editorService().openTabs?.() ?? []).some((t) => {
-    if (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND) {
+    if (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === USAGE_KIND) {
       return (t.input.data as { task?: string } | undefined)?.task === taskId;
     }
     if (batchId && t.input.kind === COMPARE_KIND) {

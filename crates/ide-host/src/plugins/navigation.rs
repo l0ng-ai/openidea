@@ -216,7 +216,7 @@ impl PluginHost {
         self.plugins
             .read()
             .values()
-            .filter(|p| p.status().is_live() && p.dev_root.as_deref().is_none_or(|r| r == root))
+            .filter(|p| p.status().is_live() && self.enabled_for_project(p, Some(root)))
             .filter_map(|p| declaration(p))
             .flat_map(|d| d.extensions)
             .collect()
@@ -287,7 +287,7 @@ impl PluginHost {
             .values()
             .filter(|p| {
                 p.status().is_live()
-                    && p.dev_root.as_deref().is_none_or(|r| r == root)
+                    && self.enabled_for_project(p, Some(root))
                     && p.meta.lock().granted.contains(&Capability::ProjectRead)
                     && declaration(p).is_some_and(|n| n.extensions.iter().any(|e| e == extension))
             })
@@ -402,7 +402,7 @@ impl PluginHost {
             .values()
             .filter(|p| {
                 p.status().is_live()
-                    && p.dev_root.as_deref().is_none_or(|r| r == root)
+                    && self.enabled_for_project(p, Some(root))
                     && p.meta.lock().granted.contains(&Capability::ProjectRead)
             })
             .filter_map(|p| declaration(p).map(|d| (p.clone(), d.extensions)))

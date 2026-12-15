@@ -114,10 +114,10 @@ The **NuGet Packages** tool window (bottom) manages the packages of one .NET pro
 
 ## Run
 
-OpenIDEA creates run configurations for every C#, F# and Visual Basic project (`.csproj`, `.fsproj`, `.vbproj`) it finds (also through `.sln` / `.slnx`) whose output type is `Exe` or `WinExe`, or that uses `Microsoft.NET.Sdk.Web`:
+OpenIDEA creates run configurations for C#, F# and Visual Basic projects (`.csproj`, `.fsproj`, `.vbproj`) it finds, including through `.sln` / `.slnx`:
 
-- **&lt;Project&gt; (.NET Project)**: `dotnet run --project <path> --no-launch-profile`.
-- **&lt;Project&gt;: &lt;profile&gt;**: one per profile in `Properties/launchSettings.json` (`My Project/launchSettings.json` for Visual Basic, as `dotnet run` reads it), run with `--launch-profile`. The profile's environment variables, working directory, command-line arguments and `applicationUrl` (as `ASPNETCORE_URLS`) are applied.
+- **&lt;Project&gt; (.NET Project)**: `dotnet run --project <path> --no-launch-profile` for projects that produce an executable.
+- **&lt;Project&gt;: &lt;profile&gt;**: one per supported profile in `Properties/launchSettings.json` (`My Project/launchSettings.json` for Visual Basic). The profile's environment variables, working directory, command-line arguments and `applicationUrl` (as `ASPNETCORE_URLS`) are applied. `Executable` profiles start the configured `executablePath` directly, even for a library project, and can debug a managed application without `dotnet watch`. Relative working directories are based on the project directory; relative executable paths are based on the working directory. Executable profiles expand `$(MSBuildProjectDirectory)`, `$(MSBuildProjectFullPath)`, and `$(ProjectDir)`.
 
 The **.NET Project** configuration type has fields for the project, **Target framework**, **Launch profile** and **Program arguments**. The project is built before it runs.
 

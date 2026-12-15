@@ -1,7 +1,7 @@
 /**
  * Level 2 — Workspace & Automation Agent Observability Editor Tab.
  * Aggregates usage across interactive tasks, swarms, and automations:
- * Dead-Weight Context Report (with 1-click disable), Reliability & Latency Hotspots,
+ * Unused resources (with 1-click disable), Reliability & Latency Hotspots,
  * Unified Plugin Impact (Agent Bundles + IDE WASM + IDE Core), and OTel gen_ai.* export.
  */
 import clsx from "clsx";
@@ -17,7 +17,7 @@ import type {
 import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { Button, Icon, Spinner, T, copyText } from "@/ui";
+import { Button, IconButton, Select, Spinner, T, copyText } from "@/ui";
 import { notifications, type EditorInput } from "@/workbench/contributions";
 import { AGENT_PLUGINS_PAGE, OBSERVABILITY_PAGE } from "./model";
 import {
@@ -175,79 +175,51 @@ export function WorkspaceObservabilityEditor({
   };
 
   return (
-    <div className={styles.workspacePage} data-testid="workspace-observability-editor">
-      <div className={styles.workspaceToolbar}>
-        <div className={styles.workspaceTitleGroup}>
-          <Icon name="toolwindow-profiler" size={15} />
-          <span className={styles.workspaceTitle}>
-            <T>Agent Observability (Workspace)</T>
-          </span>
-          <span className={styles.chip}>
-            <T>Local Ledger</T>
-          </span>
-        </div>
-
-        <div className={styles.workspaceControls}>
-          <div className={styles.segmented} role="tablist" aria-label={tx("Time range")}>
-            {(
-              [
-                { id: "days7", label: tx("7d") },
-                { id: "days30", label: tx("30d") },
-                { id: "all", label: tx("All") },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={range === opt.id}
-                className={clsx(styles.segBtn, range === opt.id && styles.segBtnActive)}
-                onClick={() => setRange(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className={styles.segmented} role="tablist" aria-label={tx("Task kind")}>
-            {(
-              [
-                { id: "all", label: tx("All Tasks") },
-                { id: "interactive", label: tx("Interactive") },
-                { id: "swarm", label: tx("Swarms") },
-                { id: "automation", label: tx("Automations") },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={kind === opt.id}
-                className={clsx(styles.segBtn, kind === opt.id && styles.segBtnActive)}
-                onClick={() => setKind(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <Button
-            size="small"
-            icon="export"
-            variant="primary"
-            disabled={exporting}
-            onClick={() => void handleExport(false)}
-          >
-            <T>Export OTel JSON</T>
-          </Button>
+    <div className={clsx(styles.usageEditor, styles.workspacePage)} data-testid="workspace-observability-editor">
+      <div className={clsx(styles.head, styles.workspaceToolbar)}>
+        <Select<WorkspaceTimeRange>
+          variant="ghost"
+          aria-label="Time range"
+          value={range}
+          onChange={setRange}
+          options={[
+            { value: "days7", label: tx("Last 7 days") },
+            { value: "days30", label: tx("Last 30 days") },
+            { value: "all", label: tx("All time") },
+          ]}
+        />
+        <Select<WorkspaceTaskKindFilter>
+          variant="ghost"
+          aria-label="Task kind"
+          value={kind}
+          onChange={setKind}
+          options={[
+            { value: "all", label: tx("All Tasks") },
+            { value: "interactive", label: tx("Interactive") },
+            { value: "swarm", label: tx("Swarms") },
+            { value: "automation", label: tx("Automations") },
+          ]}
+        />
+        <div className={styles.headActions}>
           {report?.otlpConfigured && (
-            <Button size="small" disabled={exporting} onClick={() => void handleExport(true)}>
+            <Button variant="ghost" size="small" disabled={exporting} onClick={() => void handleExport(true)}>
               <T>Push OTLP</T>
             </Button>
           )}
-          <Button size="small" icon="settings" onClick={() => void executeAction("file.settings", OBSERVABILITY_PAGE)}>
-            <T>OTLP Settings…</T>
-          </Button>
+          <IconButton
+            size="small"
+            icon="export"
+            title="Export OTel JSON"
+            disabled={exporting}
+            onClick={() => void handleExport(false)}
+          />
+          <IconButton
+            size="small"
+            icon="settings"
+            title="OTLP Settings…"
+            action="file.settings"
+            actionArg={OBSERVABILITY_PAGE}
+          />
         </div>
       </div>
 
@@ -261,9 +233,8 @@ export function WorkspaceObservabilityEditor({
         </div>
       ) : report ? (
         <div className={styles.workspaceScroll}>
-          {/* 5-Card KPI Strip */}
-          <div className={styles.workspaceKpis} data-testid="workspace-kpi-strip">
-            <div className={styles.kpiCard}>
+          <div className={clsx(styles.kpiGrid, styles.workspaceKpis)} data-testid="workspace-kpi-strip">
+            <div className={styles.kpi}>
               <span className={styles.kpiLabel}>
                 <T>Observed Tasks / Turns</T>
               </span>
@@ -282,7 +253,7 @@ export function WorkspaceObservabilityEditor({
               </span>
             </div>
 
-            <div className={styles.kpiCard}>
+            <div className={styles.kpi}>
               <span className={styles.kpiLabel}>
                 <T>Total Tool &amp; MCP Calls</T>
               </span>
@@ -296,7 +267,7 @@ export function WorkspaceObservabilityEditor({
               </span>
             </div>
 
-            <div className={styles.kpiCard}>
+            <div className={styles.kpi}>
               <span className={styles.kpiLabel}>
                 <T>Overall Error Rate</T>
               </span>
@@ -306,18 +277,18 @@ export function WorkspaceObservabilityEditor({
                   (report.errorRate ?? 0) >= 5 ? styles.dangerText : (report.errorRate ?? 0) > 0 && styles.warningText,
                 )}
               >
-                {report.errorRate ?? 0}% ({report.totalFailures})
+                {report.errorRate ?? 0}% ({report.totalFailures.toLocaleString()})
               </span>
               <span className={styles.kpiSub}>
                 <T>Across all scoped tool invocations</T>
               </span>
             </div>
 
-            <div className={styles.kpiCard}>
+            <div className={styles.kpi}>
               <span className={styles.kpiLabel}>
-                <T>Dead-Weight Context</T>
+                <T>Unused resources</T>
               </span>
-              <span className={clsx(styles.kpiVal, report.deadWeight.length > 0 && styles.dangerText)}>
+              <span className={styles.kpiVal}>
                 {formatMessage(tx("{count} unused assets"), { count: report.deadWeight.length })}
               </span>
               <span className={styles.kpiSub}>
@@ -329,11 +300,11 @@ export function WorkspaceObservabilityEditor({
               </span>
             </div>
 
-            <div className={styles.kpiCard}>
+            <div className={styles.kpi}>
               <span className={styles.kpiLabel}>
                 <T>OTel Export Status</T>
               </span>
-              <span className={clsx(styles.kpiVal, styles.successText)}>
+              <span className={styles.kpiVal}>
                 <T>Local JSON ready</T>
               </span>
               <span className={styles.kpiSub}>
@@ -343,210 +314,208 @@ export function WorkspaceObservabilityEditor({
           </div>
 
           <div className={styles.workspaceGrid}>
-            {/* Dead-Weight Context Report */}
-            <section className={styles.panelCard} data-testid="dead-weight-panel">
+            {/* Unused resources */}
+            <section className={styles.panel} data-testid="dead-weight-panel">
               <div className={styles.panelHead}>
                 <span>
-                  <T>Dead-Weight Context Report</T>
+                  <T>Unused resources</T>
                 </span>
                 <span className={styles.panelSub}>
                   <T>Attached with 0 invocations</T>
                 </span>
               </div>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th>
-                      <T>Asset</T>
-                    </th>
-                    <th>
-                      <T>Kind</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Attached</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Tok / Turn</T>
-                    </th>
-                    <th>
-                      <T>Action</T>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.deadWeight.length === 0 ? (
+              <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={tx("Unused resources")}>
+                <table className={styles.table}>
+                  <thead>
                     <tr>
-                      <td colSpan={5} className={styles.emptyPane}>
-                        <T>No dead-weight assets detected for the selected window.</T>
-                      </td>
+                      <th>
+                        <T>Asset</T>
+                      </th>
+                      <th>
+                        <T>Kind</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Attached</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Tok / Turn</T>
+                      </th>
+                      <th>
+                        <T>Action</T>
+                      </th>
                     </tr>
-                  ) : (
-                    report.deadWeight.map((asset) => (
-                      <tr key={`${asset.kind}:${asset.id}`}>
-                        <td className={styles.monoCell}>{asset.name}</td>
-                        <td>
-                          <span className={styles.chip}>{deadWeightKindLabel(asset.kind, tx)}</span>
-                        </td>
-                        <td className={styles.numCell}>{asset.attachedTasks}</td>
-                        <td className={clsx(styles.numCell, styles.warningText)}>
-                          ~{formatCompactTokens(asset.estTokensPerTurn)}
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className={styles.inlineAction}
-                            disabled={busyAsset === asset.id}
-                            onClick={() => void handleDisableDeadWeight(asset)}
-                          >
-                            {asset.kind === "skill" ? <T>Set /Slash Only</T> : <T>Disable</T>}
-                          </button>
+                  </thead>
+                  <tbody>
+                    {report.deadWeight.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className={styles.emptyPane}>
+                          <T>No dead-weight assets detected for the selected window.</T>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      report.deadWeight.map((asset) => (
+                        <tr key={`${asset.kind}:${asset.id}`}>
+                          <td className={styles.assetName} title={asset.name}>
+                            {asset.name}
+                          </td>
+                          <td>{deadWeightKindLabel(asset.kind, tx)}</td>
+                          <td className={styles.numCell}>{asset.attachedTasks}</td>
+                          <td className={styles.numCell}>~{formatCompactTokens(asset.estTokensPerTurn)}</td>
+                          <td>
+                            <Button
+                              variant="ghost"
+                              size="small"
+                              disabled={busyAsset === asset.id}
+                              onClick={() => void handleDisableDeadWeight(asset)}
+                            >
+                              {asset.kind === "skill" ? <T>Set /Slash Only</T> : <T>Disable</T>}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             {/* Reliability & Latency Hotspots */}
-            <section className={styles.panelCard} data-testid="hotspots-panel">
+            <section className={styles.panel} data-testid="hotspots-panel">
               <div className={styles.panelHead}>
                 <span>
-                  <T>Reliability &amp; Latency Hotspots</T>
+                  <T>Tool errors and latency</T>
                 </span>
                 <span className={styles.panelSub}>
                   <T>Sorted by failures &amp; p95</T>
                 </span>
               </div>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th>
-                      <T>Tool / MCP</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Calls</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Fail %</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>p95</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Avg Wait</T>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.hotspots.length === 0 ? (
+              <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={tx("Tool errors and latency")}>
+                <table className={styles.table}>
+                  <thead>
                     <tr>
-                      <td colSpan={5} className={styles.emptyPane}>
-                        <T>No tool calls recorded in this window.</T>
-                      </td>
+                      <th>
+                        <T>Tool / MCP</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Calls</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Fail %</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>p95</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Avg Wait</T>
+                      </th>
                     </tr>
-                  ) : (
-                    report.hotspots.map((h) => (
-                      <tr key={h.key}>
-                        <td className={styles.monoCell} title={h.displayName}>
-                          {h.displayName}
+                  </thead>
+                  <tbody>
+                    {report.hotspots.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className={styles.emptyPane}>
+                          <T>No tool calls recorded in this window.</T>
                         </td>
-                        <td className={styles.numCell}>{h.calls}</td>
-                        <td
-                          className={clsx(
-                            styles.numCell,
-                            (h.failRate ?? 0) >= 10
-                              ? styles.dangerText
-                              : (h.failRate ?? 0) > 0
-                                ? styles.warningText
-                                : styles.successText,
-                          )}
-                        >
-                          {h.failRate ?? 0}%
-                        </td>
-                        <td className={styles.numCell}>{formatLatencyMs(h.p95Ms)}</td>
-                        <td className={styles.numCell}>{h.avgWaitMs > 0 ? formatLatencyMs(h.avgWaitMs) : "0"}</td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      report.hotspots.map((h) => (
+                        <tr key={h.key}>
+                          <td className={styles.monoCell} title={h.displayName}>
+                            {h.displayName}
+                          </td>
+                          <td className={styles.numCell}>{h.calls.toLocaleString()}</td>
+                          <td
+                            className={clsx(
+                              styles.numCell,
+                              (h.failRate ?? 0) >= 10
+                                ? styles.dangerText
+                                : (h.failRate ?? 0) > 0
+                                  ? styles.warningText
+                                  : undefined,
+                            )}
+                          >
+                            {h.failRate ?? 0}%
+                          </td>
+                          <td className={styles.numCell}>{formatLatencyMs(h.p95Ms)}</td>
+                          <td className={styles.numCell}>{h.avgWaitMs > 0 ? formatLatencyMs(h.avgWaitMs) : "0"}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             {/* Unified Plugin Impact */}
-            <section className={clsx(styles.panelCard, styles.panelCardFull)} data-testid="workspace-plugins-panel">
+            <section className={clsx(styles.panel, styles.fullWidth)} data-testid="workspace-plugins-panel">
               <div className={styles.panelHead}>
                 <span>
-                  <T>Unified Plugin &amp; Extension Usage Across Tasks</T>
+                  <T>Plugin usage</T>
                 </span>
                 <span className={styles.panelSub}>
                   <T>OpenIDEA Core MCP, IDE WASM Plugins &amp; Agent Bundles</T>
                 </span>
               </div>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th>
-                      <T>Plugin / Hub</T>
-                    </th>
-                    <th>
-                      <T>Ecosystem</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Tasks Used</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Total Calls</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Errors</T>
-                    </th>
-                    <th className={styles.numCell}>
-                      <T>Avg Latency</T>
-                    </th>
-                    <th>
-                      <T>Share of Activity</T>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.plugins.length === 0 ? (
+              <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={tx("Plugin usage")}>
+                <table className={styles.table}>
+                  <thead>
                     <tr>
-                      <td colSpan={7} className={styles.emptyPane}>
-                        <T>No plugin activity recorded across tasks in this window.</T>
-                      </td>
+                      <th>
+                        <T>Plugin / Hub</T>
+                      </th>
+                      <th>
+                        <T>Ecosystem</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Tasks Used</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Total Calls</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Errors</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Avg Latency</T>
+                      </th>
+                      <th>
+                        <T>Share of Activity</T>
+                      </th>
                     </tr>
-                  ) : (
-                    report.plugins.map((pl) => (
-                      <tr key={`${pl.ecosystem}:${pl.id}`}>
-                        <td>
-                          <strong>{pl.name}</strong>
-                        </td>
-                        <td>
-                          <span className={clsx(styles.chip, pl.ecosystem !== "agentBundle" && styles.chipAccent)}>
-                            {ecoLabel(pl.ecosystem, tx)}
-                          </span>
-                        </td>
-                        <td className={styles.numCell}>
-                          {pl.tasksUsed} / {pl.totalTasks}
-                        </td>
-                        <td className={styles.numCell}>{pl.totalCalls}</td>
-                        <td className={clsx(styles.numCell, pl.errors > 0 && styles.dangerText)}>{pl.errors}</td>
-                        <td className={styles.numCell}>{formatLatencyMs(pl.avgLatencyMs)}</td>
-                        <td>
-                          <span className={styles.shareBar} aria-hidden>
-                            <span
-                              className={styles.shareBarFill}
-                              style={{ width: `${Math.min(100, pl.activitySharePct ?? 0)}%` }}
-                            />
-                          </span>
-                          <span>{pl.activitySharePct ?? 0}%</span>
+                  </thead>
+                  <tbody>
+                    {report.plugins.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className={styles.emptyPane}>
+                          <T>No plugin activity recorded across tasks in this window.</T>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      report.plugins.map((pl) => (
+                        <tr key={`${pl.ecosystem}:${pl.id}`}>
+                          <td>{pl.name}</td>
+                          <td>{ecoLabel(pl.ecosystem, tx)}</td>
+                          <td className={styles.numCell}>
+                            {pl.tasksUsed} / {pl.totalTasks}
+                          </td>
+                          <td className={styles.numCell}>{pl.totalCalls}</td>
+                          <td className={clsx(styles.numCell, pl.errors > 0 && styles.dangerText)}>{pl.errors}</td>
+                          <td className={styles.numCell}>{formatLatencyMs(pl.avgLatencyMs)}</td>
+                          <td>
+                            <span className={styles.shareBar} aria-hidden>
+                              <span
+                                className={styles.shareBarFill}
+                                style={{ width: `${Math.min(100, pl.activitySharePct ?? 0)}%` }}
+                              />
+                            </span>
+                            <span>{pl.activitySharePct ?? 0}%</span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
         </div>

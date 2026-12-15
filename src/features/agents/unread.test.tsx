@@ -12,6 +12,7 @@ import {
 import { AgentsView } from "./AgentsView";
 import { AgentsStatus } from "./AgentsStatus";
 import { activate } from "./index";
+import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
 import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { commands } from "@/platform/ipc";
@@ -710,14 +711,41 @@ describe("the diff of an agent change", () => {
     repo: null,
   });
 
+  it("shares the base read between a navigation probe and the editor", async () => {
+    const read = vi.spyOn(commands, "agentBaseText");
+    try {
+      await openChangeDiff(task("one"), "/project/a.ts");
+      const { path, left } = backend.openInput.mock.lastCall![0].data;
+      const texts = await Promise.all([loadSide(path, left), loadSide(path, left)]);
+      expect(texts).toEqual(["base of /project/a.ts", "base of /project/a.ts"]);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("opens an added file without reading sibling bases", async () => {
+    const read = vi.spyOn(commands, "agentBaseText");
+    try {
+      const files = Array.from({ length: 7 }, (_, i) => change(`/project/${i}.ts`));
+      useAgents.setState({ changes: new Map([["one", [...files, { ...change("/project/new.ts"), kind: "added" }]]]) });
+      await openChangeDiff(task("one"), "/project/new.ts");
+      expect(read).not.toHaveBeenCalled();
+      expect(backend.openInput.mock.lastCall![0].data.left.absent).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("lists the task's other changed files, so F7 moves on to the next one", async () => {
     useAgents.setState({ changes: new Map([["one", [change("/project/a.ts"), change("/project/b.ts")]]]) });
     await openChangeDiff(task("one"), "/project/b.ts");
     const input = backend.openInput.mock.lastCall![0];
     expect(input.data.path).toBe("/project/b.ts");
-    expect(input.data.left).toEqual({ type: "text", text: "base of /project/b.ts", label: "Base" });
+    expect(await loadSide(input.data.path, input.data.left)).toBe("base of /project/b.ts");
     expect(input.data.chain.map((d: { path: string }) => d.path)).toEqual(["/project/a.ts", "/project/b.ts"]);
-    expect(input.data.chain[0].left.text).toBe("base of /project/a.ts");
+    const previous = chainNeighbour(input.data, -1)!;
+    expect(await loadSide(previous.path, previous.left)).toBe("base of /project/a.ts");
   });
 
   it("in the last turn, lists that turn's files against how they were as it started", async () => {

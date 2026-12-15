@@ -118,6 +118,10 @@ main 方法、测试类和测试方法旁的边栏图标会创建这些配置；
 
 另见[运行配置](/zh/guide/run)和[测试](/zh/guide/testing)。
 
+### 查看字节码
+
+**View › Show Bytecode** 会在只读标签页中打开光标处类的 `javap -c -p -v` 输出。嵌套类显示其自身的类文件（`Outer$Inner`），局部类和匿名类显示其外层类。类文件取自模块的构建输出，`javap` 来自模块的 JDK。如果类尚未编译，或源文件在编译后有改动，会弹出通知提供 **Build Module**，而不是显示过期的字节码。
+
 ## 调试
 
 Java 调试使用 jdtls 内的 Microsoft java-debug，Kotlin 调试使用 Kotlin Debug Adapter。可以调试：

@@ -372,7 +372,7 @@ where
         scope,
         stop: Default::default(),
     });
-    let p = Peer::connect(reader, writer, handler);
+    let p = Peer::connect_bounded(reader, writer, handler, std::time::Duration::from_secs(10));
     let _ = connection.set(p.clone());
     registration.send_replace(ClientRegistration { peer: Some(p.clone()), generation: None });
     let generation = clients.add(p.clone(), kind);
@@ -528,15 +528,21 @@ impl DaemonClient {
             return Ok(());
         }
         let name = params.get("client").and_then(Value::as_str).map(str::to_owned);
-        let _one = self.clients.transition();
-        for (kind, old) in self.clients.identify(generation, name)? {
+        let replaced = {
+            let _one = self.clients.transition();
+            let replaced = self.clients.identify(generation, name)?;
+            for (kind, _) in &replaced {
+                self.clients.left_during_transition(host, kind);
+            }
+            replaced
+        };
+        for (_, old) in replaced {
             // Await an acknowledgement before tearing down the old transport.
             let _ = host.runtime.block_on(tokio::time::timeout(
                 std::time::Duration::from_millis(750),
                 old.request::<_, ()>(SESSION_REPLACED, (), None),
             ));
             old.kill();
-            self.clients.left_during_transition(host, &kind);
         }
         Ok(())
     }

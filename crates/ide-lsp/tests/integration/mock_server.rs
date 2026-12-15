@@ -3932,6 +3932,53 @@ async fn open_java_files_are_checked_again_after_a_project_update() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn closed_java_files_with_diagnostics_are_refreshed_on_service_ready_and_project_update() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"]["commands"].as_array_mut().unwrap().push(json!("java.project.refreshDiagnostics"));
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let (_, open) = h.open("Open.java", "class Open {}");
+    let closed = h.root.join("Closed.java");
+    std::fs::write(&closed, "class Closed {}").unwrap();
+
+    // Wait for the server to initialize, before ServiceReady.
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let state = h.launcher.state("jdtls");
+    let diag = json!({
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}},
+        "severity": 1,
+        "message": "stale error before import"
+    });
+    state
+        .peer()
+        .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&closed), "diagnostics": [diag] }))
+        .unwrap();
+    eventually(|| diagnostics_for(&h, &closed) == 1).await;
+
+    let refreshed_uris = || {
+        state
+            .requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "java.project.refreshDiagnostics")
+            .map(|p| {
+                assert_eq!(p["arguments"][1], "thisFile");
+                p["arguments"][0].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    state.peer().notify("language/status", json!({ "type": "ServiceReady", "message": "ServiceReady" })).unwrap();
+    eventually(|| refreshed_uris().contains(&json!(uri_of(&closed)))).await;
+
+    // A ProjectStatus update also refreshes closed files that still hold diagnostics.
+    state.peer().notify("language/status", json!({ "type": "ProjectStatus", "message": "OK" })).unwrap();
+    eventually(|| {
+        let uris = refreshed_uris();
+        uris.iter().filter(|u| **u == json!(uri_of(&closed))).count() >= 2 && uris.contains(&json!(uri_of(&open)))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_project_update_refreshes_java_libraries_tokens_and_inheritance() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     let _ = h.open("A.java", "class A { private String name; }");

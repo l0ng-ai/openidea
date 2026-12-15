@@ -24,9 +24,9 @@ import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
-import { stripSlash } from "./model";
+import { authorLabel, stripSlash } from "./model";
 import { chooseRepositoryRevision } from "./RevisionChooser";
-import { forgetLogUsers } from "./log/logUsers";
+import { expandLogAuthors, fetchLogUsers, forgetLogUsers } from "./log/logUsers";
 
 /** Date filter: commits made (committer time) after / before the given times (epoch ms). */
 export interface LogDateFilter {
@@ -1169,9 +1169,22 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
           const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
           const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
           const user = userEmail || userName;
-          const ownAuthors = [
-            ...new Set([...resolveAuthors(f.authors, user), ...(f.authors.includes(ME) && userName ? [userName] : [])]),
-          ];
+          // A person's older spellings and addresses: their commits show under the entry picked.
+          const identities = f.authors.length
+            ? [
+                ...s.commits.filter((c) => commitRepo(c) === repo).map((c) => authorLabel(c.author, c.email)),
+                ...(await fetchLogUsers(repo)),
+              ]
+            : [];
+          const ownAuthors = expandLogAuthors(
+            [
+              ...new Set([
+                ...resolveAuthors(f.authors, user),
+                ...(f.authors.includes(ME) && userName ? [userName] : []),
+              ]),
+            ],
+            identities,
+          );
           if (f.authors.length && !ownAuthors.length) return [];
           if (logState(id).generation !== gen) return [];
           const previous = s.commits.filter((c) => commitRepo(c) === repo);

@@ -62,19 +62,27 @@ export function profileConfig(
 }
 
 /**
- * The profiles a run can use: `commandName: "Project"` (IIS and Docker profiles are run by other
- * tools). While the text doesn't parse, every profile key keeps its icon.
+ * The profiles a run can use: `Project` and `Executable` (IIS and Docker profiles are run by
+ * other tools). While the text doesn't parse, every profile key keeps its icon.
  */
 export function projectProfiles(text: string): ScriptEntry[] {
   const entries = objectEntries(text, "profiles");
-  type Profiles = Record<string, { commandName?: unknown } | undefined>;
+  type Profiles = Record<string, { commandName?: unknown; executablePath?: unknown } | undefined>;
   let profiles: Profiles;
   try {
     profiles = (JSON.parse(text.replace(/^\uFEFF/, "")) as { profiles?: Profiles }).profiles ?? {};
   } catch {
     return entries;
   }
-  return entries.filter((e) => profiles[e.name]?.commandName === "Project");
+  return entries.filter(({ name }) => {
+    const profile = profiles[name];
+    return (
+      profile?.commandName === "Project" ||
+      (profile?.commandName === "Executable" &&
+        typeof profile.executablePath === "string" &&
+        profile.executablePath.trim() !== "")
+    );
+  });
 }
 
 async function profileMenu(entry: ScriptEntry, path: string): Promise<MenuItem[]> {

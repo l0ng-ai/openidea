@@ -99,6 +99,10 @@ The PHPUnit run configuration type has **Target**, **Configuration file**, **Tes
 
 **Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) runs a `*Test.php` file through the PHPUnit configuration, and any other PHP file with the selected interpreter. In `*Test.php` files and files under `test/` or `tests/`, gutter icons run a single test class or method, or a Pest test. Coding agents reach the same tests through the [MCP server](/en/guide/mcp): `get_run_configurations` with the file's `filePath` lists them, and `execute_run_configuration` runs one by its line. Results appear in the test tree with **Rerun Failed Tests**. See [Testing](/en/guide/testing).
 
+For [Run with Coverage](/en/guide/coverage), enable Xdebug or PCOV in the local PHP interpreter. Choose the source directories to measure in the `<source>` section of `phpunit.xml` or add `--coverage-filter src` to **PHPUnit options**.
+
+Run `phpunit` or `pest` directly (including `vendor/bin`, `.bat` and `.phar`), or pass the runner as the first argument to `php`. The IDE sets `XDEBUG_MODE=coverage` for this run and adds `--coverage-cobertura` with a fresh report path. Remove any existing `--coverage-cobertura` or `--no-coverage` option first. If a test fails, the IDE still reads the report.
+
 ## Debugging
 
 - **Symfony server** in Symfony applications (`symfony/framework-bundle`, `bin/console` and `public/index.php`): PHP's own web server, `php -S 127.0.0.1:8000 -t public`. The Symfony CLI is not needed.
@@ -150,7 +154,7 @@ With PHPantom: completion, hover, navigation and problems inside `.view.php` tem
 ## Limitations
 
 - With Intelephense, Phpactor or DEVSENSE, Blade views and Twig templates are highlighted but get no code insight of their own (a Blade view is read as PHP); with PHPantom or Phoxite they do.
-- Run with Coverage is not available for PHPUnit.
+- PHPUnit and Pest coverage requires a local run target. Composer scripts and custom wrappers are unsupported.
 - Debugging needs the Xdebug extension in your PHP; the IDE does not install it.
 - With **Run in target** set to a Docker or Compose target, the language servers still run on this machine and read the mounted files; Phpactor still needs a local `php`.
 - PHP-CS-Fixer and Laravel Pint stop with an error when formatting a file takes longer than 30 seconds, which a very large file can.

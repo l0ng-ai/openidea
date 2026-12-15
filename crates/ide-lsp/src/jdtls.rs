@@ -741,8 +741,18 @@ impl LspManager {
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
-            if let Err(e) = mgr.java_configure_compiler(&server, &run).await {
-                tracing::warn!("jdtls: cannot apply compiler defaults: {e}");
+            mgr.sync_generated_sources(&server, &run).await;
+            let compiler_changed = match mgr.java_configure_compiler(&server, &run).await {
+                Ok(changed) => changed,
+                Err(e) => {
+                    tracing::warn!("jdtls: cannot apply compiler defaults: {e}");
+                    false
+                }
+            };
+            // Closed files that received diagnostics before import/compiler/generated-sources
+            // settled would otherwise keep stale errors until opened.
+            if compiler_changed || mgr.has_closed_java_diagnostics(&server) {
+                mgr.refresh_java_diagnostics(&server, &run, true).await;
             }
             // The extension only queues bounded, low-priority work; this request
             // never waits for the configuration index itself to be built.
@@ -773,6 +783,48 @@ impl LspManager {
         });
     }
 
+    fn has_closed_java_diagnostics(&self, server: &Server) -> bool {
+        let open: HashSet<PathBuf> = self.docs.lock().values().map(|d| d.path.clone()).collect();
+        server
+            .diagnostics_snapshot()
+            .into_iter()
+            .any(|(path, _)| path.extension().is_some_and(|e| e == "java") && !open.contains(&path))
+    }
+
+    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, include_closed: bool) {
+        let mut uris: Vec<String> = {
+            let docs = self.docs.lock();
+            docs.values()
+                .filter(|d| {
+                    d.language.as_str() == "java"
+                        && d.path.is_absolute()
+                        && d.servers.iter().any(|a| a.server.id == server.id)
+                })
+                .map(|d| crate::uri::path_to_uri_string(&d.path))
+                .collect()
+        };
+        if include_closed {
+            let mut seen: HashSet<String> = uris.iter().cloned().collect();
+            for (path, _) in server.diagnostics_snapshot() {
+                if path.is_absolute() && path.extension().is_some_and(|e| e == "java") {
+                    let uri = crate::uri::path_to_uri_string(&path);
+                    if seen.insert(uri.clone()) {
+                        uris.push(uri);
+                    }
+                }
+            }
+        }
+        for uri in uris {
+            let params = json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
+            let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
+            if let Ok(Err(e)) | Err(e) =
+                tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
+            {
+                tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+            }
+        }
+    }
+
     /// jdtls reports `ProjectStatus` when an import or project update ends (a POM
     /// change, a Maven sync, other Maven profiles), but does not check open documents
     /// again against the new classpath: their errors would stay until the next edit.
@@ -780,17 +832,6 @@ impl LspManager {
     /// Attach generated Maven sources before refreshing either, so both see the new classpath.
     pub(crate) fn java_projects_updated(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
         self.forget_document_symbols(None);
-        let uris: Vec<String> = self
-            .docs
-            .lock()
-            .values()
-            .filter(|d| {
-                d.language.as_str() == "java"
-                    && d.path.is_absolute()
-                    && d.servers.iter().any(|a| a.server.id == server.id)
-            })
-            .map(|d| crate::uri::path_to_uri_string(&d.path))
-            .collect();
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
@@ -799,16 +840,7 @@ impl LspManager {
             for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
                 mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
             }
-            for uri in uris {
-                let params =
-                    json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
-                let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
-                if let Ok(Err(e)) | Err(e) =
-                    tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
-                {
-                    tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
-                }
-            }
+            mgr.refresh_java_diagnostics(&server, &run, true).await;
         });
     }
 

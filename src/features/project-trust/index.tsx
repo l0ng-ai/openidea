@@ -16,7 +16,7 @@ const usePrompt = create<{
   requireTrust: boolean;
   folder: boolean;
   isCurrent?: () => boolean;
-  finish: ((open: boolean) => void) | null;
+  finish: ((open: boolean, error?: unknown) => void) | null;
 }>(() => ({
   path: null,
   scope: "current",
@@ -252,15 +252,21 @@ async function decide(trusted: boolean) {
   };
   if (cancelIfStale()) return;
   const folder = trusted && pending.folder;
-  if (pending.scope === "local") {
-    await callDesktop("project_trust_set", { path, trusted, folder });
-  } else {
-    await call(commands.projectTrustSet(path, trusted, folder));
-    if (cancelIfStale()) return;
-    if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
-    const project = await commands.projectCurrent();
-    if (cancelIfStale()) return;
-    if (project) useProject.setState({ project, settings: project.settings });
+  try {
+    if (pending.scope === "local") {
+      await callDesktop("project_trust_set", { path, trusted, folder });
+    } else {
+      await call(commands.projectTrustSet(path, trusted, folder));
+      if (cancelIfStale()) return;
+      if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
+      const project = await commands.projectCurrent();
+      if (cancelIfStale()) return;
+      if (project) useProject.setState({ project, settings: project.settings });
+    }
+  } catch (error) {
+    if (!pending.finish || !stillPending()) throw error;
+    pending.finish(false, error);
+    return;
   }
   if (stillPending()) pending.finish?.(true);
 }
@@ -272,14 +278,14 @@ function promptForTrust(
   isCurrent?: () => boolean,
 ): Promise<boolean> {
   usePrompt.getState().finish?.(false);
-  const answer = new Promise<boolean>((resolve) =>
+  const answer = new Promise<boolean>((resolve, reject) =>
     usePrompt.setState({
       path: status.root,
       scope,
       requireTrust,
       folder: false,
       isCurrent,
-      finish: (open) => {
+      finish: (open, error) => {
         usePrompt.setState({
           path: null,
           scope: "current",
@@ -288,7 +294,8 @@ function promptForTrust(
           folder: false,
           isCurrent: undefined,
         });
-        resolve(open);
+        if (error) reject(error);
+        else resolve(open);
       },
     }),
   );
