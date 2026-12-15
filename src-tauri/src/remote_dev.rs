@@ -779,10 +779,9 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     let version = env!("CARGO_PKG_VERSION");
     let dir = install_dir(version);
     let q = ide_ssh::shell::tilde_quote;
-    let probe = session
-        .exec(&format!("echo {PROBE_MARK}; uname -sm; ls -d {}/*/openidea-server 2>/dev/null", q(&dir)), None)
-        .await?
-        .stdout_str();
+    let command = format!("echo {PROBE_MARK}; uname -sm; ls -d {}/*/openidea-server 2>/dev/null", q(&dir));
+    let probe =
+        tokio::time::timeout(OPEN_TIMEOUT, session.exec(&command, None)).await.map_err(open_timeout)??.stdout_str();
     let probe = probe.split_once(PROBE_MARK).map_or(probe.as_str(), |(_, rest)| rest);
     let mut lines = probe.lines().map(str::trim).filter(|l| !l.is_empty());
     let (os, arch) = platform(lines.next().unwrap_or_default());
@@ -858,6 +857,26 @@ fn binary_hash(path: &std::path::Path) -> IdeResult<blake3::Hash> {
     Ok(hash)
 }
 
+// Bound individual server round trips. Installing a server and waiting for a
+// trust decision can legitimately take much longer.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn open_timeout(_: tokio::time::error::Elapsed) -> IdeError {
+    IdeError::new(ide_core::error::ErrorKind::TimedOut, "The remote host did not respond while opening the project.")
+}
+
+async fn open_request<T: serde::de::DeserializeOwned>(
+    peer: &Peer,
+    method: &str,
+    params: impl Serialize,
+    timeout: Duration,
+) -> IdeResult<T> {
+    tokio::time::timeout(timeout, peer.request(method, params, None))
+        .await
+        .map_err(open_timeout)?
+        .map_err(ide_host::rpc::error_from_reply)
+}
+
 async fn attach_ssh(
     session: &ide_ssh::Session,
     bin: &str,
@@ -867,15 +886,18 @@ async fn attach_ssh(
     tail: crate::remote_wsl::Tail,
 ) -> IdeResult<Peer> {
     let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
-    let stream = session
-        .exec_stream(&format!(
+    let stream = tokio::time::timeout(
+        OPEN_TIMEOUT,
+        session.exec_stream(&format!(
             "{} --attach {}{} 2>&1",
             ide_ssh::shell::tilde_quote(bin),
             ide_ssh::shell::quote(attach_arg),
             if replace { " --replace" } else { "" },
-        ))
-        .await
-        .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
+        )),
+    )
+    .await
+    .map_err(open_timeout)?
+    .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
     let (reader, writer) = tokio::io::split(stream);
     Ok(Peer::connect_with_output(reader, writer, handler, move |line| tail.push(line)))
 }
@@ -894,16 +916,16 @@ async fn initialize_server(
             data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
             ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
         },
-        t => IdeError::unavailable(format!("{}: {t}", e.message)),
+        t => IdeError { message: format!("{}: {t}", e.message), ..e },
     };
-    let info: ServerInfo = peer
-        .request(
-            "initialize",
-            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
-            None,
-        )
-        .await
-        .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
+    let info: ServerInfo = open_request(
+        peer,
+        "initialize",
+        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
+        OPEN_TIMEOUT,
+    )
+    .await
+    .map_err(with_output)?;
     if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
         return Err(IdeError::unavailable(format!(
             "openidea-server {} speaks protocol {}, this app {}",
@@ -1012,8 +1034,7 @@ pub async fn remote_connect(
     progress(RemoteStage::Opening, None);
     let call =
         Invoke { window: SERVER_WINDOW.into(), cmd: "open_project".into(), args: serde_json::json!({ "path": root }) };
-    let project: ide_host::ops::project::ProjectInfo =
-        peer.request("invoke", call, None).await.map_err(ide_host::rpc::error_from_reply)?;
+    let project: ide_host::ops::project::ProjectInfo = open_request(&peer, "invoke", call, OPEN_TIMEOUT).await?;
     // As the server resolved it (symlinks, a trailing `/`): the frontend compares it with the project's.
     let root = serde_json::to_value(&project.root).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or(root);
     if !server_path(&root) {
@@ -1794,12 +1815,16 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
 
 // Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
 async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
-    let reply = peer.request("invoke", &call, None);
     let timeout = match call.cmd.as_str() {
+        // The desktop still needs these replies after remote_connect publishes the session.
+        "project_trust_status" | "project_trust_set" | "project_current" => {
+            return open_request(peer, "invoke", call, snapshot_timeout).await;
+        }
         "agent_entries" => Some("Loading the conversation timed out. Try again."),
         "agent_providers" => Some("Loading agents timed out. Try again."),
         _ => None,
     };
+    let reply = peer.request("invoke", &call, None);
     match timeout {
         Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
@@ -1896,6 +1921,26 @@ mod tests {
         std::fs::write(&bin, b"server").unwrap();
         assert_eq!(unversioned_server_binary(data.path(), "linux", "x86_64"), Some(bin));
         assert_eq!(unversioned_server_binary(data.path(), "linux", "aarch64"), None);
+    }
+
+    #[tokio::test]
+    async fn the_requests_finishing_a_remote_open_time_out_on_a_silent_host() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for (method, params) in [
+            ("initialize", serde_json::json!({})),
+            ("invoke", serde_json::json!({"cmd": "open_project", "window": "main", "args": {"path": "/srv/app"}})),
+        ] {
+            let error = open_request::<Value>(&peer, method, params, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut);
+        }
+        for cmd in ["project_trust_status", "project_trust_set", "project_current"] {
+            let call = Invoke { window: "main".into(), cmd: cmd.into(), args: serde_json::json!({}) };
+            let error = invoke_reply(&peer, call, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut);
+        }
     }
 
     #[tokio::test]
