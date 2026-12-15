@@ -112,6 +112,143 @@ describe("empty field completion", () => {
   });
 });
 
+describe("column matching", () => {
+  const productColumns = ["id", "product_id", "inventory", "shipping", "parent_rowid"];
+  function Example({ kind, onKeyDown = vi.fn() }: { kind: "where" | "order"; onKeyDown?: () => void }) {
+    const [value, setValue] = useState("");
+    return (
+      <SqlFilterInput
+        value={value}
+        onChange={setValue}
+        onKeyDown={onKeyDown}
+        kind={kind}
+        schema="main"
+        table="products"
+        columns={productColumns.map((name) => ({ name, type: "integer" }))}
+        driver="sqlite"
+      />
+    );
+  }
+  const type = (input: HTMLElement, value: string) =>
+    fireEvent.change(input, { target: { value, selectionStart: value.length } });
+
+  it.each([
+    ["where", "proid"],
+    ["order", "proid"],
+    ["where", "pdt"],
+    ["order", "pdt"],
+  ] as const)("Ctrl+Space in %s lists columns as the console does (%s)", (kind, typed) => {
+    render(<Example kind={kind} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, typed);
+    expect(screen.queryByRole("option", { name: /product_id/ })).toBeNull();
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    expect(screen.getByRole("option", { name: /product_id/ })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("product_id");
+  });
+
+  it.each(["where", "order"] as const)("stops loose matching after accepting a completion in %s", (kind) => {
+    render(<Example kind={kind} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "proid");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("product_id");
+    type(input, "oid");
+    expect(screen.queryByRole("option", { name: /product_id/ })).toBeNull();
+  });
+
+  it("lists prefix matches first after Ctrl+Space", () => {
+    render(<Example kind="where" />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "in");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    const labels = screen.getAllByRole("option").map((o) => o.textContent ?? "");
+    const prefixed = labels.map((l) => l.toLowerCase().startsWith("in"));
+    expect(prefixed).toEqual([...prefixed].sort((a, b) => Number(b) - Number(a)));
+    expect(labels.some((l) => l.startsWith("shipping"))).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("inventory");
+  });
+
+  it.each(["id = rowid", "id = oid"])("applies %s on Enter while typing", (typed) => {
+    const onKeyDown = vi.fn();
+    render(<Example kind="where" onKeyDown={onKeyDown} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, typed);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe(typed);
+    expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: "Enter" }));
+  });
+
+  it("leaves ↓ to the field (its filter history) while typing", () => {
+    const onKeyDown = vi.fn();
+    render(<Example kind="where" onKeyDown={onKeyDown} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "id = oid");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: "ArrowDown" }));
+  });
+
+  it("keeps narrowing the Ctrl+Space list while typing on in the word", () => {
+    render(<Example kind="where" />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "p");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    type(input, "pd");
+    expect(screen.getByRole("option", { name: /product_id/ })).toBeTruthy();
+    type(input, "pd = o");
+    expect(screen.queryByRole("option", { name: /product_id/ })).toBeNull();
+  });
+
+  it("returns to prefix matching after Ctrl+Space and Esc", () => {
+    const onKeyDown = vi.fn();
+    render(<Example kind="where" onKeyDown={onKeyDown} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "id = oi");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    expect(screen.getByRole("option", { name: /product_id/ })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    type(input, "id = oid");
+    expect(screen.queryByRole("option", { name: /product_id/ })).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("id = oid");
+    expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: "Enter" }));
+  });
+
+  it("returns to prefix matching after Ctrl+Space and leaving the field", () => {
+    const onKeyDown = vi.fn();
+    render(<Example kind="where" onKeyDown={onKeyDown} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "id = oi");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    expect(screen.getByRole("option", { name: /product_id/ })).toBeTruthy();
+    fireEvent.blur(input);
+    fireEvent.focus(input);
+    type(input, "id = oid");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("id = oid");
+    expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: "Enter" }));
+  });
+
+  it.each([
+    ["a click", (input: HTMLElement) => fireEvent.click(input)],
+    ["a caret move", (input: HTMLElement) => fireEvent.keyDown(input, { key: "ArrowLeft" })],
+  ])("returns to prefix matching after Ctrl+Space and %s", (_, move) => {
+    const onKeyDown = vi.fn();
+    render(<Example kind="where" onKeyDown={onKeyDown} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    type(input, "id = oid");
+    fireEvent.keyDown(input, { key: " ", ctrlKey: true });
+    expect(screen.getByRole("option", { name: /product_id/ })).toBeTruthy();
+    move(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("id = oid");
+    expect(onKeyDown).toHaveBeenCalledWith(expect.objectContaining({ key: "Enter" }));
+  });
+});
+
 describe("SQL filter typing", () => {
   function Example() {
     const [value, setValue] = useState("");

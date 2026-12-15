@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { matchRanges } from "@/editor/lsp/completion";
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { Input, Popup } from "@/ui";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -43,6 +44,13 @@ export function SqlFilterInput({
   const [caret, setCaret] = useState(0);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  // Ctrl+Space also lists columns that match loosely, as the console does (proid → product_id); leaving that word
+  // or closing the list returns to prefix matching, so Enter and ↓ keep applying the filter and opening its history.
+  const [explicit, setExplicit] = useState(false);
+  const close = () => {
+    setOpen(false);
+    setExplicit(false);
+  };
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   useLayoutEffect(() => {
     if (open) optionRefs.current[active]?.scrollIntoView?.({ block: "nearest" });
@@ -77,14 +85,19 @@ export function SqlFilterInput({
   );
   if (kind === "order")
     candidates.push(...["ASC", "DESC"].map((label) => ({ label, kind: "keyword" as const, boost: 0 })));
-  const options = candidates.filter(
-    (c, i, a) => c.label.toLowerCase().startsWith(typed) && a.findIndex((v) => v.label === c.label) === i,
-  );
+  const starts = (c: (typeof candidates)[number]) => c.label.toLowerCase().startsWith(typed);
+  const options = candidates
+    .filter(
+      (c, i, a) =>
+        (starts(c) || (explicit && c.kind === "column" && matchRanges(c.label, typed))) &&
+        a.findIndex((v) => v.label === c.label) === i,
+    )
+    .sort((a, b) => Number(starts(b)) - Number(starts(a)));
   const choose = (item: (typeof options)[number]) => {
     const replacement = kind === "order" && item.kind === "column" ? item.label : (item.insert ?? item.label);
     const next = value.slice(0, from) + replacement + value.slice(caret);
     onChange(next);
-    setOpen(false);
+    close();
     requestAnimationFrame(() => {
       ref.current?.focus();
       ref.current?.setSelectionRange(from + replacement.length, from + replacement.length);
@@ -112,9 +125,16 @@ export function SqlFilterInput({
             setCaret(e.target.selectionStart ?? e.target.value.length);
             setActive(0);
             const pos = e.target.selectionStart ?? e.target.value.length;
-            setOpen(shouldAutoCompleteSql(analyze(prefix + e.target.value, prefix.length + pos, driver)));
+            const next = analyze(prefix + e.target.value, prefix.length + pos, driver);
+            const listed = shouldAutoCompleteSql(next);
+            // Typing on in the word Ctrl+Space completed keeps narrowing its list, as the console does.
+            if (!listed || next.prefix.from - prefix.length !== from) setExplicit(false);
+            setOpen(listed);
           }}
-          onClick={(e) => setCaret(e.currentTarget.selectionStart ?? value.length)}
+          onClick={(e) => {
+            setCaret(e.currentTarget.selectionStart ?? value.length);
+            setExplicit(false);
+          }}
           onFocus={(e) => {
             setCaret(e.currentTarget.selectionStart ?? value.length);
             if (!value) {
@@ -122,7 +142,10 @@ export function SqlFilterInput({
               setOpen(true);
             }
           }}
-          onBlur={onBlur}
+          onBlur={() => {
+            setExplicit(false);
+            onBlur?.();
+          }}
           onKeyDown={(e) => {
             if (!e.metaKey && !e.ctrlKey && !e.altKey) {
               const start = e.currentTarget.selectionStart ?? value.length;
@@ -136,7 +159,7 @@ export function SqlFilterInput({
                 e.preventDefault();
                 e.currentTarget.setSelectionRange(start + 1, start + 1);
                 setCaret(start + 1);
-                setOpen(false);
+                close();
                 return;
               }
               if (
@@ -150,7 +173,7 @@ export function SqlFilterInput({
                 pendingCaret.current = start + 1;
                 onChange(value.slice(0, start) + e.key + closer + value.slice(end));
                 setCaret(start + 1);
-                setOpen(false);
+                close();
                 return;
               }
             }
@@ -159,6 +182,7 @@ export function SqlFilterInput({
               setCaret(e.currentTarget.selectionStart ?? value.length);
               setOpen(true);
               setActive(0);
+              setExplicit(true);
               return;
             }
             if (open && options.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -171,9 +195,10 @@ export function SqlFilterInput({
               choose(options[Math.min(active, options.length - 1)]!);
               return;
             }
+            if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) setExplicit(false);
             if (open && e.key === "Escape") {
               e.preventDefault();
-              setOpen(false);
+              close();
               return;
             }
             onKeyDown(e);
@@ -184,7 +209,7 @@ export function SqlFilterInput({
         <Popup
           open
           anchor={ref}
-          onClose={() => setOpen(false)}
+          onClose={close}
           autoFocus={false}
           restoreFocus={false}
           role="listbox"
