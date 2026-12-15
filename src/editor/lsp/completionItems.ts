@@ -202,7 +202,7 @@ export function triggerCharacter(before: string, language?: string): string | nu
   if (last === ">") return before.slice(-2) === "->" ? ">" : null;
   if (last === "@") return "@";
   // Android resource XML: `@string/` lists the strings, though `/` is no word character.
-  if (last === "/") return language === "xml" && /["'>]@\+?[\w.:]+\/$/.test(before) ? "/" : null;
+  if (last === "/") return language === "xml" && /["'>]@[\w.:]+\/$/.test(before) ? "/" : null;
   // In Java, `(` right after an annotation name asks the server for its attributes, like IDEA;
   // a method call's `(` does not open the popup.
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
