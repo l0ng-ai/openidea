@@ -429,6 +429,7 @@ pub struct LspManager {
     /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
+    java_build_exclusions: RwLock<ide_vfs::ExcludeMatcher>,
     /// The projects of a workspace window, as a container or attached to the opened one.
     java_workspace_projects: RwLock<Vec<PathBuf>>,
     /// Those of [`Self::java_workspace_projects`] with a `pom.xml` at their top, when there are two
@@ -787,6 +788,7 @@ impl LspManager {
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
             linked_build_roots: RwLock::new(Vec::new()),
+            java_build_exclusions: RwLock::new(ide_vfs::ExcludeMatcher::new(&[])),
             java_workspace_projects: RwLock::new(Vec::new()),
             java_workspace_members: RwLock::new(Vec::new()),
             languages,
@@ -880,6 +882,11 @@ impl LspManager {
         if changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
+    }
+
+    /// Folders whose build markers must not start a separate Java server.
+    pub fn set_java_build_exclusions(&self, globs: &[String]) {
+        *self.java_build_exclusions.write() = ide_vfs::ExcludeMatcher::new(globs);
     }
 
     /// The Maven projects linked inside the opened root ([`Self::linked_build_roots`]).
@@ -992,18 +999,22 @@ impl LspManager {
         }
     }
 
-    /// The root of the java-analyzer serving a file whose build is at `marked`, when it is one
+    /// The Java server root for a build marker, including the case of one java-analyzer
     /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
     /// imports one workspace: with several Maven projects linked side by side in the opened
     /// folder, their files are served from the opened root (which the server scans for every
     /// project), and in a workspace window the members' files are served from the window's
     /// root, which imports every member (#8224).
-    fn java_analyzer_route(
-        &self,
-        cfg: &LanguageServerConfig,
-        root: PathBuf,
-        project: &Path,
-    ) -> (PathBuf, Option<Vec<PathBuf>>) {
+    fn java_route(&self, cfg: &LanguageServerConfig, root: PathBuf, project: &Path) -> (PathBuf, Option<Vec<PathBuf>>) {
+        if matches!(cfg.name.as_str(), "java-analyzer" | "jdtls")
+            && root != project
+            && (root
+                .strip_prefix(&self.project_root)
+                .is_ok_and(|rel| self.java_build_exclusions.read().is_excluded(rel))
+                || root.ancestors().take_while(|dir| *dir != project).any(ide_core::project_roots::is_gitfile_checkout))
+        {
+            return (project.to_path_buf(), None);
+        }
         if cfg.name != "java-analyzer" {
             return (root, None);
         }
@@ -1136,7 +1147,7 @@ impl LspManager {
             } else {
                 sketch
                     .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
-                    .map(|root| self.java_analyzer_route(cfg, root, &project))
+                    .map(|root| self.java_route(cfg, root, &project))
                     .unwrap_or_else(|| {
                         // A configuration probe can register a root without starting it. Opening
                         // library sources should reuse a live module before importing that root.
@@ -6525,6 +6536,29 @@ mod jdt_origin_tests {
         };
         assert!(server.mark_ready(generation, run.clone()));
         Target::new(server, run)
+    }
+
+    #[tokio::test]
+    async fn java_markers_ignore_nested_checkouts_and_excluded_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(root.to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        manager.set_java_build_exclusions(&["/scratch".into()]);
+        let language = LanguageId::new("java");
+        let config = manager.languages.get(&language).unwrap();
+        for dir in ["app", "sub/wt/app", "scratch/app"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+        }
+        std::fs::write(root.join("sub/wt/.git"), "gitdir: ../../.git/worktrees/wt").unwrap();
+        for name in ["java-analyzer", "jdtls"] {
+            let server = config.language_servers.iter().find(|s| s.name == name).unwrap();
+            let route = |path: &str| manager.server_for(server, &language, &root.join(path)).root.clone();
+            assert_eq!(route("sub/wt/app/A.java"), root);
+            assert_eq!(route("scratch/app/A.java"), root);
+            assert_eq!(route("app/A.java"), root.join("app"));
+        }
     }
 
     fn routes(root: &Path) -> (Arc<LspManager>, Target, Target) {

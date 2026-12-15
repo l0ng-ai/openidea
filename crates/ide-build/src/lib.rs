@@ -113,10 +113,10 @@ pub fn load_linked_with_jdk(
     sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
     android_variants: &std::collections::BTreeMap<String, String>,
-    skip_maven_dir: impl Fn(&Path) -> bool,
+    skip_build_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
     let maven =
-        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, skip_maven_dir).map(|mut m| {
+        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, &skip_build_dir).map(|mut m| {
             // The user settings' profiles can be chosen too (`-P` applies to them as well).
             if let Some(settings_file) = maven::user_settings_file(root, settings) {
                 for p in maven::settings_profiles(&settings_file) {
@@ -130,7 +130,7 @@ pub fn load_linked_with_jdk(
             sync::apply_maven_cache(root, cache_dir, &mut m);
             m
         });
-    let gradle = gradle::load_linked(root, gradle_settings)
+    let gradle = gradle::load_linked_skipping(root, gradle_settings, skip_build_dir)
         .into_iter()
         .map(|mut g| {
             let cache = gradle::cache_dir(cache_dir, &g.dir);
@@ -515,6 +515,47 @@ mod tests {
         );
         settings.linked_projects = Some(vec![]);
         assert!(gradle_external_roots(&root, &temp.path().join("cache"), &settings).is_empty());
+    }
+
+    #[test]
+    fn jvm_discovery_skips_nested_git_files_but_accepts_an_opened_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "wt1", "sub/wt2/app", "src"] {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+            std::fs::write(dir.join("settings.gradle"), "").unwrap();
+        }
+        for dir in ["wt1", "sub/wt2", "src"] {
+            std::fs::write(root.join(dir).join(".git"), "gitdir: ../.git/worktrees/topic").unwrap();
+        }
+        std::fs::create_dir(root.join("app/.git")).unwrap();
+        let model = load(root, &root.join("cache"), None);
+        let maven = model.maven.unwrap();
+        assert_eq!(maven.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["app/pom.xml"]);
+        assert_eq!(model.gradle.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["app"]);
+        assert_eq!(gradle::linked_dirs_cached(root, &Default::default()), ["app"]);
+        assert_eq!(maven::load(&root.join("wt1")).projects[0].pom, "pom.xml");
+        assert_eq!(gradle::build_dir(&root.join("wt1")), Some(root.join("wt1")));
+    }
+
+    #[test]
+    fn maven_root_keeps_its_module_beside_a_nested_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["wt1", "core"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+        }
+        std::fs::write(root.join("wt1/.git"), "gitdir: ../.git/worktrees/wt1").unwrap();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let model = maven::load(root);
+        assert_eq!(model.projects.len(), 1);
+        assert_eq!(model.projects[0].pom, "pom.xml");
+        std::fs::write(root.join("pom.xml"), "<project><modules><module>core</module></modules></project>").unwrap();
+        let model = maven::load(root);
+        assert_eq!(model.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["pom.xml", "core/pom.xml"]);
     }
 
     #[test]

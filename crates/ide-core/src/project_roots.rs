@@ -54,6 +54,17 @@ pub fn discover_skipping(root: &Path, markers: &[&str], skip_dir: impl Fn(&Path)
     })
 }
 
+/// Java build discovery treats a Git file as a checkout boundary even when its
+/// gitdir is unavailable. A regular repository (.git directory) remains discoverable.
+pub fn is_gitfile_checkout(dir: &Path) -> bool {
+    dir.join(".git").is_file()
+}
+
+/// The opened folder may itself be a worktree. Only prune nested checkouts.
+pub fn discover_jvm(root: &Path, markers: &[&str], skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    discover_skipping(root, markers, |dir| skip_dir(dir) || is_gitfile_checkout(dir))
+}
+
 pub fn discover_matching(
     root: &Path,
     max_depth: usize,
@@ -86,9 +97,6 @@ pub fn discover_matching_skipping(
     while let Some((dir, depth)) = pending.pop() {
         if cancel.is_cancelled() {
             break;
-        }
-        if dir != root && skip_dir(&dir) {
-            continue;
         }
         if marked(&dir) {
             found.push(dir.clone());
