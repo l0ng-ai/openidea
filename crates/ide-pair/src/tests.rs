@@ -222,6 +222,43 @@ async fn removing_a_device_drops_its_connection_and_its_pairing() {
 }
 
 #[tokio::test]
+async fn a_mobile_invitation_is_independent_of_desktop_pairing_and_cancels_by_request() {
+    let host = desktop().await;
+    let ttl = Duration::from_secs(60);
+    let (ordinary, _) = host.listener.ticket(ttl).await;
+    let (first, _, id) = host.listener.mobile_ticket(ttl).await;
+    host.listener.cancel_mobile_ticket(id);
+    let (mobile, _, next) = host.listener.mobile_ticket(ttl).await;
+    assert_ne!(mobile.code, first.code);
+    host.listener.cancel_mobile_ticket(id);
+    let laptop = endpoint(vec![]).await;
+    assert!(connect_desktop(&laptop, mobile.addr.clone(), "Laptop", Some(&mobile.code)).await.is_err());
+    let phone = endpoint(vec![]).await;
+    let (_link, ..) = connect(&phone, mobile.addr, "Pixel", Some(&mobile.code)).await.unwrap();
+    assert_eq!(host.listener.paired_device(next).unwrap().name, "Pixel");
+    assert_ne!(host.listener.mobile_ticket(ttl).await.0.code, mobile.code);
+    assert_eq!(host.listener.ticket(ttl).await.0.code, ordinary.code);
+}
+
+#[tokio::test]
+async fn concurrent_mobile_dialogs_cancel_and_report_results_independently() {
+    let host = desktop().await;
+    let ttl = Duration::from_secs(60);
+    let (cancelled, _, first) = host.listener.mobile_ticket(ttl).await;
+    let (a, _, second) = host.listener.mobile_ticket(ttl).await;
+    host.listener.cancel_mobile_ticket(first);
+    let phone = endpoint(vec![]).await;
+    assert!(connect(&phone, cancelled.addr, "Pixel", Some(&cancelled.code)).await.is_err());
+    let (b, _, third) = host.listener.mobile_ticket(ttl).await;
+    let (_link, ..) = connect(&phone, a.addr, "Pixel", Some(&a.code)).await.unwrap();
+    let other = endpoint(vec![]).await;
+    let (_other, ..) = connect(&other, b.addr, "Galaxy", Some(&b.code)).await.unwrap();
+    assert!(host.listener.paired_device(first).is_none());
+    assert_eq!(host.listener.paired_device(second).unwrap().name, "Pixel");
+    assert_eq!(host.listener.paired_device(third).unwrap().name, "Galaxy");
+}
+
+#[tokio::test]
 async fn asking_again_while_the_code_works_gives_the_same_code() {
     let desktop = desktop().await;
     let (first, _) = desktop.listener.ticket(Duration::from_secs(60)).await;

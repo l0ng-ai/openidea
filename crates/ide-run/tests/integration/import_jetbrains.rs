@@ -848,6 +848,56 @@ fn flags_defaults_inherited_variables_and_nested_django_tests() {
     assert_eq!(tests.args[..3], s(&["backend/manage.py", "test", "orders"]));
 }
 
+/// IDEA's "Shorten command line" becomes the form's: `@argfile`, a JAR manifest or none,
+/// also from the `shortenClasspath` element older IDEA versions write.
+#[test]
+fn java_applications_keep_how_they_shorten_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    write(
+        &root,
+        ".idea/workspace.xml",
+        &workspace(
+            r#"    <configuration name="Boot" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+      <option name="SHORTEN_COMMAND_LINE" value="ARGS_FILE" />
+      <option name="SPRING_BOOT_MAIN_CLASS" value="com.example.Boot" />
+    </configuration>
+    <configuration name="Manifest" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Main" />
+      <option name="SHORTEN_COMMAND_LINE" value="MANIFEST" />
+    </configuration>
+    <configuration name="Plain" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Main" />
+      <option name="SHORTEN_COMMAND_LINE" value="NONE" />
+    </configuration>
+    <configuration name="Old" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Main" />
+      <shortenClasspath name="ARGS_FILE" />
+    </configuration>
+    <configuration name="ClasspathFile" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Main" />
+      <option name="SHORTEN_COMMAND_LINE" value="CLASSPATH_FILE" />
+    </configuration>
+    <configuration name="Unset" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Main" />
+    </configuration>"#,
+        ),
+    );
+
+    let r = import_from(&root, &[]);
+
+    let shortening = |name: &str| get(&r, name).extras.params.get("shortenCommandLine").cloned();
+    assert_eq!(shortening("Boot").as_deref(), Some("argfile"));
+    assert_eq!(shortening("Manifest").as_deref(), Some("jarmanifest"));
+    assert_eq!(shortening("Plain").as_deref(), Some("none"));
+    assert_eq!(shortening("Old").as_deref(), Some("argfile"));
+    // IDEA's own classpath-file launcher has no counterpart: the run shortens automatically.
+    assert_eq!(shortening("ClasspathFile"), None);
+    assert_eq!(ignored(&r, "ClasspathFile"), ["shorten command line (classpath file)"]);
+    assert_eq!(shortening("Unset"), None);
+    assert!(ignored(&r, "Unset").is_empty());
+}
+
 #[test]
 fn java_applications_and_spring_boot_keep_their_module() {
     let dir = tempfile::tempdir().unwrap();
