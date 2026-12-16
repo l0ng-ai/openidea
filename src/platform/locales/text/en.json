@@ -7421,6 +7421,7 @@
   "{reason} (fix the error first: {error})": "{reason} (fix the error first: {error})",
   "{records} records · {seconds} s": "{records} records · {seconds} s",
   "{refactoring} needs {name}. Install it via {method}?": "{refactoring} needs {name}. Install it via {method}?",
+  "{refactoring} needs {name}: {reason}": "{refactoring} needs {name}: {reason}",
   "{rel} is no longer a submodule change": "{rel} is no longer a submodule change",
   "{removed} line deleted": "{removed} line deleted",
   "{removed} lines deleted": "{removed} lines deleted",
