@@ -366,6 +366,8 @@ struct ProviderLimits {
     last_read: Option<std::time::Instant>,
     generation: u64,
     windows: Vec<AgentLimit>,
+    /// Task/model-scoped reports were sent; clearing must reach them too.
+    scoped: bool,
 }
 
 struct Shared {
@@ -540,21 +542,28 @@ impl Shared {
             if entry.generation != generation || revision.is_some_and(|r| r != entry.revision) {
                 return;
             }
-            entry.revision += 1;
-            if update["partial"] == true {
-                for old in &entry.windows {
-                    if let Some(next) = limits.iter_mut().find(|w| w.window == old.window) {
-                        next.resets_ms = next.resets_ms.or(old.resets_ms.filter(|t| *t > now_ms()));
-                    } else if old.resets_ms.is_none_or(|t| t > now_ms()) {
-                        limits.push(old.clone());
+            // A task/model-scoped read may come from another account than the provider's
+            // shared report: only that task hears of it.
+            if scope.is_some() {
+                entry.scoped = true;
+                false
+            } else {
+                entry.revision += 1;
+                if update["partial"] == true {
+                    for old in &entry.windows {
+                        if let Some(next) = limits.iter_mut().find(|w| w.window == old.window) {
+                            next.resets_ms = next.resets_ms.or(old.resets_ms.filter(|t| *t > now_ms()));
+                        } else if old.resets_ms.is_none_or(|t| t > now_ms()) {
+                            limits.push(old.clone());
+                        }
                     }
                 }
+                let changed = entry.windows != limits;
+                if changed {
+                    entry.windows.clone_from(&limits);
+                }
+                changed
             }
-            let changed = entry.windows != limits;
-            if changed {
-                entry.windows.clone_from(&limits);
-            }
-            changed
         };
         let plan = update["plan"].as_str().map(str::to_owned);
         self.emit(AgentEvent::Limits {
@@ -581,9 +590,10 @@ impl Shared {
                 return false;
             }
             let generation = entry.generation + 1;
-            !std::mem::replace(entry, ProviderLimits { generation, ..Default::default() }).windows.is_empty()
+            let old = std::mem::replace(entry, ProviderLimits { generation, ..Default::default() });
+            (!old.windows.is_empty(), old.scoped)
         };
-        if removed {
+        if removed.0 || removed.1 {
             self.emit(AgentEvent::Limits {
                 provider: provider.to_owned(),
                 limits: Vec::new(),
@@ -591,9 +601,11 @@ impl Shared {
                 task: None,
                 model: None,
             });
-            if let Some(hook) = self.limits_changed_hook.read().clone() {
-                hook(provider);
-            }
+        }
+        if removed.0
+            && let Some(hook) = self.limits_changed_hook.read().clone()
+        {
+            hook(provider);
         }
         true
     }

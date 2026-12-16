@@ -11164,6 +11164,12 @@ echo '{"plan":"pro","windows":[{"label":"5h","used_percent":25}],"account":"priv
         AgentEvent::Limits{provider,task:Some(id),model:Some(model),limits,plan:Some(plan)}
         if provider=="hermes" && id==&t.id && model==selected && plan=="pro" && limits[0].used_percent==25.
     )));
+    assert!(mgr.usage_limits("hermes").is_empty(), "a model-scoped report stays out of the provider's limits");
+    events.lock().clear();
+    mgr.clear_usage_limits("hermes");
+    assert!(events.lock().iter().any(|e| matches!(e,
+        AgentEvent::Limits{provider,task:None,limits,..} if provider=="hermes" && limits.is_empty()
+    )));
     assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
     mgr.shutdown();
 }
