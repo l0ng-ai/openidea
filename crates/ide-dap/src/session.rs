@@ -399,9 +399,9 @@ impl Session {
 
     /// Prints the command line held back in `launch_echo`, once: `actual`, the line the IDE
     /// runs, when it starts the program itself, else the one the launch planned.
-    pub(crate) fn print_launch_echo(&self, actual: Option<String>) {
+    pub(crate) fn print_launch_echo(&self, actual: Option<(&str, &[String])>) {
         let Some(planned) = self.launch_echo.lock().take() else { return };
-        let line = actual.unwrap_or(planned);
+        let line = actual.map_or(planned, |(program, args)| command_line_text(program, args));
         self.emit(DebugEvent::Output { category: "console".into(), output: format!("{line}\n") });
     }
 
@@ -1170,8 +1170,7 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     let Some((program, rest)) = argv.split_first() else {
         return Err("runInTerminal without args".into());
     };
-    let shown: Vec<String> = rest.iter().filter(|a| *a != "--clear-screen").cloned().collect();
-    s.print_launch_echo(Some(command_line_text(program, &shown)));
+    s.print_launch_echo(Some((program, rest)));
     let pair = native_pty_system()
         .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
@@ -1187,7 +1186,7 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     .map_err(|e| format!("terminal of {program}: {e}"))?;
     let mut cmd = CommandBuilder::new(program);
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
-    cmd.args(rest.iter().filter(|a| *a != "--clear-screen"));
+    cmd.args(rest.iter().filter(|a| s.adapter == crate::adapter::JAVA_ANALYZER || *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
     // See #6806: do not inherit portable-pty's registry-built Windows env block.
     cmd.env_clear();
@@ -1447,9 +1446,7 @@ fn json_args_len(args: &Value, key: &str) -> usize {
     }
 }
 
-/// Shortens `classPaths` for `java-analyzer dap` into a temporary manifest-only pathing jar when
-/// the command line would exceed the OS limit (e.g. Windows `CreateProcessW` `os error 206` on
-/// JDK 8 Spring Boot projects).
+/// Ask java-analyzer to write an argfile or prepare a pathing jar for long classpaths.
 pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
     let cwd = args.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| s.spec.cwd.clone());
     if let Some(jar) =
@@ -1466,8 +1463,7 @@ fn shorten_java_analyzer_classpath_with(
     windows: bool,
     temp_dir: &Path,
 ) -> ide_core::IdeResult<Option<PathBuf>> {
-    // The configuration's "Shorten command line": java-analyzer shortens a long line itself
-    // (an @argfile on JDK 9+), so only a chosen JAR manifest is made here.
+    // Explicit choices take precedence even on short command lines.
     match args.get("shortenCommandLine").and_then(Value::as_str) {
         Some("none" | "argfile") => return Ok(None),
         Some("jarmanifest") => {
@@ -1546,7 +1542,7 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
         java_args = shortened.args;
         s.temp_files.lock().push(TempFile(shortened.file));
     }
-    s.print_launch_echo(Some(command_line_text(java, &java_args)));
+    s.print_launch_echo(Some((java, &java_args)));
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
     ide_core::process::prepare(cmd.as_std_mut());
@@ -1925,6 +1921,16 @@ mod tests {
         assert!(jar.is_none());
         assert_eq!(modern["shortenCommandLine"], "argfile");
         assert_eq!(modern["classPaths"].as_array().unwrap().len(), many.len());
+
+        for key in ["classPaths", "modulePaths"] {
+            let mut unicode = modern.clone();
+            unicode.as_object_mut().unwrap().remove("shortenCommandLine");
+            unicode["modulePaths"] = serde_json::json!([]);
+            unicode[key].as_array_mut().unwrap().push(serde_json::json!(r"C:\用户\lib.jar"));
+            let jar = super::shorten_java_analyzer_classpath_with(&mut unicode, dir.path(), true, dir.path()).unwrap();
+            assert!(jar.unwrap().is_file());
+            assert!(unicode.get("shortenCommandLine").is_none());
+        }
 
         // The configuration's choice: None and @argfile leave the line to java-analyzer, a JAR
         // manifest is made even for a short classpath.

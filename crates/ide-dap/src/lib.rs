@@ -1516,6 +1516,8 @@ impl DebugManager {
             _ = cancel.cancelled() => ConfigOutcome::Cancelled,
             result = self.configure(&session, arguments, launch_after_configuration) => ConfigOutcome::Done(result),
         };
+        // An adapter can finish or fail startup without ever requesting a terminal.
+        session.print_launch_echo(None);
         match configured {
             ConfigOutcome::Done(Ok(())) => Ok(id),
             ConfigOutcome::Stopped => Err(IdeError::cancelled()),
@@ -1788,8 +1790,6 @@ impl DebugManager {
             unity::settle_startup(s).await;
             s.emit(ide_core::event::DebugEvent::Initialized);
         }
-        // The adapter started the program without asking the IDE to: the planned line.
-        s.print_launch_echo(None);
         Ok(())
     }
 

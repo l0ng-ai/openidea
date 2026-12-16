@@ -202,7 +202,14 @@ pub fn shorten_as(
     }
     let (cp, mp) = path_options(args);
     let Some(cp) = cp else { return Ok(None) };
-    let how = requested.unwrap_or_else(|| choose(true, java_feature_version(program), &args[cp]));
+    let how = requested.unwrap_or_else(|| {
+        // Both paths go into the same argfile, decoded with the platform charset.
+        if mp.is_some_and(|i| !args[i].is_ascii()) {
+            Shortening::JarManifest
+        } else {
+            choose(true, java_feature_version(program), &args[cp])
+        }
+    });
     std::fs::create_dir_all(temp_dir)?;
     let mut out = args.to_vec();
     let file = match how {
@@ -572,6 +579,12 @@ mod tests {
         assert_eq!(s.args, ["-Xmx1g".to_owned(), format!("@{}", s.file.display()), "a.Main".into(), "x".into()]);
         let text = std::fs::read_to_string(&s.file).unwrap();
         assert_eq!(text, format!("\"--module-path\"\n\"/r/mods\"\n\"-cp\"\n\"{cp}\"\n"));
+
+        let mut unicode = args;
+        unicode[2] = r"C:\用户\mods".into();
+        let s = shorten(&jdk.join("bin/java"), &unicode, dir.path(), true, dir.path()).unwrap().unwrap();
+        assert_eq!(s.how, Shortening::JarManifest);
+        assert_eq!(s.args[2], unicode[2]);
     }
 
     #[test]

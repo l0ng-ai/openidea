@@ -1277,6 +1277,25 @@ async fn java_analyzer_echo_is_the_command_line_actually_run() {
     assert_eq!(console, [format!("{shown}\n")]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn java_analyzer_echo_survives_failure_before_run_in_terminal() {
+    let h = harness(Script { startup_error: Some("could not launch JVM"), ..Script::default() });
+    let error = h
+        .start(LaunchConfig {
+            adapter: crate::adapter::JAVA_ANALYZER.into(),
+            extra_json: Some(r#"{"__launchEcho": "java -cp x Main"}"#.into()),
+            ..config()
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("could not launch JVM"), "{error}");
+    assert!(h.events.lock().iter().any(|e| matches!(
+        e,
+        IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. }
+            if category == "console" && output == "java -cp x Main\n"
+    )));
+}
+
 /// An adapter that starts the program itself (java-debug) prints the planned line at once.
 #[tokio::test]
 async fn launch_echo_of_other_adapters_is_printed_at_start() {
