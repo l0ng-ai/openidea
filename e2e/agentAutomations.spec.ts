@@ -2014,3 +2014,127 @@ test("scrolls overflowing Schedules and Run History lists without clipping while
   expect(focusedBox.y).toBeGreaterThanOrEqual(schedulesRect.y - 1);
   expect(focusedBox.y + focusedBox.height).toBeLessThanOrEqual(schedulesRect.y + schedulesRect.height + 1);
 });
+
+test("opens rich click-to-inspect automation inspector without hover tooltip across wide drawer and narrow popup layouts", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await installAutomationDesktopHarness(page);
+
+  await page.evaluate(async () => {
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { openAutomations, refreshAutomations } = await import(/* @vite-ignore */ autoMod);
+
+    const longPrompt = [
+      "You are reviewing pull requests for this repository (`acme/openidea`). Run on schedule (every 5 minutes).",
+      "",
+      "## Goal",
+      "- Review every new incoming open PR for correctness, regressions, and edge cases.",
+      "- Follow up when a PR receives new commits or author replies.",
+      "",
+      "## Durable state",
+      "Keep state in `.openidea/pr-review-watchdog-state.json` (local only, do not commit).",
+      "",
+      "```json",
+      "{",
+      '  "prs": { "123": { "lastReviewedHeadSha": "abc1234", "lastReviewedAt": "2026-12-16T10:00:00Z" } }',
+      "}",
+      "```",
+      "",
+      "## Rules",
+      "1. Never switch branches or modify code.",
+      "2. Keep reviews concise, specific, and actionable.",
+    ].join("\n");
+
+    const first = (await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "PR Review Watchdog",
+        enabled: false,
+        prompt: { text: longPrompt, files: [], images: [] },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "local", autoCleanWorktree: false },
+        continuity: "newTask",
+        provider: "claude",
+        config: [{ id: "model", value: "claude-sonnet-4.6" }],
+        permissions: "assisted",
+        trigger: { kind: "cron", expression: "*/5 * * * *", timeZone: "local" },
+        allowAgentSchedule: false,
+      },
+    })) as AgentAutomation_Serialize;
+
+    await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "Nightly Test & Lint Sweep",
+        enabled: true,
+        prompt: {
+          text: "## Sweep\n- Run `pnpm test` and `pnpm lint`\n- Report flaky failures cleanly.",
+          files: [],
+          images: [],
+        },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "worktree", autoCleanWorktree: true },
+        continuity: "newTask",
+        provider: "claude",
+        config: [{ id: "model", value: "claude-sonnet-4.6" }],
+        permissions: "assisted",
+        trigger: { kind: "daily", hour: 22, minute: 0, timeZone: "local" },
+        allowAgentSchedule: false,
+      },
+    });
+
+    // Seed an unread run on PR Review Watchdog so the unread pill jumps straight into Recent Runs.
+    await window.__ipc.handlers.agent_automation_run_now!({ id: first.id });
+
+    await refreshAutomations();
+    await openAutomations({ tab: "schedules" });
+  });
+
+  const editor = page.getByTestId("automations-editor");
+  const watchdogRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "PR Review Watchdog" });
+  await expect(watchdogRow).toBeVisible();
+
+  // 1. Hovering the truncated prompt must NOT pop up the old flattened hover tooltip.
+  const promptPreview = watchdogRow.locator("[data-no-tooltip]").first();
+  await promptPreview.hover();
+  await page.waitForTimeout(750);
+  await expect(page.locator('[role="tooltip"][data-placed]')).toHaveCount(0);
+
+  // 2. Clicking anywhere on the row (the prompt snippet) at wide viewport opens the right-side floating inspector drawer.
+  await promptPreview.click();
+  const inspector = page.getByTestId("automation-inspector");
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "drawer");
+  await expect(inspector.getByRole("heading", { name: "Goal" })).toBeVisible();
+  await expect(inspector.getByRole("heading", { name: "Durable state" })).toBeVisible();
+  await expect(inspector.getByRole("button", { name: "Copy Code" })).toBeVisible();
+
+  // Switch Rendered <-> Raw Markdown inside the inspector.
+  await inspector.getByRole("radio", { name: "Raw" }).click();
+  await expect(inspector.getByLabel("Raw Markdown")).toContainText("## Durable state");
+  await inspector.getByRole("radio", { name: "Rendered" }).click();
+  await expect(inspector.getByRole("heading", { name: "Durable state" })).toBeVisible();
+
+  // Click the other row on the left -> drawer swaps inspected automation in place.
+  const sweepRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Nightly Test & Lint Sweep" });
+  await sweepRow.getByRole("button", { name: "Nightly Test & Lint Sweep" }).click();
+  await expect(inspector.getByRole("heading", { name: "Sweep", exact: true })).toBeVisible();
+
+  // Click the unread pill on PR Review Watchdog -> opens inspector directly on Recent Runs tab.
+  await watchdogRow.getByRole("button", { name: "1 unread" }).click();
+  await expect(inspector.getByRole("tab", { name: /Recent Runs/ })).toHaveAttribute("aria-selected", "true");
+  await expect(inspector.locator('[data-testid^="inspector-run-"]')).toHaveCount(1);
+  await inspector.getByRole("button", { name: "Mark All as Read" }).click();
+  await expect(watchdogRow.getByRole("button", { name: /unread/ })).toHaveCount(0);
+
+  // Escape closes the drawer.
+  await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+
+  // 3. At narrow viewport (< 900px editor width), clicking a row opens the centered floating Popup window.
+  await page.setViewportSize({ width: 880, height: 720 });
+  await watchdogRow.getByRole("button", { name: "PR Review Watchdog" }).click();
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "popup");
+  await expect(inspector.getByRole("heading", { name: "Goal" })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+});

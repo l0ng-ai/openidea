@@ -1088,4 +1088,198 @@ describe("Agent Automations model & UI", () => {
       provideEditorService(previous);
     }
   });
+
+  it("suppresses hover tooltips on prompts and opens a rich click-to-inspect floating popup with Markdown, Raw view, stepping, and scoped Recent Runs", async () => {
+    const now = Date.now();
+    const markdownPrompt = [
+      "You are reviewing pull requests for this repository.",
+      "",
+      "## Goal",
+      "- Inspect every open PR for regressions",
+      "- Keep state in `.openidea/watchdog.json`",
+      "",
+      "```json",
+      '{"status": "ready"}',
+      "```",
+    ].join("\n");
+
+    const auto1: AgentAutomation_Serialize = {
+      id: "auto-pr",
+      name: "PR Review Watchdog",
+      enabled: true,
+      prompt: { text: markdownPrompt, files: [], images: [] },
+      workspace: { kind: "project", root: "/repo/openidea", isolation: "local", base: null, autoCleanWorktree: false },
+      continuity: "newTask",
+      provider: "claude",
+      config: [{ id: "model", value: "claude-sonnet-4.6" }],
+      permissions: "assisted",
+      mcpOverrides: { github: true },
+      skillOverrides: { review: "auto" },
+      memoryOverrides: null,
+      trigger: { kind: "cron", expression: "*/5 * * * *", timeZone: "local" },
+      allowAgentSchedule: false,
+      misfirePolicy: "skip",
+      maxRuns: 50,
+      nextRunMs: now + 300_000,
+      runCount: 2,
+      unreadRuns: 1,
+      createdMs: now - 60_000,
+      updatedMs: now - 10_000,
+    };
+    const auto2: AgentAutomation_Serialize = {
+      ...auto1,
+      id: "auto-lint",
+      name: "Nightly Lint Sweep",
+      prompt: { text: "## Checks\n- Run `pnpm lint`", files: [], images: [] },
+      nextRunMs: now + 3_600_000,
+      runCount: 0,
+      unreadRuns: 0,
+    };
+    const run1: AutomationRun_Serialize = {
+      id: "run-pr-1",
+      automationId: "auto-pr",
+      automationName: "PR Review Watchdog",
+      runNumber: 2,
+      taskId: null,
+      projectRoot: "/repo/openidea",
+      provider: "claude",
+      origin: { kind: "scheduled", scheduledForMs: now - 30_000, catchUp: false },
+      status: "completed",
+      startedMs: now - 30_000,
+      finishedMs: now - 5_000,
+      error: null,
+      unread: true,
+      added: 12,
+      removed: 3,
+      branch: "main",
+      worktreeCleaned: false,
+    };
+
+    const { backend } = makeMockBackend({
+      automations: [auto1, auto2],
+      runs: [run1],
+    });
+    backend.markRead = vi.fn(async (runId, automationId) => {
+      for (const r of [run1]) {
+        if ((!runId && !automationId) || r.id === runId || (automationId && r.automationId === automationId)) {
+          r.unread = false;
+        }
+      }
+      return null;
+    });
+
+    render(
+      <>
+        <AutomationsEditor backend={backend} />
+        <AutomationDialog backend={backend} />
+      </>,
+    );
+
+    const row1 = await screen.findByTestId("automation-row-auto-pr");
+    // Prompt snippet opts out of auto-ellipsis hover tooltips.
+    const promptEl = row1.querySelector("[data-no-tooltip]");
+    expect(promptEl).not.toBeNull();
+    expect(promptEl!.textContent).toContain("You are reviewing pull requests");
+
+    // Inline row actions must not open the inspector.
+    fireEvent.click(within(row1).getByRole("button", { name: "Pause Schedule" }));
+    await waitFor(() => expect(backend.setEnabled).toHaveBeenCalledWith("auto-pr", false));
+    expect(screen.queryByTestId("automation-inspector")).toBeNull();
+
+    // Clicking anywhere on the row (prompt snippet, metadata, or title) opens the floating inspector in popup mode.
+    fireEvent.click(promptEl!);
+    const inspector = await screen.findByTestId("automation-inspector");
+    expect(inspector).toHaveAttribute("data-inspector-mode", "popup");
+    expect(within(inspector).getByRole("heading", { name: "Goal" })).toBeVisible();
+    expect(within(inspector).getByText(".openidea/watchdog.json").tagName).toBe("CODE");
+    expect(within(inspector).getByRole("button", { name: "Copy Code" })).toBeVisible();
+    expect(inspector.textContent).toContain("Accept edits");
+    expect(inspector.textContent).toContain("1 MCP override · 1 skill override");
+    expect(inspector.textContent).toContain("Skip missed runs");
+
+    // Switch between Rendered and Raw views.
+    fireEvent.click(within(inspector).getByRole("radio", { name: "Raw" }));
+    expect(within(inspector).getByLabelText("Raw Markdown").textContent).toContain("## Goal");
+    fireEvent.click(within(inspector).getByRole("radio", { name: "Rendered" }));
+    expect(within(inspector).getByRole("heading", { name: "Goal" })).toBeVisible();
+
+    // Pausing auto-pr sorted it after active auto-lint, so Previous Automation steps to auto-lint and Next returns.
+    fireEvent.click(within(inspector).getByRole("button", { name: "Previous Automation" }));
+    await waitFor(() => expect(within(inspector).getByRole("heading", { name: "Checks" })).toBeVisible());
+    fireEvent.click(within(inspector).getByRole("button", { name: "Next Automation" }));
+    await waitFor(() => expect(within(inspector).getByRole("heading", { name: "Goal" })).toBeVisible());
+
+    // Escape closes the floating inspector.
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("automation-inspector")).toBeNull());
+
+    // Clicking the unread badge jumps directly into the inspector's Recent Runs tab.
+    fireEvent.click(within(row1).getByRole("button", { name: "1 unread" }));
+    const runsInspector = await screen.findByTestId("automation-inspector");
+    expect(within(runsInspector).getByRole("tab", { name: /Recent Runs/ })).toHaveAttribute("aria-selected", "true");
+    expect(within(runsInspector).getByTestId("inspector-run-run-pr-1")).toBeVisible();
+
+    fireEvent.click(within(runsInspector).getByRole("button", { name: "Mark All as Read" }));
+    await waitFor(() => expect(backend.markRead).toHaveBeenCalledWith(null, "auto-pr"));
+  });
+
+  it("switches the inspector into an adaptive right-side floating drawer on wide editor tabs", async () => {
+    const now = Date.now();
+    const auto1: AgentAutomation_Serialize = {
+      id: "auto-wide-1",
+      name: "Wide Schedule One",
+      enabled: true,
+      prompt: { text: "## Steps\n1. Check builds", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "newTask",
+      provider: "claude",
+      config: [],
+      permissions: "assisted",
+      trigger: { kind: "daily", hour: 9, minute: 0, timeZone: "local" },
+      allowAgentSchedule: false,
+      nextRunMs: now + 3_600_000,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: now - 10_000,
+      updatedMs: now - 5_000,
+    };
+    const auto2: AgentAutomation_Serialize = {
+      ...auto1,
+      id: "auto-wide-2",
+      name: "Wide Schedule Two",
+      prompt: { text: "## Audit\n- Verify docs", files: [], images: [] },
+      nextRunMs: now + 7_200_000,
+    };
+
+    const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).dataset?.testid === "automations-editor" ? 1280 : 0;
+      },
+    });
+    try {
+      const { backend } = makeMockBackend({ automations: [auto1, auto2] });
+      render(<AutomationsEditor backend={backend} />);
+
+      const row1 = await screen.findByTestId("automation-row-auto-wide-1");
+      fireEvent.click(within(row1).getByRole("button", { name: "Wide Schedule One" }));
+
+      const drawer = await screen.findByTestId("automation-inspector");
+      expect(drawer).toHaveAttribute("data-inspector-mode", "drawer");
+      expect(within(drawer).getByRole("heading", { name: "Steps" })).toBeVisible();
+
+      // List stays visible and clicking another row swaps the inspected automation in place.
+      const row2 = screen.getByTestId("automation-row-auto-wide-2");
+      fireEvent.click(within(row2).getByRole("button", { name: "Wide Schedule Two" }));
+      await waitFor(() => expect(within(drawer).getByRole("heading", { name: "Audit" })).toBeVisible());
+
+      // Escape dismisses the wide drawer.
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByTestId("automation-inspector")).toBeNull());
+    } finally {
+      if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidth);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
 });
