@@ -19,7 +19,8 @@ Use this tool to explore current open editors.",
         .param(paths_param()),
         Tool::new(
             "get_current_file",
-            "Returns the focused editor's file and selection reported by the IDE.
+            "Returns the focused editor's file and selection. When an agent tab is active, uses the last active text tab in the same window if still open.
+`visible` is true when the file's tab is shown and false when that last text tab is returned instead.
 Selection lines and UTF-16 columns are 1-based, end exclusive.
 Selected text is limited to 65536 UTF-16 units.",
             current_file,
@@ -73,11 +74,11 @@ async fn open_editors(call: Call) -> IdeResult<Output> {
 
 async fn current_file(call: Call) -> IdeResult<Output> {
     call.needs_window()?;
-    let editor = call.host.mcp_reports.focused(call.window());
+    let editor = call.host.mcp_reports.current(call.window());
     Output::json(match editor {
         None => json!({}),
         Some(e) => json!({
-            "filePath": call.display(&e.path.0), "selectedText": e.selected_text,
+            "filePath": call.display(&e.path.0), "visible": !e.agent_fallback, "selectedText": e.selected_text,
             "selection": {
                 "startLine": e.selection.start.line + 1, "startColumn": e.selection.start.col + 1,
                 "endLine": e.selection.end.line + 1, "endColumn": e.selection.end.col + 1,

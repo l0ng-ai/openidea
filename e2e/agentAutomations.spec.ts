@@ -9,7 +9,7 @@ import type {
   SaveAutomationInput_Deserialize,
   SessionSchedule_Serialize as SessionSchedule,
 } from "../src/bindings";
-import { expect, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
 const claudeProvider: AgentProvider = {
   id: "claude",
@@ -569,6 +569,123 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await page.getByRole("menuitem", { name: "Delete…" }).click();
   await page.getByRole("dialog", { name: "Delete Automation" }).getByRole("button", { name: "Delete" }).click();
   await expect(editor).not.toContainText("Imported Security Audit");
+});
+
+test("edits a shared Markdown prompt without publishing the automation until the dialog saves", async ({
+  workbench: page,
+}) => {
+  await installAutomationDesktopHarness(page);
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("agents.automations");
+  });
+  const dashboard = page.getByTestId("automations-editor");
+  await dashboard.getByRole("button", { name: "New Automation" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Automation" });
+  const prompt = "/weekly_digest\n\n\n## Release notes\n- Summarize `CHANGELOG.md`.\n\n```text\nline_one\n```\n\n";
+  await dialog.getByLabel("Name", { exact: true }).fill("Weekly digest");
+  await dialog.getByLabel("Prompt Instructions").fill(prompt);
+  await dialog.getByRole("button", { name: "Advanced" }).click();
+  await dialog.getByLabel("Stop After Runs (optional)").fill("8");
+  await dialog.getByRole("radio", { name: "Edit", exact: true }).press("ArrowRight");
+  await expect(dialog.getByRole("heading", { name: "Release notes" })).toBeVisible();
+  const open = dialog.getByRole("button", { name: "Open in Editor" });
+  await open.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  const live = page.locator("[data-markdown-rich-editor]");
+  await expect(live.getByLabel("Rich Markdown editor")).toBeFocused();
+  const heading = live.getByRole("heading", { name: "Release notes" });
+  await heading.click();
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+  await page.keyboard.type(" draft");
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(page.getByRole("document", { name: "Markdown preview" })).toContainText("Release notes draft");
+  await page.keyboard.press("Meta+s");
+  await page.getByRole("button", { name: "Back to Automation" }).click();
+  await expect(open).toBeFocused();
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("Weekly digest");
+  await expect(dialog.getByLabel("Stop After Runs (optional)")).toHaveValue("8");
+  await dialog.getByRole("radio", { name: "Edit", exact: true }).click();
+  const edited = prompt.replace("Release notes", "Release notes draft");
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue(edited);
+
+  await open.click();
+  await expect(page.getByRole("button", { name: "Editor and Preview", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const source = page.getByRole("textbox", { name: "Prompt Instructions" });
+  await expect(source).toBeFocused();
+  await source.press("Meta+a");
+  await page.keyboard.type("Report only **new** items.");
+  await expect(source).toHaveText("Report only **new** items.");
+  await page.keyboard.press("Meta+w");
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("Report only **new** items.");
+  expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Create Automation" }).click();
+  await expect(dashboard.getByText("Report only **new** items.")).toBeVisible();
+  expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(1);
+  await dashboard.getByRole("button", { name: "Edit Automation" }).click();
+  const editDialog = page.getByRole("dialog", { name: "Edit Automation" });
+  await editDialog.getByRole("button", { name: "Open in Editor" }).click();
+  await expect(source).toBeFocused();
+  await page.keyboard.type("Discard this.");
+  await expect(source).toContainText("Discard this.");
+  await page.getByRole("button", { name: "Back to Automation" }).click();
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue(/Discard this\./);
+  await page.keyboard.press("Escape");
+  const discard = page.getByRole("dialog", { name: "Unsaved prompt changes" });
+  await expect(discard).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue(/Discard this\./);
+  await editDialog.getByRole("button", { name: "Cancel" }).click();
+  await discard.getByRole("button", { name: "Discard Changes" }).click();
+  await dashboard.getByRole("button", { name: "Edit Automation" }).click();
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue("Report only **new** items.");
+  expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(1);
+});
+
+test("keeps a prompt draft on a second request and remembers its layout separately from Markdown files", async ({
+  workbench: page,
+  browserName,
+}) => {
+  await openFromTree(page, "README.md");
+  const editorOnly = page.getByRole("button", { name: "Editor Only", exact: true });
+  await editorOnly.click();
+  const create = () =>
+    page.evaluate(async () => {
+      const actions = "/src/platform/actions.ts";
+      await (await import(/* @vite-ignore */ actions)).executeAction("agents.newAutomation");
+    });
+  const dialog = page.getByRole("dialog", { name: "New Automation" });
+  const open = dialog.getByRole("button", { name: "Open in Editor" });
+  const previewOnly = page.getByRole("button", { name: "Preview Only", exact: true });
+  await create();
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
+  for (let i = 0; i < 8 && !(await open.evaluate((el) => el === document.activeElement)); i++) {
+    // On macOS WebKit, Option-Tab includes buttons when full keyboard access is off.
+    await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+  }
+  await expect(open).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Rich Markdown editor")).toBeFocused();
+  await page.keyboard.insertText("/release_notes");
+  await page.keyboard.press("Meta+w");
+  await expect(open).toBeFocused();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("/release_notes");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Rich Markdown editor")).toBeFocused();
+  await previewOnly.click();
+  await expect(page.getByRole("document", { name: "Markdown preview" })).toHaveText("/release_notes");
+  await create();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("/release_notes");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Discard Changes" }).click();
+  await expect(editorOnly).toHaveAttribute("aria-pressed", "true");
+  await create();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("");
+  await open.click();
+  await expect(previewOnly).toHaveAttribute("aria-pressed", "true");
 });
 
 test("supports SameTask rolling continuity, NeedsInput approval flow, and sidebar automated-run visibility filters", async ({

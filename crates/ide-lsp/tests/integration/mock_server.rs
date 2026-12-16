@@ -8156,6 +8156,51 @@ async fn references_report_a_capped_candidate_search() {
     assert_eq!(refs.incomplete, Some(ReferencesIncomplete::TooManyFiles));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn java_library_scope_requires_server_support_and_an_explicit_request() {
+    const METHOD: &str = "java-analyzer/findUsages";
+    for supported in [false, true] {
+        let mut caps = incremental_caps();
+        if supported {
+            caps["experimental"] = json!({"java-analyzer/findUsagesInLibraries": true});
+        }
+        let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+        let s = h.launcher.state("java-analyzer");
+        let (doc, path) = h.open("App.java", "target();");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":6}});
+        let project = json!({"uri":uri_of(&path), "range":range});
+        let library = json!({"uri":uri_of(&h.root.join("Lib.java")), "range":range});
+        s.respond("textDocument/references", json!([project]));
+        s.respond(METHOD, json!({"usages":[{"location":project},{"location":library}],"complete":false}));
+
+        let search = |libraries| {
+            h.mgr.references_streaming(doc, Pos::new(0, 1), false, true, libraries, Default::default(), None)
+        };
+        let first = search(false).await.unwrap();
+        assert_eq!(first.libraries_skipped, supported);
+        assert_eq!(first.locations.len(), 1);
+        assert!(s.requested(METHOD).is_empty());
+
+        let all = search(true).await.unwrap();
+        assert!(!all.libraries_skipped);
+        if !supported {
+            assert_eq!(all.locations, first.locations);
+            assert!(s.requested(METHOD).is_empty());
+            continue;
+        }
+        assert_eq!(all.locations.len(), 2);
+        assert_eq!(all.incomplete, Some(ReferencesIncomplete::TooManyFiles));
+        assert_eq!(s.requested(METHOD)[0]["scope"], "all");
+        assert_eq!(s.requested(METHOD)[0]["includeDeclaration"], false);
+
+        s.respond(METHOD, json!({"usages": [], "complete": "invalid"}));
+        let malformed = search(true).await.unwrap();
+        assert_eq!(malformed.locations, first.locations);
+        assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
+    }
+}
+
 /// The Java command must participate in the same widening contract as standard LSP.
 #[tokio::test(flavor = "multi_thread")]
 async fn classified_java_references_widen_without_losing_metadata() {
@@ -13558,5 +13603,34 @@ async fn roslyn_reloads_a_startup_project_when_its_reference_appears() {
         s.notified("workspace/didChangeWatchedFiles"),
         [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
     );
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_gradle_builds_side_by_side_share_one_java_analyzer() {
+    // #10564: independent Gradle builds side by side (no aggregator above them) share one
+    // java-analyzer rooted at the opened folder, so navigation between them lands on workspace
+    // sources instead of decompiled jar classes.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["settings.gradle".into()];
+    });
+    let mut files = vec![];
+    for name in ["framework", "product", "app"] {
+        let dir = h.root.join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("settings.gradle"), "").unwrap();
+        let file = dir.join("src/Main.java");
+        std::fs::write(&file, "class Main {}").unwrap();
+        files.push(file);
+    }
+    h.mgr.set_linked_build_roots(["framework", "product", "app"].map(|n| h.root.join(n)).to_vec());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    let roots: Vec<_> = state.requested("initialize").iter().map(|init| init["rootUri"].clone()).collect();
+    assert_eq!(roots, vec![json!(uri_of(&h.root))]);
+    assert_eq!(h.mgr.servers().len(), 1);
     h.mgr.shutdown_all().await;
 }

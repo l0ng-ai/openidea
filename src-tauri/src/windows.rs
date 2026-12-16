@@ -179,6 +179,8 @@ pub enum DiffSide {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label_detail: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        editable: bool,
     },
     /// A Local History revision.
     History { id: String, label: String },
@@ -3272,11 +3274,11 @@ mod tests {
     }
 
     #[test]
-    fn diff_window_keeps_file_and_selection_label_details() {
+    fn diff_window_keeps_label_details_and_clipboard_editability() {
         for side in [
             serde_json::json!({"type": "worktree", "label": "file.rs", "labelDetail": "src"}),
             serde_json::json!({"type": "text", "text": "let x = 1;", "label": "Selection from file.rs", "labelDetail": ""}),
-            serde_json::json!({"type": "text", "text": "let x = 2;", "label": "From Clipboard"}),
+            serde_json::json!({"type": "text", "text": "let x = 2;", "label": "From Clipboard", "editable": true}),
         ] {
             let parsed = serde_json::from_value::<DiffSide>(side.clone()).unwrap();
             assert_eq!(serde_json::to_value(parsed).unwrap(), side);

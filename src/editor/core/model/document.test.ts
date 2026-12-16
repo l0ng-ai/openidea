@@ -177,6 +177,50 @@ describe("DocumentManager + slots", () => {
     manager.stop();
   });
 
+  it("skips YAML parsing and background requests for large Unity scenes", async () => {
+    const path = "/p/Assets/Large.unity";
+    const { backend, manager, frame } = setup({ [path]: "%YAML 1.1\n--- !u!1 &1\nGameObject:\n" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({
+      ...(await open(file)),
+      language: "unity-yaml",
+      uiMode: "YAML",
+      large: true,
+    }));
+    const highlights = vi.spyOn(backend, "highlights");
+    const outline = vi.spyOn(backend, "outline");
+    try {
+      const model = await manager.acquire(path);
+      await model.loadLanguage();
+      model.scheduleRefresh(0);
+      await frame();
+      expect(model.language).toBeNull();
+      expect(highlights).not.toHaveBeenCalled();
+      expect(outline).not.toHaveBeenCalled();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("requests Unity YAML highlights while retaining its CodeMirror YAML language", async () => {
+    const path = "/p/Assets/Level.unity";
+    const { backend, manager, frame } = setup({ [path]: "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Player\n" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({
+      ...(await open(file)),
+      language: "unity-yaml",
+      uiMode: "YAML",
+    }));
+    const highlights = vi.spyOn(backend, "highlights").mockResolvedValue({ kinds: ["keyword"], data: [0, 5, 0] });
+    const model = await manager.acquire(path);
+    await frame();
+    expect(model.language).not.toBeNull();
+    expect(model.getMeta().language).toBe("unity-yaml");
+    expect(model.getMeta().uiMode).toBe("YAML");
+    await vi.waitFor(() => expect(highlights).toHaveBeenCalledWith(model.doc));
+    manager.stop();
+  });
+
   it.each([
     ["allowed by the backend", HEAVY_LIMIT + 1, false, true],
     ["blocked by the backend", 128, true, false],

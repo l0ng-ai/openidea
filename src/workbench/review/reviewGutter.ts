@@ -140,6 +140,18 @@ function selectionRange(state: EditorState): LineRange | null {
   return { start: state.doc.lineAt(sel.from).number - 1, end: state.doc.lineAt(sel.to).number - 1 };
 }
 
+/** Menu and keyboard actions use the same commentable ranges as the gutter. */
+export function commentRange(state: EditorState, multiline: boolean, line?: number): LineRange | null {
+  const gutter = state.field(field, false)?.state;
+  if (!gutter) return null;
+  if (multiline) {
+    const range = selectionRange(state);
+    return range && range.start < range.end && canCreateComment(gutter, range) ? range : null;
+  }
+  const at = line ?? state.doc.lineAt(state.selection.main.head).number - 1;
+  return isLineCommentable(gutter, at) ? { start: at, end: at } : null;
+}
+
 /** The icons of `line`, top to bottom (`LogicalLineData.getActions`). */
 function actionsOf(state: EditorState, line: number): Action[] {
   const data = state.field(field);

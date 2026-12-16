@@ -45,6 +45,7 @@ import {
   textEditorWrapperFor,
   EditorShownProvider,
   EditorTabIdProvider,
+  editorTabViewTitle,
   useContributions,
   useEditorGroupPanels,
   useFileDecorations,
@@ -379,7 +380,7 @@ function PaneView({ paneId }: { paneId: string }) {
     // A kind's tab tint comes from its own store (a data source's colour), which the tab
     // state knows nothing about: `tintRevision` says it moved.
     void tintRevision;
-    const names = tabs.map((t) => tabTitle(t.input, kinds));
+    const names = tabs.map((t) => editorTabViewTitle(t.id, t.input) ?? tabTitle(t.input, kinds));
     return tabs.map((t, i) => {
       const origin = t.input.kind === "file" ? origins[i] : null;
       const rawName = names[i]!;

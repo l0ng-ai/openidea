@@ -5180,6 +5180,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tracing",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -5461,6 +5462,7 @@ dependencies = [
  "ide-core",
  "ide-text",
  "ide-vfs",
+ "ignore",
  "parking_lot 0.12.5",
  "quick-xml 0.42.0",
  "semver",

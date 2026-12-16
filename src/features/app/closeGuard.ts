@@ -37,6 +37,7 @@ import {
 } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
+  maybeAgentsService,
   maybeEditorService,
   notifications,
   runningAgentTasks as liveAgentTasks,
@@ -153,6 +154,7 @@ export interface CloseDeps {
   /** Resolves once no process of this window is left. */
   waitForProcesses?: () => Promise<void>;
   onSaveFailed: (e: unknown) => void;
+  confirmDiscardAutomationPrompt?: () => Promise<boolean>;
   /** Stops custom document edits/execution before reading their final dirty state. */
   prepareClose?: () => Promise<EditorCloseSession | undefined>;
   /** Applies a Don't Save decision when the document host outlives the window. */
@@ -232,6 +234,7 @@ async function confirmClose(input: CloseInput, deps: CloseDeps): Promise<boolean
   let session: EditorCloseSession | undefined;
   let authorized = false;
   try {
+    if ((await deps.confirmDiscardAutomationPrompt?.()) === false) return false;
     session = await deps.prepareClose?.();
     const dirty = input.dirty + (session?.dirty ?? 0);
     let save = input.saveConfirmed;
@@ -280,6 +283,7 @@ const defaultDeps: CloseDeps = {
   saveAll: async (opts) => {
     await maybeEditorService()?.saveAll(opts);
   },
+  confirmDiscardAutomationPrompt: async () => maybeAgentsService()?.confirmDiscardAutomationPrompt?.() ?? true,
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
   disableConfirmExit: async () => {
     const r = await commands.settingsSet("global", "general.confirmExit", "false");
@@ -616,7 +620,7 @@ async function confirmQuit(deps: CloseDeps): Promise<boolean> {
         dirty: 0,
         project: null,
       },
-      { ...raisingBeforeAsk(deps), prepareClose: undefined },
+      { ...raisingBeforeAsk(deps), prepareClose: undefined, confirmDiscardAutomationPrompt: undefined },
     );
   }
   return true;

@@ -82,6 +82,7 @@ import {
 import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, type PackageKind } from "./paths";
 
 export interface ViewOptions extends TreeOptions {
+  showUnityMetaWarnings: boolean;
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
   autoscrollFromSource: boolean;
   /** Open the selected file while navigating the tree (preview, no focus change). */
@@ -104,6 +105,7 @@ export interface ViewOptions extends TreeOptions {
 
 export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   ...DEFAULT_TREE_OPTIONS,
+  showUnityMetaWarnings: true,
   autoscrollFromSource: false,
   autoscrollToSource: false,
   singleClickOpen: false,

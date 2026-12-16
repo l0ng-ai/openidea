@@ -812,9 +812,22 @@ mod tests {
         let reg = reg();
         let language = reg.get(&LanguageId::new("unity-yaml")).unwrap();
         assert_eq!(language.ui_mode.as_deref(), Some("YAML"));
+        assert!(language.tree_sitter.is_none());
         assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
-        assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
-        assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
+        for path in [
+            "Assets/Scenes/Main.unity",
+            "Assets/Scenes/Main.scene",
+            "Assets/Data/Hero.asset",
+            "Assets/Prefabs/Player.prefab",
+            "Assets/UI/Theme.mat",
+            "Assets/Anim/Idle.anim",
+            "Assets/Anim/Idle.controller",
+            "Assets/Anim/Idle.overrideController",
+            "Assets/Config/lighting.lighting",
+            "Assets/Config/Default.shadervariants",
+        ] {
+            assert_eq!(detect(&reg, path), "unity-yaml", "{path}");
+        }
     }
 
     #[test]
@@ -1859,7 +1872,9 @@ mod tests {
                 other => other.unwrap(),
             };
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+            // PowerShell may expand a short Windows temp path (e.g. RUNNER~1).
+            let reported = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(std::fs::canonicalize(reported.trim()).unwrap(), bundle.canonicalize().unwrap());
         }
     }
 

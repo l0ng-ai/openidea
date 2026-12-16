@@ -2,18 +2,27 @@
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { registerTitleItem } from "@/workbench/contributions";
-import { UnityTitleItem } from "./UnityTitleItem";
+import {
+  registerStatusItem,
+  registerTitleItem,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
+import { UnityProjectModelView } from "./UnityProjectModelView";
+import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
 import {
   CAN_PLAY,
   CONNECTED,
   PACKAGE,
+  PIPELINE_CONNECTED,
   PLAYING,
   PROJECT,
   addPackage,
+  recompileScripts,
   sendToUnity,
   useUnity,
   watchUnityEditor,
+  watchUnityPipeline,
 } from "./store";
 
 const connected = () => {
@@ -36,6 +45,22 @@ function trackProject(): () => void {
     dispose = next
       ? [
           watchUnityEditor(),
+          watchUnityPipeline(),
+          registerStatusItem({
+            id: "unity.pipeline",
+            title: "Unity Editor",
+            align: "right",
+            priority: 4,
+            component: UnityPipelineStatus,
+          }),
+          registerToolWindow({
+            id: "unityProject",
+            title: "Unity Project",
+            icon: "unity-connected",
+            anchor: "right",
+            order: 32,
+            component: UnityProjectModelView,
+          }),
           registerTitleItem({
             id: "unity.controls",
             title: "Unity Editor",
@@ -59,6 +84,17 @@ function trackProject(): () => void {
 export function activate(): () => void {
   const disposers = [
     registerActions([
+      {
+        id: "unity.showProjectModel",
+        title: "Show Unity Project Model",
+        description: "Show the Unity project's editor version, installed packages and assembly definition graph",
+        category: "Unity",
+        icon: "unity-connected",
+        when: PROJECT,
+        visibleWhen: PROJECT,
+        keywords: ["unity", "asmdef", "assembly", "packages", "project model"],
+        run: () => toolWindowService().show("unityProject", true),
+      },
       {
         id: "unity.play",
         title: "Play or Stop in Unity",
@@ -104,6 +140,17 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["import", "compile", "reload"],
         run: () => sendToUnity("refresh"),
+      },
+      {
+        id: "unity.recompile",
+        title: "Recompile Scripts",
+        description: "Saves all files, then has the Unity Editor recompile scripts",
+        category: "Unity",
+        icon: "unity-refresh",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["compile", "reload", "domain", "pipeline"],
+        run: recompileScripts,
       },
       {
         id: "unity.addPackage",

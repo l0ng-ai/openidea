@@ -253,16 +253,7 @@ fn source_encoding(module: Option<&JavaFileModule>, documents: &Documents, file:
     if let Some(encoding) = module.and_then(|module| module.encoding.clone()) {
         return encoding;
     }
-    let label = match documents.by_path(file) {
-        Some(id) => documents.snapshot(id).map(|doc| doc.encoding),
-        None => documents.load_file(file).map(|loaded| loaded.encoding),
-    };
-    let encoding = label.ok().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
-    match encoding.map_or("UTF-8", |encoding| encoding.name()) {
-        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
-        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
-        name => name.to_owned(),
-    }
+    crate::ops::java::source_encoding(documents, file)
 }
 
 /// Whether the source launcher reads `file` correctly: it is UTF-8, or plain ASCII, which

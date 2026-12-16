@@ -22,6 +22,8 @@ pub mod scope;
 pub mod simulator;
 pub mod tomcat;
 mod utf8;
+#[cfg(windows)]
+mod windows_console;
 pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
@@ -33,6 +35,8 @@ pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_
 pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
 pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, StartOptions};
+#[cfg(windows)]
+pub use windows_console::run_interrupt_helper;
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};

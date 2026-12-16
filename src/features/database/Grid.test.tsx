@@ -614,19 +614,18 @@ describe("JSON value editor (#2333)", () => {
   });
 
   it("moves the Value panel below the grid and back, and remembers where", () => {
-    const { container, unmount } = render(
+    const { unmount } = render(
       <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
     );
-    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    const divider = () => screen.getByRole("separator", { name: "Resize value panel" });
     fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
-    expect(panel().className).toMatch(/sidePanelBottom/);
-    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
     unmount();
     render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
-    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
-    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("vertical");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
   });
 
@@ -1037,6 +1036,57 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(entry.getAttribute("aria-disabled")).toBe("true");
     await act(async () => void fireEvent.click(entry));
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
+  });
+
+  const selectSeparateRows = () => {
+    const rows = screen.getAllByRole("row");
+    fireEvent.mouseDown(rows[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rows[3]!.firstElementChild!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+  };
+
+  it.each([
+    [false, null],
+    [true, "x"],
+  ] as const)("edits separate selected rows with Set NULL / Set DEFAULT (shift: %s)", (shiftKey, value) => {
+    const onEdit = vi.fn();
+    render(<Grid columns={[columns[0]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
+    selectSeparateRows();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true, shiftKey });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, value],
+      [2, 0, value],
+    ]);
+  });
+
+  it("keeps additional rows whole when Shift narrows the lead selection", () => {
+    const onEdit = vi.fn();
+    render(<Grid columns={[columns[0]!, columns[2]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
+    selectSeparateRows();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, null],
+      [0, 1, null],
+      [2, 0, null],
+    ]);
+  });
+
+  it("checks defaults on earlier selected rows even when the lead row is new", () => {
+    render(
+      <Grid
+        columns={[columns[2]!]}
+        rowCount={3}
+        value={() => "old"}
+        editable
+        onEdit={vi.fn()}
+        onResetCell={vi.fn()}
+        rowState={(r) => (r === 2 ? "inserted" : null)}
+      />,
+    );
+    selectSeparateRows();
+    expect(isActionEnabled(getAction("db.setCellDefault")!)).toBe(false);
   });
 
   it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {

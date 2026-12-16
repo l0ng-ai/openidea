@@ -657,8 +657,50 @@ mod tests {
     }
 
     #[test]
+    fn unity_yaml_highlights_signed_anchors_after_non_ascii_text() {
+        let src = "  m_Name: 𐐀\r\n--- !u!114 &-987654321 stripped\r\n  ref: {fileID: -34}\n";
+        let got = spans("unity-yaml", src);
+        for number in ["-987654321", "-34"] {
+            assert!(got.contains(&(number.to_owned(), SyntaxHighlightKind::Number)), "{got:?}");
+        }
+        assert!(got.contains(&("stripped".to_owned(), SyntaxHighlightKind::Keyword)));
+    }
+
+    #[test]
+    fn highlights_unity_yaml_headers_markers_ids_and_guids() {
+        use SyntaxHighlightKind as K;
+        let src = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &123456789 stripped\nGameObject:\n  m_Name: Player\n  m_Component:\n  - component: {fileID: 987654321}\n--- !u!114 &555\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: 0123456789abcdef0123456789abcdef, type: 3}\n  m_Other: {guid: 0123456789ABCDEF0123456789abcdef}\n";
+        let got = spans("unity-yaml", src);
+        for (text, expected) in [
+            ("%YAML", K::Keyword),
+            ("1.1", K::Number),
+            ("%TAG", K::Keyword),
+            ("!u!", K::Tag),
+            ("tag:unity3d.com,2011:", K::StringSpecial),
+            ("--- !u!", K::Keyword),
+            ("1", K::Number),
+            ("123456789", K::Number),
+            ("stripped", K::Keyword),
+            ("fileID", K::Property),
+            ("987654321", K::Number),
+            ("11500000", K::Number),
+            ("guid", K::Property),
+            ("0123456789abcdef0123456789abcdef", K::Constant),
+            ("0123456789ABCDEF0123456789abcdef", K::Constant),
+        ] {
+            assert!(
+                got.iter().any(|(word, kind)| word == text && *kind == expected),
+                "missing {text}: {expected:?} in {got:?}"
+            );
+        }
+        assert!(!got.iter().any(|(word, _)| word == "m_Name" || word == "Player"), "{got:?}");
+        assert!(sorted_non_overlapping("unity-yaml", src));
+    }
+
+    #[test]
     fn languages_without_a_query_have_none() {
         assert_eq!(crate::Syntax::new().highlights(&ide_core::LanguageId::new("rust"), "fn a() {}"), None);
+        assert_eq!(crate::Syntax::new().highlights(&ide_core::LanguageId::new("plaintext"), "hello"), None);
     }
 
     #[test]

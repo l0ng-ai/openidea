@@ -618,6 +618,9 @@
 .codeCrumbs .crumbButton[aria-current="location"] {
   background: var(--bg-tree-selected-inactive);
 }
+:global(:root[data-glass]) .codeCrumbs {
+  background: transparent;
+}
 .codeCrumbsTop {
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
 }

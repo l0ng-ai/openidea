@@ -190,6 +190,7 @@ export const maybeDatabaseService = (): DatabaseService | undefined => databaseS
 
 /** Opening an agent task, provided by the Agents feature (plugins' `agents.start-task`). */
 export interface AgentsService {
+  confirmDiscardAutomationPrompt?(): Promise<boolean>;
   /** The existing task's session with `prompt` in its message field, focused, not sent. */
   openTaskWithPrompt(taskId: string, prompt: string): void;
 }

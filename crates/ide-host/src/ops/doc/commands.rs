@@ -218,8 +218,8 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
     .await
 }
 
-/// Tree-sitter highlighting for languages the UI has no CodeMirror mode for;
-/// empty when the grammar has no highlights query or the document is large.
+/// Tree-sitter/built-in highlighting for languages the UI has no CodeMirror
+/// mode for (or supplements); empty without a query/parser or on large documents.
 #[command(trust = always)]
 pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<SyntaxHighlights> {
     let project = host.project(window)?;

@@ -355,13 +355,14 @@ function convertBlockToken(token: Token): JSONContent[] {
   }
 }
 
-/** Parses CommonMark + GFM Markdown source into a strictly Markdown-compatible TipTap JSON document. */
-export function markdownToTipTapDoc(source: string): JSONContent {
+/** Parses CommonMark + GFM, optionally recording the source of each single-node block for drafts. */
+export function markdownToTipTapDoc(source: string, sourceBlocks?: string[]): JSONContent {
   const normalized = source.replace(/\r\n/g, "\n");
   const { frontMatter, body } = splitFrontMatter(normalized);
   const content: JSONContent[] = [];
 
   if (frontMatter) {
+    sourceBlocks?.push(frontMatter);
     content.push({
       type: "markdownRawBlock",
       attrs: { raw: frontMatter, kind: "frontmatter" },
@@ -370,7 +371,10 @@ export function markdownToTipTapDoc(source: string): JSONContent {
 
   const tokens = lexer.lexer(body);
   for (const token of tokens) {
-    content.push(...convertBlockToken(token));
+    const nodes = convertBlockToken(token);
+    // A mixed task/bullet list may produce several nodes sharing a single token.
+    if (sourceBlocks && nodes.length === 1) sourceBlocks[content.length] = token.raw.replace(/\n+$/, "");
+    content.push(...nodes);
   }
 
   if (!content.length) {
@@ -637,13 +641,51 @@ function serializeBlock(node: JSONContent): string {
   }
 }
 
-/** Serializes a TipTap JSON document into canonical CommonMark + GFM Markdown. */
-export function tipTapDocToMarkdown(doc: JSONContent, trailingNewline = true): string {
+/** Keep literal commands intact when escaping them would not change how they parse. */
+function serializeDraftBlock(block: JSONContent): string {
+  const markdown = serializeBlock(block);
+  const only = block.type === "paragraph" && block.content?.length === 1 ? block.content[0] : undefined;
+  if (!only?.text || only.marks?.length || only.text === markdown) return markdown;
+  const parsed = markdownToTipTapDoc(only.text).content;
+  return parsed?.length === 1 && serializeBlock(parsed[0]!) === markdown ? only.text : markdown;
+}
+
+/** Keep the precise whitespace around draft blocks while editing their contents in place. */
+export function draftSpacing(source: string, blocks: string[], doc: JSONContent) {
+  const types = doc.content?.map((block) => block.type) ?? [];
+  if (blocks.length !== types.length) return;
+  const gaps: string[] = [];
+  let offset = 0;
+  for (const block of blocks) {
+    if (!block) return;
+    const start = source.indexOf(block, offset);
+    if (start < 0 || source.slice(offset, start).trim()) return;
+    gaps.push(source.slice(offset, start));
+    offset = start + block.length;
+  }
+  const end = source.slice(offset);
+  if (end.trim()) return;
+  return { types, gaps, end };
+}
+
+/** Serializes a TipTap document, reusing unchanged source blocks in a draft. */
+export function tipTapDocToMarkdown(
+  doc: JSONContent,
+  trailingNewline = true,
+  originalBlock?: (index: number) => string | undefined,
+  spacing?: ReturnType<typeof draftSpacing>,
+): string {
   const blocks = doc.content ?? [];
   if (blocks.length === 1 && blocks[0]?.type === "paragraph" && !blocks[0].content?.length) {
     return "";
   }
-  const body = blocks.map(serializeBlock).join("\n\n");
+  const rendered = blocks.map(
+    originalBlock ? (block, i) => originalBlock(i) ?? serializeDraftBlock(block) : serializeBlock,
+  );
+  if (spacing && blocks.length === spacing.types.length && blocks.every((b, i) => b.type === spacing.types[i])) {
+    return rendered.map((block, i) => spacing.gaps[i]! + block).join("") + spacing.end;
+  }
+  const body = rendered.join("\n\n");
   if (!body) return "";
   return trailingNewline ? `${body}\n` : body;
 }

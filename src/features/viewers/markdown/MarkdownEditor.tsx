@@ -65,6 +65,7 @@ import {
 } from "./highlight";
 import { followMarkdownSource } from "./splitScroll";
 import {
+  forwardDraftFocus,
   installMarkdownSourceScroll,
   previewClickNavigation,
   publishPreviewSelection,
@@ -178,18 +179,21 @@ export function MarkdownEditor({
   tabId,
   children,
   actionsInTabs = false,
+  draftView,
 }: {
   path: string;
   tabId: string;
   children: ReactNode;
   actionsInTabs?: boolean;
+  draftView?: EditorView;
 }) {
-  const isMdx = isMdxPath(path);
+  const isMdx = !draftView && isMdxPath(path);
   const mode = useMarkdownMode(tabId, path);
   const tabError = useTabErrors((s) => s[tabId]);
   const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
-  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
+  const sourcePath = usePreviewSourcePath(path, tabId, !draftView && shown && mode !== "editor");
+  const filePath = draftView ? "" : path;
   useEffect(() => pinMarkdownMode(tabId, path), [tabId, path]);
   useEffect(() => () => releaseMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
@@ -197,6 +201,17 @@ export function MarkdownEditor({
 
   const active = useTabs((s) => s.panes[s.activePane]?.active === tabId);
   const previewOnly = mode === "preview" && !tabError;
+
+  useLayoutEffect(() => {
+    if (!draftView || !shown || !active) return;
+    setContext("markdownDraftTab", tabId);
+    return () => setContext("markdownDraftTab", null);
+  }, [draftView, shown, active, tabId]);
+
+  useEffect(() => {
+    if (draftView && shown && (mode === "editor" || mode === "split"))
+      return forwardDraftFocus(draftView.dom, () => draftView.focus());
+  }, [draftView, shown, mode]);
 
   useLayoutEffect(() => {
     if (!shown || !active || !previewOnly) return;
@@ -211,7 +226,8 @@ export function MarkdownEditor({
   useEffect(() => {
     const el = editorRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const viewOf = () => editorsFor(sourcePath).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
+    const viewOf = () =>
+      draftView ?? editorsFor(sourcePath).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
     let width = el.clientWidth;
     let anchor: ReturnType<typeof sourceResizeAnchor>;
     let pending = false;
@@ -254,10 +270,11 @@ export function MarkdownEditor({
       unsubscribe();
       ro.disconnect();
     };
-  }, [sourcePath, tabId]);
+  }, [sourcePath, tabId, draftView]);
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
-  const storageKey = stacked ? `${SPLIT_STORAGE_KEY}.stacked` : SPLIT_STORAGE_KEY;
+  const splitKey = draftView ? "openidea.markdown.draftSplit" : SPLIT_STORAGE_KEY;
+  const storageKey = stacked ? `${splitKey}.stacked` : splitKey;
   if (tabError) {
     return (
       <div ref={ref} className={styles.split}>
@@ -298,11 +315,17 @@ export function MarkdownEditor({
               }
             >
               {mode === "live" && !isMdx ? (
-                <LazyMarkdownRichEditor path={sourcePath} filePath={path} tabId={tabId} />
+                <LazyMarkdownRichEditor path={sourcePath} filePath={filePath} tabId={tabId} draftView={draftView} />
               ) : isMdx ? (
                 <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
               ) : (
-                <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+                <MarkdownPreview
+                  path={sourcePath}
+                  filePath={filePath}
+                  tabId={tabId}
+                  sync={mode === "split"}
+                  draftView={draftView}
+                />
               )}
             </Suspense>
           </SplitPanel>
@@ -642,12 +665,14 @@ function MarkdownPreview({
   tabId,
   sync,
   overrideSource,
+  draftView,
 }: {
   path: string;
   filePath: string;
   tabId: string;
   sync: boolean;
   overrideSource?: Text;
+  draftView?: EditorView;
 }) {
   const shown = usePaneShown();
   const setPreviewHighlight = usePreviewHighlights();
@@ -679,6 +704,10 @@ function MarkdownPreview({
   const ref = useRef<HTMLDivElement>(null);
   useSelectionBoundary(ref);
   const nextSource = text ?? Text.empty;
+  useEffect(() => {
+    const el = ref.current;
+    if (el && draftView && shown && !sync) return forwardDraftFocus(el, () => el.focus());
+  }, [draftView, shown, sync]);
   const render = useMemo(() => createMarkdownMarkupRenderer({ breaks }), [breaks]);
   const slot = editorController().slotFor(tabId);
   const [rendered, setRendered] = useState(() => {
@@ -1524,7 +1553,11 @@ function MarkdownPreview({
 
   const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
     const view =
-      slot?.live ?? editorsFor(path).find((ed) => ed.tabId === tabId)?.view ?? editorsFor(path)[0]?.view ?? null;
+      draftView ??
+      slot?.live ??
+      editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
+      editorsFor(path)[0]?.view ??
+      null;
     if (!view) return false;
     const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
     const pos = view.state.doc.line(targetLine + 1).from;
@@ -1643,7 +1676,7 @@ function MarkdownPreview({
               "--markdown-zoom-scale": String(zoomScale),
             } as CSSProperties
           }
-          tabIndex={-1}
+          tabIndex={draftView ? 0 : -1}
           role="document"
           aria-label={tx("Markdown preview")}
           aria-busy={!renderError && (!rendered.ready || nextSource !== renderedSource)}

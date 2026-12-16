@@ -2040,9 +2040,8 @@ fn service_build_result(
 }
 
 fn plan_compile_file(
-    root: &Path,
-    cache: &Path,
-    settings: &Settings,
+    scope: &workspace::Scope,
+    documents: &ide_workspace::Documents,
     detected: &[ide_workspace::roots::SourceFolder],
     file: &Path,
     cancel: &CancellationToken,
@@ -2055,17 +2054,27 @@ fn plan_compile_file(
         return Err(IdeError::not_found("no Java source found for single-file compilation"));
     }
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let workspace::Scope { root, cache, settings } = scope;
+    let encoding = super::java::source_encoding(documents, file);
     let model = with_profiles(load(root, cache, settings), cache);
     if compile::single_file_target(root, &model, file).is_ok() {
         on_progress(format!("Resolving classpath for {name}…"));
-        return compile::compile_file_plan_cancellable(root, &model, file, cancel);
+        return compile::compile_file_plan_cancellable(root, &model, file, &encoding, cancel);
     }
     if compile::has_gradle_file_target(root, &model, file) {
         on_progress(format!("Resolving classpath for {name}…"));
-        return compile::gradle_compile_file_plan(root, &model, file, cache, cancel);
+        return compile::gradle_compile_file_plan(root, &model, file, &encoding, cache, cancel);
     }
     let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    compile::structure_compile_file_plan(root, &ps, &roots, jdk.as_ref(), &settings.languages.java.language_level, file)
+    compile::structure_compile_file_plan(
+        root,
+        &ps,
+        &roots,
+        jdk.as_ref(),
+        &settings.languages.java.language_level,
+        file,
+        &encoding,
+    )
 }
 
 /// Build › Recompile: compiles one Java source file with `javac`, streaming the
@@ -2098,6 +2107,7 @@ pub async fn build_compile_file(
     let sink = project.sink.clone();
     let token = host.begin_project_request(window, request);
     let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+    let documents = project.documents.clone();
     let result = blocking(move || {
         {
             let model = with_profiles(load(&scope.root, &scope.cache, &scope.settings), &scope.cache);
@@ -2124,10 +2134,9 @@ pub async fn build_compile_file(
                 items: Vec::new(),
             });
         }
-        let plan =
-            plan_compile_file(&scope.root, &scope.cache, &scope.settings, &detected, &file, &token, &|message| {
-                let _ = on_event.send(BuildEvent::Progress { message, fraction: None });
-            })?;
+        let plan = plan_compile_file(&scope, &documents, &detected, &file, &token, &|message| {
+            let _ = on_event.send(BuildEvent::Progress { message, fraction: None });
+        })?;
         let result = compile::run(&scope.root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         })?;
@@ -2912,6 +2921,33 @@ mod build_tool_settings_tests {
         assert_eq!(model.env["GRADLE_USER_HOME"], root.join("user-home").to_string_lossy());
     }
 
+    #[test]
+    fn recompile_uses_the_encoding_the_editor_reads_for_each_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let mut settings = Settings::default();
+        settings.editor.encodings.project = "gbk".into();
+        let documents = ide_workspace::Documents::new(
+            Arc::new(ide_core::NullSink),
+            Box::new(|_, _| ide_core::LanguageId::plain_text()),
+        );
+        documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&root)));
+        let scope = workspace::Scope { cache: root.join("cache"), root, settings };
+        let file = scope.root.join("Main.java");
+        let encoding = || {
+            let plan = plan_compile_file(&scope, &documents, &[], &file, &CancellationToken::new(), &|_| {}).unwrap();
+            let args = &plan.steps[0].args;
+            args[args.iter().position(|arg| arg == "-encoding").unwrap() + 1].clone()
+        };
+        std::fs::write(&file, b"// \xd6\xd0\xce\xc4\nclass Main {}").unwrap();
+        assert_eq!(encoding(), "GBK");
+        std::fs::write(&file, "// 中文\nclass Main {}").unwrap();
+        assert_eq!(encoding(), "UTF-8");
+        let id = documents.open(&file).unwrap().id;
+        documents.set_encoding(id, "windows-1252", true).unwrap();
+        assert_eq!(encoding(), "windows-1252");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn single_file_plan_falls_back_to_project_structure_and_resolves_workspace_scope() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2921,32 +2957,23 @@ mod build_tool_settings_tests {
         std::fs::create_dir_all(java_file.parent().unwrap()).unwrap();
         std::fs::write(&java_file, "class Main {}").unwrap();
         let detected = ide_workspace::roots::detect(&plain);
-        let plan = plan_compile_file(
-            &plain,
-            &base.join("cache"),
-            &Settings::default(),
-            &detected,
-            &java_file,
-            &ide_core::CancellationToken::new(),
-            &|_| {},
-        )
-        .unwrap();
+        let scope = workspace::Scope { root: plain.clone(), cache: base.join("cache"), settings: Settings::default() };
+        let documents = ide_workspace::Documents::new(
+            Arc::new(ide_core::NullSink),
+            Box::new(|_, _| ide_core::LanguageId::plain_text()),
+        );
+        let plan =
+            plan_compile_file(&scope, &documents, &detected, &java_file, &ide_core::CancellationToken::new(), &|_| {})
+                .unwrap();
         assert_eq!(plan.system, compile::BuildSystem::Javac);
         assert_eq!(plan.title, "Compile Main.java");
+        assert!(plan.steps[0].args.windows(2).any(|w| w == ["-encoding", "UTF-8"]));
 
         let txt = plain.join("notes.txt");
         std::fs::write(&txt, "hi").unwrap();
         assert!(
-            plan_compile_file(
-                &plain,
-                &base.join("cache"),
-                &Settings::default(),
-                &detected,
-                &txt,
-                &ide_core::CancellationToken::new(),
-                &|_| {},
-            )
-            .is_err()
+            plan_compile_file(&scope, &documents, &detected, &txt, &ide_core::CancellationToken::new(), &|_| {},)
+                .is_err()
         );
 
         let host =

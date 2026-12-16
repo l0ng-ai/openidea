@@ -604,11 +604,14 @@ describe("compare entry points", () => {
     expect(sideFile(data.left, data.path)).toBe("/p/a.ts");
     expect(sideFile(data.right, data.path)).toBe("/p/b.ts");
     expect(diffTitle(data)).toBe("a.ts ↔ b.ts");
+    const swapped = { ...data, left: data.right, right: data.left };
+    expect(diffTitle(swapped)).toBe("b.ts ↔ a.ts");
+    expect(diffTitle({ ...swapped, title: "Custom" })).toBe("Custom");
   });
 
   it("Compare with Clipboard: the file, or the selection", () => {
     const whole = clipboardDiffData("/p/a.ts", "clip", null);
-    expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard" });
+    expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard", editable: true });
     expect(sideFile(whole.right, whole.path)).toBe("/p/a.ts");
     expect(whole.right).toMatchObject({ label: "a.ts", labelDetail: "/p" });
     const sel = clipboardDiffData("/p/a.ts", "clip", "sel");

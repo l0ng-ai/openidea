@@ -152,6 +152,14 @@ describe("tab model", () => {
     expect(reopenClosed(s)).toBeNull();
   });
 
+  it("skips temporary draft tabs when reopening the last closed file", () => {
+    let s = open(initialTabsState(), "notes.md");
+    s = closeTab(s, s.activePane, findTab(s, "file:notes.md")!.tab.id);
+    const draft = openTab(s, s.activePane, { kind: "draft", key: "draft", skipReopen: true });
+    s = closeTab(draft.state, s.activePane, draft.tabId);
+    expect(active(reopenClosed(s)!.state)).toBe("notes.md");
+  });
+
   it("splits, moves tabs across panes and collapses empty panes", () => {
     let s = initialTabsState();
     s = open(s, "a");

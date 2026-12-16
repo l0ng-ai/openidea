@@ -130,6 +130,26 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   await expect(rich.locator('[data-md-math="display"] .katex')).toBeVisible();
   await expect(rich.locator("[data-md-mermaid-preview] svg")).toBeVisible();
 
+  for (const [mode, label] of [
+    ["inline", "Inline math TeX"],
+    ["display", "Display math TeX"],
+  ] as const) {
+    await rich.locator(`button:has([data-md-math="${mode}"])`).click();
+    const source = rich.getByLabel(label, { exact: true });
+    await expect(source).toBeFocused();
+    const textColor = await source.evaluate((field) => getComputedStyle(field).color);
+    await expect(source).toHaveCSS("caret-color", textColor);
+    const range = await source.evaluate((field: HTMLInputElement | HTMLTextAreaElement) => ({
+      start: field.selectionStart,
+      end: field.selectionEnd,
+      length: field.value.length,
+    }));
+    expect(range).toEqual({ start: range.length, end: range.length, length: range.length });
+    await source.press("Escape");
+    await expect(source).toHaveCount(0);
+    await expect(rich.locator(`button:has([data-md-math="${mode}"])`)).toBeFocused();
+  }
+
   if (EVIDENCE) {
     await rich.locator("[data-md-mermaid-preview]").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${EVIDENCE}/03-tiptap-math-mermaid-light.png`, animations: "disabled" });

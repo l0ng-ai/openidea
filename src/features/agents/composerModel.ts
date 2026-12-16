@@ -26,6 +26,8 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  /** A removal lasts through this draft, then until the editor changes files. */
+  removedEditor?: { path: string; untilSend: boolean };
   targetProvider?: string;
   targetConfig?: AgentPrompt["targetConfig"];
   text: string;
@@ -36,6 +38,7 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  removedEditor: undefined,
   targetProvider: undefined,
   targetConfig: undefined,
   text: "",
