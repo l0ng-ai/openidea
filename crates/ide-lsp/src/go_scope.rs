@@ -183,7 +183,7 @@ pub(crate) fn word_ranges(text: &str, word: &str) -> Vec<Range> {
 /// The package clause of Go source: the name after `package`, `None` when the
 /// file has none.
 pub(crate) fn package_of(text: &str) -> Option<&str> {
-    text.lines().find_map(|line| line.trim().strip_prefix("package ")?.trim().split_whitespace().next())
+    text.lines().find_map(|line| line.trim().strip_prefix("package ")?.split_whitespace().next())
 }
 
 /// Whether `text` names `word` qualified (as `x.Word`) anywhere.
