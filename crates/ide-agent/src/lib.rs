@@ -4279,6 +4279,11 @@ impl AgentManager {
 
     /// Renames the task. A blank title clears the custom name: the title from before
     /// the user named it comes back, and the agent's own later titles apply again.
+    /// The agent's own id for task `id`'s session (what its CLI resumes), once it has one.
+    pub fn session_id(&self, id: &str) -> IdeResult<Option<String>> {
+        Ok(self.task(id)?.state.lock().session_id.clone())
+    }
+
     pub fn rename(&self, id: &str, title: &str) -> IdeResult<()> {
         let title = title.trim();
         let task = self.task(id)?;
