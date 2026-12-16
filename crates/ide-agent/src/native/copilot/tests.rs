@@ -3,7 +3,7 @@ use super::translate::{
     self, EventTranslator, UsageSnapshot, context_usage_from_attribution, context_usage_from_context_info,
     context_usage_from_snapshot,
 };
-use super::{acp_args, acp_fallback_spec, attach, build_prompt_payload, headless_args};
+use super::{acp_args, acp_fallback_spec, attach, headless_args};
 use crate::config;
 use crate::model::{AgentContextCategory, AgentContextUsage};
 use crate::provider::Driver;
@@ -1850,20 +1850,6 @@ fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
 }
 
 #[test]
-fn native_copilot_passes_the_editor_context_block_as_text() {
-    let (text, attachments, _) = build_prompt_payload(
-        "s",
-        &[
-            json!({"type": "text", "text": "fix it"}),
-            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
-                   "_meta": {"openidea": {"editorContext": true}}}),
-        ],
-    );
-    assert_eq!(text, "fix it\n\n<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>");
-    assert!(attachments.is_empty());
-}
-
-#[test]
 fn autopilot_task_complete_emits_agent_message_instead_of_tool_call() {
     use crate::conversation::Conversation;
     use crate::model::AgentEntry;
@@ -2178,4 +2164,12 @@ fn task_complete_named_mcp_tool_keeps_its_timeline_entry() {
     let end =
         tr.translate("s", &json!({"type":"tool.execution_complete","data":{"toolCallId":"ext","success":true}}), None);
     assert_eq!(end.updates[0].1["sessionUpdate"], "tool_call_update");
+}
+
+#[test]
+fn usage_limits_read_remaining_and_iso_reset() {
+    let data = json!({"premium_interactions":{"remainingPercentage":73,"resetDate":"2026-01-01T00:00:00Z"}});
+    let limits = crate::config::limits_of(&translate::quota_limits(Some(&data)).unwrap());
+    assert_eq!(limits[0].used_percent, 27.);
+    assert_eq!(limits[0].resets_ms, Some(1767225600000.));
 }

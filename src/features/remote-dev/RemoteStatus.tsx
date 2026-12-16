@@ -134,6 +134,16 @@ export function RemoteStatus() {
         ...(transportItems.length > 0 ? [{ kind: "separator" as const }] : []),
         { kind: "action", action: "remote.connect" },
         { kind: "action", action: "remote.settings" },
+        ...(session.target.kind === "ssh" || session.target.kind === "iroh"
+          ? [
+              {
+                kind: "action" as const,
+                action: "mobile.pairRemote",
+                arg: session,
+                label: tx`Pair Mobile Device with ${session.host}…`,
+              },
+            ]
+          : []),
         ...(canMonitorRemoteHost(session) ? [{ kind: "action" as const, action: "remote.showResources" }] : []),
         { kind: "action", action: "remote.reloadEnvironment" },
         { kind: "separator" },

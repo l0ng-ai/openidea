@@ -879,6 +879,10 @@ impl CopilotShim {
             "session/set_config_option" => self.set_config(&params).await,
             "session/prompt" => self.prompt(&params, false).await,
             "_openidea/steer" => self.prompt(&params, true).await,
+            "_openidea/usage_limits" => {
+                let result = self.call("account.getQuota", json!({})).await?;
+                Ok(translate::quota_limits(result.get("quotaSnapshots")).unwrap_or_default())
+            }
             "_openidea/context_usage" => self.context_usage(&params).await,
             "_openidea/stop_task" => self.stop_task(&params).await,
             "session/close" => self.close_session(&params).await,

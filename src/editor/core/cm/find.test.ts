@@ -163,6 +163,17 @@ describe("whole-file regex navigation", () => {
     }
   });
 
+  it.each([
+    ["$", "a", "a;\n", 2],
+    ["^$", "a\n", "a\n;\n", 4],
+  ] as const)("keeps the caret in bounds when replacing %s with CRLF at EOF", (search, doc, expected, caret) => {
+    const v = make(doc, { search, regexp: true, replace: ";\\r\\n" });
+    expect(findNext(v, { includeCurrent: true })).toBe(true);
+    expect(replaceNext(v)).toBe(true);
+    expect(v.state.doc.toString()).toBe(expected);
+    expect(sel(v)).toEqual([caret, caret]);
+  });
+
   it("stops as soon as the previous match ends at the caret", () => {
     const v = make("foo\nbar", { search: "foo|bar", regexp: true });
     v.dispatch({ selection: EditorSelection.cursor(3) });
