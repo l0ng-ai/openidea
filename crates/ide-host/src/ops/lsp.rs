@@ -988,11 +988,21 @@ fn map_revision_references(refs: &mut References, revision: &str, working: &str,
     // One diff of the file's two texts, shared by every hit: re-running it per
     // location would diff the whole file again for each result.
     let lines = LineMap::new(revision, working);
-    for location in refs.locations.iter_mut().chain(refs.classified.iter_mut().map(|hit| &mut hit.location)) {
-        if location.path.as_ref() == path {
-            lines.map_range(revision, &mut location.range);
+    let revision_lines = lines.ops.last().map_or(0, |op| op.old_range().end);
+    let map = |location: &mut Location| {
+        if location.path.as_ref() != path {
+            return true;
         }
-    }
+        // A server can also return hits from the on-disk file. A row beyond
+        // the blob cannot be a revision hit. Clamping it invents a usage.
+        if location.range.start.line as usize >= revision_lines {
+            return false;
+        }
+        lines.map_range(revision, &mut location.range);
+        true
+    };
+    refs.locations.retain_mut(map);
+    refs.classified.retain_mut(|hit| map(&mut hit.location));
 }
 
 /// Find Usages inside a Git revision's blob: the blob's text is swapped onto
@@ -4635,6 +4645,34 @@ mod revision_tests {
         assert_eq!(refs.locations.len(), 1);
         assert_eq!(refs.locations[0].range.start.line, 2);
         assert_eq!(refs.locations[0].range, Range::new(Pos::new(2, 12), Pos::new(2, 18)));
+    }
+
+    #[test]
+    fn a_hit_beyond_the_revision_cannot_be_mapped_to_its_last_row() {
+        use super::*;
+        let revision = "b.Handle()\n";
+        let working = "intro\nstart()\nreturn b.Handle()\nend\n";
+        let path = Path::new("service.go");
+        let mut refs = References::default();
+        for line in [0, 1, 4] {
+            let location = Location {
+                path: path.to_path_buf().into(),
+                range: Range::new(Pos::new(line, 2), Pos::new(line, 8)),
+                uri: None,
+            };
+            refs.locations.push(location.clone());
+            refs.classified.push(ClassifiedReference {
+                location,
+                kind: ReferenceKind::Unknown,
+                access: None,
+                text: None,
+            });
+        }
+        map_revision_references(&mut refs, revision, working, path);
+        assert_eq!(refs.locations.len(), 1);
+        assert_eq!(refs.classified.len(), 1);
+        assert_eq!(refs.locations[0].range, Range::new(Pos::new(2, 9), Pos::new(2, 15)));
+        assert_eq!(refs.classified[0].location.range, refs.locations[0].range);
     }
 
     #[test]
