@@ -32,6 +32,96 @@ pub fn widens_access(params: &Value) -> bool {
     tool.and_then(|t| t.pointer("/rawInput/networkApprovalContext")).is_some_and(|c| !c.is_null())
 }
 
+fn is_posix_shell(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    matches!(base, "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "fish")
+}
+
+fn is_cmd_shell(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    matches!(base.as_str(), "cmd" | "cmd.exe")
+}
+
+fn is_powershell(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    matches!(base, "powershell" | "pwsh")
+}
+
+fn is_posix_short_flag(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('-').or_else(|| word.strip_prefix('+')) else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// If `words` invokes a known shell to run an inline script (`sh -e -c <script>`, `cmd /c <script>`,
+/// `pwsh -Command <script>`), returns `(script, has_trailing_args)`.
+fn unwrap_shell_script<'a>(words: &[&'a str]) -> Option<(&'a str, bool)> {
+    let (&program, rest) = words.split_first()?;
+    if is_posix_shell(program) {
+        let mut i = 0;
+        while i < rest.len() {
+            let w = rest[i];
+            if w == "-o" || w == "+o" {
+                i += 2;
+                continue;
+            }
+            if is_posix_short_flag(w) {
+                if w.starts_with('-') && w[1..].contains('c') {
+                    let script = rest.get(i + 1)?;
+                    return Some((script, i + 2 < rest.len()));
+                }
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        return None;
+    }
+    if is_cmd_shell(program) {
+        let mut i = 0;
+        while i < rest.len() {
+            let w = rest[i];
+            if w.eq_ignore_ascii_case("/c") || w.eq_ignore_ascii_case("/k") {
+                let script = rest.get(i + 1)?;
+                return Some((script, i + 2 < rest.len()));
+            }
+            if w.starts_with('/') && w.len() <= 3 {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        return None;
+    }
+    if is_powershell(program) {
+        let mut i = 0;
+        while i < rest.len() {
+            let w = rest[i];
+            if w.eq_ignore_ascii_case("-c") || w.eq_ignore_ascii_case("-command") {
+                let script = rest.get(i + 1)?;
+                return Some((script, i + 2 < rest.len()));
+            }
+            if w.starts_with('-') && w.len() > 1 && w[1..].bytes().all(|b| b.is_ascii_alphabetic()) {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        return None;
+    }
+    None
+}
+
+fn quote_arg(word: &str) -> String {
+    if !word.is_empty() && !word.chars().any(|c| c.is_whitespace() || matches!(c, '\'' | '"')) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
 pub(crate) fn command_from_value(val: &Value) -> Option<String> {
     match val {
         Value::String(s) => {
@@ -39,18 +129,93 @@ pub(crate) fn command_from_value(val: &Value) -> Option<String> {
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
         Value::Array(items) => {
-            let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            let words: Option<Vec<&str>> = items.iter().map(Value::as_str).collect();
+            let words = words?;
             if words.is_empty() {
                 return None;
             }
-            let cmd = match words.as_slice() {
-                [_, flag, script] if flag.starts_with('-') && flag.ends_with('c') => (*script).trim().to_owned(),
-                _ => words.join(" ").trim().to_owned(),
+            let cmd = match unwrap_shell_script(&words) {
+                Some((script, false)) => script.trim().to_owned(),
+                _ => words.iter().map(|w| quote_arg(w)).collect::<Vec<_>>().join(" ").trim().to_owned(),
             };
             (!cmd.is_empty()).then_some(cmd)
         }
         _ => None,
     }
+}
+
+/// Tokenizes a single subcommand into shell words (handling simple single/double quotes)
+/// so blacklist evaluation can inspect inline scripts passed to `sh -c`, `bash -lc`, etc.
+fn split_shell_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if q == '"'
+                && c == '\\'
+                && let Some(&next) = chars.peek()
+            {
+                cur.push(next);
+                chars.next();
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                in_word = true;
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            _ => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words
+}
+
+/// Collects inline scripts wrapped inside shell `-c`/`/c`/`-Command` invocations for blacklist matching.
+fn wrapped_scripts(subcommands: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for &sub in subcommands {
+        let owned = split_shell_words(sub);
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        if let Some((script, _)) = unwrap_shell_script(&refs) {
+            let trimmed = script.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_owned());
+                for inner in split_subcommands(trimmed) {
+                    let inner = inner.trim();
+                    if !inner.is_empty() && inner != trimmed {
+                        out.push(inner.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Checks whether a single pattern matches `command` using prefix + glob rules:
@@ -340,17 +505,18 @@ pub fn evaluate_command(command: &str, settings: &AgentSecuritySettings) -> Poli
         return PolicyDecision::AskUser;
     }
     let subcommands = split_subcommands(cmd);
+    let inner_scripts = wrapped_scripts(&subcommands);
 
-    let normalized: Vec<String> =
-        std::iter::once(cmd).chain(subcommands.iter().copied()).map(normalized_for_blocking).collect();
+    let all_candidates =
+        || std::iter::once(cmd).chain(subcommands.iter().copied()).chain(inner_scripts.iter().map(String::as_str));
+    let normalized: Vec<String> = all_candidates().map(normalized_for_blocking).collect();
     for pat in &settings.blocked_commands {
         let pat = pat.trim();
         if pat.is_empty() {
             continue;
         }
         let normalized_pat = normalized_for_blocking(pat);
-        if matches_command(pat, cmd)
-            || subcommands.iter().any(|sub| matches_command(pat, sub))
+        if all_candidates().any(|c| matches_command(pat, c))
             || normalized.iter().any(|c| matches_command(&normalized_pat, c))
         {
             return PolicyDecision::Blocked(pat.to_owned());
@@ -596,5 +762,36 @@ mod tests {
         let plain = json!({ "toolCall": { "title": "Run git status", "kind": "execute",
             "rawInput": { "command": "git status" } } });
         assert!(!widens_access(&plain));
+    }
+
+    #[test]
+    fn array_command_parsing_blocks_non_shell_allowlist_and_extra_flag_blacklist_bypasses() {
+        let settings = AgentSecuritySettings { allowed_commands: vec!["git status".into()], ..Default::default() };
+
+        // Non-shell 3-element array must NOT be unwrapped as `-c <script>` to match allowlist.
+        let py = json!(["python3", "-c", "git status"]);
+        let py_cmd = command_from_value(&py).unwrap();
+        assert_eq!(evaluate_command(&py_cmd, &settings), PolicyDecision::AskUser);
+
+        // Multi-flag shell wrappers must still unwrap to hit the blacklist.
+        for arr in [
+            json!(["/bin/sh", "-e", "-c", "rm -rf /"]),
+            json!(["/bin/bash", "-l", "-c", "rm -rf /"]),
+            json!(["/bin/sh", "-c", "rm -rf /", "arg0"]),
+            json!(["cmd.exe", "/c", "rm -rf /"]),
+        ] {
+            let cmd = command_from_value(&arr).unwrap();
+            assert!(
+                matches!(evaluate_command(&cmd, &settings), PolicyDecision::Blocked(_)),
+                "expected Blocked for {arr:?} -> {cmd:?}"
+            );
+        }
+
+        // Trailing positional args on shell -c must NOT be auto-allowed.
+        let extra_arg = command_from_value(&json!(["/bin/sh", "-c", "git status", "arg0"])).unwrap();
+        assert_eq!(evaluate_command(&extra_arg, &settings), PolicyDecision::AskUser);
+
+        // Non-string array elements fail closed to None (AskUser).
+        assert_eq!(command_from_value(&json!(["/bin/sh", "-c", "git status", 42])), None);
     }
 }

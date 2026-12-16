@@ -622,9 +622,23 @@ impl Translator {
         };
         (!limits.is_empty()).then(|| Update {
             session: self.root.clone(),
-            update: json!({ "sessionUpdate": LIMITS_UPDATE, "limits": limits }),
+            update: json!({ "sessionUpdate": LIMITS_UPDATE, "limits": limits, "partial": true }),
         })
     }
+}
+
+// get_usage already returns percentages. Stream events above use fractions.
+pub(super) fn usage_limits(response: &Value) -> Value {
+    let mut limits = Vec::new();
+    for name in ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] {
+        let w = &response["rate_limits"][name];
+        if let Some(used) = w["utilization"].as_f64() {
+            limits.push(
+                json!({"window":name, "usedPercent":used, "resetsMs":crate::config::reset_date_ms(&w["resets_at"])}),
+            );
+        }
+    }
+    json!({"limits":limits, "partial":true})
 }
 
 fn chunk(session: &str, thought: bool, text: &str) -> Update {

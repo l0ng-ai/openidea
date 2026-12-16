@@ -6,7 +6,7 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { call, commands, type FileProbe } from "@/platform/ipc";
+import { call, commands, isErrorKind, type FileProbe } from "@/platform/ipc";
 import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
@@ -254,8 +254,12 @@ export function activate(): () => void {
       id: "viewers.hex",
       order: 50,
       resolve: async (path) => {
-        const found = await probe(path);
-        return wantsHexView(found) ? binaryInput(path, found) : null;
+        // A file that doesn't exist yet (one a template is about to create) isn't binary.
+        const found = await probe(path).catch((e: unknown) => {
+          if (isErrorKind(e, "notFound")) return null;
+          throw e;
+        });
+        return found && wantsHexView(found) ? binaryInput(path, found) : null;
       },
     }),
     registerTextEditorWrapper({

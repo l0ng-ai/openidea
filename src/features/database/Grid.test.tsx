@@ -8,7 +8,7 @@ import { ContextMenuHost } from "@/ui";
 import { within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { DataView } from "./DataView";
-import { Grid, gridRowHeight } from "./Grid";
+import { boundRange, Grid, gridRowHeight } from "./Grid";
 import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
@@ -1659,5 +1659,347 @@ describe("revealing a cell", () => {
     expect(selected()).toEqual(["Alice"]);
     rerender(<DataView {...props} revealCell={{ row: 2, col: 1 }} />);
     expect(selected()).toEqual(["Paris"]);
+  });
+});
+
+describe("selection and editor bounds when rows shrink", () => {
+  const columns = [
+    { name: "name", type: "text" },
+    { name: "amount", type: "int" },
+  ];
+  const rows = [
+    ["Alice", "10"],
+    ["Bob", "20"],
+    ["Carol", "30"],
+  ];
+
+  it("clears an out-of-bounds selection when a local filter hides the selected row without calling value out of bounds", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <DataView
+        columns={columns}
+        rowCount={rows.length}
+        value={(r, c) => rows[r]![c]!}
+        panel="aggregates"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[5]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    grid.focus();
+    const source = { ...getContext() };
+    expect(isActionEnabled(getAction("db.setCellNull")!, source)).toBe(true);
+
+    // Filter to Alice only: row 2 (Carol) is now out of bounds of the 1-row filtered view.
+    fireEvent.click(screen.getByRole("button", { name: "Filter name" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of name" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "Alice" }));
+
+    expect(screen.getByText("Select a cell")).toBeTruthy();
+    expect(isActionEnabled(getAction("db.setCellNull")!, source)).toBe(false);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(writeText).not.toHaveBeenCalled();
+    expect(onEdit).not.toHaveBeenCalled();
+
+    // Clearing the filter does not resurrect the dropped row-2 selection.
+    fireEvent.click(screen.getByRole("button", { name: "Clear local filter" }));
+    expect(screen.getAllByRole("gridcell").filter((c) => c.getAttribute("aria-selected") === "true")).toEqual([]);
+  });
+
+  it("clips a multi-row selection to the remaining rows so Aggregates, Copy and Set NULL never touch out-of-bounds rows", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    const groupedRows = [
+      ["A", "10"],
+      ["A", "20"],
+      ["B", "30"],
+    ];
+    render(
+      <DataView
+        columns={columns}
+        rowCount={groupedRows.length}
+        value={(r, c) => groupedRows[r]?.[c] ?? null}
+        panel="aggregates"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    // Select all 3 rows in the `amount` column (10, 20, 30).
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[5]!);
+    fireEvent.mouseUp(window);
+    grid.focus();
+
+    // Filter down to group A (2 rows) in one step.
+    fireEvent.click(screen.getByRole("button", { name: "Filter name" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of name" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "A" }));
+
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("Count").nextElementSibling?.textContent).toBe("2");
+    expect(within(table).getByText("Sum").nextElementSibling?.textContent).toBe("30");
+
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("10\n20");
+
+    act(() => grid.focus());
+    await act(async () => void (await executeAction("db.setCellNull")));
+    expect(onEdit.mock.calls).toEqual([
+      [0, 1, null],
+      [1, 1, null],
+    ]);
+  });
+
+  it("drops out-of-bounds Ctrl-selected rows in DataView without shifting selection onto unselected rows", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const fourRows = [
+      ["A", "10"],
+      ["A", "20"],
+      ["A", "30"],
+      ["B", "40"],
+    ];
+    const { rerender } = render(
+      <DataView
+        columns={columns}
+        rowCount={fourRows.length}
+        value={(r, c) => fourRows[r]![c]!}
+        panel="aggregates"
+        onPanelChange={() => {}}
+      />,
+    );
+    const rowNumbers = () =>
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => row.firstElementChild as HTMLElement);
+    // Select row 0, then Ctrl-click row 1 and row 3 (leaving row 2 unselected; row 3 leads).
+    fireEvent.mouseDown(rowNumbers()[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rowNumbers()[1]!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rowNumbers()[3]!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+
+    // Filter to A (3 rows): lead row 3 disappears, rows 0 and 1 stay selected, row 2 stays unselected.
+    fireEvent.click(screen.getByRole("button", { name: "Filter name" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of name" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "A" }));
+
+    const selectedTexts = () =>
+      screen
+        .getAllByRole("gridcell")
+        .filter((c) => c.getAttribute("aria-selected") === "true")
+        .map((c) => c.textContent);
+    expect(selectedTexts()).toEqual(["A", "10", "A", "20"]);
+    expect(within(screen.getByRole("table")).getByText("Count").nextElementSibling?.textContent).toBe("4");
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("A\t10\nA\t20");
+
+    // Now select row 2 (extra) then Ctrl-click row 0 (lead in bounds), and shrink rowCount to 2:
+    // the out-of-bounds extra row 2 is dropped while lead row 0 remains selected.
+    fireEvent.click(screen.getByRole("button", { name: "Clear local filter" }));
+    fireEvent.mouseDown(rowNumbers()[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rowNumbers()[0]!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    const twoRows = fourRows.slice(0, 2);
+    rerender(
+      <DataView
+        columns={columns}
+        rowCount={twoRows.length}
+        value={(r, c) => twoRows[r]![c]!}
+        panel="aggregates"
+        onPanelChange={() => {}}
+      />,
+    );
+    expect(selectedTexts()).toEqual(["A", "10"]);
+    expect(within(screen.getByRole("table")).getByText("Count").nextElementSibling?.textContent).toBe("2");
+  });
+
+  it("clears DataView side panel safely when rowCount shrinks to 0 with Value panel and rowState", () => {
+    const rowState = vi.fn((r: number) => {
+      if (r === undefined || r < 0 || r >= rows.length) throw new Error(`out of bounds rowState(${String(r)})`);
+      return null;
+    });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <DataView
+          columns={columns}
+          rowCount={rows.length}
+          value={(r, c) => rows[r]![c]!}
+          panel="value"
+          onPanelChange={() => {}}
+          searchOpen={open}
+          onSearchOpenChange={setOpen}
+          editable
+          onEdit={vi.fn()}
+          rowState={rowState}
+        />
+      );
+    }
+    render(<Harness />);
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    expect(screen.getByRole("textbox", { name: "Value of name" })).toBeTruthy();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Search in results" }), { target: { value: "no-such-row" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Filter rows" }));
+    expect(screen.getByText("Select a cell")).toBeTruthy();
+  });
+
+  it("clears selection and ignores navigation/edit/copy keys when rowCount shrinks to 0", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onSelectionChange = vi.fn();
+    const onEdit = vi.fn();
+    const { rerender } = render(
+      <Grid
+        columns={columns}
+        rowCount={2}
+        value={(r, c) => rows[r]![c]!}
+        editable
+        onEdit={onEdit}
+        onSelectionChange={onSelectionChange}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+
+    rerender(
+      <Grid
+        columns={columns}
+        rowCount={0}
+        value={(r, c) => rows[r]![c]!}
+        editable
+        onEdit={onEdit}
+        onSelectionChange={onSelectionChange}
+      />,
+    );
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    expect(writeText).not.toHaveBeenCalled();
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("closes an active editor when its row is removed without editing out of bounds", () => {
+    const onEdit = vi.fn();
+    const { rerender } = render(
+      <Grid columns={columns} rowCount={3} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[4]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter", shiftKey: true });
+    expect(screen.getByRole("dialog", { name: "Edit name" })).toBeTruthy();
+
+    // Row 2 is removed while the edit dialog is open.
+    rerender(<Grid columns={columns} rowCount={1} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />);
+    expect(screen.queryByRole("dialog", { name: "Edit name" })).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+
+    // Growing rowCount back does not reopen the dismissed dialog.
+    rerender(<Grid columns={columns} rowCount={3} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />);
+    expect(screen.queryByRole("dialog", { name: "Edit name" })).toBeNull();
+  });
+
+  it("ignores an async full-cell edit load that resolves after its row disappears", async () => {
+    let resolveLoad!: (cells: string[]) => void;
+    const loadFull = vi.fn(
+      () =>
+        new Promise<string[]>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const onEdit = vi.fn();
+    const { rerender } = render(
+      <Grid
+        columns={columns}
+        rowCount={3}
+        value={(r, c) => rows[r]![c]!}
+        truncated={(r, c) => (r === 2 && c === 0 ? 5000 : null)}
+        loadFull={loadFull}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    fireEvent.doubleClick(screen.getAllByRole("gridcell")[4]!);
+    expect(loadFull).toHaveBeenCalledExactlyOnceWith([{ row: 2, col: 0 }]);
+
+    // Row 2 vanishes before loadFull resolves, even if rowCount grows back before settlement.
+    rerender(
+      <Grid
+        columns={columns}
+        rowCount={1}
+        value={(r, c) => rows[r]![c]!}
+        truncated={(r, c) => (r === 2 && c === 0 ? 5000 : null)}
+        loadFull={loadFull}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    rerender(
+      <Grid
+        columns={columns}
+        rowCount={3}
+        value={(r, c) => rows[r]![c]!}
+        truncated={(r, c) => (r === 2 && c === 0 ? 5000 : null)}
+        loadFull={loadFull}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    await act(async () => {
+      resolveLoad(["line1\nline2"]);
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it("boundRange clips blocks, filters extra rows, and promotes surviving Ctrl-selected rows", () => {
+    const inBounds = { top: 0, bottom: 1, left: 0, right: 1, lead: { row: 1, col: 0 }, rows: [0] };
+    expect(boundRange(inBounds, 2, 2)).toBe(inBounds);
+    expect(boundRange(inBounds, 0, 2)).toBeNull();
+    expect(boundRange({ top: 0, bottom: 0, left: 0, right: 1, lead: { row: 0, col: 1 }, rows: [2] }, 2, 2)).toEqual({
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 1,
+      lead: { row: 0, col: 1 },
+    });
+    expect(boundRange({ top: 3, bottom: 3, left: 0, right: 1, lead: { row: 3, col: 1 }, rows: [0, 1] }, 3, 2)).toEqual({
+      top: 1,
+      bottom: 1,
+      left: 0,
+      right: 1,
+      lead: { row: 1, col: 1 },
+      rows: [0],
+    });
+    expect(boundRange({ top: 2, bottom: 2, left: 0, right: 1, lead: { row: 2, col: 1 }, rows: [0] }, 2, 2)).toEqual({
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 1,
+      lead: { row: 0, col: 1 },
+    });
   });
 });

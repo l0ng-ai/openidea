@@ -11,6 +11,7 @@ import {
   phoneDisconnect,
   phoneHostConnect,
   phoneHostForget,
+  phonePair,
   phoneStatus,
   reopenOnPhone,
   routeToDesktop,
@@ -34,6 +35,7 @@ vi.mock("./route", async (original) => ({
   phoneConnect: vi.fn(),
   phoneHostConnect: vi.fn(),
   phoneHostForget: vi.fn(),
+  phonePair: vi.fn(),
   routeToDesktop: vi.fn(),
   reopenOnPhone: vi.fn(),
 }));
@@ -74,9 +76,9 @@ it("waits for a choice and connects only to the selected desktop even when names
   expect(phoneConnect).toHaveBeenCalledOnce();
 });
 
-async function desktopWithRecentHost() {
+async function desktopWithRecentHost(hosts: string[] = []) {
   const path = "ssh://box/work/app";
-  vi.mocked(phoneStatus).mockResolvedValue({ desktops: desktops.slice(0, 1), hosts: [], connected: false });
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: desktops.slice(0, 1), hosts, connected: false });
   vi.mocked(phoneConnect).mockResolvedValueOnce({
     id: "first-id",
     desktop: "Laptop",
@@ -90,7 +92,8 @@ async function desktopWithRecentHost() {
     .mockResolvedValue([]);
   const open = vi.spyOn(commands, "openProject");
   mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  const row = (await screen.findByText("Laptop")).parentElement!.parentElement!;
+  fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
   const allow = await screen.findByRole("button", { name: "Allow" });
   return { allow, open, path };
 }
@@ -114,6 +117,17 @@ it("connects directly after allowing a recent SSH host without opening the deskt
   expect(phoneHostConnect).toHaveBeenCalledExactlyOnceWith("box");
   expect(allowHost).toHaveBeenCalledWith(path);
   expect(open).not.toHaveBeenCalled();
+});
+
+it("replaces a scanned name in the picker when Allow saves its SSH alias", async () => {
+  const { allow } = await desktopWithRecentHost(["build-box"]);
+  vi.mocked(allowHost).mockResolvedValueOnce("box");
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: desktops.slice(0, 1), hosts: ["box"], connected: false });
+  vi.mocked(phoneHostConnect).mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(allow);
+  fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+  await screen.findByText("box");
+  expect(screen.queryByText("build-box")).toBeNull();
 });
 
 it("does not interrupt a project that started opening during SSH setup", async () => {
@@ -141,9 +155,9 @@ it("does not switch to a host after leaving the picker during SSH setup", async 
     }),
   );
   fireEvent.click(allow);
-  fireEvent.click(screen.getByRole("button", { name: "Pair with Another Computer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Pair with a Computer or Remote Host" }));
   await act(async () => finish("box"));
-  expect(screen.getByText("Pair with Your Computer")).toBeTruthy();
+  expect(screen.getByText("Pair with a Computer or Remote Host")).toBeTruthy();
   expect(phoneHostConnect).not.toHaveBeenCalled();
 });
 
@@ -158,10 +172,45 @@ it("offers a saved direct host even without a paired computer", async () => {
   expect(phoneConnect).not.toHaveBeenCalled();
 });
 
+it("forgets a revoked host from the failed connection screen", async () => {
+  vi.mocked(phoneStatus)
+    .mockResolvedValueOnce({ desktops: [], hosts: ["box"], connected: false })
+    .mockResolvedValue({ desktops: [], hosts: [], connected: false });
+  vi.mocked(phoneHostConnect).mockRejectedValueOnce(new Error("this device is not paired"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  await screen.findByText("this device is not paired");
+  fireEvent.click(screen.getByRole("button", { name: "Forget This Host" }));
+  expect(phoneHostForget).toHaveBeenCalledExactlyOnceWith("box");
+  await screen.findByLabelText("Pairing code");
+});
+
 it("starts with pairing when there are no saved connections", async () => {
   vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [], connected: false });
   mount();
-  await screen.findByText("Pair with Your Computer");
+  await screen.findByText("Pair with a Computer or Remote Host");
+  expect(phoneConnect).not.toHaveBeenCalled();
+});
+
+it("lists a newly scanned host under Direct Connections without pairing a desktop", async () => {
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [], connected: false });
+  vi.mocked(phonePair).mockResolvedValueOnce({
+    id: "id",
+    desktop: "box",
+    host: true,
+    commands: [],
+    os: "linux",
+    home: "/",
+  });
+  vi.spyOn(commands, "recentProjects").mockResolvedValue([]);
+  mount();
+  fireEvent.change(await screen.findByLabelText("Pairing code"), { target: { value: "openidea-pair:example" } });
+  fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connections" }));
+  await screen.findByText("Direct Connections");
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await screen.findByText("offline");
+  expect(phoneHostConnect).toHaveBeenCalledExactlyOnceWith("box");
   expect(phoneConnect).not.toHaveBeenCalled();
 });
 

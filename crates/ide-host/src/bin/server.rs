@@ -119,9 +119,16 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
         } else if let Some(v) = arg.strip_prefix("--home=") {
             home_override = Some(PathBuf::from(v));
         } else if arg == "--token" {
-            auth_token = Some(next_val(&mut i, "--token")?);
+            let token = next_val(&mut i, "--token")?;
+            if token.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
+            auth_token = Some(token);
             no_auth = false;
         } else if let Some(v) = arg.strip_prefix("--token=") {
+            if v.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
             auth_token = Some(v.to_owned());
             no_auth = false;
         } else if arg == "--no-auth" {
@@ -527,6 +534,37 @@ fn add_daemon_commands(
                 return Err(denied());
             }
             phones.revoke(&device)
+        }
+    });
+    let mobile = phones.clone();
+    dispatcher.add("pair_mobile_start", TrustClass::OutsideRestricted, move |c| {
+        let phones = mobile.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let listener = phones.listener().await?;
+            let (ticket, left, request_id) = listener.mobile_ticket(std::time::Duration::from_secs(300)).await;
+            let text = ticket.encode();
+            let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+            let svg = qr.render::<qrcode::render::svg::Color>().quiet_zone(true).min_dimensions(240, 240).build();
+            Ok(serde_json::json!({
+                "requestId": request_id, "ticket": text, "qrSvg": svg,
+                "expiresInSecs": left.as_secs(), "desktop": ticket.desktop,
+            }))
+        }
+    });
+    let cancelling = phones.clone();
+    dispatcher.add("pair_mobile_cancel", TrustClass::Always, move |c| {
+        let phones = cancelling.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let request_id = c.arg("requestId")?;
+            phones.listener().await?.cancel_mobile_ticket(request_id);
+            Ok(())
         }
     });
     let pairing = phones.clone();
