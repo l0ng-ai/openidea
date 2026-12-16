@@ -291,9 +291,11 @@ export class EditorSlot {
             showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
             return;
           }
-          // Blank editor space outside the content DOM (below the last line, beside a short
-          // line) still belongs to the editor menu, not the generic text-field menu.
-          if (view.contentDOM.contains(e.target as Node)) return;
+          // The content DOM's own handler opens the menu over text. Widgets that ignore events
+          // (Code Vision rows, inlay hints) and blank space beside or below the text leave it
+          // unhandled; they still belong to the editor menu, not the generic text-field menu.
+          const target = e.target instanceof Element ? e.target : null;
+          if (!target || !view.scrollDOM.contains(target) || target.closest("input, textarea")) return;
           this.host.onContextMenu(this, e);
         };
         view.dom.addEventListener("contextmenu", onContextMenu);
