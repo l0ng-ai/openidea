@@ -153,7 +153,11 @@ function previewVars(
       vars["--syn-variable"] = "var(--syn-php-variable)";
       vars["--syn-function-call"] = "var(--syn-php-function-call)";
     }
-    for (const [key, value] of overrideDeclarations(schemeLanguageAttributes(id, customs), language)) vars[key] = value;
+    for (const [key, value] of overrideDeclarations(
+      schemeLanguageAttributes(id, customs, redGreen || !!themeTokens),
+      language,
+    ))
+      vars[key] = value;
     for (const [key, value] of overrideDeclarations(o, language)) vars[key] = value;
   }
   return vars as CSSProperties;

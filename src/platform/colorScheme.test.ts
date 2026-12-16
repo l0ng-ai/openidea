@@ -509,6 +509,23 @@ describe("color schemes", () => {
     });
   });
 
+  it.each(["csharp", "rust"])("respects the accessible palette and followed theme in %s", (language) => {
+    const keyword = `${language}.keyword`;
+    const theme = { "--syn-keyword": "#111abc" };
+    expect(resolvedAttribute("dark", keyword, {}, false, theme).foreground).toBe("#111abc");
+    for (const id of ["light", "dark", "dark-hc", "solarized-light", "solarized-dark"] as const) {
+      expect(resolvedAttribute(id, keyword, {}, true).foreground).toBe(
+        schemeTokens(id, undefined, true).get("--syn-keyword"),
+      );
+    }
+    const root = document.createElement("div");
+    root.dataset.theme = "light";
+    root.dataset.redGreen = "";
+    expect(schemeCss("dark", undefined, root)).not.toContain("data-language=");
+    const edits = { dark: { [keyword]: { foreground: "#223344" } } };
+    expect(schemeCss("dark", edits, root)).toContain("--syn-keyword: #223344 !important");
+  });
+
   it("resolves a followed plugin theme's tokens under the user's overrides", () => {
     // A plugin theme with italic comments: the attribute shows italic, so clearing it saves an override.
     const theme = { "--syn-comment": "#5c6370", "--syn-comment-style": "italic", "--syn-doc-comment": "#98c379" };

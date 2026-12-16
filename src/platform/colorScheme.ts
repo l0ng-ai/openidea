@@ -1115,9 +1115,14 @@ const LANGUAGE_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
  * JetBrains IDE (Rider's C#, RustRover's Rust) for the scheme or, imported, its parent, under the
  * imported scheme's own.
  */
-export function schemeLanguageAttributes(id: string, customs: CustomColorSchemes = {}): LanguageAttributes | undefined {
+export function schemeLanguageAttributes(
+  id: string,
+  customs: CustomColorSchemes = {},
+  useThemePalette = false,
+): LanguageAttributes | undefined {
   const custom = customs[id];
-  if (!custom) return LANGUAGE_DEFAULTS[id];
+  // The red-green variant and followed plugin themes supply their own syntax palettes.
+  if (!custom) return useThemePalette ? undefined : LANGUAGE_DEFAULTS[id];
   const defaults = LANGUAGE_DEFAULTS[custom.parent];
   return defaults ? { ...defaults, ...custom.attributes } : custom.attributes;
 }
@@ -1371,7 +1376,10 @@ export function resolvedAttribute(
         if (color) vars.set(`--syn-${role}`, color);
       }
     }
-    const scoped = overrideDeclarations(schemeLanguageAttributes(id, customSchemes(customs)), attr.language);
+    const scoped = overrideDeclarations(
+      schemeLanguageAttributes(id, customSchemes(customs), redGreen || !!themeTokens),
+      attr.language,
+    );
     for (const [key, value] of scoped) vars.set(key, value);
     // Pending edits of the page's other attributes, so an inheriting attribute shows the parent
     // colour the page shows; the attribute's own edit stays its value, not its base.
@@ -1479,7 +1487,11 @@ export function schemeCss(
     .map(([k, v]) => `  ${k}: ${v} !important;`);
   let css = body.length ? `:root {\n${body.join("\n")}\n}\n` : "";
   // A plugin theme keeps its own editor colours in every language, unless a scheme was chosen over it.
-  const languageAttributes = !el?.dataset.pluginTheme || pluginTheme ? schemeLanguageAttributes(id, valid) : undefined;
+  const languageAttributes = schemeLanguageAttributes(
+    id,
+    valid,
+    !!el?.hasAttribute("data-red-green") || (!!el?.dataset.pluginTheme && !pluginTheme),
+  );
   for (const language of Object.values(SCHEME_LANGUAGE_SCOPES)) {
     const scoped = [
       ...overrideDeclarations(languageAttributes, language),
