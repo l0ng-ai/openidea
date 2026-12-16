@@ -51,6 +51,18 @@ pub enum McpUiRequest {
         path: crate::IpcPath,
         line: Option<u32>,
         column: Option<u32>,
+        /// 1-based end of the range to select, exclusive; the window and the host may be of
+        /// different builds in remote development, so the newer fields default.
+        #[serde(default)]
+        end_line: Option<u32>,
+        #[serde(default)]
+        end_column: Option<u32>,
+        /// `None` preserves agent focus and otherwise focuses the editor.
+        #[serde(default)]
+        focus: Option<bool>,
+        /// `None` opens a regular tab.
+        #[serde(default)]
+        preview: Option<bool>,
     },
     AgentRun {
         name: String,
@@ -70,16 +82,10 @@ pub enum McpUiRequest {
     },
     /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
     /// applies the edit to its current list, so a user's pending edit is not overwritten.
-    SetBreakpoint {
-        path: String,
-        breakpoint: McpBreakpoint,
-    },
+    SetBreakpoint { path: String, breakpoint: McpBreakpoint },
     /// Removes breakpoints from the window's own list. With no path, removes every line
     /// breakpoint; with a path but no line, removes all of that file's breakpoints.
-    RemoveBreakpoints {
-        path: Option<String>,
-        line: Option<u32>,
-    },
+    RemoveBreakpoints { path: Option<String>, line: Option<u32> },
     /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
     FlushBreakpoints,
 }
@@ -158,6 +164,10 @@ pub enum IdeEvent {
     /// The Unity Editor that has the project open started, stopped, or changed state.
     UnityEditor {
         state: UnityEditorState,
+    },
+    /// The running Unity Editor's com.unity.pipeline service changed state.
+    UnityPipeline {
+        state: UnityPipelineState,
     },
     /// Files or directories changed on disk (after debouncing, ignore rules applied).
     FsChanged {
@@ -486,6 +496,45 @@ pub enum UnityEditorState {
     },
 }
 
+/// Unity Editor play mode, as the pipeline service reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityPlayMode {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+}
+
+/// The running Unity Editor's com.unity.pipeline service for the project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UnityPipelineState {
+    /// No pipeline service answers for this project.
+    #[default]
+    NotConnected,
+    /// The service answered before and is restarting or reloading the domain.
+    Reconnecting,
+    Connected {
+        play_mode: UnityPlayMode,
+        compiling: bool,
+        /// Unity is reloading the editor domain after compiling or entering Play mode.
+        domain_reload: bool,
+    },
+}
+
+/// The outcome of a Recompile Scripts command sent through the pipeline service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UnityRecompileResult {
+    Completed,
+    UpToDate,
+    Failed {
+        /// Number of compiler errors Unity reported.
+        errors: u32,
+    },
+}
+
 /// See [`IdeEvent::Direnv`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -713,6 +762,17 @@ mod tests {
             json!({"kind": "jvmBackend", "state": {"kind": "degraded", "detail": "x"}})
         );
         assert_eq!(serde_json::to_value(DebugEvent::Capabilities).unwrap(), json!({"kind": "capabilities"}));
+    }
+
+    #[test]
+    fn open_file_request_without_range_focus_and_preview_still_parses() {
+        let request: McpUiRequest =
+            serde_json::from_value(json!({"type": "openFile", "path": "/p/a.rs", "line": 1, "column": 1})).unwrap();
+        let McpUiRequest::OpenFile { line, column, end_line, end_column, focus, preview, .. } = request else {
+            panic!("not an openFile request");
+        };
+        assert_eq!((line, column), (Some(1), Some(1)));
+        assert_eq!((end_line, end_column, focus, preview), (None, None, None, None));
     }
 
     #[test]

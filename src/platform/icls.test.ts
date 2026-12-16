@@ -17,12 +17,21 @@ import { colorSchemeItems } from "@/workbench/quickSwitch";
 import { useProject } from "./project";
 import type { Settings } from "./ipc";
 import { isClientSetting } from "./clientSettings";
+import { languageDefaultsCss } from "@/test/colorScheme";
 
 const fixture = (name: string, ext = "icls") =>
   readFileSync(`src/platform/__fixtures__/colorSchemes/${name}.${ext}`, "utf8");
 beforeAll(() => _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8")));
 
 describe(".icls schemes", () => {
+  it("inherits the C# and Rust palettes when importing a Darcula child", () => {
+    const { scheme } = parseIcls('<scheme name="My dark" parent_scheme="Darcula" />');
+    const css = schemeCss("custom-darcula", undefined, null, { "custom-darcula": scheme });
+    expect(css).toContain('.cm-editor[data-language="C#"]');
+    expect(css).toContain("--syn-keyword: #6c95eb !important");
+    expect(css).toContain("--syn-rust-macro: #4eade5 !important");
+  });
+
   it("round trips Python docstring tags with the Python attribute key and keywords with an extension key", () => {
     const { scheme } = parseIcls(`<scheme name="Python docs"><attributes>
       <option name="PY.DOC_COMMENT_TAG"><value><option name="FOREGROUND" value="123456"/></value></option>
@@ -751,7 +760,7 @@ describe(".icls schemes", () => {
       const deleted = deleteScheme(customs, overrides, id, id);
       expect(deleted).toEqual({ customs: {}, overrides: {}, selected: "theme-default" });
       expect(effectiveScheme(id, root, deleted.customs)).toBe(theme);
-      expect(schemeCss(deleted.selected, deleted.overrides, root, deleted.customs)).toBe("");
+      expect(schemeCss(deleted.selected, deleted.overrides, root, deleted.customs)).toBe(languageDefaultsCss(theme));
       expect(deleteScheme(customs, overrides, "light", id).selected).toBe("light");
     }
   });

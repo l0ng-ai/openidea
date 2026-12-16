@@ -30,6 +30,7 @@ import { useProject } from "@/platform/project";
 import { hostOs } from "@/platform/remote";
 import { editorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
+import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
 import {
   gradleRoots,
   mavenGoalConfig,
@@ -852,6 +853,7 @@ export async function syncTool(
   const request = nextRequestId();
   if (tool === "maven" && staleRoots) [scopedSync, scopedMissed] = [request, false];
   let ended = false;
+  let failed = false;
   const taskId = `build-sync:${tool}`;
   const cancel = () => {
     // Stop drops the follow-up, as cancelSync does.
@@ -864,10 +866,15 @@ export async function syncTool(
   };
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
+  startSyncLog(tool);
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
     if (useBuild.getState().syncing[tool]?.request !== request) return;
+    if (p.line != null) {
+      appendSyncLog(tool, p.line);
+      return;
+    }
     setSync({ request, message: p.message, fraction: p.fraction });
     upsertTask({ id: taskId, title: TITLES[tool], message: p.message, fraction: p.fraction, done: false, cancel });
   };
@@ -915,6 +922,7 @@ export async function syncTool(
             .map((g) => g.syncError)
             .filter(Boolean)
             .join("\n");
+    failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
@@ -929,6 +937,9 @@ export async function syncTool(
   } catch (e) {
     ended = true;
     if (!isCancelled(e)) {
+      failed = true;
+      if (useBuild.getState().syncing[tool]?.request === request)
+        appendSyncLog(tool, e instanceof Error ? e.message : String(e));
       notifications().notify({
         group: "run",
         level: "error",
@@ -941,6 +952,7 @@ export async function syncTool(
   } finally {
     if (useBuild.getState().syncing[tool]?.request === request) {
       setSync(undefined);
+      endSyncLog(tool, failed);
       upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: 1, done: true });
       const queued = queuedSyncs.get(tool);
       const next = queued?.values().next();
@@ -985,10 +997,16 @@ export async function syncSbt(): Promise<void> {
   const taskId = "build-sync:sbt";
   const title = "Syncing sbt projects";
   const cancel = () => void commands.cancelRequest(request);
+  startSyncLog("sbt");
   upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
+  let failed = false;
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
     if (sbtSyncRequest !== request) return;
+    if (p.line != null) {
+      appendSyncLog("sbt", p.line);
+      return;
+    }
     upsertTask({ id: taskId, title, message: p.message, fraction: p.fraction, done: false, cancel });
   };
   try {
@@ -999,6 +1017,8 @@ export async function syncSbt(): Promise<void> {
     useBuild.setState({ model, configs });
     notifications().expire?.("build-sync-sbt");
   } catch (e) {
+    failed = !isCancelled(e);
+    if (failed && sbtSyncRequest === request) appendSyncLog("sbt", e instanceof Error ? e.message : String(e));
     if (!isCancelled(e))
       notifications().notify({
         group: "run",
@@ -1013,6 +1033,7 @@ export async function syncSbt(): Promise<void> {
     if (sbtSyncRequest === request) {
       sbtSyncRequest = null;
       useBuild.setState({ sbtSyncing: false });
+      endSyncLog("sbt", failed);
       upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
     }
   }
@@ -1036,6 +1057,7 @@ export function resetBuild() {
     sbtSyncRequest = null;
   }
   removeTask("build-sync:sbt");
+  resetSyncLogs();
   useBuild.setState({
     root: null,
     model: null,

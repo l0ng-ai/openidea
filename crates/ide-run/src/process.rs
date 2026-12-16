@@ -650,8 +650,9 @@ impl ProcessManager {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | ide_core::process::CREATE_NO_WINDOW);
+            // A private hidden console isolates Ctrl+C. CREATE_NEW_PROCESS_GROUP
+            // would disable Ctrl+C in the child and its descendants.
+            cmd.creation_flags(ide_core::process::CREATE_NO_WINDOW);
         }
 
         let test_reports = options.junit_report_snapshot.clone();
@@ -967,14 +968,13 @@ impl ProcessManager {
         Ok(())
     }
 
-    /// Graceful stop (SIGINT, then SIGKILL after a timeout), whole process group.
+    /// Requests a graceful shutdown of the whole launch. A second Stop forces exit.
     pub fn stop(&self, id: RunId) -> IdeResult<()> {
         self.stop_with_grace(id, STOP_GRACE)
     }
 
-    /// [`Self::stop`] with an explicit grace period for the configured stop command. The
-    /// first stop only asks the process tree to exit (stop command, then `SIGINT`) and waits;
-    /// a second stop kills it.
+    /// [`Self::stop`] with an explicit grace period for the configured stop command
+    /// and, on Windows, for the console interrupt before terminating the job.
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
         let already_stopping = entry.stopping.swap(true, Ordering::AcqRel);
@@ -992,9 +992,6 @@ impl ProcessManager {
                     kill_tree(&entry, pid, true);
                     return;
                 }
-                if entry.stop.is_none() {
-                    kill_tree(&entry, pid, false);
-                }
                 let exits_within = |limit: Duration| {
                     let deadline = Instant::now() + limit;
                     while Instant::now() < deadline {
@@ -1010,11 +1007,25 @@ impl ProcessManager {
                     if exits_within(grace) {
                         return;
                     }
-                    kill_tree(&entry, pid, false);
                 }
-                // A first Stop only asks the process tree to exit, as IDEA does: it waits for
+                #[cfg(windows)]
+                {
+                    if entry.pty.is_none()
+                        && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                        && exits_within(grace)
+                    {
+                        return;
+                    }
+                    if group_alive(pid, &entry) {
+                        kill_tree(&entry, pid, true);
+                    }
+                }
+                #[cfg(unix)]
+                kill_tree(&entry, pid, false);
+                // On Unix a first Stop only asks the process tree to exit, as IDEA does: it waits for
                 // the shutdown to finish (a Spring Boot app can take seconds) and a second Stop
                 // is what kills. Killing on a timer here cut shutdown logs off with SIGKILL.
+                #[cfg(unix)]
                 while group_alive(pid, &entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -1202,7 +1213,7 @@ fn run_followup(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0200 | ide_core::process::CREATE_NO_WINDOW);
+        cmd.creation_flags(ide_core::process::CREATE_NO_WINDOW);
     }
     entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
     let mut child = cmd.spawn()?;
@@ -1490,8 +1501,7 @@ fn kill_tree(entry: &Entry, pid: u32, _force: bool) {
     if entry.job.as_ref().is_some_and(|job| job.terminate()) {
         return;
     }
-    // Console children have no reliable graceful signal from outside their console, and
-    // without a job the tree can only be found from the tracked root's pid.
+    // Without a job the tree can only be found from the tracked root's pid.
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(ide_core::process::CREATE_NO_WINDOW)

@@ -601,7 +601,23 @@
   display: inline;
   padding: 0 2px;
   border-radius: var(--radius-small);
+}
+
+.mathSourceButton {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
+}
+
+.mathSourceButton:disabled {
+  cursor: auto;
+}
+
+.mathSourceButton:enabled > :global([data-md-math]) {
+  pointer-events: none;
 }
 
 .mathInline:hover,
@@ -619,6 +635,14 @@
   font-size: 0.9em;
 }
 
+.prose :is(.mathInput, .mathTextarea):focus {
+  caret-color: currentColor;
+}
+
+.prose :is(.mathInput, .mathTextarea):focus::selection {
+  background: var(--bg-editor-selection);
+}
+
 .mathBlock {
   margin: 0 0 1em;
   border-radius: var(--radius-control);
@@ -629,6 +653,7 @@
 }
 
 .mathEditorBox {
+  display: block;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-bottom: none;
@@ -659,14 +684,15 @@
 }
 
 .mathBlockPreview {
+  display: block;
+  width: 100%;
   padding: 10px 14px;
   border-radius: var(--radius-control);
   text-align: center;
   overflow-x: auto;
-  cursor: pointer;
 }
 
-.mathBlockPreview:hover {
+.mathBlockPreview:enabled:hover {
   background: var(--bg-hover);
 }
 

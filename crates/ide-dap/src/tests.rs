@@ -1245,6 +1245,79 @@ async fn run_in_terminal_answers_cursor_position_queries() {
     assert!(!output.contains("\x1b[6n"), "{output:?}");
 }
 
+/// java-analyzer starts the JVM through `runInTerminal`, with the classpath it shortened (an
+/// `@argfile` or a manifest jar): the console shows that line, not the one the launch planned.
+#[tokio::test]
+async fn java_analyzer_echo_is_the_command_line_actually_run() {
+    #[cfg(unix)]
+    let program: Vec<String> = vec!["sh".into(), "-c".into(), "echo started".into()];
+    #[cfg(windows)]
+    let program: Vec<String> = vec!["cmd".into(), "/c".into(), "echo started".into()];
+    let h = harness(Script { run_in_terminal: Some(program.clone()), ..Script::default() });
+    h.start(LaunchConfig {
+        adapter: crate::adapter::JAVA_ANALYZER.into(),
+        extra_json: Some(r#"{"__launchEcho": "java -cp a.jar;b.jar;c.jar Main"}"#.into()),
+        ..config()
+    })
+    .await
+    .unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { output, .. } if output.contains("started"))).await;
+    let console: Vec<String> = h
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. } if category == "console" => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let shown = crate::session::command_line_text(&program[0], &program[1..]);
+    assert_eq!(console, [format!("{shown}\n")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn java_analyzer_echo_survives_failure_before_run_in_terminal() {
+    let h = harness(Script { startup_error: Some("could not launch JVM"), ..Script::default() });
+    let error = h
+        .start(LaunchConfig {
+            adapter: crate::adapter::JAVA_ANALYZER.into(),
+            extra_json: Some(r#"{"__launchEcho": "java -cp x Main"}"#.into()),
+            ..config()
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("could not launch JVM"), "{error}");
+    assert!(h.events.lock().iter().any(|e| matches!(
+        e,
+        IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. }
+            if category == "console" && output == "java -cp x Main\n"
+    )));
+}
+
+/// An adapter that starts the program itself (java-debug) prints the planned line at once.
+#[tokio::test]
+async fn launch_echo_of_other_adapters_is_printed_at_start() {
+    let h = harness(Script::default());
+    h.start(LaunchConfig { extra_json: Some(r#"{"__launchEcho": "java -cp x Main"}"#.into()), ..config() })
+        .await
+        .unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "console" && output == "java -cp x Main\n"))
+        .await;
+}
+
+#[test]
+fn command_line_text_quotes_like_the_frontend() {
+    use crate::session::command_line_text;
+    let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        command_line_text("C:\\Program Files\\Java\\bin\\java.exe", &args(&["@C:\\t\\cp.argfile", "Main"])),
+        "\"C:\\\\Program Files\\\\Java\\\\bin\\\\java.exe\" @C:\\t\\cp.argfile Main"
+    );
+    assert_eq!(command_line_text("java", &args(&["", "a \"b\""])), "java \"\" \"a \\\"b\\\"\"");
+}
+
 #[test]
 fn cursor_position_queries_are_taken_out_of_the_output() {
     use crate::session::{partial_cursor_query, take_cursor_queries};

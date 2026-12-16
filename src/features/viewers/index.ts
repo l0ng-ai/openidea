@@ -5,6 +5,7 @@
  * Editor / Editor and Preview / Preview layouts around the text editor.
  */
 import { registerActions, type Action } from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { call, commands, type FileProbe } from "@/platform/ipc";
 import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
@@ -12,6 +13,7 @@ import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
 import {
+  provideMarkdownDraftEditor,
   registerEditorKind,
   registerExternalFileOpenHandler,
   registerFileEditorProvider,
@@ -109,7 +111,9 @@ function imageActions(): Action[] {
  * The tab whose layout an Editor Only / Editor and Preview / Preview Only action sets: the one its
  * tab button passes, else the focused editor's when it's a Markdown, reStructuredText or SVG file.
  */
-function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode: LayoutMode) => void } | null {
+function layoutTarget(
+  arg: unknown = getContext().markdownDraftTab,
+): { tabId: string; set: (tabId: string, mode: LayoutMode) => void } | null {
   if (typeof arg === "string") {
     const set = svgModes.useModes.getState().byTab[arg]
       ? svgModes.set
@@ -128,7 +132,7 @@ function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode:
   return null;
 }
 
-function markdownLiveTarget(arg: unknown): string | null {
+function markdownLiveTarget(arg: unknown = getContext().markdownDraftTab): string | null {
   if (typeof arg === "string") {
     if (svgModes.useModes.getState().byTab[arg] || rstModes.useModes.getState().byTab[arg]) return null;
     for (const ed of useEditorRegistry.getState().editors) {
@@ -150,7 +154,7 @@ function markdownActions(): Action[] {
     category: "Markdown",
     icon,
     keywords: ["markdown", "svg", "preview", "layout"],
-    when: "textEditorActive",
+    when: "textEditorActive || markdownDraftTab",
     enabled: ({ arg }) => !!layoutTarget(arg),
     run: ({ arg }) => {
       const target = layoutTarget(arg);
@@ -166,7 +170,7 @@ function markdownActions(): Action[] {
       category: "Markdown",
       icon: "live-preview",
       keywords: ["markdown", "live", "preview", "wysiwyg", "layout"],
-      when: "textEditorActive",
+      when: "textEditorActive || markdownDraftTab",
       enabled: ({ arg }) => !!markdownLiveTarget(arg),
       run: ({ arg }) => {
         const tabId = markdownLiveTarget(arg);
@@ -267,6 +271,9 @@ export function activate(): () => void {
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
+    provideMarkdownDraftEditor(
+      lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),
+    ),
     registerTextEditorWrapper({
       id: "viewers.svg",
       fallback: true,

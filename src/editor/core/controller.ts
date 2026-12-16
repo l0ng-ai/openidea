@@ -1712,6 +1712,7 @@ export class EditorController implements SlotHost {
       if (
         o.selection &&
         this.selectionRequests.get(tabId) === generation.sequence &&
+        (!o.selectionDoc || o.selectionDoc.eq(slot.currentState().doc)) &&
         generation.activation === this.activationGeneration
       ) {
         const state = slot.currentState();
@@ -2082,8 +2083,17 @@ export class EditorController implements SlotHost {
     });
   }
 
+  /** Non-text tabs have no slot view. Only the active tab owns the pane's editor surface. */
+  private focusedTab(): Tab | null {
+    const paneId = document.activeElement
+      ?.closest<HTMLElement>("[data-editor-focus]")
+      ?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
+    const pane = paneId && useTabs.getState().panes[paneId];
+    return pane ? (pane.tabs.find((tab) => tab.id === pane.active) ?? null) : null;
+  }
+
   async closeTab(paneId: string, tabId: string): Promise<boolean> {
-    const hadFocus = this.slots.get(tabId)?.view?.hasFocus ?? false;
+    const hadFocus = this.slots.get(tabId)?.view?.hasFocus || this.focusedTab()?.id === tabId;
     const closed = await this.removeGuarded((s) => (s.panes[paneId] ? closeTab(s, paneId, tabId) : s));
     // The closed editor had the keyboard: hand it to the tab that took its place.
     if (closed && hadFocus) await this.focusActiveEditor();
@@ -2602,8 +2612,12 @@ export class EditorController implements SlotHost {
     });
   }
 
-  closeInput(key: string): Promise<boolean> {
-    return this.removeGuarded((s) => closeKey(s, key));
+  async closeInput(key: string): Promise<boolean> {
+    const hadFocus = this.focusedTab()?.input.key === key;
+    const closed = await this.removeGuarded((s) => closeKey(s, key));
+    // The closed input had the keyboard: hand it to the tab that took its place.
+    if (closed && hadFocus) await this.focusActiveEditor();
+    return closed;
   }
 
   activeInput(options?: { previewOnly?: boolean }): EditorInput | null {
@@ -2642,7 +2656,9 @@ export class EditorController implements SlotHost {
 
   lastTextEditor() {
     const slot = this.lastTextTabId ? this.slots.get(this.lastTextTabId) : null;
-    return slot ? { path: slot.model.path, state: slot.currentState() } : null;
+    if (!slot) return null;
+    const path = this.locateTab(slot.tabId)?.tab.input.path ?? slot.model.path;
+    return { path, state: slot.currentState() };
   }
 
   activeCursor() {

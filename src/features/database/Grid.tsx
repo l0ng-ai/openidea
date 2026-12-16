@@ -59,6 +59,8 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
 export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", but even digit-only labels are strings.
+  if (/^enum(?:8|16)?\b/i.test(type)) return false;
   if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
   const values = sample.filter((v): v is string => v !== null);
   return values.length > 0 && values.every((v) => NUMBER.test(v));
@@ -495,39 +497,46 @@ export function Grid(props: GridProps) {
     onEdit(r, c, value(r, c) === lit.t ? lit.f : lit.t);
   };
 
-  /** Set NULL over a range, unless a column is known to reject it. */
-  const nullOk = (n: { left: number; right: number }) =>
-    Array.from({ length: n.right - n.left + 1 }, (_, i) => columns[n.left + i]!).every((c) => c.nullable !== false);
+  /** Ctrl/⌘-selected rows stay whole even if Shift narrows the lead block. */
+  function* editableRows() {
+    if (!sel) return;
+    const block = norm(sel);
+    const wholeRows = new Set(sel.rows);
+    for (const r of selectedRows()) {
+      const state = props.rowState?.(r);
+      if (state === "deleted") continue;
+      const { left, right } = wholeRows.has(r) ? { left: 0, right: columns.length - 1 } : block;
+      yield { r, left, right, inserted: state === "inserted" };
+    }
+  }
 
-  /** Set DEFAULT over a range: added rows drop the cell's value (the DB default applies); */
-  /** otherwise the column's default is used, when introspected as a plain literal. */
-  const defaultable = (n: { top: number; bottom: number; left: number; right: number }): boolean => {
-    let usable = false;
-    for (let r = n.top; r <= n.bottom; r++) {
-      if (props.rowState?.(r) === "deleted") continue;
-      usable = true;
-      if (props.rowState?.(r) === "inserted") {
+  const nullOk = () => {
+    for (const { left, right } of editableRows())
+      for (let c = left; c <= right; c++) if (columns[c]!.nullable === false) return false;
+    return true;
+  };
+  const defaultable = () => {
+    for (const { left, right, inserted } of editableRows()) {
+      if (inserted) {
         if (!props.onResetCell) return false;
         continue;
       }
-      for (let c = n.left; c <= n.right; c++) {
+      for (let c = left; c <= right; c++) {
         const d = columns[c]!.default;
         if (d == null || defaultLiteralOf(d) === null) return false;
       }
     }
-    return usable;
+    return true;
   };
-  const setNulls = (n: { top: number; bottom: number; left: number; right: number }) => {
-    if (!onEdit || !nullOk(n)) return;
-    for (let r = n.top; r <= n.bottom; r++)
-      for (let c = n.left; c <= n.right; c++) if (props.rowState?.(r) !== "deleted") onEdit(r, c, null);
+  const setNulls = () => {
+    if (!onEdit) return;
+    for (const { r, left, right } of editableRows()) for (let c = left; c <= right; c++) onEdit(r, c, null);
   };
-  const setDefaults = (n: { top: number; bottom: number; left: number; right: number }) => {
-    if (!onEdit || !defaultable(n)) return;
-    for (let r = n.top; r <= n.bottom; r++) {
-      if (props.rowState?.(r) === "deleted") continue;
-      for (let c = n.left; c <= n.right; c++) {
-        if (props.rowState?.(r) === "inserted") {
+  const setDefaults = () => {
+    if (!onEdit) return;
+    for (const { r, left, right, inserted } of editableRows()) {
+      for (let c = left; c <= right; c++) {
+        if (inserted) {
           // An added row's untouched cells are omitted from the INSERT: the DB default applies.
           props.onResetCell?.(r, c);
           continue;
@@ -555,17 +564,17 @@ export function Grid(props: GridProps) {
       !!editable && !!onEdit && !!sel && !editing && selectedRows().some((r) => props.rowState?.(r) !== "deleted");
     const actions: CellActions = {
       canToggle: () => canEdit() && !!bools[sel!.c1] && props.rowState?.(sel!.r1) !== "deleted",
-      canSetNull: () => canEdit() && nullOk(norm(sel!)),
-      canSetDefault: () => canEdit() && defaultable(norm(sel!)),
+      canSetNull: () => canEdit() && nullOk(),
+      canSetDefault: () => canEdit() && defaultable(),
       canFilter: () => !!props.onFilter && !!sel && !editing,
       toggle: () => {
         if (actions.canToggle()) toggleBoolean(sel!.r1, sel!.c1, booleanLiterals(props.driver));
       },
       setNull: () => {
-        if (actions.canSetNull()) setNulls(norm(sel!));
+        if (actions.canSetNull()) setNulls();
       },
       setDefault: () => {
-        if (actions.canSetDefault()) setDefaults(norm(sel!));
+        if (actions.canSetDefault()) setDefaults();
       },
       filter: () => {
         if (!actions.canFilter()) return;
@@ -596,13 +605,18 @@ export function Grid(props: GridProps) {
   });
   useEffect(() => registerCellGrid(scrollRef.current!, cellActions.current), []);
 
+  const copySelection = () => {
+    if (!sel) return;
+    if (props.copySelectedCells) void props.copySelectedCells(selectedRows(), selectedCols());
+    else void copy(copyFormat, false);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      if (props.copySelectedCells && sel) void props.copySelectedCells(selectedRows(), selectedCols());
-      else copy(copyFormat, false);
+      copySelection();
       return;
     }
     if (mod && e.key.toLowerCase() === "f" && props.onFind) {
@@ -714,7 +728,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     if (!sel) return;
     const items: MenuItem[] = [
-      { label: "Copy", shortcut: "⌘C", run: () => copy(copyFormat, false) },
+      { label: "Copy", shortcut: "⌘C", run: copySelection },
       {
         label: "Copy as",
         submenu: [

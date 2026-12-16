@@ -3,6 +3,7 @@
 //! sandbox goes through [`HostApi`], implemented by the host; the imports
 //! themselves are in `wit_host`.
 
+use crate::limiter::PluginLimiter;
 use crate::types::{
     CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
     LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
@@ -42,7 +43,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
+use wasmtime::{Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
@@ -1104,7 +1105,7 @@ pub struct StoreData {
     pub(crate) limits: Limits,
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
-    store_limits: StoreLimits,
+    limiter: PluginLimiter,
     stderr: MemoryOutputPipe,
     stderr_seen: usize,
     pub(crate) plugin_id: String,
@@ -1409,13 +1410,6 @@ impl Runtime {
         let stderr = MemoryOutputPipe::new(STDERR_CAPACITY);
         // No preopened dirs, env, args or network: host imports are the only way out.
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
-        let store_limits = StoreLimitsBuilder::new()
-            .memory_size(setup.limits.memory_bytes)
-            .instances(32)
-            .tables(64)
-            .memories(8)
-            .trap_on_grow_failure(true)
-            .build();
         let now = Instant::now();
         let data = StoreData {
             deadline: now + setup.limits.timeout,
@@ -1425,7 +1419,7 @@ impl Runtime {
             limits: setup.limits,
             wasi,
             table: ResourceTable::new(),
-            store_limits,
+            limiter: PluginLimiter::new(&setup.limits),
             stderr,
             stderr_seen: 0,
             plugin_id: setup.plugin_id,
@@ -1446,7 +1440,7 @@ impl Runtime {
             active_fuel: setup.limits.fuel,
         };
         let mut store = Store::new(&engine.engine, data);
-        store.limiter(|d| &mut d.store_limits);
+        store.limiter(|d| &mut d.limiter);
         // Checked every epoch tick: the per-call deadline and cancellation.
         store.epoch_deadline_callback(|ctx| {
             let data = ctx.data();
@@ -2924,7 +2918,9 @@ fn describe_trap(e: &wasmtime::Error, limits: &Limits, active_fuel: u64) -> Stri
         Some(trap) => format!("trapped: {trap}"),
         None => {
             let root = e.root_cause().to_string();
-            if root.contains("memory") {
+            if root.contains("table elements") {
+                format!("{root} (table limit {} elements)", limits.table_elements)
+            } else if root.contains("memory") {
                 format!("{root} (memory limit {} MiB)", limits.memory_bytes >> 20)
             } else {
                 root
@@ -3735,6 +3731,18 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_trap_reports_plugin_limits() {
+        use wasmtime::ResourceLimiter;
+
+        let limits = Limits { memory_bytes: 32 << 20, table_elements: 100, ..Limits::default() };
+        let mut limiter = PluginLimiter::new(&limits);
+        let memory = limiter.memory_growing(0, limits.memory_bytes + 1, None).unwrap_err();
+        let table = limiter.table_growing(0, limits.table_elements + 1, None).unwrap_err();
+        assert!(describe_trap(&memory, &limits, limits.fuel).contains("(memory limit 32 MiB)"));
+        assert!(describe_trap(&table, &limits, limits.fuel).contains("(table limit 100 elements)"));
+    }
 
     #[test]
     fn the_revision_comparison_import_links() {

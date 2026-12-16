@@ -35,6 +35,7 @@ import {
   surroundWith,
   templateCompletionSource,
   templateEditorExtension,
+  templatesAt,
 } from "../editor";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -95,6 +96,29 @@ function carets(v: EditorView, ...heads: number[]) {
     ),
   });
 }
+
+it("offers Unity messages only in Unity C# scripts, without competing abbreviations", () => {
+  const previous = useProject.getState().project;
+  const abbreviations = (language: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({ doc: 1, path: "/p/Assets/Main.cs", language, uiMode: "C#", readOnly: false }),
+      ],
+    });
+    return templatesAt(state, 0).map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(abbreviations("csharp")).not.toContain("awake");
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    const scripts = abbreviations("csharp");
+    expect(scripts).toContain("awake");
+    expect(new Set(scripts).size).toBe(scripts.length);
+    expect(abbreviations("java")).not.toContain("awake");
+  } finally {
+    useProject.setState({ project: previous });
+  }
+});
 
 describe("Tab expansion", () => {
   it("expands a live template abbreviation", async () => {
@@ -822,4 +846,34 @@ describe("Save as Live Template", () => {
     v.dispatch({ selection: EditorSelection.range(12, 18) });
     expect(save(v)).toEqual({ added: [], opened: [] });
   });
+});
+
+it("offers only the matching Unity assembly snippet in JSONC files", () => {
+  const previous = useProject.getState().project;
+  const snippets = (ext: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({
+          doc: 1,
+          path: "/p/Assets/Game.Core." + ext,
+          language: "jsonc",
+          uiMode: "JSON",
+          readOnly: false,
+        }),
+      ],
+    });
+    return templatesAt(state, 0)
+      .filter((t) => t.group === "Unity JSON")
+      .map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(snippets("asmdef")).toEqual([]);
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    expect(snippets("jsonc")).toEqual([]);
+    expect(snippets("asmdef")).toEqual(["asmdef"]);
+    expect(snippets("asmref")).toEqual(["asmref"]);
+  } finally {
+    useProject.setState({ project: previous });
+  }
 });

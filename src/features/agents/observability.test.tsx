@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask, SessionObservabilityReport, WorkspaceObservabilityReport } from "@/bindings";
+import { closeSettings, openSettings, useSettingsDialog } from "@/features/settings/model/staging";
+import { maybeEditorService, provideEditorService, type EditorService } from "@/workbench/contributions";
+import { OBSERVABILITY_KEY, OBSERVABILITY_KIND } from "./model";
 import {
   deriveLocalSessionReport,
   summarizeEntriesUsage,
@@ -8,6 +11,7 @@ import {
   useObservabilityUi,
   type ObservabilityBackend,
 } from "./observabilityModel";
+import { ObservabilitySettingsPage } from "./ObservabilitySettingsPage";
 import { SessionUsageInspector } from "./SessionUsageInspector";
 import { WorkspaceObservabilityEditor } from "./WorkspaceObservabilityEditor";
 
@@ -367,5 +371,29 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     expect(screen.getByText("linear")).toBeTruthy();
     expect(screen.getByText("github: get_pr_diff")).toBeTruthy();
     expect(screen.getByText("Kubernetes")).toBeTruthy();
+  });
+
+  it("opens Agent Observability before closing Settings from ObservabilitySettingsPage", async () => {
+    let resolveOpen!: () => void;
+    const openInput = vi.fn(() => new Promise<void>((resolve) => (resolveOpen = resolve)));
+    const previous = maybeEditorService();
+    provideEditorService({ openInput } as unknown as EditorService);
+    openSettings("agents.observability");
+    try {
+      render(<ObservabilitySettingsPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Open Agent Observability" }));
+
+      expect(openInput).toHaveBeenCalledWith({
+        kind: OBSERVABILITY_KIND,
+        key: OBSERVABILITY_KEY,
+        data: {},
+      });
+      expect(useSettingsDialog.getState().open).toBe(true);
+      resolveOpen();
+      await waitFor(() => expect(useSettingsDialog.getState().open).toBe(false));
+    } finally {
+      closeSettings();
+      provideEditorService(previous);
+    }
   });
 });

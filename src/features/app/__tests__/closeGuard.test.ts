@@ -38,6 +38,15 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("keeps an unsaved automation prompt when leaving the project is cancelled", async () => {
+    const { d } = deps([]);
+    d.confirmDiscardAutomationPrompt = async () => false;
+    d.prepareClose = vi.fn(async () => undefined);
+    await expect(decideClose({ ...base, saveConfirmed: true }, d)).resolves.toBe(false);
+    expect(d.prepareClose).not.toHaveBeenCalled();
+    expect(d.saveAll).not.toHaveBeenCalled();
+  });
+
   it("pauses autosave without preparing documents when process confirmation is cancelled", async () => {
     const { d } = deps([]);
     const resume = vi.fn();

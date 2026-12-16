@@ -77,6 +77,9 @@ enum Phase {
 struct Fullscreen {
     phase: Cell<Phase>,
     wait_for_activation: Cell<bool>,
+    /// Whether tao should zoom the window when it leaves full screen: whether its group was zoomed
+    /// before entering.
+    zoomed: Cell<bool>,
 }
 
 impl Fullscreen {
@@ -94,6 +97,7 @@ impl Fullscreen {
 
     fn did_exit(&self) {
         self.phase.set(Phase::Desktop);
+        self.zoomed.set(false);
     }
 
     fn failed(&self, active: bool) {
@@ -152,6 +156,7 @@ struct StripBinding {
 }
 
 struct Tracked {
+    window: Weak<NSWindow>,
     state: Rc<Fullscreen>,
     height: Rc<Cell<f64>>,
     buttons: Rc<RefCell<Option<ButtonHost>>>,
@@ -304,6 +309,19 @@ fn same_window(a: &NSWindow, b: &NSWindow) -> bool {
     std::ptr::from_ref(a) == std::ptr::from_ref(b)
 }
 
+/// `zoomed` of another tab of `window`'s group that is already in full screen, if any.
+fn group_zoomed(window: &NSWindow) -> Option<bool> {
+    WINDOWS.with(|windows| {
+        windows.try_borrow().ok()?.values().find_map(|tracked| {
+            let tab = tracked.window.load()?;
+            (!same_window(&tab, window)
+                && crate::macos::same_group(&tab, window)
+                && tracked.state.phase.get() != Phase::Desktop)
+                .then(|| tracked.state.zoomed.get())
+        })
+    })
+}
+
 /// This window's reveal strip, or nothing. Never another window's.
 fn strip_for(window: &NSWindow) -> Option<Retained<NSWindow>> {
     let mtm = MainThreadMarker::new()?;
@@ -444,7 +462,7 @@ fn observe_fullscreen_failures(class: &AnyClass) {
     });
 }
 
-fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
+fn track(window: &NSWindow, app: &tauri::AppHandle, label: &str) -> Tracked {
     if let Some(delegate) = AnyClass::get(c"TaoWindowDelegate") {
         observe_fullscreen_failures(delegate);
     }
@@ -457,6 +475,8 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
     let strip = Rc::new(RefCell::new(None));
     let observe = |name, change: fn(&Fullscreen)| {
         let activation = name == unsafe { NSApplicationDidBecomeActiveNotification };
+        let entering = name == unsafe { NSWindowWillEnterFullScreenNotification };
+        let label = label.to_owned();
         let weak = Weak::new(window);
         let state = state.clone();
         let height = height.clone();
@@ -473,6 +493,24 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
             if let Some(window) = weak.load() {
                 sync_chrome(&window, &state, height.get(), &buttons, &strip);
                 crate::macos::hide_tab_bar(&window);
+                if entering {
+                    // tao has just stored whether this tab is zoomed, to zoom it again when it
+                    // leaves full screen. A hidden tab that AppKit made screen-sized when another
+                    // window joined the full-screen group reads as zoomed: give it its group's
+                    // value, while the frame is still screen-sized (tao drops the request once it
+                    // is not). Only inside our own tab switch: when a close selects the next tab,
+                    // the runtime still holds the window table the call needs.
+                    let own = window.isZoomed();
+                    let zoomed = group_zoomed(&window).unwrap_or(own);
+                    state.zoomed.set(zoomed);
+                    if own
+                        && !zoomed
+                        && crate::macos::selecting_tab()
+                        && let Some(window) = app.get_webview_window(&label)
+                    {
+                        let _ = window.unmaximize();
+                    }
+                }
             }
             // Closing a window posts this while the runtime still holds its window table, and an
             // emit from here evaluates script in that table; send it from outside the notification.
@@ -544,7 +582,7 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
             )),
         ]
     };
-    Tracked { state, height, buttons, strip, _observers: observers }
+    Tracked { window: Weak::new(window), state, height, buttons, strip, _observers: observers }
 }
 
 pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<()> {
@@ -556,7 +594,7 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
         let Ok(native) = target.ns_window() else { return };
         let native = &*native.cast::<NSWindow>();
         let (state, buttons, strip) = WINDOWS.with_borrow_mut(|windows| {
-            let tracked = windows.entry(label).or_insert_with(|| track(native, &app));
+            let tracked = windows.entry(label.clone()).or_insert_with(|| track(native, &app, &label));
             tracked.height.set(height);
             (tracked.state.clone(), tracked.buttons.clone(), tracked.strip.clone())
         });
@@ -634,6 +672,21 @@ mod tests {
     enum Step {
         WillEnter,
         DidExit,
+    }
+
+    #[test]
+    fn zoomed_lasts_until_the_window_is_back_on_the_desktop() {
+        let state = Fullscreen::default();
+        state.will_enter();
+        state.zoomed.set(true);
+        state.did_enter();
+        assert!(state.zoomed.get());
+        state.did_exit();
+        assert!(!state.zoomed.get(), "the next stay in full screen starts from its own frame");
+        state.will_enter();
+        state.zoomed.set(true);
+        state.failed(true);
+        assert!(!state.zoomed.get(), "an entry that failed leaves nothing for the group");
     }
 
     /// Visibility after each step, starting from a window on the desktop.

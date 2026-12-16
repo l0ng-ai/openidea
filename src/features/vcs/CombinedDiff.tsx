@@ -26,10 +26,10 @@ import {
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { relativeDir, useProject } from "@/platform/project";
-import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, fileIconName } from "@/ui";
-import { editorService, type EditorInput } from "@/workbench/contributions";
+import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, fileIconName, isPopupOpen } from "@/ui";
+import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
-import { ResolvedDiffEditor, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
+import { ResolvedDiffEditor, plainEscape, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
 import { DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
 import { diffInput, hasGitlink, openDiff, withChain, type DiffData } from "./diffInput";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
@@ -79,6 +79,7 @@ const Block = memo(function Block({
   onToggle,
   mode,
   tabKey,
+  onClose,
   heights,
   viewStates,
   entriesCache,
@@ -92,6 +93,7 @@ const Block = memo(function Block({
   onToggle: (key: string) => void;
   mode: "split" | "unified";
   tabKey: string;
+  onClose?: () => void;
   /** Height of each block's loaded diff, by layout and diff, kept while blocks are unmounted. */
   heights: Map<string, number>;
   /** Each block's selection and expanded unchanged lines, by layout and diff, kept the same way. */
@@ -194,6 +196,7 @@ const Block = memo(function Block({
             diff={diff}
             input={input}
             documentOwner={combinedDiffDocumentOwner(tabKey, input.key)}
+            onClose={onClose}
             viewState={viewState}
             sidesCache={sidesCache}
             onFirstChangeShown={onFirstChangeShown}
@@ -207,6 +210,7 @@ const Block = memo(function Block({
 
 export function CombinedDiffTab({ input }: { input: EditorInput }) {
   const data = input.data as CombinedDiffData;
+  const close = useCallback(() => void editorService().closeInput?.(input.key), [input.key]);
   // A partially staged file is listed twice (staged and unstaged), so blocks go by diff, not path.
   const entries = useMemo(() => data.items.map((item) => ({ key: diffInput(item).key, data: item })), [data.items]);
   // The diff opened (`revealKey`) picks the staged or the unstaged block of a partially staged file.
@@ -218,10 +222,11 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
       items={entries}
       tabKey={input.key}
       reveal={reveal}
+      onClose={close}
       onSeparateTabs={(at) => {
         // Back to one diff per file, at the file in view.
         setAllInOneDiff(false);
-        void openDiff(withChain(data.items, at)).then(() => editorService().closeInput?.(input.key));
+        void openDiff(withChain(data.items, at)).then(close);
       }}
     />
   );
@@ -239,6 +244,7 @@ export function CombinedDiffView({
   reveal,
   handle,
   empty = NO_CHANGES,
+  onClose,
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,
@@ -251,6 +257,8 @@ export function CombinedDiffView({
   handle?: Ref<CombinedDiffHandle>;
   /** Shown instead of the diffs when there are none. */
   empty?: ReactNode;
+  /** Only a standalone diff tab closes on an unhandled Esc in a block. */
+  onClose?: () => void;
   onSeparateTabs?: (index: number) => void;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
@@ -261,6 +269,18 @@ export function CombinedDiffView({
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // A returning tab receives focus on its host. Keep it on the scroller so no block
+  // scrolls into view or takes focus just because it was mounted.
+  const shown = usePaneShown();
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const host = shown && onClose && scroll?.closest<HTMLElement>("[data-editor-focus]");
+    if (!host || !scroll) return;
+    const forward = () => scroll.focus({ preventScroll: true });
+    host.addEventListener("focus", forward);
+    if (document.activeElement === host) forward();
+    return () => host.removeEventListener("focus", forward);
+  }, [shown, onClose]);
   const { surfaceKey, fontZoom } = useDiffFontZoomSurface(rootRef);
   const [heights] = useState(() => new Map<string, number>());
   const prevZoomRef = useRef(fontZoom);
@@ -366,7 +386,7 @@ export function CombinedDiffView({
   const allCollapsed = items.length > 0 && keys.every((key) => collapsed.has(key));
 
   const scroller = (
-    <div ref={scrollRef} className={styles.scroll} data-combined-scroll>
+    <div ref={scrollRef} className={styles.scroll} tabIndex={onClose ? -1 : undefined} data-combined-scroll>
       {items.length ? (
         <div className={styles.blocks} style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map(({ index, key, start }) => (
@@ -387,6 +407,7 @@ export function CombinedDiffView({
                 onToggle={toggle}
                 mode={mode}
                 tabKey={tabKey}
+                onClose={onClose}
                 heights={heights}
                 viewStates={viewStates}
                 entriesCache={entriesCache}
@@ -404,7 +425,16 @@ export function CombinedDiffView({
 
   return (
     <DiffFontZoomProvider surfaceKey={surfaceKey} ownedByParent>
-      <div ref={rootRef} className={styles.root}>
+      <div
+        ref={rootRef}
+        className={styles.root}
+        onKeyDown={(e) => {
+          if (!onClose || e.defaultPrevented || !plainEscape(e) || isPopupOpen()) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+      >
         <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
           {toolbarStart && (
             <>

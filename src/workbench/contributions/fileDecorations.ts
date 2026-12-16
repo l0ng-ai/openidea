@@ -73,8 +73,11 @@ export function setFileDecorations(provider: string, decorations: Map<string, Fi
     if (!d.propagate) continue;
     for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
       const dir = path.slice(0, i);
-      const prev = folders.get(dir);
-      folders.set(dir, { color: prev?.color ?? d.color, error: prev?.error || d.error });
+      // An absent field must not overwrite another provider's decoration when merged.
+      const folder = folders.get(dir) ?? {};
+      if (d.color !== undefined) folder.color ??= d.color;
+      if (d.error) folder.error = true;
+      folders.set(dir, folder);
     }
   }
   useFileDecorations.setState((s) => ({

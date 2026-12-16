@@ -254,6 +254,9 @@ export const openideaTheme = EditorView.theme({
     caretColor: "var(--caret, var(--fg-strong))",
     cursor: "text",
   },
+  // CodeMirror's baseline-aligned 1em caret buffer can stretch tight lines. The buffer
+  // and the line-end anchors both need a full row for caret measurements.
+  ".cm-widgetBuffer": { verticalAlign: "top", height: "1lh" },
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
   // Direct child path only so nested TextFields inside `.cm-lineInlay` widgets (e.g. inline PR
   // review comments) do not inherit the host editor's line padding or corner inset (#10221).

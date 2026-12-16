@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getSchema } from "@tiptap/react";
-import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
 import { createMarkdownTipTapExtensions, isAllowedMarkdownLinkUri } from "./schema";
 
 describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
@@ -197,4 +197,15 @@ describe("Markdown <-> TipTap JSON codec", () => {
     const diff = minimalTextDiff("Hello **world**!\n", "Hello **OpenIDEA**!\n");
     expect(diff).toEqual({ from: 8, to: 13, insert: "OpenIDEA" });
   });
+});
+
+it("preserves a prompt's blank lines and adjacent blocks during rich text edits", () => {
+  const prompt = "\n/weekly_digest\n\n\n## Notes\n- Read `SUMMARY.md`\n\n";
+  const blocks: string[] = [];
+  const doc = markdownToTipTapDoc(prompt, blocks);
+  const spacing = draftSpacing(prompt, blocks, doc);
+  doc.content![1]!.content![0]!.text = "Review";
+  expect(tipTapDocToMarkdown(doc, true, (i) => (i === 1 ? undefined : blocks[i]), spacing)).toBe(
+    prompt.replace("Notes", "Review"),
+  );
 });

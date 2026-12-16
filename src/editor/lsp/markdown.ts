@@ -46,10 +46,13 @@ function subscribeReady(cb: () => void) {
 }
 
 /** `markupToHtml` for React views: re-renders with the Markdown once the parser has loaded. */
-export function useMarkupHtml(m: Markup): string {
+export function useMarkupHtml(m: Markup, passive = false): string {
   const ready = useSyncExternalStore(subscribeReady, () => parser !== null);
   const { kind, value } = m;
-  return useMemo(() => (ready ? markupToHtml({ kind, value }) : plainHtml(value)), [ready, kind, value]);
+  return useMemo(
+    () => (ready ? markupToHtml({ kind, value }, passive) : plainHtml(value)),
+    [ready, kind, value, passive],
+  );
 }
 
 function plainHtml(value: string): string {

@@ -829,6 +829,8 @@ export function hideAllToolWindows() {
       stashedMaximized: s.maximized,
       visible: { ...NONE },
       maximized: null,
+      // Restoring the layout must not replay the last activation and steal focus from the editor.
+      focusRequest: null,
     });
     if (hadFocus) focusEditor();
   } else if (s.stashed) {

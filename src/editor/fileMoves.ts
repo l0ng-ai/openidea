@@ -59,14 +59,21 @@ export async function withEditorsFollowing<T>(
   // active tab's close counts as superseded and stays in the background.
   // oxlint-disable-next-line no-await-in-loop -- queued closes must finish before any open starts
   for (const p of open) await editor.closePath?.(p).catch(() => false);
-  const ordered = active && open.includes(active) ? [...open.filter((p) => p !== active), active] : open;
+  const context = active ?? last?.path;
+  const ordered = context && open.includes(context) ? [...open.filter((p) => p !== context), context] : open;
   for (const p of ordered) {
     const selection =
       p === last?.path && selected
         ? { ...selected.start, endLine: selected.end.line, endCol: selected.end.col }
         : undefined;
-    // oxlint-disable-next-line no-await-in-loop -- opens follow closes; the active tab is deliberately last
-    await editor.openFile(movedPath(p, applied), { focus: false, selection }).catch(() => {});
+    // oxlint-disable-next-line no-await-in-loop -- opens follow closes; the context tab is deliberately last
+    await editor
+      .openFile(movedPath(p, applied), {
+        focus: false,
+        selection,
+        selectionDoc: selection ? last?.state.doc : undefined,
+      })
+      .catch(() => {});
   }
   if (active && !open.includes(active)) await editor.openFile(active, { focus: false }).catch(() => {});
   return result;
