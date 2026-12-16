@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileEntry } from "@/bindings";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { getFileDecoration } from "@/workbench/contributions";
-import { initProjectTree, setViewOption, useProjectTree } from "./store";
+import { currentModel, initProjectTree, setViewOption, useProjectTree } from "./store";
 import { parseAsmdefName, watchUnityTreeDecorations } from "./unityDecorations";
 
 const root = "/game";
@@ -83,6 +83,7 @@ describe("Unity project decorations", () => {
     await settle();
     expect(readDir).not.toHaveBeenCalled();
     expect(read).toHaveBeenCalledExactlyOnceWith([pkg.path]);
+    expect(currentModel().roots.map((r) => r.path)).toEqual([assets, packages]);
     expect(getFileDecoration(pkg.path)).toEqual({ tooltip: "Tools", suffix: [{ text: "Tools" }] });
     expect(getFileDecoration(folder.path)?.tooltip).toBe("This asset has no .meta file");
     for (const e of [player, ...ignored, entry(packages + "/manifest.json")])
