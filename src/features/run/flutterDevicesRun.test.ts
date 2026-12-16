@@ -98,15 +98,56 @@ it("reruns a tab on its own emulator whatever the toolbar shows, while it is con
 it("debugs on the second emulator without stopping the debugger of the first", async () => {
   const stop = vi.fn(async () => {});
   const onA = { ...app, args: [...app.args, "-d", A] };
+  const debug = {
+    id: 1,
+    configId: app.id,
+    config: onA,
+    name: app.name,
+    startedAt: 0,
+    paused: false,
+    stop,
+    resume: () => {},
+    rerun: null,
+  };
   useDebugRunSessions.setState({
     serviceSessions: [
       { id: 1, config: onA, startedAt: 0, status: "running", processId: null, rerun: null, stop, show: () => {} },
     ],
   });
   selectFlutterDevice(B);
+  expect(selectedTarget(app.id, [], [debug], app)).toBeNull();
   expect(await stopRunningInstances(app)).toBe(true);
   expect(stop).not.toHaveBeenCalled();
   selectFlutterDevice(A);
+  expect(selectedTarget(app.id, [], [debug], app)?.debug).toBe(true);
   expect(await stopRunningInstances(app)).toBe(true);
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it("keeps the launch device out of the saved configuration and respects a later explicit pin", async () => {
+  const saved = { ...app, args: [...app.args], detected: false };
+  useRun.setState({ configs: [saved] });
+  const session = (await startRun(saved))!;
+  expect(session.config.args).toEqual([...app.args, "-d", A]);
+  expect(useRun.getState().configs).toEqual([{ ...app, detected: false }]);
+  const edited = { ...saved, args: [...saved.args, "--device-id", B] };
+  useRun.setState({ configs: [edited] });
+  expect(rerunConfig(session)).toBe(edited);
+});
+
+it("falls back when only a different device with the old ID as a prefix remains", async () => {
+  await run();
+  selectFlutterDevice(B);
+  connect(A + "0", B);
+  expect(rerunConfig(sessions()[0]!).args).toEqual([...app.args, "-d", B]);
+  connect();
+  expect(rerunConfig(sessions()[0]!)).toBe(app);
+});
+
+it("reruns a non-Flutter configuration with its latest saved arguments", () => {
+  const original = { ...app, kind: "shell", command: "echo", args: ["-d", A], debugAdapter: null };
+  const edited = { ...original, args: ["updated"] };
+  useRun.setState({ configs: [edited] });
+  selectFlutterDevice(B);
+  expect(rerunConfig({ config: original })).toBe(edited);
 });

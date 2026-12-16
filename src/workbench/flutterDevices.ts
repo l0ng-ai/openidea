@@ -115,7 +115,8 @@ export function flutterInstanceKey(rc: RunConfig): string | null {
 export function onFlutterDevice(rc: RunConfig, from?: RunConfig): RunConfig {
   if (rc.kind !== "flutter" || pinnedFlutterDevice(rc)) return rc;
   const last = from && pinnedFlutterDevice(from);
-  const device = last && matchFlutterDevice(last, usableFlutterDevices()) ? last : flutterDeviceFor(rc);
+  // The toolbar recorded an exact ID. A prefix could now match a different device.
+  const device = last && usableFlutterDevices().some((d) => d.id === last) ? last : currentFlutterDevice()?.id;
   return device ? { ...rc, args: [...rc.args, "-d", device] } : rc;
 }
 

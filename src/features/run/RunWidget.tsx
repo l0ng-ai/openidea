@@ -41,7 +41,7 @@ export function RunWidget() {
   const debugServices = useDebugRunSessions((s) => s.serviceSessions);
   const compoundRunning = compoundTargets(selected, running, debug);
   // A Flutter configuration's target is its instance on the toolbar's device.
-  useFlutterDevices((s) => currentFlutterDevice(s)?.id);
+  useFlutterDevices((s) => (selected?.kind === "flutter" ? currentFlutterDevice(s)?.id : null));
   const target = selectedTarget(selectedId, running, debug, selected);
   const { active, debugging, showLoading, launch } = useLaunchFeedback(selectedId, target, compoundRunning);
   // A build (Build Project, or a CMake build configuration) runs in the Build window: Stop
@@ -59,8 +59,10 @@ export function RunWidget() {
   const stopping = running.some((s) => s.status === "stopping") || debug.some((s) => s.status === "stopping");
   const stop = () => void executeAction("run.stop", "widget");
   const targetStopping =
-    running.some((s) => s.status === "stopping" && s.config.id === selectedId) ||
-    debug.some((s) => s.status === "stopping" && s.configId === selectedId);
+    selected?.kind === "flutter"
+      ? target?.status === "stopping"
+      : running.some((s) => s.status === "stopping" && s.config.id === selectedId) ||
+        debug.some((s) => s.status === "stopping" && s.configId === selectedId);
   const stopName = compoundRunning.length
     ? selected?.name
     : (target?.name ?? running[0]?.config.name ?? debug[0]?.name ?? (building ? tx("Build") : undefined));
