@@ -357,7 +357,6 @@ pub struct WindowsState {
     pub groups_persist: tokio::sync::Mutex<Option<Vec<ide_workspace::window_groups::SavedWindows>>>,
     dormant_tabs: Mutex<HashMap<String, DormantTab>>,
     dormant_serial: AtomicU64,
-    single_tab_closes: Mutex<HashSet<String>>,
     launches: Mutex<HashMap<String, Launch>>,
     /// A taken launch still owns its window until the frontend finishes opening it.
     opening: Mutex<HashMap<String, Launch>>,
@@ -699,19 +698,15 @@ impl WindowsState {
         self.dormant_tabs.lock().contains_key(label)
     }
 
+    pub fn dormant_count(&self) -> usize {
+        self.dormant_tabs.lock().len()
+    }
+
     pub fn find_dormant_by_path(&self, path: &Path) -> Option<String> {
         self.dormant_tabs
             .lock()
             .iter()
             .find_map(|(label, tab)| same_saved_project(&tab.path, path).then(|| label.clone()))
-    }
-
-    pub fn mark_single_tab_close(&self, label: &str) {
-        self.single_tab_closes.lock().insert(label.to_owned());
-    }
-
-    pub fn take_single_tab_close(&self, label: &str) -> bool {
-        self.single_tab_closes.lock().remove(label)
     }
 }
 

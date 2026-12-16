@@ -226,12 +226,6 @@ impl WindowGroups {
         }
         true
     }
-
-    /// Removes and returns the entire group containing `member`.
-    pub fn remove_group_containing(&mut self, member: &str) -> Option<WindowGroup> {
-        let index = self.groups.iter().position(|g| g.members.iter().any(|m| m == member))?;
-        Some(self.groups.remove(index))
-    }
 }
 
 /// One entry of the window session reopened at the next start (`window-groups.json`): a
@@ -472,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_member_preserves_order_and_selection_and_remove_group_drops_group() {
+    fn replace_member_preserves_order_and_selection() {
         let mut groups = WindowGroups::default();
         groups.merge(members(&["a", "dormant-1", "c"]), "dormant-1").unwrap();
 
@@ -484,9 +478,16 @@ mod tests {
         assert_eq!(group.members, members(&["a", "project-1", "c"]));
         assert_eq!(group.selected, "project-1");
 
-        let removed = groups.remove_group_containing("project-1").unwrap();
-        assert_eq!(removed.members, members(&["a", "project-1", "c"]));
-        assert!(groups.group("a").is_none());
-        assert!(groups.remove_group_containing("a").is_none());
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["liveA", "dormantB", "dormantC"]), "liveA").unwrap();
+        assert_eq!(groups.detach("liveA"), Some("dormantB".into()));
+        let group = groups.group("dormantB").unwrap();
+        assert_eq!(group.members, members(&["dormantB", "dormantC"]));
+        assert_eq!(group.selected, "dormantB");
+
+        assert!(groups.replace_member("dormantB", "liveB"));
+        let group = groups.group("dormantC").unwrap();
+        assert_eq!(group.members, members(&["liveB", "dormantC"]));
+        assert_eq!(group.selected, "liveB");
     }
 }

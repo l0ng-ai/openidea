@@ -621,30 +621,69 @@ pub fn detach_deferred(app: &AppHandle) {
     }
 }
 
-pub fn destroyed(app: &AppHandle, caller: &str) {
-    let Some(state) = app.try_state::<WindowsState>() else { return };
-    let single_close = state.take_single_tab_close(caller);
-    let has_other_live = state
-        .groups
-        .lock()
-        .group(caller)
-        .is_some_and(|g| g.members.iter().any(|m| m != caller && app.get_webview_window(m).is_some()));
-    // The group's last window closed other than by closing its own tab: its dormant tabs go too.
-    if !state.quitting() && !single_close && !has_other_live {
-        if let Some(removed) = state.groups.lock().remove_group_containing(caller) {
-            for member in &removed.members {
-                if member != caller {
-                    state.take_dormant(member);
+async fn wake_next_dormant(app: AppHandle, first: String) {
+    let state = app.state::<WindowsState>();
+    let mut current = first;
+    loop {
+        if state.quitting() {
+            return;
+        }
+        let Some(dormant) = state.dormant(&current) else {
+            return;
+        };
+        match windows::wake_dormant_window(&app, &dormant.path, false) {
+            Ok(Some(window)) => {
+                let accepted = {
+                    let mut groups = state.groups.lock();
+                    if state.quitting() || state.dormant(&current).is_none() {
+                        false
+                    } else if groups.group(&current).is_some() {
+                        if groups.replace_member(&current, window.label()) {
+                            state.take_dormant(&current);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        state.take_dormant(&current).is_some()
+                    }
+                };
+                if !accepted {
+                    let _ = window.close();
+                    return;
                 }
-            }
-            changed(app);
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
+                windows::focus(&window);
+                changed(&app);
                 let _ = persist(&app).await;
-            });
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(label = %current, error = %err.message, "cannot wake dormant window");
+            }
+        }
+        let next = {
+            let mut groups = state.groups.lock();
+            let next = groups.detach(&current);
+            state.take_dormant(&current);
+            next
+        };
+        changed(&app);
+        let _ = persist(&app).await;
+        if let Some(next_label) = next {
+            if state.is_dormant(&next_label) {
+                current = next_label;
+                continue;
+            } else if let Some(window) = app.get_webview_window(&next_label) {
+                windows::focus(&window);
+            }
         }
         return;
     }
+}
+
+pub fn destroyed(app: &AppHandle, caller: &str) {
+    let Some(state) = app.try_state::<WindowsState>() else { return };
     let next = state.groups.lock().detach(caller);
     let batch_done_keep = {
         let mut batch = state.tab_closes.lock();
@@ -667,19 +706,8 @@ pub fn destroyed(app: &AppHandle, caller: &str) {
                 windows::focus(&window);
             }
         } else if !next_closing && let Some(next_label) = next.as_deref() {
-            if let Some(dormant) = state.dormant(next_label) {
-                let app_clone = app.clone();
-                let next_owned = next_label.to_owned();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(Some(window)) = windows::wake_dormant_window(&app_clone, &dormant.path, false) {
-                        let st = app_clone.state::<WindowsState>();
-                        st.groups.lock().replace_member(&next_owned, window.label());
-                        st.take_dormant(&next_owned);
-                        windows::focus(&window);
-                        changed(&app_clone);
-                        let _ = persist(&app_clone).await;
-                    }
-                });
+            if state.is_dormant(next_label) {
+                tauri::async_runtime::spawn(wake_next_dormant(app.clone(), next_label.to_owned()));
             } else if let Some(window) = app.get_webview_window(next_label) {
                 windows::focus(&window);
             }
@@ -710,12 +738,7 @@ pub fn close(app: &AppHandle, label: &str) -> IdeResult<()> {
         return Ok(());
     }
     let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
-    state.mark_single_tab_close(label);
-    if let Err(err) = window.close() {
-        state.take_single_tab_close(label);
-        return Err(IdeError::internal(err.to_string()));
-    }
-    Ok(())
+    window.close().map_err(|err| IdeError::internal(err.to_string()))
 }
 
 /// Tabs closing together in a batch (Close Other / Left / Right Tabs), keeping `keep`.
@@ -1223,13 +1246,11 @@ mod tests {
         let state = WindowsState::default();
         let dormant_label = state.insert_dormant(local);
         assert!(dormant_label.starts_with("dormant-"));
+        assert_eq!(state.dormant_count(), 1);
         assert!(state.is_dormant(&dormant_label));
         assert_eq!(state.find_dormant_by_path(Path::new("/projects/traffic-core")), Some(dormant_label.clone()));
         assert!(state.take_dormant(&dormant_label).is_some());
+        assert_eq!(state.dormant_count(), 0);
         assert!(!state.is_dormant(&dormant_label));
-
-        state.mark_single_tab_close("project-2");
-        assert!(state.take_single_tab_close("project-2"));
-        assert!(!state.take_single_tab_close("project-2"));
     }
 }
