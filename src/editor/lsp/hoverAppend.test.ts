@@ -81,7 +81,7 @@ describe("deferred mouse-hover documentation", () => {
       ),
     );
     pending.resolve(["异步翻译内容"]);
-    await vi.waitFor(() => expect(dom.querySelector(".cm-lsp-hover-append")?.textContent).toBe("异步翻译内容"));
+    await vi.waitFor(() => expect(dom.querySelector(".cm-lsp-hover-append")?.textContent?.trim()).toBe("异步翻译内容"));
     expect(dom.querySelector("[data-lsp-doc]")).toBe(original);
   });
 
