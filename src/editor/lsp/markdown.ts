@@ -12,7 +12,7 @@ import { LanguageDescription, type Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
 import type { Markup } from "@/bindings";
-import { isTauri } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { onOtherShare } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -46,7 +46,7 @@ function subscribeReady(cb: () => void) {
 }
 
 /** `markupToHtml` for React views: re-renders with the Markdown once the parser has loaded. */
-export function useMarkupHtml(m: Markup, passive = false): string {
+export function useMarkupHtml(m: Markup, passive = true): string {
   const ready = useSyncExternalStore(subscribeReady, () => parser !== null);
   const { kind, value } = m;
   return useMemo(
@@ -64,7 +64,7 @@ function escapeHtml(s: string): string {
 }
 
 /** Sanitized HTML; plain text while the Markdown parser is still loading. */
-export function markupToHtml(m: Markup, passive = false): string {
+export function markupToHtml(m: Markup, passive = true): string {
   if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive);
   if (m.kind === "markdown") void loadMarkdown().catch(() => {});
   return plainHtml(m.value);
@@ -295,8 +295,8 @@ export function openDocLink(href: string) {
   const target = sourceLink(href);
   if (target) {
     void openCodeLocation(target.path, { line: target.line, col: target.col });
-  } else if (/^https?:\/\//.test(href) && isTauri()) {
-    void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(href)).catch(() => {});
+  } else if (/^https?:\/\//i.test(href)) {
+    void openExternalUrl(href).catch(() => {});
   }
 }
 
@@ -320,7 +320,7 @@ export function renderMarkup(
   fallbackLanguage: string | null = null,
   onLink?: DocLinkHandler,
   prepareSignature?: PrepareSignature,
-  passive = false,
+  passive = true,
 ): HTMLElement {
   const dom = document.createElement("div");
   dom.className = `cm-lsp-markdown ${selectableText}`;

@@ -184,10 +184,10 @@ it("reports a failed Markdown load without retrying or inserting plugin resource
   }
 });
 
-it("leaves the shared documentation image policy unchanged", async () => {
+it("strips external images in shared documentation Markdown by default", async () => {
   await loadMarkdown();
   const dom = renderMarkup({ kind: "markdown", value: "![docs](https://docs.example.invalid/image)" });
-  expect(dom.querySelector("img")?.getAttribute("src")).toBe("https://docs.example.invalid/image");
+  expect(dom.querySelector("img")).toBeNull();
 });
 
 it("renders a Markdown hover card instead of the native tooltip", async () => {

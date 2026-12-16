@@ -33,10 +33,10 @@ impl Candidate {
 }
 
 /// The mirror prefix, normalised to end in `/`; `None` when none is set or it is not an
-/// `http(s)://` URL.
+/// `https://` URL.
 pub fn prefix(mirror: &str) -> Option<String> {
     let trimmed = mirror.trim();
-    let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
+    let rest = trimmed.strip_prefix("https://")?;
     if rest.split('/').next().unwrap_or("").is_empty() {
         return None;
     }
