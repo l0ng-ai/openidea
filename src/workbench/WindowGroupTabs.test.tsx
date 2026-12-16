@@ -150,21 +150,30 @@ it("marks a dormant tab with a moon marker and a Sleeping tooltip", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.selectTab", "dormant-1");
 });
 
-it("offers no Hibernate Tab action on any project tab yet", () => {
+it("offers Hibernate Tab on a live local background tab only", () => {
   useWindowGroup.setState({
     tabs: [
       { label: "main", name: "Frontend", root: "/front", current: true },
       { label: "project-1", name: "Backend", root: "/back", current: false },
+      { label: "project-2", name: "idea", root: "ssh://box/srv/idea", remoteHost: "box", current: false },
       { label: "dormant-1", name: "Docs", root: "/docs", current: false, dormant: true },
     ],
   });
   render(<WindowGroupTabs />);
-  for (const name of ["Frontend", "Backend", "Docs"]) {
-    fireEvent.contextMenu(screen.getByRole("tab", { name }));
-    const items = useContextMenuStore.getState().menu!.items;
-    expect(items.some((i) => "label" in i && i.label === "Hibernate Tab")).toBe(false);
+  const hibernate = () =>
+    useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === "Hibernate Tab") as
+      | { run?: () => unknown }
+      | undefined;
+  fireEvent.contextMenu(screen.getByRole("tab", { name: "Backend" }));
+  void hibernate()?.run?.();
+  expect(executeAction).toHaveBeenLastCalledWith("window.hibernateTab", "project-1");
+
+  // Not the active tab, a remote project or a tab that already sleeps.
+  for (const name of ["Frontend", "idea", "Docs"]) {
+    fireEvent.contextMenu(screen.getByRole("tab", { name: new RegExp(name) }));
+    expect(hibernate()).toBeUndefined();
     // The tab's own actions stay available on a dormant tab.
-    expect(items.some((i) => "label" in i && i.label === "Close Tab")).toBe(true);
+    expect(useContextMenuStore.getState().menu!.items.some((i) => "label" in i && i.label === "Close Tab")).toBe(true);
   }
 });
 it("renders a flat remote host label on remote project tabs and leaves local tabs plain", () => {

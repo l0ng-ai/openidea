@@ -30,6 +30,7 @@ import {
 } from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
+  HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
   TREE_STICKY_MAX_ROWS,
@@ -1371,7 +1372,18 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "System Settings",
     group: APPEARANCE_GROUP,
     order: 1,
-    keywords: ["general", "startup", "exit", "quit", "save", "local history", "welcome", "editor tabs"],
+    keywords: [
+      "general",
+      "startup",
+      "exit",
+      "quit",
+      "save",
+      "local history",
+      "welcome",
+      "editor tabs",
+      "hibernate",
+      "memory",
+    ],
     sections: [
       {
         options: [{ kind: "toggle", key: "general.confirmExit", label: "Confirm before exiting the IDE" }],
@@ -1458,6 +1470,27 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             key: "general.closeTabsWithWindow",
             label: "Close all editor tabs when the window closes",
             hint: "Files left open are not restored the next time that project or a standalone file is opened.",
+          },
+        ],
+      },
+      {
+        title: "Memory",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.hibernateInactiveTabs",
+            label: "Hibernate inactive project tabs",
+            hint: "Closes idle background project tabs and their backend services to free memory; clicking a sleeping tab reopens the project. Tabs with unsaved changes, open dialogs, database sessions, active terminals, or running tasks stay awake.",
+            children: [
+              {
+                kind: "number",
+                key: "general.hibernateInactiveTabsMinutes",
+                label: "After not being focused for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
           },
         ],
       },

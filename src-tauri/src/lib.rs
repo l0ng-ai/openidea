@@ -289,6 +289,7 @@ pub fn run() {
         app.on_menu_event(on_menu_event);
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
+        window_groups::spawn_hibernation_loop(app.handle().clone());
         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
         Ok(())
     })

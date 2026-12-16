@@ -8,6 +8,7 @@
  * editor tabs only. One LightEdit window collects them all.
  */
 import { executeAction, type Action } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
@@ -603,6 +604,16 @@ export function windowActions(): Action[] {
       },
     },
     {
+      id: "window.hibernateTab",
+      title: "Hibernate Project Tab",
+      hidden: true,
+      when: "windowGrouped",
+      whileProjectOpens: true,
+      run: async ({ arg }) => {
+        if (typeof arg === "string") await call(commands.windowGroupHibernate(arg));
+      },
+    },
+    {
       id: "window.closeOtherTabs",
       title: "Close Other Project Tabs",
       category: t("app.category.window"),
@@ -785,6 +796,35 @@ export function installLightEditAutoClose(closeWindow: () => Promise<void> = clo
     void closeWindow().catch((e) => console.warn("could not close the window", e));
   });
   return () => off?.();
+}
+
+/**
+ * Tells the backend whether this window holds state a hibernated tab could not bring back: an
+ * unfinished database session, a pull request draft or an open dialog. Idle hibernation then
+ * leaves its tab awake. `window.hibernateTab` is refused by the backend instead.
+ */
+const hasOpenDialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+
+export function installHibernationGuard(): () => void {
+  if (!isTauri()) return () => {};
+  let reported: boolean | undefined;
+  const sync = () => {
+    const { databaseSessionState, pullRequestDraft } = useContextKeys.getState();
+    const blocked = Boolean(databaseSessionState || pullRequestDraft || hasOpenDialog());
+    if (blocked === reported) return;
+    reported = blocked;
+    void commands.windowGroupSetHibernationBlocked(blocked).catch(() => {});
+  };
+  const watched = ["databaseSessionState", "pullRequestDraft", "popupOpen"] as const;
+  const off = useContextKeys.subscribe((state, previous) => {
+    if (watched.some((key) => state[key] !== previous[key])) sync();
+  });
+  document.addEventListener("visibilitychange", sync);
+  sync();
+  return () => {
+    off();
+    document.removeEventListener("visibilitychange", sync);
+  };
 }
 
 export function installLaunchHandling(): () => void {

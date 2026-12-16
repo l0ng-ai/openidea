@@ -247,6 +247,14 @@ pub fn focused(app: &AppHandle, label: &str) {
     let shown = groups.shown(label);
     drop(groups);
     if shown {
+        state.clear_backgrounded(label);
+        if let Some(group) = state.groups.lock().group(label) {
+            for member in &group.members {
+                if member != label && app.get_webview_window(member).is_some() {
+                    state.mark_backgrounded(member);
+                }
+            }
+        }
         changed(app);
         app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
         let app = app.clone();
@@ -480,6 +488,10 @@ fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeRes
     } else if !state.quitting() {
         #[cfg(not(target_os = "macos"))]
         frames::selected(app, &live_target);
+        state.clear_backgrounded(&live_target);
+        if previous.selected != live_target && app.get_webview_window(&previous.selected).is_some() {
+            state.mark_backgrounded(&previous.selected);
+        }
     }
     changed(app);
     // A tab shown in a fullscreen group is in full screen too; its title bar asks again.
@@ -932,6 +944,11 @@ pub fn leave_on_project_close(app: &AppHandle, caller: &str) {
 
 pub fn destroyed(app: &AppHandle, caller: &str) {
     let Some(state) = app.try_state::<WindowsState>() else { return };
+    state.clear_backgrounded(caller);
+    // A hibernated tab already became dormant: nothing is left to select or persist.
+    if state.take_hibernating(caller) {
+        return;
+    }
     let whole_window_close = !state.quitting() && state.is_whole_window_close(caller);
     let next = {
         let mut groups = state.groups.lock();
@@ -1556,17 +1573,150 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
             group.selected.clone()
         };
         state.groups.lock().merge(group.members.clone(), &active)?;
-        if state.is_dormant(&group.selected) {
-            if select(app, &active, &group.selected).is_err() {
-                select(app, &active, &active)?;
-            }
+        let selected_label = if state.is_dormant(&group.selected) {
+            select_returning_label(app, &active, &group.selected).or_else(|_| select_returning_label(app, &active, &active))?
         } else {
-            select(app, &active, &active)?;
+            select_returning_label(app, &active, &active)?
+        };
+        if let Some(current_group) = state.groups.lock().group(&selected_label).cloned() {
+            for member in &current_group.members {
+                if member != &selected_label && app.get_webview_window(member).is_some() {
+                    state.mark_backgrounded(member);
+                }
+            }
         }
     }
     changed(app);
     persist(app).await?;
     Ok(())
+}
+
+/// Whether the project tab `label` may be hibernated: a background tab of a group with a local
+/// project, and nothing in it that closing the window would lose or interrupt.
+pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
+    let state = app.state::<WindowsState>();
+    if state.quitting() || state.is_closing(label) {
+        return Err("Window is closing");
+    }
+    let Some(group) = state.groups.lock().group(label).cloned() else {
+        return Err("This tab is not in a window group");
+    };
+    if group.selected == label {
+        return Err("Cannot hibernate the active tab");
+    }
+    if state.is_dormant(label) {
+        return Err("Tab is already hibernated");
+    }
+    if app.get_webview_window(label).is_none() {
+        return Err("Window is not open");
+    }
+    if state.is_hibernation_blocked(label) {
+        return Err("Project has unsaved page state or an open dialog");
+    }
+    let host = app.state::<AppState>();
+    if host.remote_dev.get(label).is_some() {
+        return Err("Cannot hibernate a remote project tab");
+    }
+    let Ok(project) = host.project(label) else {
+        return Err("No local project open");
+    };
+    if project.light {
+        return Err("Cannot hibernate a lightweight editor tab");
+    }
+    if project.views.windows().len() > 1 {
+        return Err("Project is open in another view");
+    }
+    // A hidden auxiliary window (a Settings window kept for reuse) does not depend on this one.
+    let has_aux = app
+        .webview_windows()
+        .iter()
+        .any(|(w, window)| windows::auxiliary_parent(w) == Some(label) && window.is_visible().unwrap_or(true));
+    if has_aux {
+        return Err("Project has open auxiliary windows");
+    }
+    if project.documents.open_documents().into_iter().any(|id| project.documents.is_dirty(id).unwrap_or(false)) {
+        return Err("Project has unsaved changes");
+    }
+    let term_key = host.terminal_key(label);
+    if host.terminals.list_key(&term_key, label).iter().any(|t| t.command_running) {
+        return Err("Project has an active terminal session");
+    }
+    if !host.processes.running_in(&project.root).is_empty() {
+        return Err("Project has running tasks");
+    }
+    if !host.debugger.sessions(Some(label)).is_empty() {
+        return Err("Project has an active debug session");
+    }
+    if project.agents.has_live_work() {
+        return Err("Project has an active agent task");
+    }
+    Ok(())
+}
+
+/// Closes the window of background tab `label` and keeps its project as a dormant tab of the group.
+pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
+    if let Err(reason) = can_hibernate(app, label) {
+        return Err(IdeError::invalid(reason));
+    }
+    let state = app.state::<WindowsState>();
+    let host = app.state::<AppState>();
+    let project = host.project(label).map_err(|_| IdeError::invalid("No local project open"))?;
+    let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
+    let dormant = windows::DormantTab {
+        path: project.root.clone(),
+        name: ide_host::ops::project::info(&project).display_name,
+        remote_host: None,
+    };
+    let dormant_label = state.insert_dormant(dormant);
+    if !state.groups.lock().replace_member(label, &dormant_label) {
+        state.take_dormant(&dormant_label);
+        return Err(IdeError::invalid("This tab is not in a window group"));
+    }
+    state.mark_hibernating(label);
+    state.clear_backgrounded(label);
+    if let Err(err) = window.destroy() {
+        state.take_hibernating(label);
+        state.groups.lock().replace_member(&dormant_label, label);
+        state.take_dormant(&dormant_label);
+        return Err(IdeError::internal(err.to_string()));
+    }
+    changed(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = persist(&app).await;
+    });
+    Ok(())
+}
+
+/// Hibernates background project tabs that were not focused for the configured idle time.
+pub fn spawn_hibernation_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let Some(state) = app.try_state::<WindowsState>() else { break };
+            if state.quitting() {
+                break;
+            }
+            let Some(host) = app.try_state::<AppState>() else { break };
+            let (enabled, minutes) = {
+                let general = &host.global_settings.effective().general;
+                (general.hibernate_inactive_tabs, general.hibernate_inactive_tabs_minutes)
+            };
+            if !enabled {
+                continue;
+            }
+            let min_idle = std::time::Duration::from_secs(u64::from(minutes.clamp(1, 1440)) * 60);
+            for label in state.stale_background_tabs(min_idle) {
+                match hibernate(&app, &label) {
+                    Ok(()) => tracing::info!(label, "hibernated idle background project tab"),
+                    Err(err) => tracing::debug!(label, reason = %err.message, "skipped tab hibernation"),
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1619,6 +1769,7 @@ mod tests {
         use super::dormant_tab_from_path_with_name;
         use crate::windows::WindowsState;
         use std::path::Path;
+        use std::time::Duration;
 
         let local = dormant_tab_from_path_with_name(Path::new("/projects/traffic-core"), None);
         assert_eq!(local.name, "traffic-core");
@@ -1636,6 +1787,35 @@ mod tests {
         assert!(state.take_dormant(&dormant_label).is_some());
         assert_eq!(state.dormant_count(), 0);
         assert!(!state.is_dormant(&dormant_label));
+
+        state.mark_backgrounded("project-2");
+        assert_eq!(state.stale_background_tabs(Duration::ZERO), vec!["project-2".to_string()]);
+        // Marking again does not restart the idle time.
+        state.mark_backgrounded("project-2");
+        assert_eq!(state.stale_background_tabs(Duration::ZERO).len(), 1);
+        assert!(state.stale_background_tabs(Duration::from_secs(60)).is_empty());
+        state.clear_backgrounded("project-2");
+        assert!(state.stale_background_tabs(Duration::ZERO).is_empty());
+
+        state.mark_hibernating("project-2");
+        assert!(state.take_hibernating("project-2"));
+        assert!(!state.take_hibernating("project-2"));
+
+        assert!(!state.is_hibernation_blocked("project-2"));
+        state.set_hibernation_blocked("project-2", true);
+        assert!(state.is_hibernation_blocked("project-2"));
+        state.set_hibernation_blocked("project-2", true);
+        state.set_hibernation_blocked("project-2", false);
+        assert!(!state.is_hibernation_blocked("project-2"));
+
+        // A removed window leaves none of the three behind.
+        state.mark_backgrounded("project-3");
+        state.mark_hibernating("project-3");
+        state.set_hibernation_blocked("project-3", true);
+        state.forget("project-3");
+        assert!(state.stale_background_tabs(Duration::ZERO).is_empty());
+        assert!(!state.take_hibernating("project-3"));
+        assert!(!state.is_hibernation_blocked("project-3"));
     }
 
     #[test]

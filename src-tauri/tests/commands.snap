@@ -1183,11 +1183,13 @@ window_group_close                           always             desktop      bin
 window_group_close_tabs                      always             desktop      bindings sync
 window_group_current                         always             desktop      bindings sync
 window_group_detach                          always             desktop      bindings async
+window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
 window_group_merge                           always             desktop      bindings async
 window_group_reorder                         always             desktop      bindings async
 window_group_restore                         always             desktop      bindings async
 window_group_select                          always             desktop      bindings async
+window_group_set_hibernation_blocked         always             desktop      bindings sync
 window_is_fullscreen                         always             desktop      bindings sync
 window_new                                   always             desktop      bindings async
 window_open_clone                            always             desktop      bindings async

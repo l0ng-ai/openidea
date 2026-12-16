@@ -3640,6 +3640,8 @@ export const commands = {
 	windowGroupCloseTabs: (keep: string, labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_close_tabs", { keep, labels })),
 	windowGroupCurrent: () => typedError<WindowTab_Serialize[], IdeError>(__TAURI_INVOKE("window_group_current")),
 	windowGroupDetach: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_detach", { label })),
+	/**  Hibernates project tab `label`: closes its window and keeps the tab as a dormant one. */
+	windowGroupHibernate: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_hibernate", { label })),
 	/**
 	 *  Adds window `label` to this window's group as a new project tab and selects it. Unlike
 	 *  [`window_group_merge`], unrelated windows keep their own group.
@@ -3649,6 +3651,8 @@ export const commands = {
 	windowGroupReorder: (labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_reorder", { labels })),
 	windowGroupRestore: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_restore")),
 	windowGroupSelect: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_select", { label })),
+	/**  This window has unsaved page state or an open dialog, so idle hibernation must skip its tab. */
+	windowGroupSetHibernationBlocked: (blocked: boolean) => __TAURI_INVOKE<void>("window_group_set_hibernation_blocked", { blocked }),
 	/**  Whether this window is in native full screen (on macOS, also a tab of a fullscreen group). */
 	windowIsFullscreen: () => __TAURI_INVOKE<boolean>("window_is_fullscreen"),
 	/**  Opens an empty (welcome) window; returns its label. */
@@ -12049,6 +12053,9 @@ export type GeneralSettings = {
 	/**  Save all files after `idle_seconds` without input. */
 	saveOnIdle?: boolean,
 	idleSeconds?: number,
+	/**  Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`. */
+	hibernateInactiveTabs?: boolean,
+	hibernateInactiveTabsMinutes?: number,
 	dateFormat?: DateFormatSettings,
 	/**
 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,

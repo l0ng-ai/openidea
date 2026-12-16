@@ -67,6 +67,29 @@ it("offers the tab row's actions on the clicked project window", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.closeOtherTabs", "project-1");
 });
 
+it("offers Hibernate Tab on a live local background project window only", () => {
+  useWindowGroup.setState({
+    tabs: [
+      { label: "main", name: "Frontend", root: "/front", current: true },
+      { label: "project-1", name: "Backend", root: "/back", current: false },
+      { label: "project-2", name: "idea", root: "ssh://box/srv/idea", remoteHost: "box", current: false },
+      { label: "dormant-1", name: "Docs", root: "/docs", current: false, dormant: true },
+    ],
+  });
+  render(<ProjectWindowRail showNames />);
+  const hibernate = () =>
+    useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === "Hibernate Tab") as
+      | { run?: () => unknown }
+      | undefined;
+  fireEvent.contextMenu(screen.getByRole("button", { name: "Backend" }));
+  void hibernate()?.run?.();
+  expect(executeAction).toHaveBeenLastCalledWith("window.hibernateTab", "project-1");
+  for (const name of ["Frontend", "idea", "Docs"]) {
+    fireEvent.contextMenu(screen.getByRole("button", { name }));
+    expect(hibernate()).toBeUndefined();
+  }
+});
+
 it("marks a dormant project window with a Sleeping tooltip and keeps its name visible", () => {
   useWindowGroup.setState({
     tabs: [

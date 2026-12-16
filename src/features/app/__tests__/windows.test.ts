@@ -10,6 +10,8 @@ const windowOpenProject = vi.fn();
 const windowOpenFiles = vi.fn();
 const windowGroupJoin = vi.fn();
 const windowGroupSelect = vi.fn();
+const windowGroupHibernate = vi.fn();
+const windowGroupSetHibernationBlocked = vi.fn();
 const windowTakeLaunch = vi.fn();
 const windowCompleteLaunch = vi.fn();
 const wslResolve = vi.fn();
@@ -62,6 +64,8 @@ vi.mock("@/platform/ipc", async (orig) => {
       windowOpenFiles: (...a: unknown[]) => windowOpenFiles(...a),
       windowGroupJoin: (...a: unknown[]) => windowGroupJoin(...a),
       windowGroupSelect: (...a: unknown[]) => windowGroupSelect(...a),
+      windowGroupHibernate: (...a: unknown[]) => windowGroupHibernate(...a),
+      windowGroupSetHibernationBlocked: (...a: unknown[]) => windowGroupSetHibernationBlocked(...a),
       windowTakeLaunch: () => windowTakeLaunch(),
       windowCompleteLaunch: () => windowCompleteLaunch(),
       wslResolve: (p: string) => wslResolve(p),
@@ -84,6 +88,7 @@ vi.mock("@/features/vcs/diffInput", () => ({ openVcsDiff: (data: unknown) => ope
 const {
   openProjectInWindow,
   consumeLaunch,
+  installHibernationGuard,
   installLaunchHandling,
   openFiles,
   openPaths,
@@ -139,12 +144,16 @@ beforeEach(() => {
     windowOpenFiles,
     windowGroupJoin,
     windowGroupSelect,
+    windowGroupHibernate,
+    windowGroupSetHibernationBlocked,
     windowTakeLaunch,
     wslResolve,
   ])
     f.mockReset();
   windowGroupJoin.mockResolvedValue(ok(null));
   windowGroupSelect.mockResolvedValue(ok(null));
+  windowGroupHibernate.mockResolvedValue(ok(null));
+  windowGroupSetHibernationBlocked.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
   _resetStartupLaunchForTests();
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
@@ -919,6 +928,7 @@ describe("Project tabs", () => {
         "window.closeTabsToLeft",
         "window.closeTabsToRight",
         "window.detachTab",
+        "window.hibernateTab",
         "window.reorderTabs",
         "window.setTabColor",
       ];
@@ -930,6 +940,8 @@ describe("Project tabs", () => {
       expect(isActionEnabled(windowActions().find((a) => a.id === "window.new")!)).toBe(false);
       expect(await executeAction("window.selectTab", "main")).toBe(true);
       expect(windowGroupSelect).toHaveBeenCalledWith("main");
+      expect(await executeAction("window.hibernateTab", "main")).toBe(true);
+      expect(windowGroupHibernate).toHaveBeenCalledWith("main");
 
       // Outside a window group, tab actions still honour `when: "windowGrouped"`.
       useWindowGroup.setState({ tabs: [] });
@@ -938,6 +950,58 @@ describe("Project tabs", () => {
       dispose();
       useWindowGroup.setState({ tabs: [] });
       useProject.setState({ project: null, opening: false, openingPath: null } as never);
+    }
+  });
+});
+
+describe("installHibernationGuard", () => {
+  const blockedCalls = () => windowGroupSetHibernationBlocked.mock.calls.map(([blocked]) => blocked);
+
+  it("reports only changes of what keeps this window from being hibernated", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      // Nothing blocks at first, which the backend is told once.
+      expect(blockedCalls()).toEqual([false]);
+      setContext("pullRequestDraft", true);
+      expect(blockedCalls()).toEqual([false, true]);
+      // More blockers, and unrelated context changes, do not reach the backend again.
+      setContext("editorFocus", true);
+      setContext("databaseSessionState", true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true]);
+
+      clearContext("pullRequestDraft");
+      expect(blockedCalls()).toEqual([false, true]);
+      clearContext("databaseSessionState");
+      expect(blockedCalls()).toEqual([false, true, false]);
+
+      // After disposal the backend is not told any more.
+      dispose();
+      setContext("pullRequestDraft", true);
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dispose();
+      clearContext("pullRequestDraft");
+      clearContext("databaseSessionState");
+      clearContext("editorFocus");
+    }
+  });
+
+  it("counts an open dialog, re-checked when the page's visibility changes", async () => {
+    const dispose = installHibernationGuard();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true]);
+      dialog.remove();
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dialog.remove();
+      dispose();
     }
   });
 });
