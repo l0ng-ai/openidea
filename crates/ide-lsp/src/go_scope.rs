@@ -384,8 +384,8 @@ mod tests {
 
     #[test]
     fn package_of_reads_the_clause_and_ignores_everything_else() {
-        assert_eq!(package_of("package seat\n\ntype T struct{}\n"), Some("seat"));
-        assert_eq!(package_of("// package seat\ntype T struct{}\npackage cursor // c\n"), Some("cursor"));
+        assert_eq!(package_of("package alpha\n\ntype T struct{}\n"), Some("alpha"));
+        assert_eq!(package_of("// package alpha\ntype T struct{}\npackage beta // c\n"), Some("beta"));
         assert_eq!(package_of("type T struct{}\n"), None);
         assert_eq!(package_of("package\n"), None);
     }
@@ -393,12 +393,12 @@ mod tests {
     #[test]
     fn names_qualified_is_true_only_for_a_dotted_mention() {
         // The package's own name, bare: it cannot reach another package's declaration.
-        assert!(!names_qualified("package cursor\nfunc New() CursorListener {\n", "CursorListener"));
+        assert!(!names_qualified("package beta\nfunc New() Emitter {\n", "Emitter"));
         // A longer identifier holding the word is not a mention of it at all.
-        assert!(!names_qualified("type WinCursorListener struct{}\n", "CursorListener"));
+        assert!(!names_qualified("type WinEmitter struct{}\n", "Emitter"));
         // Neither is a mention inside a line comment.
-        assert!(!names_qualified("package cursor\n// CursorListener here\n", "CursorListener"));
+        assert!(!names_qualified("package beta\n// Emitter here\n", "Emitter"));
         // Qualified through a value: this one can name another package's field.
-        assert!(names_qualified("package other\nfunc f(h Seat) { h.CursorListener }\n", "CursorListener"));
+        assert!(names_qualified("package other\nfunc f(c Controller) { c.Emitter }\n", "Emitter"));
     }
 }
