@@ -29,18 +29,18 @@ export function isNativeFolder(name: string, siblings: ReadonlySet<string>): boo
   return MARKERS.some((m) => (m.folders as readonly string[]).includes(name) && m.files.every(has));
 }
 
-/** Folders found to be native by `prepare`, so the synchronous menu build can read them. */
-const known = new Map<string, boolean>();
+const NATIVE_NAMES: ReadonlySet<string> = new Set(MARKERS.flatMap((m) => m.folders));
+
+/** The folder `prepare` found to be native, so the synchronous menu build can read it. */
+let native: string | null = null;
 
 async function probe(path: string): Promise<void> {
-  const entries = await call(commands.fsReadDir(parentOf(path)));
-  known.set(
-    path,
-    isNativeFolder(
-      nameOf(path),
-      new Set(entries.filter((e) => (e.kind === "symlink" ? e.targetKind : e.kind) === "file").map((e) => e.name)),
-    ),
-  );
+  native = null;
+  // Only folders with a native project's name are worth reading the parent for.
+  if (!NATIVE_NAMES.has(nameOf(path))) return;
+  const entries = await call(commands.fsReadDir(parentOf(path))).catch(() => []);
+  const files = entries.filter((e) => (e.kind === "symlink" ? e.targetKind : e.kind) === "file").map((e) => e.name);
+  if (isNativeFolder(nameOf(path), new Set(files))) native = path;
 }
 
 export function registerNativeFolderMenu(): () => void {
@@ -56,7 +56,7 @@ export function registerNativeFolderMenu(): () => void {
     items: (menu, { paths, dirs }) => {
       if (menu !== "openIn") return [];
       const path = single(paths, dirs);
-      if (!path || !known.get(path)) return [];
+      if (!path || native !== path) return [];
       // Asks how to open it (this window, a new one, a tab), as File › Open does.
       return [{ kind: "action", action: "file.openProjectPath", arg: path, label: "OpenIDEA", icon: "openidea" }];
     },
