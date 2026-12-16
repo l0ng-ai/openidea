@@ -4,7 +4,7 @@
  * picking a color writes it the way the server presents it (`textDocument/colorPresentation`).
  * A color on a literal the built-in preview recognises (a CSS value) is a gutter icon, like the
  * built-in ones; any other (a Tailwind class) is a swatch in the text before it, as WebStorm shows
- * Tailwind CSS colors.
+ * Tailwind CSS colors. A resource's color (Android's `@color/x`) is always a gutter icon.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
@@ -70,8 +70,12 @@ export function serverOnlyColors(state: EditorState, language: string, list: Doc
   });
 }
 
-/** Whether `color` covers text the built-in preview shows as a color (a literal or a variable). */
-function onLiteral(state: EditorState, language: string, color: DocumentColor): boolean {
+/**
+ * Whether `color` belongs in the gutter: a resource's color, or one on text the built-in preview
+ * shows as a color (a literal or a variable).
+ */
+function inGutter(state: EditorState, language: string, color: DocumentColor): boolean {
+  if (color.resource) return true;
   const { from, to } = rangeToOffsets(state.doc, color.range);
   const line = state.doc.lineAt(from);
   return lineSwatches(state, line.from, language, Infinity).some(
@@ -116,10 +120,11 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
             limitSwatches(
               view.state,
               ctx.language,
-              view.state.field(colors).filter((c) => onLiteral(view.state, ctx.language, c)),
+              view.state.field(colors).filter((c) => inGutter(view.state, ctx.language, c)),
               (c) => c.range,
               pluginSwatches(view.state, ctx.language).map(([, c]) => c.range),
             ).map((c) => swatch(view, c).range(view.state.doc.line(c.range.start.line + 1).from)),
+            true,
           )
         : RangeSet.empty,
     ),
@@ -129,7 +134,7 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
         state
           .field(colors)
           .flatMap((c) =>
-            onLiteral(state, ctx.language, c)
+            inGutter(state, ctx.language, c)
               ? []
               : [
                   Decoration.widget({ widget: new InlineSwatch(c, swatch), side: -1 }).range(
