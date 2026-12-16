@@ -127,7 +127,7 @@ test("Choose Implementation resizes by its edges and corner, shows more rows and
   expect(shortened.width).toBeCloseTo(narrowed.width, 0);
   expect(shortened.height).toBeCloseTo(narrowed.height - 40, 0);
 
-  // Close and reopen: keeps the last size, including across sibling Go to choosers.
+  // Close and reopen: keeps the last size for this chooser only.
   await page.keyboard.press("Escape");
   await expect(popup).toBeHidden();
   popup = await openImplementations(page);
@@ -141,9 +141,7 @@ test("Choose Implementation resizes by its edges and corner, shows more rows and
   const declPopup = page.getByRole("dialog", { name: /^Choose Declaration of OrderController/ });
   await expect(declPopup.getByRole("listbox")).toBeVisible();
   await declPopup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-  const declBox = (await declPopup.boundingBox())!;
-  expect(declBox.width).toBeCloseTo(shortened.width, 0);
-  expect(declBox.height).toBeCloseTo(shortened.height, 0);
+  await expect(declPopup).not.toHaveAttribute("data-resized", "");
 
   // Shrinking a viewport-shifted popup from its right/bottom corner keeps its top-left edge anchored.
   await page.keyboard.press("Escape");
@@ -171,7 +169,7 @@ test("Choose Implementation resizes by its edges and corner, shows more rows and
   await expect(shiftedPopup).toBeHidden();
   await page.setViewportSize({ width: 760, height: 420 });
   await page.evaluate(() => {
-    localStorage.setItem("openidea.lsp.targetPopupSize", JSON.stringify({ w: 1600, h: 1200 }));
+    localStorage.setItem("openidea.lsp.targetPopupSize.implementation", JSON.stringify({ w: 1600, h: 1200 }));
   });
   const clampedPopup = await openImplementations(page);
   await expect(clampedPopup).toHaveAttribute("data-resized", "");
