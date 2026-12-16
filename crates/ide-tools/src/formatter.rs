@@ -220,10 +220,16 @@ pub fn arguments(
         return vec!["format".into(), path];
     }
     if tool == "prettier" {
+        // An explicit HTML parser masks Prettier's Angular inference from --stdin-filepath.
+        let angular_template = config.parser == "html"
+            && file
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".component.html"));
+        if !angular_template {
+            args.extend(["--parser".into(), config.parser.as_str().into()]);
+        }
         args.extend(
             [
-                "--parser",
-                config.parser.as_str(),
                 "--config-precedence",
                 "file-override",
                 "--tab-width",
@@ -663,6 +669,21 @@ mod tests {
             assert!(args.windows(2).any(|a| a == ["--use-tabs", "true"]));
             assert_eq!(args.contains(&"--range-start".into()), supports_range);
             assert!(!args.contains(&"--write".into()));
+        }
+    }
+
+    #[test]
+    fn prettier_infers_angular_templates_but_keeps_the_html_fallback() {
+        let config = FormatterConfig { tool: "prettier".into(), parser: "html".into(), range: false };
+        for file in ["src/list.component.html", "src/List.COMPONENT.HTML"] {
+            let args = arguments("prettier", &config, Path::new(file), 2, true, None, None);
+            assert!(!args.iter().any(|arg| arg == "--parser"), "{file}");
+            assert!(args.windows(2).any(|a| a == ["--stdin-filepath", file]));
+            assert!(args.windows(2).any(|a| a == ["--config-precedence", "file-override"]));
+        }
+        for file in ["index.html", "page.shtml", "page.html.tmpl"] {
+            let args = arguments("prettier", &config, Path::new(file), 2, true, None, None);
+            assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{file}");
         }
     }
 

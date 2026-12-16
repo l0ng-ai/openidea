@@ -63,6 +63,13 @@ fn real_prettier_config_ignore_languages_ranges_and_errors() {
     std::fs::write(project.join(".prettierignore"), "docs/nested/readme.md\n").unwrap();
     assert_eq!(format(&tools, &md, "markdown", input, None).unwrap(), input);
     std::fs::remove_file(project.join(".prettierignore")).unwrap();
+    let template = project.join("list.component.html");
+    let angular = "@if (ready) {\n  <p>OK</p>\n}\n";
+    assert_eq!(format(&tools, &template, "html", angular, None).unwrap(), angular);
+    let html = format(&tools, &project.join("index.html"), "html", angular, None).unwrap();
+    assert_ne!(html, angular);
+    std::fs::write(project.join(".prettierrc"), r#"{"parser":"html"}"#).unwrap();
+    assert_eq!(format(&tools, &template, "html", angular, None).unwrap(), html);
     std::fs::remove_file(project.join(".prettierrc")).unwrap();
     assert_eq!(
         format(&tools, &project.join("a.css"), "css", "a{color:red}", None).unwrap(),
