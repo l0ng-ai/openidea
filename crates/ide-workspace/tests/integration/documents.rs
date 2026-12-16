@@ -858,6 +858,46 @@ fn external_change_preserving_length_and_mtime_reloads_a_clean_document() {
     assert_eq!(f.docs.snapshot(id).unwrap().text, "other");
 }
 
+/// The watcher's event for our own save changes nothing, whatever encoding, BOM and line
+/// separator the save wrote.
+#[test]
+fn the_echo_of_our_own_save_is_ignored() {
+    let f = fixture();
+    let path = f.root.join("saved.txt");
+    fs::write(&path, b"\xEF\xBB\xBFalpha\r\nbeta\r\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 5, "gamma")).unwrap();
+    f.docs.save(id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFgamma\r\nbeta\r\n");
+    let (events, log) = (f.events.lock().len(), f.rec.log.lock().len());
+
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let snap = f.docs.snapshot(id).unwrap();
+    assert_eq!((snap.version, snap.dirty, snap.text.as_str()), (1, false, "gamma\nbeta\n"));
+    assert_eq!(f.events.lock().len(), events);
+    assert_eq!(f.rec.log.lock().len(), log);
+}
+
+/// An external write right after our save, keeping the length and the mtime the save left,
+/// still reloads the clean document.
+#[test]
+fn an_external_write_right_after_our_save_is_reloaded() {
+    let f = fixture();
+    let path = f.root.join("saved.txt");
+    fs::write(&path, "alpha\nbeta\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 5, "gamma")).unwrap();
+    f.docs.save(id).unwrap();
+    let saved = fs::metadata(&path).unwrap().modified().unwrap();
+
+    fs::write(&path, "delta\nbeta\n").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(saved).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let snap = f.docs.snapshot(id).unwrap();
+    assert_eq!((snap.text.as_str(), snap.dirty), ("delta\nbeta\n", false));
+}
+
 #[test]
 fn encodings_and_read_only() {
     let f = fixture();
