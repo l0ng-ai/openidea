@@ -7593,5 +7593,15 @@
   "Language servers updated": "Language servers updated",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. They are installed the next time OpenIDEA starts.",
   "Download Release Updates": "Download Release Updates",
-  "No updates to download": "No updates to download"
+  "No updates to download": "No updates to download",
+  "Go source tree analysis unavailable": "Go source tree analysis unavailable",
+  "No Go installation was found for the Go source tree {tree}. {fix}": "No Go installation was found for the Go source tree {tree}. {fix}",
+  "No Go installation was found for the Go source tree {tree}: {go} is not part of one. {fix}": "No Go installation was found for the Go source tree {tree}: {go} is not part of one. {fix}",
+  "The Go source tree {tree} needs Go {required} or newer, but the SDK {sdk} is Go {version}. {fix}": "The Go source tree {tree} needs Go {required} or newer, but the SDK {sdk} is Go {version}. {fix}",
+  "The Go SDK {sdk} has no build tools, so the Go source tree {tree} can't be analysed with it. {fix}": "The Go SDK {sdk} has no build tools, so the Go source tree {tree} can't be analysed with it. {fix}",
+  "The Go source tree {tree} is only partly built: it has no build tools, and its bin folder comes first in PATH. {fix}": "The Go source tree {tree} is only partly built: it has no build tools, and its bin folder comes first in PATH. {fix}",
+  "Choose another SDK in Settings › Languages & Frameworks › Go.": "Choose another SDK in Settings › Languages & Frameworks › Go.",
+  "Set GOROOT in Settings › Languages & Frameworks › Go.": "Set GOROOT in Settings › Languages & Frameworks › Go.",
+  "Set GOROOT in Settings › Languages & Frameworks › Go, or pin the Go version for the project with mise.": "Set GOROOT in Settings › Languages & Frameworks › Go, or pin the Go version for the project with mise.",
+  "Fix PATH in Settings › Languages & Frameworks › Language Servers.": "Fix PATH in Settings › Languages & Frameworks › Language Servers."
 }

@@ -173,6 +173,13 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 }
 
 fn main() {
+    // Started by `go` as the `-toolexec` wrapper: before anything reads the tool's arguments.
+    if let Some(code) = ide_sdk::go_source_tree::run_toolexec_helper() {
+        std::process::exit(code);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        ide_sdk::go_source_tree::set_toolexec_helper(exe);
+    }
     #[cfg(windows)]
     if let Some(code) = ide_run::run_interrupt_helper() {
         std::process::exit(code);

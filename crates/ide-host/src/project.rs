@@ -445,6 +445,7 @@ impl Host {
             let build_cache = self.local_data_dir.join("cache").join(&project_key).join("build");
             let sink = sink.clone();
             let formatter_problem = std::sync::Mutex::new(None);
+            let go_source_trees = std::sync::Mutex::new(crate::go_source_tree::Seen::default());
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
                 let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
                     w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
@@ -628,6 +629,18 @@ impl Host {
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
                 #[cfg(unix)]
                 crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
+                // After the overrides too: it works on the settings gopls will get.
+                if cfg.name == "gopls"
+                    && let Some(outcome) = ide_sdk::go_source_tree::configure_gopls(
+                        cfg,
+                        root,
+                        server_root,
+                        &effective,
+                        ide_sdk::go_source_tree::toolexec_helper(),
+                    )
+                {
+                    crate::go_source_tree::report(&mut go_source_trees.lock().unwrap(), sink.as_ref(), outcome);
+                }
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 if cfg.name == "jdtls" {

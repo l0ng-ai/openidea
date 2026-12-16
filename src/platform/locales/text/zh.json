@@ -14402,5 +14402,15 @@
   "Language servers updated": "语言服务器已更新",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}。它们会在 OpenIDEA 下次启动时安装。",
   "Download Release Updates": "下载发行包更新",
-  "No updates to download": "没有可下载的更新"
+  "No updates to download": "没有可下载的更新",
+  "Go source tree analysis unavailable": "无法分析 Go 源码树",
+  "No Go installation was found for the Go source tree {tree}. {fix}": "未找到可用于 Go 源码树 {tree} 的 Go 安装。{fix}",
+  "No Go installation was found for the Go source tree {tree}: {go} is not part of one. {fix}": "未找到可用于 Go 源码树 {tree} 的 Go 安装：{go} 不属于任何 Go 安装。{fix}",
+  "The Go source tree {tree} needs Go {required} or newer, but the SDK {sdk} is Go {version}. {fix}": "Go 源码树 {tree} 需要 Go {required} 或更高版本，但 SDK {sdk} 的版本是 Go {version}。{fix}",
+  "The Go SDK {sdk} has no build tools, so the Go source tree {tree} can't be analysed with it. {fix}": "Go SDK {sdk} 缺少构建工具，无法用它分析 Go 源码树 {tree}。{fix}",
+  "The Go source tree {tree} is only partly built: it has no build tools, and its bin folder comes first in PATH. {fix}": "Go 源码树 {tree} 只构建了一部分：缺少构建工具，而它的 bin 目录在 PATH 中排在最前。{fix}",
+  "Choose another SDK in Settings › Languages & Frameworks › Go.": "请在“设置 › 语言和框架 › Go”中选择其他 SDK。",
+  "Set GOROOT in Settings › Languages & Frameworks › Go.": "请在“设置 › 语言和框架 › Go”中设置 GOROOT。",
+  "Set GOROOT in Settings › Languages & Frameworks › Go, or pin the Go version for the project with mise.": "请在“设置 › 语言和框架 › Go”中设置 GOROOT，或用 mise 为项目固定 Go 版本。",
+  "Fix PATH in Settings › Languages & Frameworks › Language Servers.": "请在“设置 › 语言和框架 › 语言服务器”中修改 PATH。"
 }

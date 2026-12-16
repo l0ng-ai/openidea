@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { notify, useNotifications } from "./notificationStore";
+import { setLocale } from "@/platform/i18n";
+import { emitLocalIdeEvent } from "@/platform/ipc";
+import { installNotifyEvents, notify, useNotifications } from "./notificationStore";
 
 const { showSystemNotification } = vi.hoisted(() => ({
   showSystemNotification: vi.fn(async (_title: string, _body: string) => ({ status: "ok", data: null })),
@@ -81,5 +83,26 @@ describe("system toast coalescing", () => {
     notify({ level: "warning", title: "Cannot reload sbt projects" });
     vi.advanceTimersByTime(3000);
     expect(showSystemNotification.mock.calls[1]).toEqual(["Cannot reload sbt projects", "1 more notification"]);
+  });
+});
+
+describe("backend warnings in the UI language", () => {
+  afterEach(() => setLocale("en"));
+
+  it("translates the Go source tree warning and keeps its values", async () => {
+    await setLocale("zh");
+    const uninstall = installNotifyEvents();
+    emitLocalIdeEvent({
+      type: "notify",
+      level: "warning",
+      title: "Go source tree analysis unavailable",
+      body: "The Go source tree /src/my go needs Go 1.26 or newer, but the SDK /sdk/go1.25.8 is Go 1.25.8. Choose another SDK in Settings › Languages & Frameworks › Go.",
+    });
+    uninstall();
+    const shown = useNotifications.getState().items.find((n) => n.level === "warning")!;
+    expect(shown.title).toBe("无法分析 Go 源码树");
+    expect(shown.body).toBe(
+      "Go 源码树 /src/my go 需要 Go 1.26 或更高版本，但 SDK /sdk/go1.25.8 的版本是 Go 1.25.8。请在“设置 › 语言和框架 › Go”中选择其他 SDK。",
+    );
   });
 });

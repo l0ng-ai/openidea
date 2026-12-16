@@ -17,6 +17,7 @@ pub mod env_script;
 mod exec;
 pub mod flutter;
 pub mod go;
+pub mod go_source_tree;
 pub mod godot;
 pub mod java;
 pub mod jdtls;
