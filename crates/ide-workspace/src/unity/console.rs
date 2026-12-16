@@ -153,8 +153,12 @@ fn level_name(level: UnityConsoleLevel) -> &'static str {
 pub struct ConsoleTracker {
     session: Option<String>,
     cursor: Option<u64>,
+    /// De-duplication keys of the entries the latest poll reported. Replaced on every poll so a
+    /// long-lived session does not accumulate the keys of entries the Editor no longer returns.
     seen: BTreeSet<String>,
     retained: Vec<UnityConsoleEntry>,
+    /// Diagnostic identities of `retained`, so repeated reports of one message keep one entry.
+    retained_keys: BTreeSet<String>,
 }
 
 impl ConsoleTracker {
@@ -169,31 +173,38 @@ impl ConsoleTracker {
         let session_changed = matches!((&poll.session, &self.session), (Some(next), Some(current)) if next != current);
         if session_changed {
             self.seen.clear();
-            self.retained.clear();
+            self.clear_retained();
         }
         let has_warning_or_error = poll.entries.iter().any(|entry| entry.level != UnityConsoleLevel::Log);
         let clean =
             !has_warning_or_error && poll.counts.is_some_and(|counts| counts.errors == 0 && counts.warnings == 0);
         if clean {
-            self.retained.clear();
+            self.clear_retained();
         } else {
             // A reset or dropped response is a fresh snapshot rather than a continuation.
             if poll.reset || poll.dropped || session_changed {
-                self.retained.clear();
+                self.clear_retained();
             }
             for entry in &poll.entries {
                 if entry.level != UnityConsoleLevel::Log {
-                    add_retained(&mut self.retained, entry);
+                    self.retain(entry);
                 }
             }
         }
 
         let mut new_entries = Vec::new();
+        let mut poll_keys = BTreeSet::new();
         for entry in &poll.entries {
-            if self.seen.insert(entry_key(entry)) {
+            let key = entry_key(entry);
+            if !poll_keys.insert(key.clone()) {
+                continue;
+            }
+            if !self.seen.contains(&key) {
                 new_entries.push(entry.clone());
             }
         }
+        // Only the latest poll's entries can be returned again: drop the keys of older output.
+        self.seen = poll_keys;
         if let Some(cursor) = poll.cursor {
             self.cursor = Some(cursor);
         }
@@ -203,25 +214,37 @@ impl ConsoleTracker {
         let diagnostics = console_diagnostics(root, &self.retained);
         ConsoleUpdate { entries: new_entries, diagnostics }
     }
+
+    fn clear_retained(&mut self) {
+        self.retained.clear();
+        self.retained_keys.clear();
+    }
+
+    fn retain(&mut self, entry: &UnityConsoleEntry) {
+        let key = diagnostic_identity(entry);
+        if self.retained_keys.insert(key) {
+            self.retained.push(entry.clone());
+        }
+    }
 }
 
-fn add_retained(retained: &mut Vec<UnityConsoleEntry>, entry: &UnityConsoleEntry) {
-    let key = entry_key(entry);
-    if retained.iter().any(|existing| entry_key(existing) == key) {
-        return;
-    }
-    retained.push(entry.clone());
+fn diagnostic_identity(entry: &UnityConsoleEntry) -> String {
+    format!("{}|{}", level_name(entry.level), diagnostic_message(entry))
 }
 
 /// Builds per-file Problems diagnostics from Console warning and error entries with workspace
 /// stack frames. Repeated entries and diagnostics are listed once.
 pub fn console_diagnostics(root: &Path, entries: &[UnityConsoleEntry]) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
     let mut files: BTreeMap<PathBuf, Vec<Diagnostic>> = BTreeMap::new();
+    let mut seen_entries = BTreeSet::new();
     for entry in entries {
         if entry.level == UnityConsoleLevel::Log {
             continue;
         }
         let Some(location) = entry_location(root, entry) else { continue };
+        if !seen_entries.insert(diagnostic_identity(entry)) {
+            continue;
+        }
         let severity = if entry.level == UnityConsoleLevel::Warning { Severity::Warning } else { Severity::Error };
         let line = location.line.max(1) - 1;
         let column = location.column.max(1) - 1;

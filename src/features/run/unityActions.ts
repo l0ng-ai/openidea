@@ -2,8 +2,16 @@
 import { registerActions } from "@/platform/actions";
 import type { UnityTestMode } from "@/platform/ipc";
 import { promptInput } from "@/workbench/inputDialogs";
-import { loadConfigs, startRun, useRun } from "./store";
-import { UNITY_TEST_KIND, unityTestConfig, unityTestFilter, unityTestMode } from "./unity";
+import { toolWindowService } from "@/workbench/contributions";
+import { isLive, loadConfigs, startRun, useRun } from "./store";
+import {
+  UNITY_CONSOLE_KIND,
+  UNITY_TEST_KIND,
+  unityConsoleConfig,
+  unityTestConfig,
+  unityTestFilter,
+  unityTestMode,
+} from "./unity";
 
 let unityTestFilterValue = "";
 
@@ -20,6 +28,26 @@ export async function runUnityTests(mode: UnityTestMode, filterOverride?: string
       : (filterOverride ?? "").trim();
   const config = { ...base, params: { ...base.params, mode, filter } };
   await startRun(config);
+}
+
+/** Shows the Unity Editor Console output in the Run tool window, starting its live console session if needed. */
+export async function showUnityConsole(): Promise<void> {
+  if (!useRun.getState().loaded) await loadConfigs();
+  const live = useRun
+    .getState()
+    .sessions.find((session) => session.config.kind === UNITY_CONSOLE_KIND && isLive(session));
+  if (live) {
+    useRun.setState({ activeSession: live.id });
+  } else {
+    const config =
+      useRun.getState().configs.find((candidate) => candidate.kind === UNITY_CONSOLE_KIND) ?? unityConsoleConfig();
+    await startRun(config);
+  }
+  try {
+    toolWindowService().show("run", true);
+  } catch {
+    /* no workbench (tests) */
+  }
 }
 
 /** Prompts for the test-name filter shared by subsequent Unity test runs. */
@@ -73,6 +101,17 @@ export function registerUnityTestActions(): () => void {
       visibleWhen: "unity.project",
       keywords: ["test", "filter", "unity"],
       run: promptUnityTestFilter,
+    },
+    {
+      id: "unity.showConsole",
+      title: "Unity Console",
+      description: "Shows the Unity Editor Console output in the Run tool window",
+      category: "Unity",
+      icon: "unity-connected",
+      when: "unity.project",
+      visibleWhen: "unity.project",
+      keywords: ["console", "log", "output", "unity"],
+      run: showUnityConsole,
     },
     {
       id: "unity.clearTestFilter",

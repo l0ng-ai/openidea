@@ -350,3 +350,104 @@ fn tracker_rebuilds_diagnostics_on_reset_and_session_changes() {
     assert_eq!(update.diagnostics[&player][0].severity, Severity::Error);
     assert_eq!(update.diagnostics[&player][0].message, "New session error");
 }
+
+fn log_entry(seq: u64) -> UnityConsoleEntry {
+    UnityConsoleEntry {
+        seq,
+        level: UnityConsoleLevel::Log,
+        message: format!("line {seq}"),
+        stack_trace: None,
+        timestamp: None,
+        location: None,
+    }
+}
+
+fn warning_entry(seq: u64) -> UnityConsoleEntry {
+    UnityConsoleEntry {
+        seq,
+        level: UnityConsoleLevel::Warning,
+        message: "Player health is low".to_owned(),
+        stack_trace: Some("Player.Update () (at Assets/Scripts/Player.cs:12)".to_owned()),
+        timestamp: None,
+        location: None,
+    }
+}
+
+#[test]
+fn tracker_bounds_dedup_keys_and_drops_them_on_a_clean_poll() {
+    let temp = temp_root();
+    let root = temp.path();
+    let mut tracker = ConsoleTracker::default();
+    // 31 polls of 200 distinct log entries: 6,200 entries over the session's lifetime.
+    for batch in 0..31u64 {
+        let entries: Vec<_> = (0..200).map(|i| log_entry(batch * 200 + i + 1)).collect();
+        let update = tracker.apply(
+            root,
+            ConsolePoll {
+                entries,
+                cursor: Some((batch + 1) * 200),
+                session: Some("s1".to_owned()),
+                counts: Some(ConsoleCounts { errors: 0, warnings: 0, logs: 200 }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(update.entries.len(), 200);
+        assert!(tracker.seen.len() <= 200, "keys are bounded by the latest poll");
+    }
+    assert_eq!(tracker.seen.len(), 200);
+    let update = tracker.apply(
+        root,
+        ConsolePoll {
+            entries: Vec::new(),
+            cursor: Some(6200),
+            session: Some("s1".to_owned()),
+            counts: Some(ConsoleCounts::default()),
+            ..Default::default()
+        },
+    );
+    assert!(update.entries.is_empty());
+    assert!(tracker.seen.is_empty(), "a clean poll releases every de-duplication key");
+    assert!(tracker.retained.is_empty());
+    assert!(update.diagnostics.is_empty());
+}
+
+#[test]
+fn repeated_warning_messages_map_to_one_diagnostic() {
+    let temp = temp_root();
+    let root = temp.path();
+    let player = root.join("Assets/Scripts/Player.cs");
+
+    // 200 reports of the same warning (unique sequence numbers) still make one diagnostic.
+    let entries: Vec<_> = (1..=200).map(warning_entry).collect();
+    let files = console_diagnostics(root, &entries);
+    assert_eq!(files[&player].len(), 1);
+
+    let mut tracker = ConsoleTracker::default();
+    for poll_index in 0..200u64 {
+        let entries = vec![warning_entry(poll_index + 1)];
+        let update = tracker.apply(
+            root,
+            ConsolePoll {
+                entries,
+                cursor: Some(poll_index + 1),
+                session: Some("s1".to_owned()),
+                counts: Some(ConsoleCounts { errors: 0, warnings: 1, logs: 0 }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(tracker.retained.len(), 1);
+        assert_eq!(update.diagnostics[&player].len(), 1);
+    }
+    let update = tracker.apply(
+        root,
+        ConsolePoll {
+            entries: Vec::new(),
+            cursor: Some(200),
+            session: Some("s1".to_owned()),
+            counts: Some(ConsoleCounts::default()),
+            ..Default::default()
+        },
+    );
+    assert!(tracker.retained.is_empty());
+    assert!(update.diagnostics.is_empty());
+}

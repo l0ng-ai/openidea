@@ -7782,5 +7782,9 @@
   "PlayMode": "PlayMode",
   "Test name filter": "Test name filter",
   "Namespace.Class.Method": "Namespace.Class.Method",
-  "Runs the tests whose name contains this text; empty runs the whole suite": "Runs the tests whose name contains this text; empty runs the whole suite"
+  "Runs the tests whose name contains this text; empty runs the whole suite": "Runs the tests whose name contains this text; empty runs the whole suite",
+  "Filter Levels": "Filter Levels",
+  "Unity Console": "Unity Console",
+  "Shows the Unity Editor Console output": "Shows the Unity Editor Console output",
+  "Shows the Unity Editor Console output in the Run tool window": "Shows the Unity Editor Console output in the Run tool window"
 }

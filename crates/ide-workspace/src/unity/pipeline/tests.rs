@@ -956,6 +956,69 @@ fn follows_console_entries_deduplicates_and_clears_diagnostics() {
 }
 
 #[test]
+fn repeated_console_warning_reports_one_diagnostic_and_clears_it() {
+    let temp = project();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("Assets/Scripts")).unwrap();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let warnings: Vec<Value> = (1..=200u64)
+        .map(|seq| {
+            json!({
+                "seq": seq,
+                "level": "warn",
+                "logType": "Warning",
+                "message": "Player health is low",
+                "stackTrace": "Player.Update () (at Assets/Scripts/Player.cs:12)",
+                "seeded": false,
+            })
+        })
+        .collect();
+    {
+        let mut state = server.state.lock();
+        state.console_responses = VecDeque::from([
+            json!({
+                "entries": warnings,
+                "cursor": 200,
+                "session": "session-1",
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 1, "log": 0},
+            }),
+            json!({
+                "entries": [],
+                "cursor": 200,
+                "session": "session-1",
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
+            }),
+        ]);
+    }
+    let opened = Opened::new(root);
+    opened.wait_for(connected(UnityPlayMode::Stopped, false, false));
+    let player = root.join("Assets/Scripts/Player.cs");
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.len() == 1
+            })
+        },
+        || "one console diagnostic".into(),
+    );
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.is_empty()
+            })
+        },
+        || "cleared console diagnostic".into(),
+    );
+}
+
+#[test]
 fn stops_sending_after_close() {
     let temp = project();
     let root = temp.path();

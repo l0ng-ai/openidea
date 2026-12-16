@@ -14605,5 +14605,9 @@
   "PlayMode": "播放模式",
   "Test name filter": "测试名称筛选器",
   "Namespace.Class.Method": "Ns.Class.Method",
-  "Runs the tests whose name contains this text; empty runs the whole suite": "运行名称包含此文本的测试；留空则运行整个测试套件"
+  "Runs the tests whose name contains this text; empty runs the whole suite": "运行名称包含此文本的测试；留空则运行整个测试套件",
+  "Filter Levels": "筛选级别",
+  "Unity Console": "Unity 控制台",
+  "Shows the Unity Editor Console output": "显示 Unity 编辑器的控制台输出",
+  "Shows the Unity Editor Console output in the Run tool window": "在“运行”工具窗口中显示 Unity 编辑器的控制台输出"
 }

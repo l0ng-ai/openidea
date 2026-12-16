@@ -762,8 +762,9 @@ async fn pipeline_console_publishes_and_clears_console_diagnostics() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let entries = console_entries.lock().unwrap();
-        if let Some(entry) = entries.iter().find(|entry| entry.message == "Player health is low") {
+        let found =
+            console_entries.lock().unwrap().iter().find(|entry| entry.message == "Player health is low").cloned();
+        if let Some(entry) = found {
             assert_eq!(entry.level, UnityConsoleLevel::Warning);
             let location = entry.location.as_ref().unwrap();
             assert_eq!(location.file, root.join("Packages/com.game.runtime/Player.cs").to_string_lossy());

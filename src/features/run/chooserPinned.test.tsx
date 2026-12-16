@@ -96,6 +96,7 @@ it("adds and selects a Unity attach configuration without hiding other configura
     "serve",
     "App",
     "unity-editor",
+    "unity-console",
     "unity-test:editMode",
     "unity-test:playMode",
   ]);
@@ -111,6 +112,7 @@ it("keeps a configuration whose id collides with the Unity default", async () =>
   expect(useRun.getState().configs.map((c) => c.id)).toEqual([
     "unity-editor",
     "unity-editor-attach",
+    "unity-console",
     "unity-test:editMode",
     "unity-test:playMode",
   ]);
