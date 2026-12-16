@@ -13695,6 +13695,7 @@ async fn java_analyzer_receives_project_structure_libraries() {
     };
     let libraries = Arc::new(std::sync::Mutex::new(vec![
         library("app.jar", DependencyScope::Compile),
+        library("app.jar", DependencyScope::Compile),
         library("junit.jar", DependencyScope::Test),
         library("servlet.jar", DependencyScope::Provided),
     ]));
@@ -13724,6 +13725,10 @@ async fn java_analyzer_receives_project_structure_libraries() {
         ] })
     );
 
+    let settings: Value = server.peer().request("workspace/configuration", json!({"items":[{}]}), None).await.unwrap();
+    assert!(settings[0].pointer("/openidea/libraries").is_none());
+    assert!(settings[0].pointer("/openidea/modules").is_none());
+
     // An unchanged list is not sent again.
     h.mgr.reconfigure().await;
     libraries.lock().unwrap().truncate(1);
@@ -13739,9 +13744,12 @@ async fn java_analyzer_receives_project_structure_libraries() {
     libraries.lock().unwrap().push(library("app.jar", DependencyScope::Compile));
     h.mgr.reconfigure().await;
     eventually(|| server.requested(REPLACE).len() == 4).await;
+    // Pre-0.3.26 analyzers reject the request but still serve the project.
+    server.errors.lock().insert(REPLACE.into(), (-32601, "Method not found".into()));
     let id = h.mgr.servers()[0].id;
     h.mgr.restart(id).await.unwrap();
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     eventually(|| server.requested(REPLACE).len() == 5).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
     h.mgr.shutdown_all().await;
 }

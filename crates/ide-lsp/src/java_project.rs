@@ -26,9 +26,15 @@ const REPLACE_LIBRARIES: &str = "java-analyzer/replaceLibraries";
 const LIBRARIES_SETTING: &str = "/openidea/libraries";
 const MODULES_SETTING: &str = "/openidea/modules";
 
-pub(crate) fn java_libraries(cfg: &LanguageServerConfig) -> Option<Value> {
-    cfg.settings.as_ref()?.pointer(LIBRARIES_SETTING).cloned()
+fn java_libraries(cfg: &LanguageServerConfig) -> Option<&Value> {
+    cfg.settings.as_ref()?.pointer(LIBRARIES_SETTING)
 }
+
+fn library_snapshot_fits(roots: usize, libraries: &Value) -> bool {
+    const MAX_LIBRARY_BYTES: usize = 16 * 1024 * 1024;
+    serde_json::to_vec(libraries).is_ok_and(|list| list.len().saturating_mul(roots) <= MAX_LIBRARY_BYTES)
+}
+
 /// Asked on every reveal of a cached library file, Autoscroll from Source included.
 const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waiting for the server to start and import the project.
@@ -306,33 +312,46 @@ impl LspManager {
 
     /// Sends a java-analyzer the libraries of its configuration when they differ from `previous`
     /// (`None` for a new instance). The request is a full snapshot, so an empty one withdraws them.
-    pub(crate) fn send_java_libraries(&self, server: &Server, run: &Running, previous: Option<Value>) {
-        let config = server.effective_config();
-        let libraries = java_libraries(&config);
-        if libraries == previous {
+    pub(crate) fn send_java_libraries(&self, server: &Server, run: &Running, previous: Option<&LanguageServerConfig>) {
+        if server.name != "java-analyzer" {
             return;
         }
-        let projects: Vec<Value> = match libraries {
-            Some(libraries) => {
-                let modules = config.settings.as_ref().and_then(|s| s.pointer(MODULES_SETTING));
-                let modules = modules.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-                let mut roots = self.server_workspace_roots(server);
-                roots.extend(modules.map(PathBuf::from));
-                roots.sort();
-                roots.dedup();
-                roots
-                    .iter()
-                    .map(|root| json!({ "uri": uri::path_to_uri_string(root), "libraries": libraries }))
-                    .collect()
-            }
-            None => Vec::new(),
-        };
-        let (name, peer) = (server.name.clone(), run.peer.clone());
-        // Answered only once the projects are imported: don't hold up startup or reconfiguration.
+        let config = server.instance_config();
+        let libraries = java_libraries(&config);
+        if libraries == previous.and_then(java_libraries) {
+            return;
+        }
+        let mut roots = Vec::new();
+        if libraries.is_some() {
+            roots = self.server_workspace_roots(server);
+            let modules = config.settings.as_ref().and_then(|s| s.pointer(MODULES_SETTING));
+            roots.extend(
+                modules.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from),
+            );
+            roots.sort();
+            roots.dedup();
+        }
+        let peer = run.peer.clone();
+        // The server answers after import. Build the snapshot off the reconfiguration path.
         self.runtime.spawn(async move {
-            let params = json!({ "projects": projects });
-            if let Err(e) = peer.request::<_, Value>(REPLACE_LIBRARIES, params, None).await {
-                tracing::warn!("{name}: Project Structure libraries were not applied: {e}");
+            #[derive(serde::Serialize)]
+            struct Project<'a> {
+                uri: String,
+                libraries: &'a Value,
+            }
+            #[derive(serde::Serialize)]
+            struct Snapshot<'a> {
+                projects: Vec<Project<'a>>,
+            }
+            let libraries = java_libraries(&config).unwrap_or(&Value::Null);
+            // Each module needs the entire list. Bound the product before JSON-RPC expands it.
+            if !library_snapshot_fits(roots.len(), libraries) {
+                tracing::warn!("java-analyzer: Project Structure libraries exceed the snapshot size limit");
+                return;
+            }
+            let projects = roots.iter().map(|root| Project { uri: uri::path_to_uri_string(root), libraries }).collect();
+            if let Err(e) = peer.request::<_, Value>(REPLACE_LIBRARIES, Snapshot { projects }, None).await {
+                tracing::warn!("java-analyzer: Project Structure libraries were not applied: {e}");
             }
         });
     }
@@ -572,6 +591,13 @@ mod tests {
     use ide_core::event::ServerStatus;
     use ide_language::LanguageRegistry;
     use std::sync::Arc;
+
+    #[test]
+    fn library_budget_accounts_for_every_module() {
+        let libraries = json!([{ "path": "a".repeat(1024), "test": false }]);
+        assert!(library_snapshot_fits(1_000, &libraries));
+        assert!(!library_snapshot_fits(20_000, &libraries));
+    }
 
     #[test]
     fn missing_java_analyzer_leaves_jdtls_to_serve_the_module() {

@@ -992,6 +992,13 @@ pub(crate) fn all_settings(cfg: &ide_language::LanguageServerConfig) -> Value {
     if let Some(settings) = &cfg.settings {
         merge(&mut out, settings.clone());
     }
+    // The IDE sends this snapshot separately via java-analyzer/replaceLibraries.
+    if cfg.name == "java-analyzer"
+        && let Some(private) = out.get_mut("openidea").and_then(Value::as_object_mut)
+    {
+        private.remove("libraries");
+        private.remove("modules");
+    }
     out
 }
 
