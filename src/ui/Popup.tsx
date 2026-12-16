@@ -421,8 +421,16 @@ function PopupInner({
           placement: placed,
           style: {
             ...previous?.style,
-            ...(x === "left" && { left: "auto", right: window.innerWidth - rect.right }),
-            ...(y === "top" && { top: "auto", bottom: window.innerHeight - rect.bottom }),
+            ...(x === "left"
+              ? { left: "auto", right: window.innerWidth - rect.right }
+              : x === "right" && !centered
+                ? { left: rect.left }
+                : undefined),
+            ...(y === "top"
+              ? { top: "auto", bottom: window.innerHeight - rect.bottom }
+              : y === "bottom" && !centered
+                ? { top: rect.top }
+                : undefined),
           },
         }));
       }
