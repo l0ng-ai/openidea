@@ -314,6 +314,22 @@ describe("occurrences", () => {
     expect(show(v)).toBe("[foo] [foo]bar foo");
   });
 
+  it("does not extend a selection into an overlapping match when wrapping", () => {
+    const v = make("ban[ana]");
+    expect(nextOccurrence(v)).toBe("notFound");
+    expect(nextOccurrence(v)).toBe("none");
+    expect(show(v)).toBe("ban[ana]");
+    v.dispatch(v.state.replaceSelection("X"));
+    expect(v.state.doc.toString()).toBe("banX");
+  });
+
+  it("still adds an adjacent match on wrap", () => {
+    const v = make("ana[ana]");
+    expect(nextOccurrence(v)).toBe("notFound");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[ana][ana]");
+  });
+
   it("reports nothing found once, then searches from the top", () => {
     const v = make("foo x [foo]");
     expect(nextOccurrence(v)).toBe("notFound");
