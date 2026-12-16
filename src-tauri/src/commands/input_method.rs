@@ -95,10 +95,14 @@ fn state_language(hkl: usize, ime_open: bool) -> &'static str {
 /// current layout because closing the IME gives alphanumeric input there too.
 #[cfg(any(windows, test))]
 fn select_layout(layouts: &[usize], current: usize, target: InputLanguage, explicit: Option<&str>) -> IdeResult<usize> {
-    if let Some(hkl) = explicit.and_then(parse_hkl) {
-        if hkl != 0 {
-            return Ok(hkl);
-        }
+    // The explicit HKL wins only when it is installed. A configured but unavailable
+    // layout (e.g. EN=0409 on a machine with only a Chinese IME) must not abort the
+    // switch: closing the Chinese IME with IMM is still a valid way to type English.
+    if let Some(hkl) = explicit.and_then(parse_hkl)
+        && hkl != 0
+        && layouts.iter().any(|installed| *installed == hkl)
+    {
+        return Ok(hkl);
     }
     let wanted = match target {
         InputLanguage::En => LANG_ENGLISH,
@@ -358,5 +362,13 @@ mod tests {
         assert_eq!(select_layout(&layouts, 0x0409, InputLanguage::Cn, Some("08040804")).unwrap(), 0x0804_0804);
         assert_eq!(select_layout(&layouts, 0x0804_0804, InputLanguage::En, None).unwrap(), 0x0409);
         assert!(select_layout(&[0x0409], 0x0409, InputLanguage::Cn, None).is_err());
+    }
+
+    #[test]
+    fn unavailable_explicit_english_layout_falls_back_to_installed_layout() {
+        // A machine with only a Chinese IME can still type English by closing IMM;
+        // activating the configured but uninstalled 0409 would fail the whole switch.
+        let layouts = [0x0804_0804];
+        assert_eq!(select_layout(&layouts, 0x0804_0804, InputLanguage::En, Some("0409")).unwrap(), 0x0804_0804);
     }
 }
