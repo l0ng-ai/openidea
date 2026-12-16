@@ -158,7 +158,21 @@ export function showServiceView(id: string, focus = false) {
   toolWindowService().show(SERVICES_WINDOW, focus);
 }
 
+export interface DatabaseSearchObject {
+  key: string;
+  name: string;
+  container: string;
+  icon: string;
+  open(): void;
+}
+
+export interface DatabaseSearchIndex {
+  objects: DatabaseSearchObject[];
+  consoleFolderLabel(folder: string): string | undefined;
+}
+
 export interface DatabaseService {
+  searchIndex(): Promise<DatabaseSearchIndex | undefined>;
   parseJetBrainsDataSources(
     xml: string | undefined,
     localXml?: string,
@@ -176,6 +190,7 @@ export const maybeDatabaseService = (): DatabaseService | undefined => databaseS
 
 /** Opening an agent task, provided by the Agents feature (plugins' `agents.start-task`). */
 export interface AgentsService {
+  confirmDiscardAutomationPrompt?(): Promise<boolean>;
   /** The existing task's session with `prompt` in its message field, focused, not sent. */
   openTaskWithPrompt(taskId: string, prompt: string): void;
 }
@@ -365,6 +380,18 @@ export function onEndpointsChanged(listener: () => void): () => void {
 /** Endpoints a provider reports may have changed: `onEndpointsChanged` listeners ask again. */
 export function endpointsChanged() {
   notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
+}
+
+const runConfigurationsListeners = new Set<() => void>();
+export function onRunConfigurationsChanged(listener: () => void): () => void {
+  runConfigurationsListeners.add(listener);
+  return () => {
+    runConfigurationsListeners.delete(listener);
+  };
+}
+/** A plugin's dynamic run configurations changed: `onRunConfigurationsChanged` listeners reload. */
+export function runConfigurationsChanged() {
+  notifyEach(runConfigurationsListeners, (listener) => listener(), "run configurations changed");
 }
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {

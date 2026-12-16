@@ -18,6 +18,8 @@ OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 J
 
 `java-analyzer` 是原生的 Java 语言服务器，运行时不需要 JVM。它自己导入 Maven 和 Gradle 项目（或 `java-analyzer.toml`），也支撑运行和调试：“应用程序”配置从它获取类路径，调试使用它自带的调试适配器（`java-analyzer dap`）。设置了项目 JDK 和 Maven 本地仓库时，OpenIDEA 会把它们传给 java-analyzer，否则它自己查找。**设置 › 编辑器 › 文件编码**中的**项目编码**不是 UTF-8 时也会一并传入：构建文件没有声明源码编码的模块，java-analyzer 按这个编码读取未打开的源文件（需要 java-analyzer 0.3.19 或更高版本）。
 
+使用 `java-analyzer` 时，查找用法默认只搜**项目文件**。对声明在库中（JDK 或依赖）的符号，选择**项目和库**，或再按一次“显示用法”，即可加上依赖 jar 内部的用法。仅当 java-analyzer 声明支持 `java-analyzer/findUsagesInLibraries`（0.3.27 或更高版本）时，才会显示此选项。不搜索 JDK 自身的类，也找不到对内联常量的使用。
+
 `kmp-lsp` 不运行 JVM，提供基于语法的 Java 代码智能，没有 JDT 的编译分析、Lombok 支持和 JDT 的重构。使用 Java “应用程序”运行配置、类路径发现或调试功能时，可选择 `java-analyzer` 或 jdtls。
 
 ### 随 IDE 提供的部分

@@ -7,10 +7,11 @@ import type { DiffData } from "./diffInput";
 
 export function DiffEditorTab({ input }: { input: EditorInput }) {
   const maximized = useToolWindowLayout((state) => !!state.stashed && !Object.values(state.visible).some(Boolean));
-  if ((input.data as DiffData).embedded) return <DiffEditor input={input} />;
+  if ((input.data as DiffData).embedded) return <DiffEditor input={input} tabInput={input} />;
   return (
     <DiffEditor
       input={input}
+      tabInput={input}
       onClose={() => void editorService().closeInput?.(input.key)}
       toolbarActions={
         <IconButton

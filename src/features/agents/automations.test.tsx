@@ -385,6 +385,28 @@ describe("Agent Automations model & UI", () => {
     expect(automatedTaskVisible(sameTaskRead, unread, "hidden", latest)).toBe(false);
   });
 
+  it("previews Markdown without loading embedded media or changing the prompt source", async () => {
+    const { backend } = makeMockBackend();
+    const prompt =
+      "    keep this indentation\n\n## Summary\n\n- Read `NOTES.md`  \n- ![status](https://example.com/status)\n";
+    render(<AutomationDialog backend={backend} />);
+    openAutomationDialog({ prefillName: "Daily notes", prefillPrompt: prompt });
+    fireEvent.click(await screen.findByRole("radio", { name: "Preview" }));
+    const preview = within(screen.getByRole("document", { name: "Prompt preview" }));
+    expect(await preview.findByRole("heading", { name: "Summary" })).toBeVisible();
+    expect(preview.getByText("NOTES.md").tagName).toBe("CODE");
+    expect(preview.queryByRole("img")).toBeNull();
+    expect(backend.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: "Edit" }));
+    expect(screen.getByLabelText("Prompt Instructions")).toHaveValue(prompt);
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: { text: prompt, files: [], images: [] } }),
+      ),
+    );
+  });
+
   it("creates, runs, pauses, imports, and marks runs as read in AutomationsEditor + AutomationDialog", async () => {
     useProject.setState({
       project: {

@@ -62,7 +62,14 @@ import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import { editorService, notifications, usePaneShown, type EditorInput } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  registerEditorTabViewTitle,
+  useEditorTabId,
+  usePaneShown,
+  type EditorInput,
+} from "@/workbench/contributions";
 import {
   cachedLanguageFor,
   changedLineGutters,
@@ -400,7 +407,7 @@ type Side = "a" | "b";
 type ViewUpdateFn = (u: { docChanged: boolean; selectionSet: boolean }) => void;
 
 /** Esc alone, not while composing text. */
-const plainEscape = (e: KeyboardEvent) =>
+export const plainEscape = (e: KeyboardEvent) =>
   e.key === "Escape" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing;
 
 /** Whether `e` is one of the strokes bound to `actionId`. */
@@ -453,6 +460,8 @@ export interface DiffEditorProps {
   onJumpToSource?: () => void;
   /** Closes the diff's editor tab (Esc, IDEA's Close Diff Editor); hosts that aren't tabs leave it out. */
   onClose?: () => void;
+  /** Original input of the enclosing diff tab, when this viewer owns its title. */
+  tabInput?: EditorInput;
   /**
    * A block of the all-in-one diff: as tall as its content (the host scrolls), without the
    * toolbar, side-by-side panes always aligned, and not taking the editor tab's focus.
@@ -542,6 +551,7 @@ export function ResolvedDiffEditor({
 
 function TwoPaneDiff({
   input,
+  tabInput,
   documentOwner,
   toolbarActions,
   onNeighbour,
@@ -572,6 +582,12 @@ function TwoPaneDiff({
     [input_, swapped],
   );
   const { path, left, right } = data;
+  const tabId = useEditorTabId();
+  const swappedTitle = swappedFor === input_ && !input_.title ? diffTitle(data) : undefined;
+  useLayoutEffect(() => {
+    if (tabId && tabInput && swappedTitle !== undefined)
+      return registerEditorTabViewTitle(tabId, tabInput, swappedTitle);
+  }, [tabId, tabInput, swappedTitle]);
   const gitlink = hasGitlink(data);
   const modeLeft = gitModes?.[swapped ? 1 : 0];
   const modeRight = gitModes?.[swapped ? 0 : 1];
@@ -1375,9 +1391,9 @@ function TwoPaneDiff({
 
   // The editor area focuses the tab's host (`[data-editor-focus]`), e.g. after F7 opened the next
   // file: hand that focus on to the diff, so its keymap and Jump to Source apply right away.
-  useEffect(() => {
+  useLayoutEffect(() => {
     // The blocks of an all-in-one diff share one tab: none takes its focus.
-    const host = fit ? null : rootRef.current?.closest<HTMLElement>("[data-editor-focus]");
+    const host = fit || !shown ? null : rootRef.current?.closest<HTMLElement>("[data-editor-focus]");
     const views = viewsRef.current;
     if (!host || !views) return;
     const forward = () => (focusedSide.current === "a" && views.a ? views.a : views.b).focus();
@@ -1387,7 +1403,7 @@ function TwoPaneDiff({
     host.addEventListener("focus", onFocus);
     if (document.activeElement === host) forward();
     return () => host.removeEventListener("focus", onFocus);
-  }, [viewsGen, fit]);
+  }, [viewsGen, fit, shown]);
 
   useEffect(
     () => () => {

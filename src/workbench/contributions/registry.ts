@@ -1,4 +1,4 @@
-import type { ComponentType, RefObject } from "react";
+import type { ComponentType, ReactNode, RefObject } from "react";
 import type { MenuItem } from "@/ui/Menu";
 import type { DragData } from "@/ui/pointerDrag";
 import { create } from "zustand";
@@ -176,10 +176,19 @@ export const registerServiceView = (c: ServiceViewContribution) => register("ser
 interface WorkbenchSlots {
   /** Renders editor tabs + editors (the editor feature). */
   editorArea?: ComponentType;
+  /** A Markdown editor for a form-owned draft, with the form's actions in its header. */
+  markdownDraftEditor?: ComponentType<MarkdownDraftEditorProps>;
   /** Shown instead of the workbench when no project is open (recent projects…). */
   welcome?: ComponentType;
   /** The title bar project widget's popup (open / recent projects). */
   projectPopup?: ComponentType<ProjectPopupProps>;
+}
+
+export interface MarkdownDraftEditorProps {
+  initialValue: string;
+  onChange: (text: string) => void;
+  ariaLabel: string;
+  children: ReactNode;
 }
 
 export interface ProjectPopupProps {
@@ -197,6 +206,8 @@ function provideSlot<K extends keyof WorkbenchSlots>(slot: K, component: NonNull
 }
 
 export const provideEditorArea = (component: ComponentType) => provideSlot("editorArea", component);
+export const provideMarkdownDraftEditor = (component: ComponentType<MarkdownDraftEditorProps>) =>
+  provideSlot("markdownDraftEditor", component);
 export const provideWelcomeView = (component: ComponentType) => provideSlot("welcome", component);
 export const provideProjectPopup = (component: ComponentType<ProjectPopupProps>) =>
   provideSlot("projectPopup", component);

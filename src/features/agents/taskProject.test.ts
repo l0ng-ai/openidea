@@ -218,6 +218,31 @@ it("keeps a second edit made before the host acknowledges the first one", async 
   expect(useAgents.getState().organize).toEqual(second);
 });
 
+it("sends an edit queued behind an unacknowledged one after switching projects and back", async () => {
+  backend.tasks = records;
+  backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
+  await connect();
+  const reply = deferred();
+  const first = { ...layout, pinned: [...layout.pinned, "source"] };
+  const second = { ...first, pinned: [...first.pinned, "other"] };
+  backend.organize.mockReturnValueOnce(reply.promise);
+  pinTasks(["source"], true);
+  pinTasks(["other"], true);
+  // The window leaves the project before the host answers the first pin.
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  reply.resolve(ok([true, 2, first]));
+  backend.organize.mockClear();
+  // Back in the project: its cached list is stale, so the host answers with its own (with the
+  // first pin), and the second pin is sent over it.
+  backend.organize.mockResolvedValueOnce(ok([false, 2, first])).mockResolvedValueOnce(ok([true, 3, second]));
+  setProject("/project-a");
+  await connect();
+  await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, second));
+  expect(useAgents.getState().organize.pinned).toEqual(second.pinned);
+});
+
 it("ignores a delayed task list from the project the phone left", async () => {
   const reply = deferred();
   backend.tasks = records;
@@ -230,6 +255,47 @@ it("ignores a delayed task list from the project the phone left", async () => {
   reply.resolve(ok([false, 7, layout]));
   await connecting;
   expect(useAgents.getState().organize.pinned).toEqual([]);
+});
+
+type Organization = { groups: { id: string; name: string }[]; groupOf: Record<string, string>; pinned: string[] };
+/** The project host's task list, as `agent_organize` keeps it: a write lands only at the current revision. */
+function sharedHost() {
+  const lists = new Map<string, [number, Organization]>();
+  backend.organize.mockImplementation((root: string, revision: number, next: Organization | null) => {
+    const [current, saved] = lists.get(root) ?? [0, { groups: [], groupOf: {}, pinned: [] }];
+    if (!next || current !== revision) return Promise.resolve(ok([false, current, saved]));
+    lists.set(root, [current + 1, next]);
+    return Promise.resolve(ok([true, current + 1, next]));
+  });
+  return { list: (root: string) => lists.get(root) };
+}
+
+it("keeps another desktop's groups when this one first synced an empty list", async () => {
+  const host = sharedHost();
+  backend.tasks = records;
+  // Desktop B has no groups: it opens the project twice, from the list it cached the first time.
+  await connect();
+  disconnect();
+  await connect();
+  disconnect();
+  // Desktop A, with the groups it kept before the host shared them, opens the project.
+  localStorage.clear();
+  saveOrganize("/project-a", layout);
+  await connect();
+  expect(useAgents.getState().organize).toEqual(layout);
+  expect(host.list("/project-a")?.[1]).toEqual(layout);
+});
+
+it("still shares an empty list when the last pin is removed", async () => {
+  const host = sharedHost();
+  backend.tasks = records;
+  saveOrganize("/project-a", { groups: [], groupOf: {}, pinned: ["a"] });
+  await connect();
+  expect(host.list("/project-a")).toEqual([1, { groups: [], groupOf: {}, pinned: ["a"], order: {} }]);
+  pinTasks(["a"], false);
+  await vi.waitFor(() =>
+    expect(host.list("/project-a")).toEqual([2, { groups: [], groupOf: {}, pinned: [], order: {} }]),
+  );
 });
 
 it("shares manual unread marks and clears completed tasks read on another device", async () => {

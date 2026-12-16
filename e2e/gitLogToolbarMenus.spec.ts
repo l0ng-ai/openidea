@@ -370,22 +370,24 @@ test("long Git Log filter values shorten inside their buttons", async ({ workben
 
 test("a click in the User filter shows only that user's commits, without check marks", async ({ workbench: page }) => {
   const alice = "Alice <alice@example.com>";
-  const bob = "Bob <bob@example.com>";
+  const bob = "Bob Smith <bob@example.com>";
+  // Bob's older spelling and address, after his newest identity as `vcs_log_users` lists them.
+  const bobBefore = ["bob.smith <bob@example.com>", "Bob SMITH <bob@work.example>"];
   await page.evaluate(
-    async ([alice, bob]) => {
+    async ([alice, bob, ...bobBefore]) => {
       const optionsModule = "/src/features/vcs/logOptions.ts";
       const { setLogOptions } = await import(/* @vite-ignore */ optionsModule);
       // Room for the User filter on the bar.
       setLogOptions({ showBranches: false, showDetails: false });
       const h = window.__ipc.handlers;
-      h.vcs_log_users = () => [alice, "Author <author@example.com>", bob];
+      h.vcs_log_users = () => [alice, "Author <author@example.com>", bob, ...bobBefore];
       const log = h.vcs_log!;
       h.vcs_log = (args) => {
         (window as { logAuthors?: unknown }).logAuthors = (args.query as { authors: string[] }).authors;
         return log(args);
       };
     },
-    [alice, bob],
+    [alice, bob, ...bobBefore],
   );
   const toolbar = page.getByRole("toolbar", { name: "Log filters" });
   const user = toolbar.getByRole("button", { name: /^User/ });
@@ -409,9 +411,11 @@ test("a click in the User filter shows only that user's commits, without check m
   await expect.poll(logAuthors).toEqual([alice]);
   await user.click();
   await expect(page.getByRole("menuitemcheckbox", { name: alice, exact: true })).toHaveCount(0);
+  // One entry per person, and it finds the commits of all their identities.
+  await expect(page.getByRole("menuitem", { name: /bob/i })).toHaveCount(1);
   await item(bob).click();
   await expect(user).toHaveText(`User: ${bob}`);
-  await expect.poll(logAuthors).toEqual([bob]);
+  await expect.poll(logAuthors).toEqual([bob, ...bobBefore]);
 });
 
 test("Git Log puts affected changes on the changed-files toolbar and groups preview options", async ({
@@ -849,4 +853,41 @@ test("Git Log keeps Paths visible at desktop width and searches repositories acr
   // With a typical full-width commit pane (~780px), the active multi-repo Paths chip stays on the bar too.
   await page.setViewportSize({ width: 1680, height: 760 });
   await expect(toolbar.getByRole("button", { name: "Paths: acme-slack, acme-perf", exact: true })).toBeVisible();
+});
+
+test("Tab and Shift+Tab move between the Git Log panes without changing the selection", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    window.__ipc.handlers.vcs_commit_files = () => [{ path: "src/orders.ts", kind: "modified", oldPath: null }];
+    const options = "/src/features/vcs/logOptions.ts";
+    const { setLogOptions } = await import(/* @vite-ignore */ options);
+    setLogOptions({ showBranches: true, showDetails: true });
+  });
+  const branches = page.getByRole("tree", { name: "Branches", exact: true });
+  const commits = page.getByRole("listbox", { name: "Commits" });
+  const files = page.getByRole("tree", { name: "Changed files" });
+  const row = commits.getByRole("option").nth(1);
+  await row.click();
+  const file = files.getByRole("treeitem", { name: "orders.ts" });
+  await file.click();
+  await page.getByRole("textbox", { name: "Filter branches and tags" }).press("Tab");
+  await expect(branches).toBeFocused();
+  for (const pane of [commits, files]) {
+    await page.keyboard.press("Tab");
+    await expect(pane).toBeFocused();
+    await expect(pane).toHaveCSS("outline-style", "solid");
+  }
+  for (const pane of [commits, branches]) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(pane).toBeFocused();
+  }
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(file).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(async () => {
+    const options = "/src/features/vcs/logOptions.ts";
+    const { setLogOptions } = await import(/* @vite-ignore */ options);
+    setLogOptions({ showBranches: false });
+  });
+  await expect(branches).toHaveCount(0);
+  await commits.press("Tab");
+  await expect(files).toBeFocused();
 });

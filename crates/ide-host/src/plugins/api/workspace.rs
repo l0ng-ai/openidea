@@ -465,6 +465,33 @@ impl PluginWorkspace for HostWorkspace {
         crate::plugins::build_graph::discover_sdks(&host, &project.root, &settings, kind)
     }
 
+    fn set_project_structure(
+        &self,
+        plugin: &str,
+        root: &Path,
+        structure: ide_core::settings::ProjectStructureSettings,
+    ) -> Result<(), HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = self
+            .projects()
+            .into_iter()
+            .find(|p| p.root == root && !p.light)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        if project.settings.set_contribution(plugin, structure) {
+            crate::ops::project::apply_contributed_structure(&host, &project);
+        }
+        Ok(())
+    }
+
+    fn clear_project_structure(&self, plugin: &str) {
+        let Some(host) = self.0.upgrade() else { return };
+        for project in self.projects() {
+            if project.settings.set_contribution(plugin, Default::default()) {
+                crate::ops::project::apply_contributed_structure(&host, &project);
+            }
+        }
+    }
+
     fn artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
@@ -478,7 +505,26 @@ impl PluginWorkspace for HostWorkspace {
         // A root can also be open in a LightEdit window. A root-only callback
         // cannot borrow the trust of a different window on the same directory.
         let mut projects = self.projects_covering(root).peekable();
-        projects.peek().is_some() && projects.all(|p| !p.light && p.is_trusted())
+        projects.peek().is_some()
+            && projects.all(|p| {
+                !p.light
+                    && p.is_trusted()
+                    && (p.root == root || p.member_trust.read().get(root).copied().unwrap_or(false))
+            })
+    }
+
+    fn open_project_roots(&self) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> =
+            self.projects().into_iter().filter(|p| !p.light && p.is_trusted()).map(|p| p.root.clone()).collect();
+        roots.sort();
+        roots.dedup();
+        roots.into_iter().filter(|r| self.trusted(r)).collect()
+    }
+
+    fn invalidate_run_configs(&self, root: &Path) {
+        for project in self.projects_covering(root) {
+            project.run_configs_flight.invalidate();
+        }
     }
 
     fn repositories(&self, root: &Path) -> Result<ide_vcs::Repos, HostError> {

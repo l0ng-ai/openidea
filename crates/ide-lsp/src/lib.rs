@@ -25,6 +25,7 @@ mod handler;
 mod injections;
 mod inspect;
 mod java_build_coordinator;
+mod java_library_usages;
 pub mod java_project;
 pub mod jdtls;
 mod kotlin_lsp;
@@ -3482,6 +3483,7 @@ impl LspManager {
             }
         }
         let single = targets.len() == 1;
+        let java = project_wide && snap.language.as_str() == "java";
         let requests = targets.iter().map(|t| {
             let (snap, cancel) = (&snap, &cancel);
             async move {
@@ -3510,14 +3512,26 @@ impl LspManager {
                         partial(References { locations: first.clone(), ..Default::default() });
                     }
                 };
-                let result = if project_wide && !angular {
-                    self.widened(snap, t, pos, cancel, query, files, shown).await
+                let mut result = if project_wide && !angular {
+                    self.widened(snap, t, pos, cancel, &query, files, &shown).await
                 } else {
                     query().await.map(|first| {
                         let empty = first.is_empty();
                         scope::Widened::only(first, empty, &t.server)
                     })
                 };
+                if java
+                    && libraries
+                    && java_library_usages::supported(t)
+                    && let Ok(found) = result
+                {
+                    if single && partial.is_some() {
+                        let mut first = found.first.clone();
+                        first.extend(found.second.iter().flatten().cloned());
+                        shown(&first);
+                    }
+                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
+                }
                 (t, result)
             }
         });
@@ -3542,6 +3556,7 @@ impl LspManager {
             match r {
                 Ok(w) => {
                     let acc = out.value.get_or_insert_with(References::default);
+                    acc.libraries_skipped |= java && !libraries && java_library_usages::supported(t);
                     let mut locs: Vec<Location> = w.first.into_iter().chain(w.second.into_iter().flatten()).collect();
                     if t.server.name == angular::SERVER {
                         locs.retain(|l| !declarations.contains(l));

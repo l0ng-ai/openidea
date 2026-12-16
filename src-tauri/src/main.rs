@@ -7,6 +7,10 @@ mod macos_webview;
 mod windows_update;
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = ide_run::run_interrupt_helper() {
+        std::process::exit(code);
+    }
     // Started by `ssh` / `git` as their askpass program: answer and exit, no UI.
     if let Some(code) = ide_ssh::askpass::run_helper() {
         std::process::exit(code);

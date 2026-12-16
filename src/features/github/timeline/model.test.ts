@@ -5,8 +5,6 @@ import {
   filterMentions,
   groupReactions,
   hunkLineNumbers,
-  insertMention,
-  mentionQuery,
   mergeTimeline,
   parsePatchHunk,
   reviewStatus,
@@ -249,16 +247,8 @@ describe("reactions", () => {
 });
 
 describe("mentions", () => {
-  it("finds the query before the caret", () => {
-    expect(mentionQuery("hi @al", 6)).toEqual({ start: 3, query: "al" });
-    expect(mentionQuery("@", 1)).toEqual({ start: 0, query: "" });
-    expect(mentionQuery("mail@x", 6)).toBeNull();
-    expect(mentionQuery("hi @al ", 7)).toBeNull();
-  });
-
-  it("filters and inserts", () => {
+  it("filters by login and name", () => {
     const users = [user("bob", "Alice Bobson"), user("alice"), user("malik")];
     expect(filterMentions(users, "al").map((u) => u.login)).toEqual(["alice", "bob", "malik"]);
-    expect(insertMention("hi @al!", 3, 6, "alice")).toEqual({ text: "hi @alice !", caret: 10 });
   });
 });

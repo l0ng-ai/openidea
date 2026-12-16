@@ -20,6 +20,7 @@ import { MessagesHost } from "@/workbench/messages";
 import {
   searchCategories,
   onEndpointsChanged,
+  onRunConfigurationsChanged,
   provideNotificationService,
   registerSettingsPage,
   searchEndpoints,
@@ -2642,6 +2643,106 @@ it("asks the plugin for its routes once per plugin and again when they change", 
   expect(changed).toHaveBeenCalledTimes(1);
   stop();
 
+  const runChanged = vi.fn();
+  const stopRun = onRunConfigurationsChanged(runChanged);
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/other" });
+  expect(runChanged).not.toHaveBeenCalled();
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/p" });
+  expect(runChanged).toHaveBeenCalledTimes(1);
+  stopRun();
+
   syncUiContributions([], plugins);
   expect(await searchEndpoints("/p")).toEqual([]);
+});
+
+describe("per-project plugin enablement", () => {
+  it("supports Enable Only for This Project, Disable for This Project, checkbox toggle, and hides runtime chrome when disabled", async () => {
+    const user = userEvent.setup();
+    useProject.setState({ project: { root: "/proj/work", trusted: true } as ProjectInfo });
+    backend = createMemoryPluginsBackend([
+      plugin({
+        id: "slack",
+        name: "Slack",
+        enabled: true,
+        globalEnabled: true,
+        projectOverride: null,
+        status: "active",
+      }),
+    ]);
+    setPluginsBackend(backend);
+    await refreshPlugins();
+
+    const stopUi = startRuntimeUi();
+    try {
+      // Runtime status item from Slack is visible while enabled.
+      const statusItem = { text: "Slack", tooltip: "Connected", command: null, menu: [] };
+      act(() => handlePluginEvent({ type: "statusItemChanged", pluginId: "slack", id: "status", item: statusItem }));
+      expect(usePluginStatusItems.getState().items.get("slack/status")?.item.text).toBe("Slack");
+
+      render(
+        <>
+          <PluginsPage />
+          <ContextMenuHost />
+          <MessagesHost />
+        </>,
+      );
+
+      // Switch to Installed tab, then open scope menu -> "Enable Only for This Project".
+      await user.click(screen.getByRole("tab", { name: "Installed" }));
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable Only for This Project" }));
+
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(true);
+        expect(p?.globalEnabled).toBe(false);
+        expect(p?.projectOverride).toBe(true);
+      });
+      expect(screen.getByText("This project")).toBeInTheDocument();
+      expect(screen.getByText("Enabled for this project (disabled globally)")).toBeInTheDocument();
+
+      // Unchecking the row checkbox toggles the project override off (inheriting global disabled).
+      const checkbox = screen.getByRole("checkbox", { name: "Disable Slack" });
+      await user.click(checkbox);
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(false);
+        expect(p?.globalEnabled).toBe(false);
+        expect(p?.projectOverride).toBeNull();
+      });
+
+      // Broadcast notifications for Slack are ignored while disabled in this project window.
+      const notesBefore = notes.length;
+      act(() =>
+        handlePluginEvent({
+          type: "notification",
+          pluginId: "slack",
+          level: "info",
+          title: "New message",
+          body: "Should be suppressed",
+          actions: [],
+        }),
+      );
+      expect(notes.length).toBe(notesBefore);
+
+      // Re-enable globally, then Disable for This Project.
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable Globally" }));
+      await waitFor(() => expect(usePlugins.getState().plugins.find((x) => x.id === "slack")?.enabled).toBe(true));
+
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Disable for This Project" }));
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(false);
+        expect(p?.globalEnabled).toBe(true);
+        expect(p?.projectOverride).toBe(false);
+      });
+      expect(screen.getByText("Disabled for project")).toBeInTheDocument();
+      expect(screen.getByText("Disabled for this project (enabled globally)")).toBeInTheDocument();
+    } finally {
+      stopUi();
+      useProject.setState({ project: null });
+    }
+  });
 });

@@ -74,7 +74,13 @@ The selected variant also decides which Gradle task the IDE runs. An Android App
 
 ### Code insight
 
-Kotlin files use `kotlin-lsp` by default, and Java files `java-analyzer` or `jdtls`; setup, fallbacks and memory settings are in [Java and Kotlin](/en/languages/java). `AndroidManifest.xml`, layouts and `.gradle` scripts get syntax highlighting. Resource lookup (`R.string.*` to XML), XML completion and Android Lint are not part of OpenIDEA yet.
+Kotlin files use `kotlin-lsp` by default, and Java files `java-analyzer` or `jdtls`; setup, fallbacks and memory settings are in [Java and Kotlin](/en/languages/java). `AndroidManifest.xml`, layouts and `.gradle` scripts get syntax highlighting. Android Lint is not part of OpenIDEA yet.
+
+### Resources
+
+In a module the Gradle sync reported as Android, <kbd>⌘B</kbd> goes from `R.string.title`, `R.layout.main` or `R.id.name` in Kotlin and Java to the declaration under `res/`, and from `@string/title` in resource XML and `AndroidManifest.xml`. On a declaration (a `name="…"` value or an `@+id/…`), it shows the usages, as does Find Usages. After `@` in resource XML, completion lists the project's resources.
+
+All source sets and qualified folders (`values-zh`, `layout-land`) are included. Attributes in the `android:` namespace, framework resources (`@android:…`, `android.R`) and ViewBinding classes are not resolved.
 
 ## Run and debug
 
@@ -148,7 +154,7 @@ JVM stack frames in a message, such as `at com.example.Bar.baz(Bar.kt:42)`, and 
 These parts of Android development are not available in OpenIDEA yet. The order is not a promise.
 
 - **Attaching the debugger** from the menus to an app that is already running.
-- **XML resource navigation and completion**, Android Lint, and Android project templates.
+- **`android:` attribute completion**, color swatches and string previews in resource references, ViewBinding navigation, Android Lint, and Android project templates.
 
 The [plugin marketplace](/en/plugins/index) has community plugins with more Android tools. They are written and maintained by their authors, not by OpenIDEA; read the permissions they ask for before you install one:
 

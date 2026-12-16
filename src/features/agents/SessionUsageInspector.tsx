@@ -1,11 +1,11 @@
 /**
- * Level 1 — Per-task Session Usage & Trace Inspector docked inside `SessionEditor`.
+ * Session Usage & Trace editor.
  * Shows three-state asset accounting (`Observed` / `Inferred` / `LoadedOnly` / `Unused`)
  * across MCP & Tools, Skills, Memory & Rules, and Unified Plugins (Agent Bundles + IDE WASM),
  * plus a chronological Turn Trace Waterfall and 1-click disable/open/export actions.
  */
 import clsx from "clsx";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentEntry,
   AgentMemoryOp,
@@ -20,8 +20,8 @@ import type {
   TraceSpan,
 } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
-import { Icon, IconButton, Spinner, T, copyText, tooltipAttrs } from "@/ui";
-import { editorService, notifications } from "@/workbench/contributions";
+import { Button, EmptyState, IconButton, Select, type SelectOption, Spinner, T, Tabs, copyText } from "@/ui";
+import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { costLabel } from "./composerModel";
 import {
   defaultObservabilityBackend,
@@ -34,7 +34,7 @@ import {
   type ObservabilityBackend,
   type ObservabilityFacet,
 } from "./observabilityModel";
-import { setTaskMcpOverrides, setTaskSkillOverrides } from "./store";
+import { openTask, useAgents, setTaskMcpOverrides, setTaskSkillOverrides } from "./store";
 import styles from "./Observability.module.css";
 
 export interface SessionUsageInspectorProps {
@@ -44,18 +44,6 @@ export interface SessionUsageInspectorProps {
   onJumpToEntry?: (entryIndex: number) => void;
   onOpenSubagent?: (subagentId: string) => void;
   backend?: ObservabilityBackend;
-}
-
-function confidenceChipClass(confidence: AttributionConfidence, unused: boolean): string | undefined {
-  if (unused) return styles.chipUnused;
-  switch (confidence) {
-    case "observed":
-      return styles.chipObserved;
-    case "inferred":
-      return styles.chipInferred;
-    case "loadedOnly":
-      return styles.chipLoaded;
-  }
 }
 
 function confidenceLabel(confidence: AttributionConfidence, unused: boolean, tx: ReturnType<typeof useTx>): string {
@@ -108,6 +96,28 @@ function scopeKey(scope: ObservabilityScope): string {
   return "session";
 }
 
+export function SessionUsageEditor({ input }: { input: EditorInput }) {
+  const id = (input.data as { task: string }).task;
+  const task = useAgents((s) => s.tasks.get(id));
+  const entries = useAgents((s) => s.entries.get(id));
+  const revision = useAgents((s) => s.entryRevisions.get(id) ?? 0);
+  if (!task) return <EmptyState title="This agent task no longer exists" />;
+  const jump = (target: number | string) => {
+    useObservabilityUi.setState({ jump: { task: id, target } });
+    openTask(id);
+  };
+  return (
+    <SessionUsageInspector
+      key={id}
+      task={task}
+      entries={entries ?? null}
+      entriesRevision={revision}
+      onJumpToEntry={jump}
+      onOpenSubagent={jump}
+    />
+  );
+}
+
 export function SessionUsageInspector({
   task,
   entries,
@@ -120,48 +130,42 @@ export function SessionUsageInspector({
   const ui = useObservabilityUi((s) => taskInspectorUi(s, task.id));
   const setScope = useObservabilityUi((s) => s.setScope);
   const setFacet = useObservabilityUi((s) => s.setFacet);
-  const closeInspector = useObservabilityUi((s) => s.closeInspector);
+  const [refreshId, setRefreshId] = useState(0);
 
   const [report, setReport] = useState<SessionObservabilityReport | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
   const activeScopeKey = scopeKey(ui.scope);
   const entryCount = entries?.length ?? 0;
 
-  const refresh = useCallback(() => {
+  useEffect(() => {
     let alive = true;
-    setLoading((prev) => prev && !report);
-    setError(null);
     void backend
       .sessionReport(task.id, ui.scope)
       .then((next) => {
         if (!alive) return;
+        setError(null);
         setReport(next);
-        setLoading(false);
       })
       .catch((err: unknown) => {
         if (!alive) return;
         setError(err instanceof Error ? err.message : String(err));
-        setLoading(false);
       });
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by serialized scope, task updates, and entriesRevision
   }, [
     backend,
     task.id,
-    activeScopeKey,
+    ui.scope,
     entryCount,
     entriesRevision,
     task.updatedMs,
     task.mcpOverrides,
     task.skillOverrides,
+    refreshId,
   ]);
-
-  useEffect(() => refresh(), [refresh]);
 
   const handleDisableMcp = async (serverName: string) => {
     try {
@@ -227,8 +231,11 @@ export function SessionUsageInspector({
   const usedPlugins = report ? report.plugins.filter((p) => p.state === "invoked").length : 0;
 
   const waterfallTotalMs = useMemo(() => {
-    if (!report || report.waterfall.length === 0) return 1;
-    return Math.max(report.kpis.durationMs, ...report.waterfall.map((s) => s.offsetMs + s.durationMs), 1);
+    if (!report) return 1;
+    return report.waterfall.reduce(
+      (end, span) => Math.max(end, span.offsetMs + span.durationMs),
+      Math.max(report.kpis.durationMs, 1),
+    );
   }, [report]);
 
   const builtinServers = useMemo(() => report?.mcpServers.filter((s) => s.builtin) ?? [], [report]);
@@ -237,12 +244,44 @@ export function SessionUsageInspector({
   const loadedMemories = useMemo(() => report?.memories.filter((m) => m.state === "loadedOnly") ?? [], [report]);
   const unusedMemories = useMemo(() => report?.memories.filter((m) => m.state === "unused") ?? [], [report]);
 
+  const scopes: (SelectOption & { scope: ObservabilityScope })[] = [
+    { value: "session", label: tx("Whole Session"), scope: { kind: "session" } },
+    ...(report?.turns ?? []).map((t) => ({
+      value: `turn:${t.turnIndex}`,
+      label: formatMessage(tx("Turn {turnNumber}"), { turnNumber: t.turnIndex }),
+      detail: t.promptPreview,
+      verbatimDetail: true,
+      keywords: t.promptPreview,
+      scope: { kind: "turn" as const, turn: t.turnIndex },
+    })),
+    ...(report?.subagents ?? []).map((sub) => ({
+      value: `sub:${sub.id}`,
+      label: formatMessage(tx("Subagent: {name}"), { name: sub.title }),
+      scope: { kind: "subagent" as const, id: sub.id },
+    })),
+  ];
+  const prompt = scopes.find((option) => option.value === activeScopeKey)?.detail;
   return (
-    <aside className={styles.inspector} aria-label={tx("Session Usage & Trace")} data-testid="session-usage-inspector">
+    <section
+      className={clsx(styles.usageEditor, styles.inspector)}
+      aria-label={tx("Session Usage & Trace")}
+      data-testid="session-usage-inspector"
+    >
       <div className={styles.head}>
-        <span className={styles.headTitle}>
-          <Icon name="toolwindow-profiler" size={14} />
-          <T>Session Usage &amp; Trace</T>
+        <Select
+          variant="ghost"
+          className={styles.scopeSelect}
+          aria-label="Observability scope"
+          searchable
+          value={activeScopeKey}
+          options={scopes}
+          onChange={(value) => {
+            const option = scopes.find((s) => s.value === value);
+            if (option) setScope(task.id, option.scope);
+          }}
+        />
+        <span className={styles.headTitle} title={prompt || task.title}>
+          {prompt || task.title}
         </span>
         <div className={styles.headActions}>
           <IconButton
@@ -258,58 +297,10 @@ export function SessionUsageInspector({
             title="Open Agent Observability"
             onClick={openWorkspaceObservability}
           />
-          <IconButton size="small" icon="refresh" title="Refresh" onClick={refresh} />
-          <IconButton size="small" icon="close" title="Close Usage Inspector" onClick={() => closeInspector(task.id)} />
+          <IconButton size="small" icon="refresh" title="Refresh" onClick={() => setRefreshId((n) => n + 1)} />
         </div>
       </div>
-
-      {/* Scope Selector */}
-      <div className={styles.scopeBar}>
-        <div className={styles.segmented} role="tablist" aria-label={tx("Observability scope")}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={ui.scope.kind === "session"}
-            className={clsx(styles.segBtn, ui.scope.kind === "session" && styles.segBtnActive)}
-            onClick={() => setScope(task.id, { kind: "session" })}
-          >
-            <T>Whole Session</T>
-          </button>
-          {(report?.turns ?? []).map((t) => {
-            const active = ui.scope.kind === "turn" && ui.scope.turn === t.turnIndex;
-            return (
-              <button
-                key={t.turnIndex}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={clsx(styles.segBtn, active && styles.segBtnActive)}
-                {...tooltipAttrs(t.promptPreview || undefined, undefined, true)}
-                onClick={() => setScope(task.id, { kind: "turn", turn: t.turnIndex })}
-              >
-                {formatMessage(tx("Turn {turnNumber}"), { turnNumber: t.turnIndex })}
-              </button>
-            );
-          })}
-          {(report?.subagents ?? []).map((sub) => {
-            const active = ui.scope.kind === "subagent" && ui.scope.id === sub.id;
-            return (
-              <button
-                key={sub.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={clsx(styles.segBtn, active && styles.segBtnActive)}
-                onClick={() => setScope(task.id, { kind: "subagent", id: sub.id })}
-              >
-                {formatMessage(tx("Subagent: {name}"), { name: sub.title })}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {loading && !report ? (
+      {!error && (!report || scopeKey(report.scope) !== activeScopeKey) ? (
         <div className={styles.emptyPane}>
           <Spinner size={14} /> <T>Loading usage telemetry…</T>
         </div>
@@ -357,13 +348,13 @@ export function SessionUsageInspector({
                   <>
                     {" · "}
                     <span className={styles.dangerText}>
-                      {formatMessage(tx("{count} fail"), { count: report.kpis.failures })}
+                      {formatMessage(tx("{name} failed"), { name: report.kpis.failures })}
                     </span>
                   </>
                 )}
               </span>
               <span className={styles.kpiSub}>
-                {formatMessage(tx("{mcp} MCP · {skills} skill · {mem} mem"), {
+                {formatMessage(tx("MCP {mcp} · Skills {skills} · Memory {mem}"), {
                   mcp: report.kpis.mcpCalls,
                   skills: report.kpis.skillUses,
                   mem: report.kpis.memoryReads + report.kpis.memoryWrites,
@@ -372,14 +363,14 @@ export function SessionUsageInspector({
             </div>
             <div className={styles.kpi}>
               <span className={styles.kpiLabel}>
-                <T>Asset Efficiency</T>
+                <T>Resource Usage</T>
               </span>
               <span className={styles.kpiVal}>
                 {report.kpis.usedAssets} / {report.kpis.attachedAssets} <T>active</T>
               </span>
               <span className={styles.kpiSub}>
                 {report.kpis.unusedMcpSchemaTokens > 0
-                  ? formatMessage(tx("~{tokens} unused MCP schema tok"), {
+                  ? formatMessage(tx("~{tokens} unused MCP schema tokens"), {
                       tokens: formatCompactTokens(report.kpis.unusedMcpSchemaTokens),
                     })
                   : tx("No unused MCP overhead")}
@@ -387,32 +378,26 @@ export function SessionUsageInspector({
             </div>
           </div>
 
-          {/* 4-Facet Tabs */}
-          <div className={styles.tabsBar} role="tablist" aria-label={tx("Observability facets")}>
-            {(
-              [
-                { id: "mcp", label: tx("MCP & Tools"), badge: String(mcpCount + report.kpis.builtinCalls) },
-                { id: "skills", label: tx("Skills"), badge: `${usedSkills}/${report.skills.length}` },
-                { id: "memory", label: tx("Memory"), badge: String(report.memories.length) },
-                { id: "plugins", label: tx("Plugins"), badge: `${usedPlugins}/${report.plugins.length}` },
-              ] satisfies ReadonlyArray<{ id: ObservabilityFacet; label: string; badge: string }>
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={ui.facet === tab.id}
-                className={clsx(styles.tabBtn, ui.facet === tab.id && styles.tabBtnActive)}
-                onClick={() => setFacet(task.id, tab.id)}
-              >
-                <span>{tab.label}</span>
-                <span className={styles.tabCount}>{tab.badge}</span>
-              </button>
-            ))}
-          </div>
-
+          <Tabs
+            variant="compact"
+            className={styles.tabsBar}
+            aria-label="Observability facets"
+            activeId={ui.facet}
+            onSelect={(id) => setFacet(task.id, id as ObservabilityFacet)}
+            items={[
+              { id: "trace", label: tx("Trace") },
+              { id: "mcp", label: tx("MCP & Tools"), badge: String(mcpCount + report.kpis.builtinCalls) },
+              { id: "skills", label: tx("Skills"), badge: `${usedSkills}/${report.skills.length}` },
+              { id: "memory", label: tx("Memory"), badge: String(report.memories.length) },
+              { id: "plugins", label: tx("Plugins"), badge: `${usedPlugins}/${report.plugins.length}` },
+            ].map(({ id, label, badge }) => ({
+              id,
+              label,
+              trailing: badge && <span className={styles.tabCount}>{badge}</span>,
+            }))}
+          />
           {/* Facet Body */}
-          <div className={styles.body}>
+          <div key={activeScopeKey + ui.facet} className={styles.body}>
             {ui.facet === "mcp" && (
               <table className={styles.table} data-testid="usage-mcp-table">
                 <thead>
@@ -456,11 +441,7 @@ export function SessionUsageInspector({
                               <td className={styles.monoCell} title={tool.name}>
                                 {tool.displayName}
                               </td>
-                              <td>
-                                <span className={clsx(styles.chip, confidenceChipClass(tool.confidence, false))}>
-                                  {confidenceLabel(tool.confidence, false, tx)}
-                                </span>
-                              </td>
+                              <td>{confidenceLabel(tool.confidence, false, tx)}</td>
                               <td className={styles.numCell}>
                                 {tool.calls}
                                 {tool.failures > 0 && <span className={styles.dangerText}> ({tool.failures})</span>}
@@ -468,29 +449,16 @@ export function SessionUsageInspector({
                               <td className={styles.numCell} title={formatBytes(tool.outputBytes)}>
                                 {formatLatencyMs(tool.totalMs)}
                               </td>
-                              <td>
-                                {tool.plugin ? (
-                                  <span
-                                    className={clsx(
-                                      styles.chip,
-                                      tool.plugin.ecosystem === "ideWasm" && styles.chipAccent,
-                                    )}
-                                  >
-                                    {tool.plugin.name}
-                                  </span>
-                                ) : (
-                                  tx("IDE Core")
-                                )}
-                              </td>
+                              <td>{tool.plugin?.name ?? tx("IDE Core")}</td>
                               <td>
                                 {tool.firstEntryIndex != null && onJumpToEntry && (
-                                  <button
-                                    type="button"
-                                    className={styles.inlineAction}
+                                  <Button
+                                    variant="ghost"
+                                    size="small"
                                     onClick={() => onJumpToEntry(tool.firstEntryIndex!)}
                                   >
                                     <T>Jump</T>
-                                  </button>
+                                  </Button>
                                 )}
                               </td>
                             </tr>
@@ -501,9 +469,7 @@ export function SessionUsageInspector({
                               openidea (~{formatCompactTokens(srv.estSchemaTokens)} tok)
                             </td>
                             <td>
-                              <span className={clsx(styles.chip, styles.chipUnused)}>
-                                <T>Unused</T>
-                              </span>
+                              <T>Unused</T>
                             </td>
                             <td className={styles.numCell}>0</td>
                             <td className={styles.numCell}>—</td>
@@ -512,13 +478,9 @@ export function SessionUsageInspector({
                             </td>
                             <td>
                               {task.status !== "archived" && (
-                                <button
-                                  type="button"
-                                  className={styles.inlineAction}
-                                  onClick={() => void handleDisableMcp("openidea")}
-                                >
+                                <Button variant="ghost" size="small" onClick={() => void handleDisableMcp("openidea")}>
                                   <T>Disable</T>
-                                </button>
+                                </Button>
                               )}
                             </td>
                           </tr>
@@ -544,11 +506,7 @@ export function SessionUsageInspector({
                               <td className={styles.monoCell} title={`${srv.name}: ${tool.name}`}>
                                 {srv.name}: {tool.displayName}
                               </td>
-                              <td>
-                                <span className={clsx(styles.chip, confidenceChipClass(tool.confidence, false))}>
-                                  {confidenceLabel(tool.confidence, false, tx)}
-                                </span>
-                              </td>
+                              <td>{confidenceLabel(tool.confidence, false, tx)}</td>
                               <td className={styles.numCell}>
                                 {tool.calls}
                                 {tool.failures > 0 && <span className={styles.dangerText}> ({tool.failures})</span>}
@@ -557,23 +515,17 @@ export function SessionUsageInspector({
                                 {formatLatencyMs(tool.totalMs)}
                               </td>
                               <td>
-                                {srv.plugin ? (
-                                  <span className={styles.chip}>{srv.plugin.name}</span>
-                                ) : srv.scope === "workspace" ? (
-                                  tx("Workspace")
-                                ) : (
-                                  tx("User MCP")
-                                )}
+                                {srv.plugin?.name ?? (srv.scope === "workspace" ? tx("Workspace") : tx("User MCP"))}
                               </td>
                               <td>
                                 {tool.firstEntryIndex != null && onJumpToEntry && (
-                                  <button
-                                    type="button"
-                                    className={styles.inlineAction}
+                                  <Button
+                                    variant="ghost"
+                                    size="small"
                                     onClick={() => onJumpToEntry(tool.firstEntryIndex!)}
                                   >
                                     {tool.failures > 0 ? <T>Error</T> : <T>Jump</T>}
-                                  </button>
+                                  </Button>
                                 )}
                               </td>
                             </tr>
@@ -587,9 +539,7 @@ export function SessionUsageInspector({
                               {srv.name} (~{formatCompactTokens(srv.estSchemaTokens)})
                             </td>
                             <td>
-                              <span className={clsx(styles.chip, styles.chipUnused)}>
-                                <T>Unused</T>
-                              </span>
+                              <T>Unused</T>
                             </td>
                             <td className={styles.numCell}>0</td>
                             <td className={styles.numCell}>—</td>
@@ -602,13 +552,9 @@ export function SessionUsageInspector({
                             </td>
                             <td>
                               {task.status !== "archived" && (
-                                <button
-                                  type="button"
-                                  className={styles.inlineAction}
-                                  onClick={() => void handleDisableMcp(srv.name)}
-                                >
+                                <Button variant="ghost" size="small" onClick={() => void handleDisableMcp(srv.name)}>
                                   <T>Disable</T>
-                                </button>
+                                </Button>
                               )}
                             </td>
                           </tr>
@@ -629,11 +575,7 @@ export function SessionUsageInspector({
                           <td className={styles.monoCell} title={tool.name}>
                             {tool.displayName}
                           </td>
-                          <td>
-                            <span className={clsx(styles.chip, confidenceChipClass(tool.confidence, false))}>
-                              {confidenceLabel(tool.confidence, false, tx)}
-                            </span>
-                          </td>
+                          <td>{confidenceLabel(tool.confidence, false, tx)}</td>
                           <td className={styles.numCell}>
                             {tool.calls}
                             {tool.failures > 0 && <span className={styles.dangerText}> ({tool.failures})</span>}
@@ -644,13 +586,9 @@ export function SessionUsageInspector({
                           <td>{report.provider}</td>
                           <td>
                             {tool.firstEntryIndex != null && onJumpToEntry && (
-                              <button
-                                type="button"
-                                className={styles.inlineAction}
-                                onClick={() => onJumpToEntry(tool.firstEntryIndex!)}
-                              >
+                              <Button variant="ghost" size="small" onClick={() => onJumpToEntry(tool.firstEntryIndex!)}>
                                 <T>Jump</T>
-                              </button>
+                              </Button>
                             )}
                           </td>
                         </tr>
@@ -707,24 +645,16 @@ export function SessionUsageInspector({
                     report.skills.map((sk) => {
                       const unused = sk.state === "unused";
                       return (
-                        <tr key={sk.name} className={clsx(unused && styles.unusedRow)}>
+                        <tr key={sk.name} className={unused ? styles.unusedRow : undefined}>
                           <td className={styles.monoCell}>{sk.name}</td>
                           <td>
                             {sk.triggers.length > 0 ? (
-                              sk.triggers.map((tr) => (
-                                <span key={tr} className={clsx(styles.chip, styles.chipAccent)}>
-                                  {triggerLabel(tr, tx)}
-                                </span>
-                              ))
+                              sk.triggers.map((tr) => triggerLabel(tr, tx)).join(" · ")
                             ) : (
                               <span>{sk.mode === "slashOnly" ? tx("/Slash only") : tx("Auto (staged)")}</span>
                             )}
                           </td>
-                          <td>
-                            <span className={clsx(styles.chip, confidenceChipClass(sk.confidence, unused))}>
-                              {confidenceLabel(sk.confidence, unused, tx)}
-                            </span>
-                          </td>
+                          <td>{confidenceLabel(sk.confidence, unused, tx)}</td>
                           <td className={styles.numCell}>{sk.invocations}</td>
                           <td className={styles.monoCell}>
                             {sk.turnsUsed.length > 0 ? sk.turnsUsed.map((t) => `T${t}`).join(", ") : "—"}
@@ -733,24 +663,24 @@ export function SessionUsageInspector({
                           <td>
                             <div className={styles.headActions}>
                               {sk.path && (
-                                <button
-                                  type="button"
-                                  className={styles.inlineAction}
+                                <Button
+                                  variant="ghost"
+                                  size="small"
                                   onClick={() => handleOpenFile(`${sk.path}/SKILL.md`)}
                                 >
                                   <T>Open</T>
-                                </button>
+                                </Button>
                               )}
                               {unused && task.status !== "archived" && (
-                                <button
-                                  type="button"
-                                  className={styles.inlineAction}
+                                <Button
+                                  variant="ghost"
+                                  size="small"
                                   onClick={() =>
                                     void handleSkillMode(sk.name, sk.mode === "auto" ? "slashOnly" : "off")
                                   }
                                 >
                                   {sk.mode === "auto" ? <T>/Slash</T> : <T>Off</T>}
-                                </button>
+                                </Button>
                               )}
                             </div>
                           </td>
@@ -882,20 +812,10 @@ export function SessionUsageInspector({
                     report.plugins.map((pl) => {
                       const unused = pl.state === "unused";
                       return (
-                        <tr key={`${pl.ecosystem}:${pl.id}`} className={clsx(unused && styles.unusedRow)}>
-                          <td>
-                            <strong>{pl.name}</strong>
-                          </td>
-                          <td>
-                            <span className={clsx(styles.chip, pl.ecosystem === "ideWasm" && styles.chipAccent)}>
-                              {ecosystemLabel(pl.ecosystem, tx)}
-                            </span>
-                          </td>
-                          <td>
-                            <span className={clsx(styles.chip, confidenceChipClass(pl.confidence, unused))}>
-                              {confidenceLabel(pl.confidence, unused, tx)}
-                            </span>
-                          </td>
+                        <tr key={`${pl.ecosystem}:${pl.id}`} className={unused ? styles.unusedRow : undefined}>
+                          <td>{pl.name}</td>
+                          <td>{ecosystemLabel(pl.ecosystem, tx)}</td>
+                          <td>{confidenceLabel(pl.confidence, unused, tx)}</td>
                           <td className={styles.numCell}>
                             {pl.mcpCalls}
                             {pl.failures > 0 && <span className={styles.dangerText}> ({pl.failures})</span>}
@@ -910,60 +830,76 @@ export function SessionUsageInspector({
                 </tbody>
               </table>
             )}
-          </div>
-
-          {/* Chronological Trace Waterfall */}
-          <div className={styles.waterfall} data-testid="usage-waterfall">
-            <div className={styles.wfHead}>
-              <span className={styles.wfTitle}>
-                <T>Trace Waterfall</T> · {formatLatencyMs(waterfallTotalMs)}
-              </span>
-              <div className={styles.wfLegend}>
-                <span className={styles.wfLegendItem}>
-                  <i className={clsx(styles.wfSwatch, styles.swatchModel)} aria-hidden />
-                  <T>Model</T>
-                </span>
-                <span className={styles.wfLegendItem}>
-                  <i className={clsx(styles.wfSwatch, styles.swatchTool)} aria-hidden />
-                  <T>Tool/MCP</T>
-                </span>
-                <span className={styles.wfLegendItem}>
-                  <i className={clsx(styles.wfSwatch, styles.swatchWait)} aria-hidden />
-                  <T>Approval</T>
-                </span>
-                <span className={styles.wfLegendItem}>
-                  <i className={clsx(styles.wfSwatch, styles.swatchErr)} aria-hidden />
-                  <T>Error</T>
-                </span>
-                <span className={styles.wfLegendItem}>
-                  <i className={clsx(styles.wfSwatch, styles.swatchSub)} aria-hidden />
-                  <T>Subagent</T>
-                </span>
-              </div>
-            </div>
-            {report.waterfall.length === 0 ? (
-              <div className={styles.emptyPane}>
-                <T>No execution spans captured in this scope.</T>
-              </div>
-            ) : (
-              <div className={styles.wfRows}>
-                {report.waterfall.map((span) => (
-                  <WaterfallRow
-                    key={span.id}
-                    span={span}
-                    totalMs={waterfallTotalMs}
-                    onClick={() => {
-                      if (span.subagentId && onOpenSubagent) onOpenSubagent(span.subagentId);
-                      else if (span.entryIndex != null && onJumpToEntry) onJumpToEntry(span.entryIndex);
-                    }}
-                  />
-                ))}
+            {ui.facet === "trace" && (
+              <div className={styles.waterfall} data-testid="usage-waterfall">
+                <div className={styles.wfHead}>
+                  <span className={styles.wfTitle}>
+                    <T>Trace Waterfall</T>
+                  </span>
+                  <div className={styles.wfLegend}>
+                    <span className={styles.wfLegendItem}>
+                      <i className={clsx(styles.wfSwatch, styles.swatchModel)} aria-hidden />
+                      <T>Model</T>
+                    </span>
+                    <span className={styles.wfLegendItem}>
+                      <i className={clsx(styles.wfSwatch, styles.swatchTool)} aria-hidden />
+                      <T>Tool/MCP</T>
+                    </span>
+                    <span className={styles.wfLegendItem}>
+                      <i className={clsx(styles.wfSwatch, styles.swatchWait)} aria-hidden />
+                      <T>Approval</T>
+                    </span>
+                    <span className={styles.wfLegendItem}>
+                      <i className={clsx(styles.wfSwatch, styles.swatchErr)} aria-hidden />
+                      <T>Error</T>
+                    </span>
+                    <span className={styles.wfLegendItem}>
+                      <i className={clsx(styles.wfSwatch, styles.swatchSub)} aria-hidden />
+                      <T>Subagent</T>
+                    </span>
+                  </div>
+                </div>
+                {report.waterfall.length === 0 ? (
+                  <div className={styles.emptyPane}>
+                    <T>No execution spans captured in this scope.</T>
+                  </div>
+                ) : (
+                  <div>
+                    <div className={clsx(styles.wfRow, styles.wfAxis)}>
+                      <span className={styles.wfName}>
+                        <T>Name</T>
+                      </span>
+                      <span className={styles.wfTicks}>
+                        {[0, 1, 2, 3, 4].map((i) => (
+                          <span key={i} style={{ left: `${i * 25}%` }}>
+                            {formatLatencyMs(Math.round((waterfallTotalMs * i) / 4))}
+                          </span>
+                        ))}
+                      </span>
+                      <span className={styles.wfDur}>
+                        <T>Duration</T>
+                      </span>
+                    </div>
+                    {report.waterfall.map((span) => (
+                      <WaterfallRow
+                        key={span.id}
+                        span={span}
+                        totalMs={waterfallTotalMs}
+                        focus={ui.focusEntry != null && span.entryIndex === ui.focusEntry}
+                        onClick={() => {
+                          if (span.subagentId && onOpenSubagent) onOpenSubagent(span.subagentId);
+                          else if (span.entryIndex != null && onJumpToEntry) onJumpToEntry(span.entryIndex);
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </>
       ) : null}
-    </aside>
+    </section>
   );
 }
 
@@ -979,35 +915,49 @@ function MemoryRowView({
   const unused = row.state === "unused";
   const opsCount = row.readCount + row.writeCount;
   return (
-    <tr className={clsx(unused && styles.unusedRow)}>
+    <tr className={unused ? styles.unusedRow : undefined}>
       <td className={styles.monoCell} title={row.path}>
         {row.title}
       </td>
-      <td>
-        <span className={clsx(styles.chip, opsCount > 0 && styles.chipObserved)}>{memoryOpsLabel(row.ops, tx)}</span>
-      </td>
-      <td>
-        <span className={clsx(styles.chip, confidenceChipClass(row.confidence, unused))}>
-          {confidenceLabel(row.confidence, unused, tx)}
-        </span>
-      </td>
+      <td>{memoryOpsLabel(row.ops, tx)}</td>
+      <td>{confidenceLabel(row.confidence, unused, tx)}</td>
       <td className={styles.numCell}>{opsCount > 0 ? opsCount : "—"}</td>
       <td className={styles.numCell}>~{formatCompactTokens(row.approxTokens)}</td>
       <td>
-        <button type="button" className={styles.inlineAction} onClick={() => onOpen(row.path)}>
+        <Button variant="ghost" size="small" onClick={() => onOpen(row.path)}>
           <T>Open</T>
-        </button>
+        </Button>
       </td>
     </tr>
   );
 }
 
-function WaterfallRow({ span, totalMs, onClick }: { span: TraceSpan; totalMs: number; onClick: () => void }) {
-  const leftPct = Math.min(98, (span.offsetMs / totalMs) * 100);
-  const totalWidthPct = Math.max(1.5, Math.min(100 - leftPct, (span.durationMs / totalMs) * 100));
+function WaterfallRow({
+  span,
+  totalMs,
+  focus,
+  onClick,
+}: {
+  span: TraceSpan;
+  totalMs: number;
+  focus: boolean;
+  onClick: () => void;
+}) {
+  const row = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    // Let the editor finish activating its pane before moving focus into the trace.
+    const frame = requestAnimationFrame(() => {
+      row.current?.focus({ preventScroll: true });
+      row.current?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
+  const leftPct = Math.min(100, (span.offsetMs / totalMs) * 100);
+  const totalWidthPct = Math.min(100 - leftPct, (span.durationMs / totalMs) * 100);
   const waitRatio = span.durationMs > 0 ? Math.min(1, span.waitMs / span.durationMs) : 0;
   const waitWidthPct = totalWidthPct * waitRatio;
-  const execWidthPct = Math.max(0.8, totalWidthPct - waitWidthPct);
+  const execWidthPct = totalWidthPct - waitWidthPct;
   const barClass =
     span.status === "failed"
       ? styles.swatchErr
@@ -1020,6 +970,8 @@ function WaterfallRow({ span, totalMs, onClick }: { span: TraceSpan; totalMs: nu
   return (
     <button
       type="button"
+      disabled={span.entryIndex == null && !span.subagentId}
+      ref={row}
       className={styles.wfRow}
       title={span.error ? `${span.label} — ${span.error}` : span.label}
       onClick={onClick}
@@ -1028,16 +980,18 @@ function WaterfallRow({ span, totalMs, onClick }: { span: TraceSpan; totalMs: nu
         {span.depth > 0 ? `↳ ${span.label}` : span.label}
       </span>
       <span className={styles.wfTrack} aria-hidden>
-        {waitWidthPct > 0.2 && (
+        {waitWidthPct > 0 && (
           <span
             className={clsx(styles.wfBar, styles.swatchWait)}
             style={{ left: `${leftPct}%`, width: `${waitWidthPct}%` }}
           />
         )}
-        <span
-          className={clsx(styles.wfBar, barClass)}
-          style={{ left: `${leftPct + waitWidthPct}%`, width: `${execWidthPct}%` }}
-        />
+        {waitRatio < 1 && (
+          <span
+            className={clsx(styles.wfBar, barClass)}
+            style={{ left: `min(${leftPct + waitWidthPct}%, 100% - 3px)`, width: `${execWidthPct}%` }}
+          />
+        )}
       </span>
       <span className={clsx(styles.wfDur, span.status === "failed" && styles.dangerText)}>
         {formatLatencyMs(span.durationMs)}

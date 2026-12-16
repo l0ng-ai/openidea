@@ -18,6 +18,20 @@ use ide_lsp::jdtls::{JavaBuildStatus, JavaLaunchInfo};
 use ide_run::BuildPolicy;
 use std::path::{Path, PathBuf};
 
+/// The editor’s encoding for a single Java source, expressed as a Java charset name.
+pub(super) fn source_encoding(documents: &ide_workspace::Documents, file: &Path) -> String {
+    let label = match documents.by_path(file) {
+        Some(id) => documents.snapshot(id).map(|doc| doc.encoding),
+        None => documents.load_file(file).map(|loaded| loaded.encoding),
+    };
+    let encoding = label.ok().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
+    match encoding.map_or("UTF-8", |encoding| encoding.name()) {
+        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
+        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 /// Cancellable with `cancel_request(request)`.
 /// Builds according to `policy`, then resolves the runtime (or test)
 /// classpath and the JDK of the module at `module` (absolute, or relative to the project root).

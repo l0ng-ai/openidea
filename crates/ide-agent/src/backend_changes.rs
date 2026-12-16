@@ -559,15 +559,22 @@ fn at_turn_start(
     }
 }
 
+pub(crate) fn turn_reader<'a>(
+    wc: &'a dyn Backend,
+    start: &'a TurnStart,
+    dir: &'a Path,
+) -> IdeResult<impl Fn(&str) -> IdeResult<Option<Entry>> + 'a> {
+    let new = new_here(&statuses_by_file(wc)?, &start.before);
+    Ok(move |rel: &str| at_turn_start(wc, rel, start, dir, &new))
+}
+
 pub(crate) fn turn_changes(
     wc: &dyn Backend,
     start: &TurnStart,
     dir: &Path,
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
-    let new = new_here(&statuses_by_file(wc)?, &start.before);
-    let then = |rel: &str| at_turn_start(wc, rel, start, dir, &new);
-    let mut out = worktree::compare_turn(wc.root(), changed, then);
+    let mut out = worktree::compare_turn(wc.root(), changed, turn_reader(wc, start, dir)?);
     // A folder copied or moved there has no content to compare: it is one row, as in the whole
     // task's list.
     for status in status_files(wc)? {

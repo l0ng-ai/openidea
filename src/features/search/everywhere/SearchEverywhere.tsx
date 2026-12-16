@@ -899,7 +899,7 @@ function describe(row: SeRow | undefined): string {
     case "command":
       return "";
     case "action": {
-      if (isCustomTab(row.section)) return row.description ?? row.title;
+      if (row.run || isCustomTab(row.section)) return row.description ?? row.title;
       const a = getAction(row.id);
       const text = a?.description ?? (row.category ? `${row.category} | ${row.title}` : row.title);
       return `${text}  ·  ${translate`${formatBinding("Alt+Enter")} to assign a shortcut`}`;

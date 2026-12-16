@@ -36,6 +36,7 @@ import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { editorContext } from "./composerContext";
 import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { confirm, showError } from "@/workbench/messages";
@@ -62,6 +63,8 @@ import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
   CHANGES_KIND,
+  USAGE_KIND,
+  usageKey,
   COMPARE_KIND,
   SWARM_KIND,
   swarmKey,
@@ -368,7 +371,7 @@ export function deleteStashedPrompt(stashId: string) {
 }
 
 /** An acknowledgement consumes only the submitted revision, in the same project connection. */
-function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number) {
+function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number, nextKey = key) {
   useAgents.setState((s) => {
     if (generation !== started) return s;
     const queuedEdit = s.queuedEdits.get(key);
@@ -379,6 +382,12 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
     }
     const composers = new Map(s.composers);
     composers.set(key, queuedEdit?.stashed ?? emptyDraft());
+    if (submitted.removedEditor && !queuedEdit?.stashed && (nextKey === key || !composers.has(nextKey))) {
+      composers.set(nextKey, {
+        ...emptyDraft(),
+        removedEditor: { path: submitted.removedEditor.path, untilSend: false },
+      });
+    }
     saveComposerDraftsImmediate(composers);
     return { composers, queuedEdits };
   });
@@ -759,7 +768,10 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   for (const t of editors.openTabs?.() ?? []) {
     const task = (t.input.data as { task?: string } | undefined)?.task;
     if (
-      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === SWARM_KIND) &&
+      (t.input.kind === SESSION_KIND ||
+        t.input.kind === CHANGES_KIND ||
+        t.input.kind === USAGE_KIND ||
+        t.input.kind === SWARM_KIND) &&
       task &&
       !useAgents.getState().tasks.has(task)
     ) {
@@ -916,9 +928,11 @@ function closeTaskTabs(taskId: string) {
   const editors = editorService();
   const close = editors.closeInput;
   if (!close) return;
-  const closeChanges = editors.openTabs?.().some((t) => t.input.key === changesKey(taskId));
-  const first = close(sessionKey(taskId));
-  if (closeChanges) void Promise.resolve(first).then(() => close(changesKey(taskId)));
+  const tabs = editors.openTabs?.();
+  let pending = Promise.resolve(close(sessionKey(taskId)));
+  for (const key of [changesKey(taskId), usageKey(taskId)]) {
+    if (tabs?.some((t) => t.input.key === key)) pending = pending.then(() => close(key));
+  }
 }
 
 function isTaskOpenInUi(taskId: string): boolean {
@@ -926,7 +940,7 @@ function isTaskOpenInUi(taskId: string): boolean {
   if (s.docked === taskId) return true;
   const batchId = s.tasks.get(taskId)?.batch?.id ?? null;
   return (editorService().openTabs?.() ?? []).some((t) => {
-    if (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND) {
+    if (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === USAGE_KIND) {
       return (t.input.data as { task?: string } | undefined)?.task === taskId;
     }
     if (batchId && t.input.kind === COMPARE_KIND) {
@@ -1682,7 +1696,7 @@ export async function startTask(
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: promptOf(HOME, sent),
+        prompt: outgoingPrompt(HOME, sent),
         provider: providerId,
         config,
         isolation,
@@ -1704,7 +1718,7 @@ export async function startTask(
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started);
+    clearSubmittedComposer(HOME, composer, started, task.id);
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) openTask(task.id);
     if (command !== null && generation === started)
@@ -1810,7 +1824,7 @@ export async function startCompareTasks(
     const created = await call(
       commands.agentCreateBatch({
         projectRoot,
-        prompt: promptOf(HOME, composer),
+        prompt: outgoingPrompt(HOME, composer),
         isolation,
         base: isolation === "worktree" ? draft.base : null,
         targets: builtTargets,
@@ -1828,7 +1842,12 @@ export async function startCompareTasks(
     });
     updateDraft({ projectRoot, worktreePath: null });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started);
+    clearSubmittedComposer(
+      HOME,
+      composer,
+      started,
+      created.tasks.length > 1 || builtJudge ? compareKey(created.batchId) : created.tasks[0]?.id,
+    );
     if (created.failures.length > 0) {
       notifications().notify({
         level: "warning",
@@ -1866,7 +1885,7 @@ export async function sendComparisonPrompt(
   const composer = composerDraft(composerKey);
   if (!canSend(composer)) return;
   const started = generation;
-  const prompt = toPrompt(composer);
+  const prompt = outgoingPrompt(composerKey, composer);
   const clearPreviews = taskIds.map((id) => previewSubmittedPrompt(id, prompt));
   const results = await Promise.allSettled(taskIds.map((id) => call(commands.agentPrompt(id, prompt, now))));
   const failures: string[] = [];
@@ -2043,6 +2062,12 @@ export function replySettings(task: AgentTask, composer: ComposerDraft) {
   const choices =
     composer.targetConfig ?? (queued && queued.targetProvider === recipient ? queued.targetConfig : undefined) ?? [];
   return { target, recipient, handoff, choices };
+}
+
+function outgoingPrompt(key: string, draft: ComposerDraft): AgentPrompt {
+  const prompt = promptOf(key, draft);
+  const editor = editorContext(key);
+  return editor ? { ...prompt, editor } : prompt;
 }
 
 /** The prompt of composer `key`. */
@@ -2312,7 +2337,7 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const command = shellCommand(composer);
   if (command !== null) return runShell(task, composer, command);
   const started = generation;
-  const prompt = promptOf(task, composer);
+  const prompt = outgoingPrompt(task, composer);
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
   try {

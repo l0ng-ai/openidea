@@ -19,6 +19,7 @@ import { isMdxPath } from "../../fileKinds";
 import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
 import { renderMermaidSvg } from "../mermaid";
+import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
 import { resolveLink } from "../render";
 import styles from "./MarkdownRichEditor.module.css";
 
@@ -59,13 +60,17 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
   const [editingSource, setEditingSource] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
     key: string;
-    result: { svg: string } | { error: string };
+    svg?: string;
+    error?: string;
   } | null>(null);
   const [themeRevision, setThemeRevision] = useState(themeKey);
   const mathPreviewRef = useRef<HTMLDivElement>(null);
+  const previewSource = usePreviewSource(isMermaid || isMath ? bodyText : "");
 
-  const mermaidKey = isMermaid && bodyText.trim() ? `${themeRevision}\n${bodyText}` : "";
-  const mermaidResult = mermaidEntry && mermaidEntry.key === mermaidKey ? mermaidEntry.result : null;
+  const mermaidKey = isMermaid && previewSource.trim() ? `${themeRevision}\n${previewSource}` : "";
+  const mermaidError = previewSource === bodyText && mermaidEntry?.key === mermaidKey ? mermaidEntry.error : undefined;
+  const mermaidSvg = mermaidEntry?.svg;
+  const mermaidMarkup = useMemo(() => (mermaidSvg ? { __html: mermaidSvg } : undefined), [mermaidSvg]);
 
   useEffect(() => {
     if (!isMermaid) return;
@@ -73,34 +78,30 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
   }, [isMermaid]);
 
   useEffect(() => {
-    if (!mermaidKey) return;
+    if (!mermaidKey || previewSource !== bodyText) return;
     let alive = true;
-    void renderMermaidSvg(bodyText, () => alive).then((res) => {
-      if (alive && res) setMermaidEntry({ key: mermaidKey, result: res });
+    void renderMermaidSvg(previewSource, () => alive).then((result) => {
+      if (!alive || !result) return;
+      setMermaidEntry((previous) =>
+        "svg" in result
+          ? { key: mermaidKey, svg: result.svg }
+          : { key: mermaidKey, svg: previous?.svg, error: result.error },
+      );
     });
     return () => {
       alive = false;
     };
-  }, [mermaidKey, bodyText]);
+  }, [mermaidKey, previewSource, bodyText]);
 
   useEffect(() => {
     if (!isMath || !mathPreviewRef.current) return;
-    const tex = bodyText.trim();
+    const tex = previewSource.trim();
     if (!tex) {
       mathPreviewRef.current.replaceChildren();
       return;
     }
-    try {
-      katex.render(tex, mathPreviewRef.current, {
-        displayMode: true,
-        throwOnError: false,
-        strict: false,
-        trust: false,
-      });
-    } catch {
-      mathPreviewRef.current.textContent = tex;
-    }
-  }, [isMath, bodyText, editingSource]);
+    renderEquation(mathPreviewRef.current, tex, true, editingSource);
+  }, [isMath, previewSource, editingSource]);
 
   const hideSource = (isMermaid || isMath) && !editingSource && bodyText.trim().length > 0;
 
@@ -132,7 +133,7 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
         <NodeViewContent<"code"> as="code" />
       </pre>
 
-      {isMermaid && bodyText.trim().length > 0 && (
+      {isMermaid && (bodyText.trim() || previewSource.trim()) && (
         <div
           className={styles.mermaidPreview}
           contentEditable={false}
@@ -141,19 +142,18 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
             if (editable) setEditingSource(true);
           }}
         >
-          {mermaidResult && "svg" in mermaidResult ? (
-            <div className={styles.mermaidOutput} dangerouslySetInnerHTML={{ __html: mermaidResult.svg }} />
-          ) : mermaidResult && "error" in mermaidResult ? (
+          {mermaidMarkup && <div className={styles.mermaidOutput} dangerouslySetInnerHTML={mermaidMarkup} />}
+          {mermaidError ? (
             <div className={styles.mermaidError} role="alert">
-              {mermaidResult.error}
+              {mermaidError}
             </div>
           ) : (
-            <div className={styles.mermaidStatus}>{tx("Rendering diagram…")}</div>
+            !mermaidMarkup && <div className={styles.mermaidStatus}>{tx("Rendering diagram…")}</div>
           )}
         </div>
       )}
 
-      {isMath && bodyText.trim().length > 0 && (
+      {isMath && (bodyText.trim() || previewSource.trim()) && (
         <div
           ref={mathPreviewRef}
           className={styles.mathBlockPreview}
@@ -165,6 +165,16 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
       )}
     </NodeViewWrapper>
   );
+}
+
+function usePreviewSource(source: string): string {
+  const [preview, setPreview] = useState(source);
+  useEffect(() => {
+    if (source === preview) return;
+    const timer = setTimeout(() => setPreview(source), PREVIEW_SOURCE_EDIT_DELAY);
+    return () => clearTimeout(timer);
+  }, [source, preview]);
+  return preview;
 }
 
 // ---------------------------------------------------------------------------
@@ -344,155 +354,109 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
 // Inline & Display KaTeX Math NodeViews
 // ---------------------------------------------------------------------------
 
-export function InlineMathNodeView({ node, updateAttributes, selected, editor }: NodeViewProps) {
+export function MathNodeView({ node, updateAttributes, selected, editor }: NodeViewProps) {
   const tex = String(node.attrs.tex ?? "");
+  const inline = node.isInline;
   const editable = editor.isEditable;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(tex);
-  const cancelledRef = useRef(false);
+  const cancelled = useRef(false);
+  const restoreFocus = useRef(false);
   const renderRef = useRef<HTMLSpanElement>(null);
+  const Preview = editable ? "button" : "span";
 
   useEffect(() => {
-    if (editing || !renderRef.current) return;
-    try {
-      katex.render(tex, renderRef.current, {
-        displayMode: false,
-        throwOnError: false,
-        strict: false,
-        trust: false,
-      });
-    } catch {
-      renderRef.current.textContent = tex;
-    }
-  }, [tex, editing]);
-
-  const commit = () => {
-    if (cancelledRef.current) {
-      cancelledRef.current = false;
+    const target = renderRef.current;
+    if (!target) return;
+    if (!editing || draft === tex) {
+      renderEquation(target, tex, !inline, false);
       return;
     }
-    const next = draft.trim();
-    if (next) updateAttributes({ tex: next });
+    if (!draft.trim()) return;
+    const timer = setTimeout(() => renderEquation(target, draft, !inline, true), PREVIEW_SOURCE_EDIT_DELAY);
+    return () => clearTimeout(timer);
+  }, [tex, draft, editing, inline, Preview]);
+
+  useEffect(() => {
+    if (!editing && restoreFocus.current) {
+      restoreFocus.current = false;
+      renderRef.current?.closest("button")?.focus();
+    }
+  }, [editing]);
+
+  const startEditing = () => {
+    cancelled.current = false;
+    setDraft(tex);
+    setEditing(true);
+  };
+  const commit = (source: string) => {
+    if (cancelled.current) return;
+    const next = source.trim();
+    if (next && next !== tex) updateAttributes({ tex: next });
     setEditing(false);
   };
+  const Field = inline ? "input" : "textarea";
 
   return (
-    <NodeViewWrapper as="span" className={styles.mathInline} data-selected={selected ? "true" : undefined}>
-      {editing && editable ? (
-        <input
-          type="text"
-          className={styles.mathInput}
-          value={draft}
-          aria-label={tx("Inline math TeX")}
-          autoFocus
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commit();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              cancelledRef.current = true;
-              setDraft(tex);
-              setEditing(false);
-            }
-          }}
-        />
-      ) : (
-        <span
-          ref={renderRef}
-          data-md-math="inline"
-          onClick={() => {
-            if (editable) {
-              cancelledRef.current = false;
-              setDraft(tex);
-              setEditing(true);
-            }
-          }}
-        />
+    <NodeViewWrapper
+      as={inline ? "span" : "div"}
+      className={inline ? styles.mathInline : styles.mathBlock}
+      contentEditable={false}
+      data-selected={selected ? "true" : undefined}
+    >
+      {editable && editing && (
+        <span className={inline ? undefined : styles.mathEditorBox} data-md-skip-highlight="">
+          <Field
+            className={inline ? styles.mathInput : styles.mathTextarea}
+            value={draft}
+            rows={inline ? undefined : Math.max(2, draft.split("\n").length)}
+            aria-label={inline ? tx("Inline math TeX") : tx("Display math TeX")}
+            spellCheck={false}
+            ref={focusEquationSource}
+            onChange={(e) => setDraft(e.currentTarget.value)}
+            onBlur={(e) => commit(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                restoreFocus.current = true;
+                cancelled.current = true;
+                setEditing(false);
+              } else if (e.key === "Enter" && (inline || e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                restoreFocus.current = true;
+                commit(e.currentTarget.value);
+              }
+            }}
+          />
+        </span>
       )}
+      <Preview
+        type={editable ? "button" : undefined}
+        className={[editable && styles.mathSourceButton, !inline && styles.mathBlockPreview].filter(Boolean).join(" ")}
+        disabled={editable ? editing : undefined}
+        title={editable && !editing ? tx("Edit source") : undefined}
+        onClick={editable ? startEditing : undefined}
+      >
+        <span ref={renderRef} data-md-math={inline ? "inline" : "display"} />
+      </Preview>
     </NodeViewWrapper>
   );
 }
 
-export function BlockMathNodeView({ node, updateAttributes, selected, editor }: NodeViewProps) {
-  const tex = String(node.attrs.tex ?? "");
-  const editable = editor.isEditable;
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(tex);
-  const cancelledRef = useRef(false);
-  const renderRef = useRef<HTMLDivElement>(null);
+function focusEquationSource(field: HTMLInputElement | HTMLTextAreaElement | null): void {
+  if (!field) return;
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+}
 
-  useEffect(() => {
-    if (!renderRef.current) return;
-    const source = editing ? draft.trim() : tex.trim();
-    if (!source) {
-      renderRef.current.replaceChildren();
-      return;
-    }
-    try {
-      katex.render(source, renderRef.current, {
-        displayMode: true,
-        throwOnError: false,
-        strict: false,
-        trust: false,
-      });
-    } catch {
-      renderRef.current.textContent = source;
-    }
-  }, [tex, draft, editing]);
-
-  const commit = () => {
-    if (cancelledRef.current) {
-      cancelledRef.current = false;
-      return;
-    }
-    const next = draft.trim();
-    if (next) updateAttributes({ tex: next });
-    setEditing(false);
-  };
-
-  return (
-    <NodeViewWrapper className={styles.mathBlock} data-selected={selected ? "true" : undefined}>
-      {editing && editable && (
-        <div className={styles.mathEditorBox} contentEditable={false}>
-          <textarea
-            className={styles.mathTextarea}
-            value={draft}
-            rows={Math.max(2, draft.split("\n").length)}
-            aria-label={tx("Display math TeX")}
-            autoFocus
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                cancelledRef.current = true;
-                setDraft(tex);
-                setEditing(false);
-              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                commit();
-              }
-            }}
-          />
-        </div>
-      )}
-      <div
-        ref={renderRef}
-        className={styles.mathBlockPreview}
-        data-md-math="display"
-        onClick={() => {
-          if (editable && !editing) {
-            cancelledRef.current = false;
-            setDraft(tex);
-            setEditing(true);
-          }
-        }}
-      />
-    </NodeViewWrapper>
-  );
+function renderEquation(target: HTMLElement, source: string, displayMode: boolean, preservePrevious: boolean): void {
+  const next = target.ownerDocument.createElement("span");
+  try {
+    katex.render(source, next, { displayMode, strict: false, trust: false });
+    target.replaceChildren(...next.childNodes);
+  } catch {
+    if (!preservePrevious || !target.querySelector(".katex")) target.textContent = source;
+  }
 }
 
 // ---------------------------------------------------------------------------

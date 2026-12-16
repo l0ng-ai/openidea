@@ -39,6 +39,11 @@
   box-shadow: var(--shadow-popup);
   color: var(--fg-strong);
 }
+:global(:root[data-glass]) .surface {
+  background: var(--glass-popup-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 @keyframes popIn {
   from {
     opacity: 0;

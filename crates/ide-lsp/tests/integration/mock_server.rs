@@ -8156,6 +8156,51 @@ async fn references_report_a_capped_candidate_search() {
     assert_eq!(refs.incomplete, Some(ReferencesIncomplete::TooManyFiles));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn java_library_scope_requires_server_support_and_an_explicit_request() {
+    const METHOD: &str = "java-analyzer/findUsages";
+    for supported in [false, true] {
+        let mut caps = incremental_caps();
+        if supported {
+            caps["experimental"] = json!({"java-analyzer/findUsagesInLibraries": true});
+        }
+        let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+        let s = h.launcher.state("java-analyzer");
+        let (doc, path) = h.open("App.java", "target();");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":6}});
+        let project = json!({"uri":uri_of(&path), "range":range});
+        let library = json!({"uri":uri_of(&h.root.join("Lib.java")), "range":range});
+        s.respond("textDocument/references", json!([project]));
+        s.respond(METHOD, json!({"usages":[{"location":project},{"location":library}],"complete":false}));
+
+        let search = |libraries| {
+            h.mgr.references_streaming(doc, Pos::new(0, 1), false, true, libraries, Default::default(), None)
+        };
+        let first = search(false).await.unwrap();
+        assert_eq!(first.libraries_skipped, supported);
+        assert_eq!(first.locations.len(), 1);
+        assert!(s.requested(METHOD).is_empty());
+
+        let all = search(true).await.unwrap();
+        assert!(!all.libraries_skipped);
+        if !supported {
+            assert_eq!(all.locations, first.locations);
+            assert!(s.requested(METHOD).is_empty());
+            continue;
+        }
+        assert_eq!(all.locations.len(), 2);
+        assert_eq!(all.incomplete, Some(ReferencesIncomplete::TooManyFiles));
+        assert_eq!(s.requested(METHOD)[0]["scope"], "all");
+        assert_eq!(s.requested(METHOD)[0]["includeDeclaration"], false);
+
+        s.respond(METHOD, json!({"usages": [], "complete": "invalid"}));
+        let malformed = search(true).await.unwrap();
+        assert_eq!(malformed.locations, first.locations);
+        assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
+    }
+}
+
 /// The Java command must participate in the same widening contract as standard LSP.
 #[tokio::test(flavor = "multi_thread")]
 async fn classified_java_references_widen_without_losing_metadata() {
@@ -11141,6 +11186,49 @@ async fn c_family_files_use_sourcekit_lsp_only_with_an_xcode_bsp_config() {
     }
 }
 
+/// kotlin-lsp imports the project model of a `workspace.json` (its JSON importer, written
+/// e.g. by a Bazel sync). It is a root marker, so that file — the outermost one — roots the
+/// server even when a nested module carries its own Gradle/Maven build file. Repositories
+/// without a `workspace.json` are rooted as before. Uses the shipped Kotlin definition.
+#[tokio::test(flavor = "multi_thread")]
+async fn kotlin_lsp_roots_at_a_workspace_json() {
+    let registry = LanguageRegistry::load(None).unwrap();
+    let shipped = registry.get(&LanguageId::new("kotlin")).unwrap().language_servers;
+    let kotlin_lsp = shipped.iter().find(|c| c.name == "kotlin-lsp").unwrap();
+    assert_eq!(kotlin_lsp.root_markers[0], "workspace.json");
+    let servers = [("kotlin-lsp", incremental_caps())];
+    let as_shipped = |cfg: &mut LanguageServerConfig| {
+        cfg.root_markers = kotlin_lsp.root_markers.clone();
+        cfg.require_root_marker = kotlin_lsp.require_root_marker;
+    };
+    let open_nested_kotlin_file = |h: &Harness| {
+        let file = h.root.join("plugins/a/src/main/kotlin/A.kt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "class A {}").unwrap();
+        std::fs::write(h.root.join("plugins/a/pom.xml"), "").unwrap();
+        h.mgr.did_open(DocId::next(), &file, &h.lang, 1, "class A {}");
+    };
+
+    // <root>/workspace.json wins over the nested pom.xml: one server at the root.
+    let h = harness_configured("kotlin", "kt", &servers, as_shipped);
+    std::fs::write(h.root.join("workspace.json"), "{}").unwrap();
+    open_nested_kotlin_file(&h);
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let inits = h.launcher.state("kotlin-lsp").requested("initialize");
+    assert_eq!(inits.len(), 1, "{inits:?}");
+    assert_eq!(inits[0]["rootUri"], uri_of(&h.root));
+    assert_eq!(h.mgr.servers().iter().map(|s| s.root.clone()).collect::<Vec<_>>(), std::slice::from_ref(&h.root));
+    h.mgr.shutdown_all().await;
+
+    // Without a workspace.json, the nested pom.xml roots its own server, as before.
+    let h = harness_configured("kotlin", "kt", &servers, as_shipped);
+    open_nested_kotlin_file(&h);
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let inits = h.launcher.state("kotlin-lsp").requested("initialize");
+    assert_eq!(inits.len(), 1, "{inits:?}");
+    assert_eq!(inits[0]["rootUri"], uri_of(&h.root.join("plugins/a")));
+    h.mgr.shutdown_all().await;
+}
 /// A `dynamic-documents` server registers for documents of another language by selector:
 /// it is sent those, opened before or after, and keeps the capabilities it started with
 /// when it takes the registrations back.

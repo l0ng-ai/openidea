@@ -35,6 +35,7 @@ import {
   surroundWith,
   templateCompletionSource,
   templateEditorExtension,
+  templatesAt,
 } from "../editor";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -44,6 +45,7 @@ import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
+import { updatePostfixSettings } from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -94,6 +96,29 @@ function carets(v: EditorView, ...heads: number[]) {
     ),
   });
 }
+
+it("offers Unity messages only in Unity C# scripts, without competing abbreviations", () => {
+  const previous = useProject.getState().project;
+  const abbreviations = (language: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({ doc: 1, path: "/p/Assets/Main.cs", language, uiMode: "C#", readOnly: false }),
+      ],
+    });
+    return templatesAt(state, 0).map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(abbreviations("csharp")).not.toContain("awake");
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    const scripts = abbreviations("csharp");
+    expect(scripts).toContain("awake");
+    expect(new Set(scripts).size).toBe(scripts.length);
+    expect(abbreviations("java")).not.toContain("awake");
+  } finally {
+    useProject.setState({ project: previous });
+  }
+});
 
 describe("Tab expansion", () => {
   it("expands a live template abbreviation", async () => {
@@ -256,6 +281,33 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("user postfix templates", () => {
+  afterEach(() => updatePostfixSettings({ custom: [] }));
+
+  it("expand like the built-in ones, with their variables suggested", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.java.new",
+          group: "java",
+          key: "new",
+          description: "T name = new T();",
+          body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+          variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+          statement: true,
+        },
+      ],
+    });
+    const doc = "class A { void f() {\n  ModelRoutesVo.new";
+    const v = await editor("java", `${doc}\n} }`, doc.length);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe(
+      "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
+    );
   });
 });
 
@@ -794,4 +846,34 @@ describe("Save as Live Template", () => {
     v.dispatch({ selection: EditorSelection.range(12, 18) });
     expect(save(v)).toEqual({ added: [], opened: [] });
   });
+});
+
+it("offers only the matching Unity assembly snippet in JSONC files", () => {
+  const previous = useProject.getState().project;
+  const snippets = (ext: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({
+          doc: 1,
+          path: "/p/Assets/Game.Core." + ext,
+          language: "jsonc",
+          uiMode: "JSON",
+          readOnly: false,
+        }),
+      ],
+    });
+    return templatesAt(state, 0)
+      .filter((t) => t.group === "Unity JSON")
+      .map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(snippets("asmdef")).toEqual([]);
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    expect(snippets("jsonc")).toEqual([]);
+    expect(snippets("asmdef")).toEqual(["asmdef"]);
+    expect(snippets("asmref")).toEqual(["asmref"]);
+  } finally {
+    useProject.setState({ project: previous });
+  }
 });

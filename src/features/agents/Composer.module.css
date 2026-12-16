@@ -673,7 +673,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 240px;
+  max-width: min(240px, 100%);
   height: var(--h-control);
   padding: 0 4px 0 7px;
   border-radius: var(--radius-control);

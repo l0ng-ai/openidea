@@ -675,7 +675,7 @@ impl PluginHost {
                         meta.status = PluginStatus::Inactive;
                         meta.error = None;
                     }
-                    if !self.state.lock().disabled.contains(plugin.id()) {
+                    if self.should_start_in_host(&plugin) {
                         self.start(&plugin);
                     }
                     changed = true;

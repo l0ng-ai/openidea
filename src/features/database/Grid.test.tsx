@@ -1,7 +1,7 @@
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { ContextMenuHost } from "@/ui";
@@ -614,19 +614,18 @@ describe("JSON value editor (#2333)", () => {
   });
 
   it("moves the Value panel below the grid and back, and remembers where", () => {
-    const { container, unmount } = render(
+    const { unmount } = render(
       <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
     );
-    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    const divider = () => screen.getByRole("separator", { name: "Resize value panel" });
     fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
-    expect(panel().className).toMatch(/sidePanelBottom/);
-    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
     unmount();
     render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
-    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
-    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("vertical");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
   });
 
@@ -649,6 +648,63 @@ describe("JSON value editor (#2333)", () => {
     expect(onEdit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open in Window" }));
     expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+
+  it("opens JSON cells of a read-only grid in a read-only window, and nothing else", () => {
+    const cells = [json, "plain", null];
+    const columns = [...payload, { name: "note", type: "text" }, { name: "empty", type: "jsonb" }];
+    render(<Grid columns={columns} rowCount={1} value={(_, c) => cells[c]!} />);
+    const [jsonCell, textCell, nullCell] = screen.getAllByRole("gridcell");
+    fireEvent.doubleClick(textCell!);
+    fireEvent.doubleClick(nullCell!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.doubleClick(jsonCell!);
+    const dialog = within(screen.getByRole("dialog"));
+    expect(view().state.doc.toString()).toBe(pretty);
+    expect(view().state.readOnly).toBe(true);
+    for (const name of ["Apply", "Set NULL", "Reformat"]) expect(dialog.queryByRole("button", { name })).toBeNull();
+    // The title bar and the footer both have one.
+    fireEvent.click(dialog.getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.mouseDown(jsonCell!, { button: 0 });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("reads a cut JSON value whole before showing it in a read-only grid", async () => {
+    // The result keeps the whole value once it was read (cutCells.ts).
+    let cell = json.slice(0, 9);
+    const loadFull = async () => [(cell = json)];
+    render(
+      <Grid
+        columns={payload}
+        rowCount={1}
+        value={() => cell}
+        truncated={() => (cell === json ? null : json.length)}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.doubleClick(screen.getByRole("gridcell"));
+    await waitFor(() => expect(view().state.doc.toString()).toBe(pretty));
+  });
+
+  it("doesn't read a cut text value of a read-only grid, which has nothing to open", () => {
+    const loadFull = vi.fn(async () => ["x".repeat(5000)]);
+    render(
+      <Grid
+        columns={[{ name: "note", type: "text" }]}
+        rowCount={1}
+        value={() => "x".repeat(100)}
+        truncated={() => 5000}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.doubleClick(screen.getByRole("gridcell"));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
+    expect(loadFull).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("treats blank text as invalid for typed JSON and restores the unchanged state when the original text is restored", () => {

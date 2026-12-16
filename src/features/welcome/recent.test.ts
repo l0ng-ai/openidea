@@ -96,6 +96,19 @@ describe("session restore", () => {
     expect(lastSessionProject()).toBeNull();
     stop();
   });
+
+  it("remembers the project of the window that regains focus after another window closes (#10397)", () => {
+    const stop = trackSession();
+    useProject.setState({ project: { root: "/w/a", name: "a", trusted: true, isGit: false, settings: {} } });
+    // Another project window (B) overwrote the shared key, then closed; focus returns to A.
+    localStorage.setItem("openidea.session.openProject", "/w/b");
+    window.dispatchEvent(new Event("focus"));
+    expect(lastSessionProject()).toBe("/w/a");
+    stop();
+    localStorage.setItem("openidea.session.openProject", "/w/b");
+    window.dispatchEvent(new Event("focus"));
+    expect(lastSessionProject()).toBe("/w/b");
+  });
 });
 
 describe("project groups", () => {

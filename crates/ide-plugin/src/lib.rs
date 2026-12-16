@@ -10,6 +10,7 @@
 
 mod actor;
 pub mod indexing;
+mod limiter;
 mod runtime;
 mod sandbox;
 pub mod search;
@@ -17,6 +18,7 @@ mod types;
 mod wit_host;
 
 pub use actor::{Actor, ActorError, Pending};
+pub use runtime::review;
 pub use runtime::{
     API_VERSION, CANCELLED, CallCancel, CallError, GuestError, HostApi, MAX_CLIPBOARD_BYTES, PluginEngine, Runtime,
     RuntimeSetup, SettingsTarget, check_api, component_api, host_api,

@@ -73,6 +73,35 @@ describe("expressions", () => {
 });
 
 describe("expansion", () => {
+  it("ships Unity JSON assembly templates for assembly files only", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Unity JSON");
+    expect(templates.map((t) => t.abbrev)).toEqual(["asmdef", "asmref"]);
+    expect(templates.every((t) => t.id.startsWith("unity."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === `unity-${t.abbrev}`)).toBe(true);
+    for (const lang of ["jsonc", "json", "csharp", "typescript", "rust", "plaintext"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Unity JSON")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["asmdef", { name: "Game.Core", references: [] }],
+    ["asmref", { reference: "Game.Core" }],
+  ] as const)("expands Unity %s as valid JSON named after the file", (abbrev, expected) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "jsonc", { contexts: [`unity-${abbrev}`] }).find(
+      (t) => t.abbrev === abbrev,
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template, { fns: { fileNameWithoutExtension: () => "Game.Core" } });
+    expect(expanded.fields).toEqual(["NAME"]);
+    expect(expanded.preview).toContain('"Game.Core"');
+    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
+    expect(JSON.parse(result.text)).toMatchObject(expected);
+  });
+
   it("numbers stops, links repeats and ends at $END$", () => {
     const e = expandTemplate({
       body: "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$END$\n}",
@@ -270,6 +299,117 @@ describe("expansion", () => {
     expect(fore.sel[0]).toEqual([9, 9]);
     expect(apply("", expandTemplate(php("forek")).snippet, 0).text).toBe("foreach ( as $key => $value) {\n  \n}");
     expect(apply("", expandTemplate(php("prosf")).snippet, 0).text).toBe("protected static function ()\n{\n  \n}");
+  });
+
+  it("ships the Unity C# catalogue for Unity C# only", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Unity C#");
+    expect(templates.map((t) => t.abbrev)).toEqual([
+      "awake",
+      "start",
+      "update",
+      "fixedupdate",
+      "lateupdate",
+      "onenable",
+      "ondisable",
+      "ondestroy",
+      "onvalidate",
+      "reset",
+      "oncollisionenter",
+      "oncollisionexit",
+      "oncollisionstay",
+      "ontriggerenter",
+      "ontriggerexit",
+      "ontriggerstay",
+      "onmousedown",
+      "onmouseup",
+      "onmouseupasbutton",
+      "onmouseenter",
+      "onmouseexit",
+      "onmouseover",
+      "onmousedrag",
+      "onapplicationfocus",
+      "onapplicationpause",
+      "onapplicationquit",
+      "onbecamevisible",
+      "onbecameinvisible",
+      "ondrawgizmos",
+      "ondrawgizmosselected",
+      "ongui",
+      "serializefield",
+      "debuglog",
+      "ifnull",
+    ]);
+    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
+    expect(templates.every((t) => t.id.startsWith("unity."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "unity-csharp")).toBe(true);
+    expect(
+      applicableTemplates(BUILTIN_TEMPLATES, "csharp", { contexts: ["unity-csharp"] }).filter(
+        (t) => t.group === "Unity C#",
+      ),
+    ).toEqual(templates);
+    for (const lang of ["csharp", "typescript", "java", "rust", "cpp", "xml"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Unity C#")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["awake", "void Awake()\n{\n\t\n}", []],
+    ["start", "void Start()\n{\n\t\n}", []],
+    ["update", "void Update()\n{\n\t\n}", []],
+    ["fixedupdate", "void FixedUpdate()\n{\n\t\n}", []],
+    ["lateupdate", "void LateUpdate()\n{\n\t\n}", []],
+    ["onenable", "void OnEnable()\n{\n\t\n}", []],
+    ["ondisable", "void OnDisable()\n{\n\t\n}", []],
+    ["ondestroy", "void OnDestroy()\n{\n\t\n}", []],
+    ["onvalidate", "void OnValidate()\n{\n\t\n}", []],
+    ["reset", "void Reset()\n{\n\t\n}", []],
+    ["oncollisionenter", "void OnCollisionEnter(Collision collision)\n{\n\t\n}", ["COLLISION"]],
+    ["oncollisionexit", "void OnCollisionExit(Collision collision)\n{\n\t\n}", ["COLLISION"]],
+    ["oncollisionstay", "void OnCollisionStay(Collision collision)\n{\n\t\n}", ["COLLISION"]],
+    ["ontriggerenter", "void OnTriggerEnter(Collider other)\n{\n\t\n}", ["OTHER"]],
+    ["ontriggerexit", "void OnTriggerExit(Collider other)\n{\n\t\n}", ["OTHER"]],
+    ["ontriggerstay", "void OnTriggerStay(Collider other)\n{\n\t\n}", ["OTHER"]],
+    ["onmousedown", "void OnMouseDown()\n{\n\t\n}", []],
+    ["onmouseup", "void OnMouseUp()\n{\n\t\n}", []],
+    ["onmouseupasbutton", "void OnMouseUpAsButton()\n{\n\t\n}", []],
+    ["onmouseenter", "void OnMouseEnter()\n{\n\t\n}", []],
+    ["onmouseexit", "void OnMouseExit()\n{\n\t\n}", []],
+    ["onmouseover", "void OnMouseOver()\n{\n\t\n}", []],
+    ["onmousedrag", "void OnMouseDrag()\n{\n\t\n}", []],
+    ["onapplicationfocus", "void OnApplicationFocus(bool hasFocus)\n{\n\t\n}", ["HAS_FOCUS"]],
+    ["onapplicationpause", "void OnApplicationPause(bool pauseStatus)\n{\n\t\n}", ["PAUSE_STATUS"]],
+    ["onapplicationquit", "void OnApplicationQuit()\n{\n\t\n}", []],
+    ["onbecamevisible", "void OnBecameVisible()\n{\n\t\n}", []],
+    ["onbecameinvisible", "void OnBecameInvisible()\n{\n\t\n}", []],
+    ["ondrawgizmos", "void OnDrawGizmos()\n{\n\t\n}", []],
+    ["ondrawgizmosselected", "void OnDrawGizmosSelected()\n{\n\t\n}", []],
+    ["ongui", "void OnGUI()\n{\n\t\n}", []],
+    ["serializefield", "[SerializeField] private float value;", ["TYPE", "NAME"]],
+    ["debuglog", 'Debug.Log("message");', ["MESSAGE"]],
+    ["ifnull", "if (target == null)\n{\n\t\n}", ["VALUE"]],
+  ] as const)("expands Unity %s with editable fields and tab stops", (abbrev, preview, fields) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "csharp", { contexts: ["unity-csharp"] }).find(
+      (t) => t.abbrev === abbrev,
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template);
+    expect(expanded.preview).toBe(preview);
+    expect(expanded.fields).toEqual(fields);
+    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
+    expect(result.text).toBe(preview.replaceAll("\t", "  "));
+    expect(result.sel.length).toBeGreaterThan(0);
+  });
+
+  it("starts Unity callback expansion on the editable parameter name", () => {
+    const t = BUILTIN_TEMPLATES.find((x) => x.id === "unity.oncollisionenter")!;
+    const r = apply("oncollisionenter", expandTemplate(t).snippet, 0, "oncollisionenter".length);
+    const start = r.text.indexOf("collision");
+    expect(r.text).toBe("void OnCollisionEnter(Collision collision)\n{\n  \n}");
+    expect(r.sel).toEqual([[start, start + "collision".length]]);
   });
 
   it("merges user edits, deletions and user templates", () => {

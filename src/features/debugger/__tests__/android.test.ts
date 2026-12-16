@@ -13,9 +13,10 @@ vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
 });
+const java = vi.hoisted(() => ({ ready: vi.fn(async (..._args: unknown[]) => true) }));
 vi.mock("../java", async (original) => ({
   ...(await original<typeof import("../java")>()),
-  jvmAttachDebuggerReady: async () => true,
+  jvmAttachDebuggerReady: java.ready,
 }));
 const prepared = vi.hoisted(() => ({ startPreparedSession: vi.fn() }));
 vi.mock("../state", async (original) => ({ ...(await original<typeof import("../state")>()), ...prepared }));
@@ -97,6 +98,35 @@ describe("debugAndroidApp", () => {
     await debugAndroidApp({ ...request, activity: null, stopApp: true });
     expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, null, true]);
     expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211);
+  });
+
+  it("repeats the whole request, or what the run asks for, once a missing debugger is installed", async () => {
+    preparesThen(async () => null);
+    await debugAndroidApp(request, undefined, { show: false });
+    const options = prepared.startPreparedSession.mock.calls[0]![2];
+    expect(options.show).toBe(false);
+    options.retry();
+    // A new forward: the first one was removed with the failed session.
+    await vi.waitFor(() => expect(ipc.androidDebugStart).toHaveBeenCalledTimes(2));
+
+    const retry = vi.fn();
+    await debugAndroidApp(request, undefined, { retry });
+    prepared.startPreparedSession.mock.calls.at(-1)![2].retry();
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("attaches to nothing without a debugger, except to an app a run started after checking", async () => {
+    java.ready.mockResolvedValue(false);
+    try {
+      preparesThen(async () => null);
+      await debugAndroidApp({ ...request, activity: null });
+      expect(java.ready.mock.calls[0]![3]).toContain("Android");
+      expect(ipc.androidDebugStart).not.toHaveBeenCalled();
+      await debugAndroidApp({ ...request, activity: null, stopApp: true });
+      expect(ipc.androidDebugStart).toHaveBeenCalledTimes(1);
+    } finally {
+      java.ready.mockResolvedValue(true);
+    }
   });
 
   it("cleans up when the adapter fails to attach", async () => {

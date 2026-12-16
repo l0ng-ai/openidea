@@ -187,12 +187,13 @@ describe("observabilityModel", () => {
     expect(summary.mcpByServer.get("github")).toEqual({ calls: 1, failures: 1 });
     expect(summary.skillsByName.get("verify")).toBe(1);
 
-    const proc = summarizeProcessEntries(sampleEntries.slice(1), 1);
-    expect(proc.mcpCalls).toBe(2);
-    expect(proc.mcpServers).toEqual(["openidea", "github"]);
-    expect(proc.skills).toEqual(["verify"]);
-    expect(proc.memoryOps).toBe(1);
-    expect(proc.failures).toBe(1);
+    const proc = summarizeProcessEntries(sampleEntries.slice(1));
+    expect(proc.mcp).toHaveLength(2);
+    expect(proc.servers).toEqual(["openidea", "github"]);
+    expect(proc.skillNames).toEqual(["verify"]);
+    expect(proc.memory).toHaveLength(1);
+    expect(proc.failed).toHaveLength(1);
+    expect(proc.failed[0]).toBe(proc.mcp[1]);
   });
 
   it("derives three-state local session reports separating Observed vs LoadedOnly vs Unused", () => {
@@ -281,6 +282,7 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     render(<SessionUsageInspector task={sampleTask} entries={sampleEntries} entriesRevision={1} backend={backend} />);
 
     await waitFor(() => expect(screen.getByTestId("usage-mcp-table")).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: /^Trace$/i }));
     expect(screen.getByTestId("usage-waterfall")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: /Skills/i }));

@@ -299,14 +299,21 @@ impl ProjectIndex {
     /// project/exclude scope as search, leaves VCS-ignored files out and never
     /// walks the filesystem.
     pub fn files_with_extensions(&self, extensions: &[String], limit: usize) -> Vec<PathBuf> {
+        self.files_where(
+            |path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.iter().any(|x| x == e)),
+            limit,
+        )
+    }
+
+    /// Like [`Self::files_with_extensions`], for the files whose path `matches` accepts.
+    pub fn files_where(&self, matches: impl Fn(&Path) -> bool, limit: usize) -> Vec<PathBuf> {
         self.shared
             .data
             .read()
             .files
             .iter()
             .flatten()
-            .filter(|f| !f.ignored)
-            .filter(|f| f.path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.iter().any(|x| x == e)))
+            .filter(|f| !f.ignored && matches(&f.path))
             .take(limit)
             .map(|f| f.path.clone())
             .collect()

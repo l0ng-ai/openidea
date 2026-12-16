@@ -1298,6 +1298,7 @@ struct Task {
     force_resume_now: AtomicBool,
     /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
     network_poke: tokio::sync::Notify,
+    preview_requested: tokio::sync::Notify,
     /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
     auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
@@ -5786,6 +5787,7 @@ impl Task {
             auto_resume_on_close: AtomicBool::new(false),
             force_resume_now: AtomicBool::new(false),
             network_poke: tokio::sync::Notify::new(),
+            preview_requested: tokio::sync::Notify::new(),
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
@@ -5865,6 +5867,94 @@ impl Task {
             s.history.turns.push(turn);
         }
         self.persist_soon_for_epoch(epoch);
+    }
+
+    // Commands can write without reporting a patch. Keep the net result on the turn:
+    // concurrent commands and the user can all be changing the same checkout.
+    async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
+        let (cwd, Some(start), dir) = self.last_turn() else { return };
+        let (index, reported, anchor, previous) = {
+            let s = self.state.lock();
+            let entries = &s.history.conversation.main.entries;
+            let Some(index) = running_turn(entries) else { return };
+            let mut reported = BTreeSet::new();
+            let mut anchor = None;
+            for entry in &entries[index..] {
+                if let AgentEntry::Tool { id, kind, diffs, status, .. } = entry {
+                    if may_write_files(kind)
+                        && diffs.is_empty()
+                        && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                    {
+                        anchor = Some(id);
+                    }
+                    if *status != AgentToolStatus::Failed {
+                        reported.extend(diffs.iter().map(|d| worktree::normalize_path_key(cwd.join(&d.path.0))));
+                    }
+                }
+            }
+            if anchor.is_none() || start.changed.as_ref().is_some_and(BTreeSet::is_empty) {
+                drop(s);
+                self.set_turn_previews(index, Vec::new(), None, epoch);
+                return;
+            }
+            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
+            (index, reported, anchor.cloned(), previous)
+        };
+        let read = read_changes(&self.shared, cwd.clone(), move |wc| {
+            let live;
+            let changed = if let Some(changed) = &start.changed {
+                changed
+            } else {
+                live = match wc {
+                    Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                    None => worktree::changed_in_turn(&cwd, &start)?.1,
+                };
+                &live
+            };
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+        })
+        .await;
+        if let Ok(diffs) = read {
+            self.set_turn_previews(index, diffs, anchor, epoch);
+        }
+    }
+
+    fn set_turn_previews(
+        self: &Arc<Self>,
+        index: usize,
+        mut diffs: Vec<AgentToolDiff>,
+        anchor: Option<String>,
+        epoch: u64,
+    ) {
+        let mut s = self.state.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let Some(AgentEntry::User { turn_diffs, .. }) = s.history.conversation.main.entries.get_mut(index) else {
+            return;
+        };
+        // Keep each file where it first appeared, even if a later command changes it again.
+        for diff in &mut diffs {
+            diff.after_tool_id = turn_diffs
+                .iter()
+                .find(|old| old.path == diff.path)
+                .and_then(|old| old.after_tool_id.clone())
+                .or_else(|| anchor.clone());
+        }
+        if *turn_diffs != diffs {
+            *turn_diffs = diffs;
+            drop(s);
+            self.mark_dirty([(None, index)]);
+        }
+    }
+
+    async fn stream_turn_previews(self: &Arc<Self>, epoch: u64) {
+        loop {
+            self.preview_requested.notified().await;
+            self.refresh_turn_previews(epoch).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
@@ -6316,6 +6406,7 @@ impl Task {
                         recovery: None,
                         retry_attempt: None,
                         turn_tokens: None,
+                        turn_diffs: Vec::new(),
                     });
                 }
                 if in_flight {
@@ -6714,7 +6805,10 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let mut result = self.turn(&prompt, epoch).await;
+            let mut result = tokio::select! {
+                result = self.turn(&prompt, epoch) => result,
+                () = self.stream_turn_previews(epoch) => unreachable!(),
+            };
             if self.shared.shut_down_since(epoch) {
                 return;
             }
@@ -6723,6 +6817,7 @@ impl Task {
                 return;
             }
             self.record_turn_changes(epoch).await;
+            self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
             }
@@ -7408,6 +7503,7 @@ impl Task {
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
+    #[allow(clippy::result_large_err)] // The prompt comes back whole when the agent can't take it.
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
@@ -7461,6 +7557,7 @@ impl Task {
             recovery: None,
             retry_attempt: None,
             turn_tokens: None,
+            turn_diffs: Vec::new(),
         });
         Ok(())
     }
@@ -7498,6 +7595,7 @@ impl Task {
                 recovery,
                 retry_attempt,
                 turn_tokens: None,
+                turn_diffs: Vec::new(),
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -7620,7 +7718,38 @@ impl Task {
         } else {
             Vec::new()
         };
-        blocks(prompt, &contents)
+        blocks(prompt, &contents, self.editor_note(prompt).await)
+    }
+
+    async fn editor_note(&self, prompt: &AgentPrompt) -> Option<String> {
+        let editor = prompt_editor(prompt)?;
+        // Tasks saved before per-task roots have none: they ran in the backend's project.
+        let (cwd, root) = {
+            let s = self.state.lock();
+            if s.active_scheduled_turn.is_some() || s.task.automation.is_some() {
+                return None;
+            }
+            (
+                s.task.cwd.0.clone(),
+                s.task
+                    .project_root
+                    .as_ref()
+                    .map(|r| r.0.clone())
+                    .unwrap_or_else(|| self.shared.paths.project_root.clone()),
+            )
+        };
+        // Looking up attached projects and checking a worktree can both touch the filesystem.
+        let roots = self.shared.workspace_roots.read().clone();
+        tokio::task::spawn_blocking(move || {
+            let path = &editor.path.0;
+            let known = path.starts_with(&cwd)
+                || path.starts_with(&root)
+                || roots.is_some_and(|hook| hook().iter().any(|r| path.starts_with(r)));
+            known.then(|| editor_context_text(&editor, &cwd, Some(&root)))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// What a failed request means for the user: signed out, out of quota, or the agent's message.
@@ -8828,6 +8957,7 @@ impl Task {
                     recovery: None,
                     retry_attempt: None,
                     turn_tokens: None,
+                    turn_diffs: Vec::new(),
                 })
             }
         };
@@ -8837,7 +8967,22 @@ impl Task {
     fn apply(self: &Arc<Self>, session: Option<&str>, kind: &str, update: &Value, epoch: u64) {
         // Output again: the retried request went through.
         self.set_retry(None);
-        let applied = self.state.lock().history.conversation.apply(session, update, now_ms());
+        let applied = {
+            let mut s = self.state.lock();
+            let conversation = &mut s.history.conversation;
+            let applied = conversation.apply(session, update, now_ms());
+            if applied.iter().any(|(owner, index)| {
+                let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
+                    return false;
+                };
+                owner.is_none()
+                    && may_write_files(kind)
+                    && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+            }) {
+                self.preview_requested.notify_one();
+            }
+            applied
+        };
         self.mark_dirty(applied);
         // A subagent that stopped working no longer waits for what it asked.
         if kind == "subagent_update"
@@ -9441,7 +9586,7 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
 
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<String>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -9469,6 +9614,14 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     if start < prompt.text.len() {
         out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
+    // After the message, so the agent reads the question first and the hint as its setting.
+    if let Some(text) = editor {
+        out.push(json!({
+            "type": "text",
+            "text": format!("<ide-context>\n{text}\n</ide-context>"),
+            "_meta": { "openidea": { "editorContext": true } },
+        }));
+    }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
         out.push(match contents.get(i).cloned().flatten() {
@@ -9478,6 +9631,53 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
+}
+
+/// Leave slash commands alone. A path such as `/tmp/x.rs` is not a command.
+fn prompt_editor(prompt: &AgentPrompt) -> Option<EditorContext> {
+    let editor = prompt.editor.as_ref()?;
+    if editor.path.0.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
+    let first = prompt.text.split_whitespace().next().unwrap_or_default();
+    let command = first.strip_prefix('/').is_some_and(|word| {
+        word.starts_with(|c: char| c.is_ascii_alphabetic())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
+    });
+    (!command).then(|| editor.clone())
+}
+
+/// What the `<ide-context>` block says about the open file. The path is the one the agent
+/// can use from its working folder: a task in a worktree works on a copy of the project, so
+/// the file is named by its place in that copy, and when the copy lacks it the project's
+/// file is named with a note, so the agent doesn't look for it in the worktree.
+fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<&Path>) -> String {
+    let shown = |p: &Path| ide_core::ipc_path::to_ipc(p);
+    let path = &editor.path.0;
+    let place = if let Ok(rel) = path.strip_prefix(cwd) {
+        shown(rel)
+    } else if let Some(rel) = project_root.and_then(|root| path.strip_prefix(root).ok()) {
+        if cwd.join(rel).is_file() { shown(rel) } else { format!("{} (in the main checkout)", shown(rel)) }
+    } else {
+        shown(path)
+    };
+    // The path is text a repository's author chose: it must not end the block or start a line.
+    let place: String = place
+        .chars()
+        .flat_map(|c| match c {
+            '<' => "&lt;".chars().collect::<Vec<_>>(),
+            '>' => "&gt;".chars().collect(),
+            '&' => "&amp;".chars().collect(),
+            c if c.is_control() => vec!['\u{FFFD}'],
+            c => vec![c],
+        })
+        .collect();
+    let dirty = if editor.dirty { " (unsaved changes)" } else { "" };
+    if editor.visible {
+        format!("The user has {place} open in the editor{dirty}.")
+    } else {
+        format!("The user last had {place} open in the editor{dirty}; another tab is shown now.")
+    }
 }
 
 /// The text of a referenced file, when it is a small UTF-8 file.
@@ -9688,6 +9888,7 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
         ),
         files: Vec::new(),
         images: Vec::new(),
+        editor: None,
     }
 }
 
@@ -9777,6 +9978,10 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
         .filter(|(_, e)| matches!(e, AgentEntry::User { steered: false, .. }))
         .map(|(i, _)| i)
         .collect()
+}
+
+fn may_write_files(kind: &str) -> bool {
+    matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
 }
 
 /// The turn running now: the last message that started one, until the turn ends.
@@ -9973,6 +10178,7 @@ fn title_of_text(text: &str) -> String {
         text: text.to_owned(),
         files: Vec::new(),
         images: Vec::new(),
+        editor: None,
     })
 }
 
@@ -10377,6 +10583,7 @@ async fn start_judge_task(
         images: Vec::new(),
         target_provider: None,
         target_config: Vec::new(),
+        editor: None,
     };
     let file = TaskFile {
         task: task.clone(),

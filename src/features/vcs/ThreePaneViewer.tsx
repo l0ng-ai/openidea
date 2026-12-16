@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
-import { IconButton } from "@/ui";
+import { IconButton, isPopupOpen } from "@/ui";
+import { usePaneShown } from "@/workbench/contributions";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { compareThreeTexts, ThreePaneDiff, type ThreePanes } from "./ThreePaneDiff";
 import styles from "./DiffEditor.module.css";
@@ -34,10 +35,12 @@ export function ThreePaneViewer({
   path,
   labels,
   model,
+  onClose,
 }: {
   path: string;
   labels: ThreePanes<string>;
   model: Model | null;
+  onClose?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const views = useRef<ThreePanes<EditorView> | null>(null);
@@ -66,6 +69,21 @@ export function ThreePaneViewer({
     if (index >= 0 && index < changes.length) reveal(index);
   };
 
+  // When a neighbouring tab closes the editor area focuses this tab's host.
+  const shown = usePaneShown();
+  useLayoutEffect(() => {
+    const viewer = root.current;
+    const host = shown && onClose && viewer?.closest<HTMLElement>("[data-editor-focus]");
+    if (!host || !viewer) return;
+    const forward = () => {
+      if (views.current) views.current[1].focus();
+      else viewer.focus({ preventScroll: true });
+    };
+    host.addEventListener("focus", forward);
+    if (document.activeElement === host) forward();
+    return () => host.removeEventListener("focus", forward);
+  }, [shown, onClose]);
+
   const navigator = useRef<DiffNavigator>({
     next: () => {},
     prev: () => {},
@@ -82,6 +100,10 @@ export function ThreePaneViewer({
     const nav = navigator.current;
     nav.next = () => step(1);
     nav.prev = () => step(-1);
+    nav.close = () => {
+      onClose?.();
+      return !!onClose;
+    };
     nav.focusOpposite = () => {
       const panes = views.current;
       if (!panes) return false;
@@ -102,6 +124,22 @@ export function ThreePaneViewer({
       ref={root}
       className={styles.root}
       tabIndex={-1}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.defaultPrevented &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey &&
+          !e.nativeEvent.isComposing &&
+          !isPopupOpen() &&
+          navigator.current.close()
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       onFocusCapture={() => {
         setFocusedDiffNavigator(navigator.current);
         setContext("diffEditorFocus", true);

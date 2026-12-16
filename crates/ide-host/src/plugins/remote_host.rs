@@ -175,6 +175,14 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
                 && sanitize_web_tab_svg(patch.icon.as_deref(), icon_svg))
             .then_some(event);
         }
+        PluginEvent::RunConfigurationsChanged { plugin_id, root } => {
+            let valid_plugin =
+                !plugin_id.trim().is_empty() && plugin_id.len() <= 128 && !plugin_id.chars().any(char::is_control);
+            let root_str = root.0.to_string_lossy();
+            let valid_root =
+                !root_str.trim().is_empty() && root_str.len() <= 4096 && !root_str.chars().any(char::is_control);
+            return (valid_plugin && valid_root).then_some(event);
+        }
         _ => {}
     }
     let ok = matches!(
@@ -217,6 +225,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::OpenSettings { .. }
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
+            | PluginEvent::LineMarkersChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
     );
     ok.then_some(event)
@@ -253,7 +262,14 @@ impl PluginHost {
 
     /// The live code plugins (installed or linked) for a remote project's server.
     pub fn remote_packages(&self) -> Vec<RemotePackage> {
+        self.remote_packages_for(None)
+    }
+
+    /// The live code plugins (installed or linked) for a specific remote project (`project_key`),
+    /// respecting per-project enable/disable overrides.
+    pub fn remote_packages_for(&self, project_key: Option<&str>) -> Vec<RemotePackage> {
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
+        let plan = self.project_dependency_plan(project_key);
         plugins
             .iter()
             .filter(|p| synced(p))
@@ -261,12 +277,10 @@ impl PluginHost {
                 let files = self.package_files(p).ok()?;
                 let digest = package_digest(p.dir(), &files).ok()?;
                 let granted = p.meta.lock().granted.iter().map(ToString::to_string).collect();
-                Some(RemotePackage {
-                    id: p.id().to_owned(),
-                    digest,
-                    granted,
-                    enabled: matches!(p.status(), super::PluginStatus::Active | super::PluginStatus::Inactive),
-                })
+                let enabled = self.is_enabled_for_key(p.id(), project_key)
+                    && !plan.blocked.contains_key(p.id())
+                    && matches!(p.status(), super::PluginStatus::Active | super::PluginStatus::Inactive);
+                Some(RemotePackage { id: p.id().to_owned(), digest, granted, enabled })
             })
             .collect()
     }
@@ -743,5 +757,34 @@ mod tests {
             new_window: true,
         };
         assert!(!forwarded(&open));
+    }
+
+    #[test]
+    fn run_configurations_changed_requires_valid_plugin_and_root() {
+        let valid = PluginEvent::RunConfigurationsChanged {
+            plugin_id: "bazel".into(),
+            root: ide_core::ipc_path::IpcPath("/repo".into()),
+        };
+        assert!(forwarded(&valid));
+        for bad in [
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "".into(),
+                root: ide_core::ipc_path::IpcPath("/repo".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bad\nid".into(),
+                root: ide_core::ipc_path::IpcPath("/repo".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bazel".into(),
+                root: ide_core::ipc_path::IpcPath("".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bazel".into(),
+                root: ide_core::ipc_path::IpcPath("/repo\0".into()),
+            },
+        ] {
+            assert!(!forwarded(&bad), "{bad:?}");
+        }
     }
 }
