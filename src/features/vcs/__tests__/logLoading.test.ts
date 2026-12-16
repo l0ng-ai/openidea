@@ -269,6 +269,19 @@ describe("incremental log refresh", () => {
     expect(useGitLog.getState().commits.map((c) => c.id)).toEqual(["merge", "side", "old"]);
   });
 
+  it("does not query a worktree dropped on Retry as an external log", async () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), repositories: ["/linked"] } });
+    useVcs.setState({ unavailableRoots: ["/linked"] });
+    await reloadLog();
+    useVcs.setState({ unavailableRoots: [] });
+    await reloadLog();
+    expect(api.log).not.toHaveBeenCalled();
+    expect(useGitLog.getState().filters.repositories).toEqual(["/linked"]);
+    useVcs.setState({ roots: ["/repo", "/linked"] });
+    await reloadLog();
+    expect(api.log.mock.lastCall?.[0]).toBe("/linked");
+  });
+
   it("intersects repository and path filters and clears rows for an empty intersection", async () => {
     useVcs.setState({ roots: ["/repo/front", "/repo/back"] });
     useGitLog.setState({

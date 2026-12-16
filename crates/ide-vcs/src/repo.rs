@@ -261,11 +261,15 @@ impl Repo {
             return false;
         }
         let [git_dir, common_dir] = self.inner.lock().unwrap_or_else(|p| p.into_inner()).dirs.clone();
-        git_dir != common_dir
-            && git_dir.parent() == Some(common_dir.join("worktrees").as_path())
-            && gone(&git_dir)
-            // Opened as Restricted Mode opens it: no configuration applies, so nothing of it runs.
-            && gix::open_opts(&common_dir, gix::open::Options::default().filter_config_section(|_| false)).is_ok()
+        if git_dir == common_dir || git_dir.parent() != Some(common_dir.join("worktrees").as_path()) || !gone(&git_dir)
+        {
+            return false;
+        }
+        // As in Restricted Mode, ignore repository configuration. A different registration
+        // can now own this path (git worktree move), even while its drive is disconnected.
+        let options = gix::open::Options::default().filter_config_section(|_| false);
+        let Ok(main) = gix::open_opts(&common_dir, options) else { return false };
+        main.worktrees().is_ok_and(|trees| trees.iter().all(|tree| tree.base().is_ok_and(|base| base != self.root)))
     }
 
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.

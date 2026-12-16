@@ -1027,6 +1027,18 @@ mod tests {
         let retried = repos.without(&repos.unregistered_worktrees(), None).unwrap();
         assert_eq!(retried.roots(), [root.clone(), deleted.clone()]);
         assert_eq!(retried.primary().unwrap().root(), root);
+
+        // A locked checkout moved to the old path has a different registration id.
+        let other = root.join("other");
+        git(&root, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+        git(&root, &["worktree", "move", other.to_str().unwrap(), removed.to_str().unwrap()]);
+        git(&root, &["worktree", "lock", removed.to_str().unwrap()]);
+        std::fs::rename(&removed, root.join("offline")).unwrap();
+        assert!(repos.unregistered_worktrees().is_empty());
+        git(&root, &["worktree", "prune", "--expire=now"]);
+        let kept = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        assert_eq!(kept.roots(), [root.clone(), removed]);
+        assert!(root.join("offline/a.txt").is_file());
     }
 
     #[test]
