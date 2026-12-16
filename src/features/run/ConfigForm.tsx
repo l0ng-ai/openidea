@@ -383,7 +383,9 @@ export function ConfigForm({
     setArgsText(text);
     const args = parseArgs(text);
     const module = parseJavaArgs(args).mainClass === parseJavaArgs(config.args).mainClass ? config.module : undefined;
-    update({ args, params: {}, module });
+    // A type's form params derive its command line; generated kinds without a form (CMake)
+    // keep the metadata they carry there.
+    update({ args, ...(type ? { params: {} } : {}), module });
   };
   const [envText, setEnvText] = useState<string | null>(null);
   const [envFilesText, setEnvFilesText] = useState<string | null>(null);
@@ -647,7 +649,7 @@ export function ConfigForm({
                   invalid={!!errors.command}
                   aria-label="Command"
                   placeholder="e.g. ./gradlew or cargo"
-                  onChange={(e) => update({ command: e.target.value, params: {} })}
+                  onChange={(e) => update({ command: e.target.value, ...(type ? { params: {} } : {}) })}
                 />
               </Field>
               <Field label="Arguments">
