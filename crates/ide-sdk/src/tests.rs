@@ -14,6 +14,24 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+#[test]
+fn inspecting_a_registered_sdk_checks_its_kind_and_returns_the_setting_path() {
+    use crate::{SdkKind, inspect_sdk};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin").join(exe("go")), "").unwrap();
+    std::fs::write(root.join("VERSION"), "go1.24.1\n").unwrap();
+
+    let go = inspect_sdk(SdkKind::Go, root, None).unwrap();
+    assert_eq!(&*go.path, root);
+    assert_eq!(go.version.as_deref(), Some("1.24.1"));
+    assert_eq!(go.source, "added");
+    assert!(inspect_sdk(SdkKind::Maven, root, None).is_none());
+    assert!(inspect_sdk(SdkKind::Go, Path::new("relative"), None).is_none());
+}
+
 fn fake_venv(root: &Path, name: &str) -> std::path::PathBuf {
     let venv = root.join(name);
     std::fs::create_dir_all(venv.join(bin_dir())).unwrap();

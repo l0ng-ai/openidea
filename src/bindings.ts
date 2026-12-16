@@ -2713,6 +2713,26 @@ export const commands = {
 	channel?: string | null,
 	dartSdkVersion?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_flutter_at", { path })),
+	/**  Inspect a path chosen in the SDK dialog before applying settings. */
+	sdkInspect: (kind: SdkKind, path: string) => typedError<{
+	/**
+	 *  Executable (`python`, `node`, `pnpm`) or directory (Rust toolchain bin
+	 *  dir, GOROOT, TypeScript `lib` dir) that the setting stores.
+	 */
+	path: IpcPath,
+	/**  Display name, e.g. `Python 3.12 (.venv)` or `stable-aarch64-apple-darwin`. */
+	name: string,
+	version: string | null,
+	/**
+	 *  Where it was found: `venv` | `system` | `pyenv` | `conda` | `uv` | `nvm` |
+	 *  `rustup` | `bundled` | `workspace` | `path` …
+	 */
+	source: string,
+	/**  Environment / toolchain root (virtualenv dir, rustup toolchain dir, GOROOT). */
+	home: IpcPath | null,
+	/**  Rust standard library sources, Go default GOPATH. */
+	extra: IpcPath | null,
+} | null, IdeError>(__TAURI_INVOKE("sdk_inspect", { kind, path })),
 	/**
 	 *  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
 	 *  are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
@@ -14489,6 +14509,8 @@ export type LanguageServerSettings_Serialize = {
 export type LanguagesSettings = LanguagesSettings_Serialize | LanguagesSettings_Deserialize;
 
 export type LanguagesSettings_Deserialize = {
+	/**  User-registered installations by SDK kind. JDK and Python keep their existing lists. */
+	sdks?: { [key in string]: string[] },
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
@@ -14518,6 +14540,8 @@ export type LanguagesSettings_Deserialize = {
 };
 
 export type LanguagesSettings_Serialize = {
+	/**  User-registered installations by SDK kind. JDK and Python keep their existing lists. */
+	sdks: { [key in string]: string[] },
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters: { [key in string]: string },
 	python: PythonSettings,
