@@ -2870,6 +2870,8 @@ export const commands = {
 	 *  saved credentials, without writing anything.
 	 */
 	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
+	/**  Claim the warnings for this window, once per settings file across all windows of this host. */
+	settingsTakeWarnings: () => typedError<SettingsWarning[], IdeError>(__TAURI_INVOKE("settings_take_warnings")),
 	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
 	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
 	/**
@@ -13672,6 +13674,13 @@ export type InterfaceMember = {
 /**  Why an in-flight turn stopped before completing. */
 export type InterruptionReason = "windowClose" | "quit" | "restart" | "backendUpgrade" | "backendStop" | "unexpectedExit" | "networkTimeout" | "cursorCapacity";
 
+/**  A value of a settings layer that doesn't deserialize: its key path and serde's message. */
+export type InvalidSetting = {
+	/**  Empty when the entire layer was ignored. */
+	path: string[],
+	message: string,
+};
+
 /**  Optional parts of the invalidation; the symbol index is always rebuilt. */
 export type InvalidateCachesOptions = {
 	/**  Local History of every project. */
@@ -19708,6 +19717,12 @@ export type SettingsSyncSettings = {
 	ui?: boolean,
 	/**  The list of installed plugins: missing ones are offered, never installed or removed. */
 	plugins?: boolean,
+};
+
+export type SettingsWarning = {
+	file: IpcPath,
+	scope: SettingsScope,
+	invalid: InvalidSetting[],
 };
 
 export type SettingsWindowInit = SettingsWindowInit_Serialize | SettingsWindowInit_Deserialize;

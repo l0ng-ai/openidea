@@ -55,6 +55,7 @@ pub struct SettingsStore {
     global_file: PathBuf,
     project_file: Option<PathBuf>,
     effective: RwLock<Settings>,
+    warnings: RwLock<Vec<SettingsWarning>>,
     /// `effective` without `contributions`: what the Settings dialog shows and writes from.
     own: RwLock<Settings>,
     /// The Project Structure plugins contribute (`project-structure.set`), by plugin id: kept in
@@ -306,10 +307,18 @@ fn merged_onto(below: &Json, layer: &Json) -> Result<(Json, Settings), String> {
 }
 
 /// A value of a settings layer that doesn't deserialize: its key path and serde's message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct InvalidSetting {
-    path: Vec<String>,
-    message: String,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub struct InvalidSetting {
+    /// Empty when the entire layer was ignored.
+    pub path: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+pub struct SettingsWarning {
+    pub file: ide_core::IpcPath,
+    pub scope: SettingsScope,
+    pub invalid: Vec<InvalidSetting>,
 }
 
 /// The layer at `path` holding `value`, so probing a nested value merges onto the defaults like
@@ -393,17 +402,31 @@ fn warn_invalid(file: &Path, invalid: &[InvalidSetting]) {
     }
 }
 
+fn load_layer(
+    file: &Path,
+    scope: SettingsScope,
+    below: &Json,
+    mut layer: Json,
+    warnings: &mut Vec<SettingsWarning>,
+) -> Option<(Json, Settings)> {
+    restrict_layer(scope, below, &mut layer);
+    let (result, invalid) = sanitize_layer(below, layer);
+    if !invalid.is_empty() {
+        warn_invalid(file, &invalid);
+        warnings.push(SettingsWarning { file: file.to_path_buf().into(), scope, invalid });
+    }
+    result
+}
+
 /// The defaults with the user settings file merged: the JSON the project layer merges onto, and
 /// its settings when the merge happened (none for defaults alone).
 type UserLayer = (Json, Option<Settings>);
 
-fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
+fn user_layer(file: &Path, text: Option<&str>, warnings: &mut Vec<SettingsWarning>) -> UserLayer {
     let mut merged = defaults_json();
     let mut settings = None;
-    if let Some(mut layer) = text.and_then(|text| parse_layer_text(file, text)) {
-        restrict_layer(SettingsScope::Global, &merged, &mut layer);
-        let (result, invalid) = sanitize_layer(&merged, layer);
-        warn_invalid(file, &invalid);
+    if let Some(layer) = text.and_then(|text| parse_layer_text(file, text)) {
+        let result = load_layer(file, SettingsScope::Global, &merged, layer, warnings);
         if let Some((candidate, s)) = result {
             merged = candidate;
             settings = Some(s);
@@ -414,15 +437,14 @@ fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
 
 /// The effective settings of the project whose settings file is `project_file` (none: the user's
 /// alone), merged onto `user`.
-fn project_settings(user: std::borrow::Cow<'_, UserLayer>, project_file: Option<&Path>) -> Settings {
+fn project_settings(
+    user: std::borrow::Cow<'_, UserLayer>,
+    project_file: Option<&Path>,
+    warnings: &mut Vec<SettingsWarning>,
+) -> Settings {
     let below = &user.0;
     let layer = project_file.and_then(|file| Some((file, read_layer(file)?)));
-    let merged = layer.and_then(|(file, mut layer)| {
-        restrict_layer(SettingsScope::Project, below, &mut layer);
-        let (result, invalid) = sanitize_layer(below, layer);
-        warn_invalid(file, &invalid);
-        result
-    });
+    let merged = layer.and_then(|(file, layer)| load_layer(file, SettingsScope::Project, below, layer, warnings));
     let mut settings = match (merged, user) {
         (Some((_, settings)), _) => settings,
         (None, std::borrow::Cow::Owned((_, Some(settings)))) => settings,
@@ -510,11 +532,14 @@ impl ProjectSettingsReader {
                 {
                     self.user_merges += 1;
                 }
-                user_layer(&self.global_file, text.as_deref())
+                user_layer(&self.global_file, text.as_deref(), &mut Vec::new())
             }
         };
-        let settings =
-            project_settings(std::borrow::Cow::Borrowed(&user), Some(&project_dir::path(root, PROJECT_FILE)));
+        let settings = project_settings(
+            std::borrow::Cow::Borrowed(&user),
+            Some(&project_dir::path(root, PROJECT_FILE)),
+            &mut Vec::new(),
+        );
         self.user = Some((text, user));
         settings
     }
@@ -597,6 +622,7 @@ impl SettingsStore {
             global_file: config_dir.join(PROJECT_FILE),
             project_file: project_root.map(|r| project_dir::path(r, PROJECT_FILE)),
             effective: RwLock::new(Settings::default()),
+            warnings: RwLock::default(),
             own: RwLock::new(Settings::default()),
             contributions: RwLock::default(),
         };
@@ -631,8 +657,16 @@ impl SettingsStore {
     }
 
     fn compute(&self) -> Settings {
-        let user = user_layer(&self.global_file, read_layer_text(&self.global_file).as_deref());
-        project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref())
+        let mut warnings = Vec::new();
+        let user = user_layer(&self.global_file, read_layer_text(&self.global_file).as_deref(), &mut warnings);
+        let settings = project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref(), &mut warnings);
+        *self.warnings.write() = warnings;
+        settings
+    }
+
+    /// Values ignored in the most recent load, grouped by the file they came from.
+    pub fn warnings(&self) -> Vec<SettingsWarning> {
+        self.warnings.read().clone()
     }
 
     /// Reads the settings of other projects under the same user settings ([`Self::for_project`]).
@@ -2657,5 +2691,42 @@ mod tests {
         assert!(store.set(SettingsScope::Global, "terminal.maxFps", json!(42)).is_err());
         assert!(store.set_map_entry(SettingsScope::Global, "keymapOverrides", "a.b", json!([1])).is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), updated);
+    }
+
+    #[test]
+    fn load_warnings_group_invalid_keys_by_file_and_clear_after_correction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = tmp.path().join("settings.toml");
+        let project = tmp.path().join(".openidea/settings.toml");
+        std::fs::create_dir(project.parent().unwrap()).unwrap();
+        std::fs::write(
+            &global,
+            r#"terminal.maxFps = 30
+keymapOverrides."action.id" = [42]
+editor.tabSize = 8"#,
+        )
+        .unwrap();
+        std::fs::write(&project, r#"editor.tabSize = "wide""#).unwrap();
+        let store = SettingsStore::load(tmp.path(), Some(tmp.path()));
+        let warnings = store.warnings();
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0].file.as_ref(), global);
+        assert_eq!(warnings[0].scope, SettingsScope::Global);
+        assert_eq!(warnings[0].invalid.len(), 2);
+        assert!(warnings[0].invalid.iter().any(|s| s.path == ["keymapOverrides", "action.id"]));
+        assert!(
+            warnings[0]
+                .invalid
+                .iter()
+                .any(|s| s.path == ["terminal", "maxFps"] && s.message.contains("expected a string"))
+        );
+        assert_eq!(warnings[1].file.as_ref(), project);
+        assert_eq!(warnings[1].scope, SettingsScope::Project);
+        assert_eq!(warnings[1].invalid[0].path, ["editor", "tabSize"]);
+        assert_eq!(store.effective().editor.tab_size, 8);
+        std::fs::write(global, "").unwrap();
+        std::fs::write(project, "").unwrap();
+        store.reload();
+        assert!(store.warnings().is_empty());
     }
 }
