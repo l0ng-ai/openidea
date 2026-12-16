@@ -87,6 +87,21 @@ impl MockServer {
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
                         }
+                        // A client cancelled mid-request on Windows (e.g. a test run stop)
+                        // can abort its pending connection; that must not stop the server.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            if stop.is_cancelled() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
                         Err(_) => break,
                     }
                 }
