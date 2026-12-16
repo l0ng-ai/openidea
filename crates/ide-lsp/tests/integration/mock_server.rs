@@ -7739,6 +7739,99 @@ async fn indexed_sources_are_not_widened_but_outside_callers_are() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn vtsls_project_info_skips_covered_files_during_widening() {
+    for outside in [false, true] {
+        let mut caps = incremental_caps();
+        caps["executeCommandProvider"]["commands"] = json!(["typescript.tsserverRequest"]);
+        let h = harness_configured("typescript", "ts", &[("vtsls", caps)], |cfg| cfg.tsserver_project = true);
+        let s = h.launcher.state("vtsls");
+        std::fs::write(h.root.join("tsconfig.json"), "{}").unwrap();
+        let caller = h.root.join("caller.ts");
+        let decoy = h.root.join("decoy.ts");
+        let extra = h.root.join("outside.ts");
+        std::fs::write(&caller, "target();").unwrap();
+        std::fs::write(&decoy, "// target comment").unwrap();
+        if outside {
+            std::fs::write(&extra, "target();").unwrap();
+        }
+        let target_file = h.root.join("target.ts");
+        let file_names = vec![
+            target_file.to_string_lossy().into_owned(),
+            caller.to_string_lossy().into_owned(),
+            decoy.to_string_lossy().into_owned(),
+        ];
+        let indexed = uri_of(&caller);
+        *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+            if method == "workspace/executeCommand"
+                && params["command"] == "typescript.tsserverRequest"
+                && params["arguments"][0] == "projectInfo"
+            {
+                return Some(json!({ "success": true, "body": { "fileNames": file_names } }));
+            }
+            let model = MockState::default();
+            *model.docs.lock() = s.docs.lock().clone();
+            model.docs.lock().insert(indexed.clone(), "target();".into());
+            open_files_only(vec![])(&model, method, params)
+        }));
+        grep_candidates(&h);
+        let (doc, _) = h.open("target.ts", "function target() {}\n");
+        h.wait_status("vtsls", ServerStatus::Ready).await;
+        let refs = h
+            .mgr
+            .references_streaming(doc, Pos::new(0, 10), true, true, false, Default::default(), None)
+            .await
+            .unwrap();
+        assert!(refs.locations.iter().any(|l| l.path == caller));
+        assert_eq!(refs.locations.iter().any(|l| l.path == extra), outside);
+        assert_eq!(refs.incomplete, None);
+        assert_eq!(s.requested("textDocument/references").len(), if outside { 2 } else { 1 });
+        eventually(|| s.docs.lock().len() == 1).await;
+        let opened = uris(&s.notified("textDocument/didOpen"));
+        assert!(!opened.contains(&uri_of(&caller)));
+        assert!(!opened.contains(&uri_of(&decoy)));
+        assert_eq!(opened.contains(&uri_of(&extra)), outside);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vue_server_reuses_companion_vtsls_project_info_during_widening() {
+    let vue_caps = incremental_caps();
+    let mut vtsls_caps = incremental_caps();
+    vtsls_caps["executeCommandProvider"]["commands"] = json!(["typescript.tsserverRequest"]);
+    let h = harness_configured("vue", "vue", &[("vue-language-server", vue_caps), ("vtsls", vtsls_caps)], |cfg| {
+        cfg.tsserver_project = cfg.name == "vtsls"
+    });
+    let vue = h.launcher.state("vue-language-server");
+    let vtsls = h.launcher.state("vtsls");
+    std::fs::write(h.root.join("tsconfig.json"), "{}").unwrap();
+    let decoy = h.root.join("Other.vue");
+    std::fs::write(&decoy, "<template>target</template>").unwrap();
+    let app = h.root.join("App.vue");
+    let file_names = vec![app.to_string_lossy().into_owned(), decoy.to_string_lossy().into_owned()];
+    *vue.responder.lock() = Some(open_files_only(vec![]));
+    *vtsls.responder.lock() = Some(Arc::new(move |s, method, params| {
+        if method == "workspace/executeCommand"
+            && params["command"] == "typescript.tsserverRequest"
+            && params["arguments"][0] == "projectInfo"
+        {
+            return Some(json!({ "success": true, "body": { "fileNames": file_names } }));
+        }
+        open_files_only(vec![])(s, method, params)
+    }));
+    grep_candidates(&h);
+    let (doc, _) = h.open("App.vue", "<script>const target = 1;</script>\n");
+    h.wait_status("vue-language-server", ServerStatus::Ready).await;
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let refs =
+        h.mgr.references_streaming(doc, Pos::new(0, 15), true, true, false, Default::default(), None).await.unwrap();
+    assert_eq!(refs.incomplete, None);
+    assert_eq!(vue.requested("textDocument/references").len(), 1);
+    assert_eq!(vtsls.requested("textDocument/references").len(), 1);
+    assert!(!uris(&vue.notified("textDocument/didOpen")).contains(&uri_of(&decoy)));
+    assert!(!uris(&vtsls.notified("textDocument/didOpen")).contains(&uri_of(&decoy)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unavailable_scope_capability_keeps_widening_and_incomplete_signals() {
     for response in [json!(null), json!([false]), json!([])] {
         let mut caps = incremental_caps();
@@ -13393,6 +13486,53 @@ fn java_projects(dirs: &[PathBuf], poms: usize) -> Vec<PathBuf> {
 
 fn folder_uris(init: &Value) -> Vec<Value> {
     init["workspaceFolders"].as_array().unwrap().iter().map(|f| f["uri"].clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_imports_independent_builds_below_a_maven_root() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "settings.gradle.kts".into()];
+    });
+    let write = |name: &str, text: &str| {
+        let path = h.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "pom.xml",
+        r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modules><module>./app</module></modules></project>"#,
+    );
+    write("app/pom.xml", "<project><modules><module>core</module></modules></project>");
+    write("app/core/pom.xml", "<project/>");
+    write("tools/pom.xml", "<project><subprojects><subproject>cli</subproject></subprojects></project>");
+    write("tools/cli/pom.xml", "<project/>");
+    write("unlinked/settings.gradle", "");
+    write("sub-project/settings.gradle.kts", "");
+    write("sub-project/lib/build.gradle.kts", "");
+    write("scratch/settings.gradle", "");
+    write("target/pom.xml", "<project/>");
+    write("checkout/.git", "gitdir: ../.git/worktrees/checkout");
+    write("checkout/pom.xml", "<project/>");
+    write(".gitignore", "ignored/\n");
+    write("ignored/pom.xml", "<project/>");
+    h.mgr.set_java_build_exclusions(&["/scratch".into()]);
+    h.mgr.set_linked_build_roots(vec![h.root.join("sub-project")]);
+    for file in ["app/src/Main.java", "sub-project/src/Main.java"] {
+        write(file, "class Main {}");
+        h.mgr.did_open(DocId::next(), &h.root.join(file), &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| !state.requested("initialize").is_empty()).await;
+    let init = &state.requested("initialize")[0];
+    assert_eq!(h.mgr.servers().len(), 1);
+    assert_eq!(init["rootUri"], json!(uri_of(&h.root)));
+    assert_eq!(
+        folder_uris(init),
+        [json!(uri_of(&h.root)), json!(uri_of(&h.root.join("sub-project"))), json!(uri_of(&h.root.join("tools")))]
+    );
+    let folders: Value = state.peer().request("workspace/workspaceFolders", Value::Null, None).await.unwrap();
+    assert_eq!(folders, init["workspaceFolders"]);
+    h.mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

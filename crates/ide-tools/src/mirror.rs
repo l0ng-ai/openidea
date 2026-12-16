@@ -33,14 +33,27 @@ impl Candidate {
 }
 
 /// The mirror prefix, normalised to end in `/`; `None` when none is set or it is not an
-/// `http(s)://` URL.
+/// `https://` URL. Plain `http://` is accepted only for a mirror on this machine (a local
+/// caching proxy), whose traffic never leaves it.
 pub fn prefix(mirror: &str) -> Option<String> {
     let trimmed = mirror.trim();
-    let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
-    if rest.split('/').next().unwrap_or("").is_empty() {
+    let (rest, secure) = match trimmed.strip_prefix("https://") {
+        Some(rest) => (rest, true),
+        None => (trimmed.strip_prefix("http://")?, false),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || (!secure && !is_loopback(authority)) {
         return None;
     }
     Some(if trimmed.ends_with('/') { trimmed.to_owned() } else { format!("{trimmed}/") })
+}
+
+fn is_loopback(authority: &str) -> bool {
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `url` through `mirror`, or `None` when it is not a source a prefix can carry.
@@ -158,6 +171,16 @@ mod tests {
         for mirror in ["gh-proxy.com", "ftp://x", "https://", "   "] {
             assert_eq!(prefix(mirror), None, "{mirror}");
             assert_eq!(through(ASSET, mirror), None, "{mirror}");
+        }
+    }
+
+    #[test]
+    fn plain_http_is_accepted_only_for_a_mirror_on_this_machine() {
+        for mirror in ["http://gh-proxy.com", "http://10.0.0.2:8080", "http://localhost.example.com", "http://user@"] {
+            assert_eq!(prefix(mirror), None, "{mirror}");
+        }
+        for mirror in ["http://127.0.0.1:8080", "http://localhost:3128/gh", "http://[::1]:8080", "http://127.0.0.2"] {
+            assert!(prefix(mirror).is_some(), "{mirror}");
         }
     }
 

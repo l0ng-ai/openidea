@@ -1291,6 +1291,46 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_pairs_with_the_remote_host_without_a_desktop_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("server");
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let mut env = server_env(&home, &base, 1).to_vec();
+    env.push(("OPENIDEA_PAIR_LOOPBACK".into(), "1".into()));
+    let args = vec!["--attach".to_owned(), "~".to_owned()];
+    let desktop = Peer::spawn(SERVER, &args, &home, &env, Arc::new(Client::default()), Box::new(|_| {})).unwrap();
+    initialize_as(&desktop, "laptop.main").await;
+    let pairing = invoke(&desktop, "pair_mobile_start", json!({})).await.unwrap();
+    assert!(pairing["qrSvg"].as_str().unwrap().contains("<svg"));
+    let ticket = ide_pair::Ticket::decode(pairing["ticket"].as_str().unwrap()).unwrap();
+    let endpoint = ide_pair::bind_local(false).await;
+    let device = endpoint.id().to_string();
+    let (_link, _, send, recv) =
+        ide_pair::connect(&endpoint, ticket.addr.clone(), "Pixel", Some(&ticket.code)).await.unwrap();
+    let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+    initialize(&phone).await;
+    let window = format!("{}main", ide_pair::scope_for(&device));
+    assert!(invoke_in(&phone, &window, "pair_mobile_start", json!({})).await.is_err());
+    let result = invoke(&desktop, "pair_result", json!({ "requestId": pairing["requestId"] })).await.unwrap();
+    assert_eq!(result["id"], device);
+    assert_eq!(invoke(&desktop, "pair_devices", json!({})).await.unwrap()[0]["role"], "mobile");
+    desktop.kill();
+    desktop.exited().await;
+    phone.kill();
+    let (_link, _, send, recv) = ide_pair::connect(&endpoint, ticket.addr, "Pixel", None).await.unwrap();
+    let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+    initialize(&phone).await;
+    assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    let (back, _) = attach_client(&home, &base, "~", 1);
+    initialize_as(&back, "laptop.main").await;
+    assert_eq!(invoke(&back, "phone_revoke", json!({ "device": device })).await.unwrap(), json!(true));
+    tokio::time::timeout(Duration::from_secs(5), phone.closed()).await.unwrap();
+    endpoint.close().await;
+    shutdown(&back).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_the_desktop_lets_in_connects_to_the_host_directly() {
     let tmp = tempfile::tempdir().unwrap();
     let tmp_path = tmp.path().canonicalize().unwrap();

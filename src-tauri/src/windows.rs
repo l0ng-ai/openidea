@@ -1256,9 +1256,11 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     }
     let owner = config.label.clone();
     let handle = app.clone();
+    let dev_origin = dev_url_origin(app);
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| {
             macos_webview_configuration(app, webview_profile(app, b))
+                .on_navigation(move |next| workbench_navigation(dev_origin.as_deref(), next))
                 .on_new_window(move |url, features| project_popup(&handle, &owner, url, features))
                 .build()
         })
@@ -2295,8 +2297,15 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     // Source raises and focuses (IDEA's diff windows are independent frames).
     #[cfg(target_os = "linux")]
     let builder = builder.and_then(|b| if aux.kind.dialog() { b.parent(&parent) } else { Ok(b) });
-    let window =
-        builder.and_then(|b| macos_webview_configuration(app, webview_profile(app, b)).build()).map_err(|e| {
+    let dev_origin = dev_url_origin(app);
+    let window = builder
+        .and_then(|b| {
+            macos_webview_configuration(app, webview_profile(app, b))
+                .on_navigation(move |next| workbench_navigation(dev_origin.as_deref(), next))
+                .on_new_window(open_popup_in_browser)
+                .build()
+        })
+        .map_err(|e| {
             windows.forget(&label);
             IdeError::internal(format!("cannot create {} window: {e}", aux.kind.name()))
         })?;
@@ -2857,6 +2866,44 @@ fn fit_bounds(
 /// (never above the parent's top edge, so the title bar stays reachable).
 fn centered(px: f64, py: f64, pw: f64, ph: f64, w: f64, h: f64) -> (f64, f64) {
     (px + (pw - w) / 2.0, py + ((ph - h) / 2.0).max(0.0))
+}
+
+fn dev_url_origin(app: &AppHandle) -> Option<String> {
+    #[cfg(debug_assertions)]
+    {
+        app.config().build.dev_url.as_ref().map(|u| u.origin().ascii_serialization())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/// Guards workbench and auxiliary windows against navigating to untrusted external websites
+/// (for example via an unintercepted `<a href>` in rendered docs or Markdown). WebKit also
+/// runs this callback for subframes, so `about:blank`/`about:srcdoc`, the plugin web scheme,
+/// and loopback preview frames (`http://127.0.0.1:<port>`) are permitted.
+fn workbench_navigation(dev_origin: Option<&str>, next: &tauri::Url) -> bool {
+    if matches!(next.as_str(), "about:blank" | "about:srcdoc") {
+        return true;
+    }
+    if let Some(dev) = dev_origin
+        && next.origin().ascii_serialization() == dev
+    {
+        return true;
+    }
+    if !next.username().is_empty() || next.password().is_some() {
+        return false;
+    }
+    match (next.scheme(), next.host_str(), next.port()) {
+        ("tauri", Some("localhost"), None) => true,
+        ("http" | "https", Some("tauri.localhost"), None) => true,
+        (crate::plugin_web::SCHEME, Some("localhost"), None) => true,
+        ("http", Some(host), None) if host.strip_suffix(".localhost") == Some(crate::plugin_web::SCHEME) => true,
+        ("http", Some("127.0.0.1"), Some(_)) => true,
+        _ => false,
+    }
 }
 
 fn tool_window_navigation(page: &tauri::Url, next: &tauri::Url) -> bool {

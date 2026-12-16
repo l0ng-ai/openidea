@@ -249,6 +249,7 @@ struct State {
     cancel_at: Option<Instant>,
     /// When the usage limit the CLI last reported as reached resets.
     limit_resets_ms: Option<f64>,
+    subscription: Option<String>,
     terminal_only: Vec<String>,
     titled: bool,
     /// A title is being read or generated.
@@ -497,6 +498,7 @@ impl Shim {
                 autonomous: false,
                 cancel_at: None,
                 limit_resets_ms: None,
+                subscription: None,
                 terminal_only: Vec::new(),
                 titled: false,
                 titling: false,
@@ -670,6 +672,16 @@ impl Shim {
                 let session = self.session(&params)?;
                 session.steer(params.get("prompt").cloned().unwrap_or_default()).map_err(invalid)?;
                 Ok(json!({}))
+            }
+            "_openidea/usage_limits" => {
+                let session = self.session(&params)?;
+                let proc = session.st.lock().proc.clone().ok_or_else(|| internal("Claude Code is not running"))?;
+                let response = rt
+                    .block_on(proc.control(json!({"subtype": "get_usage", "skip_behaviors": true})))
+                    .map_err(internal)?;
+                let mut update = translate::usage_limits(&response);
+                update["plan"] = json!(session.st.lock().subscription);
+                Ok(update)
             }
             "_openidea/context_usage" => {
                 let session = self.session(&params)?;
@@ -964,6 +976,7 @@ impl Session {
         let applied = proc.control(json!({ "subtype": "get_settings" })).await.unwrap_or_default();
         let chosen = {
             let mut st = self.st.lock();
+            st.subscription = init.pointer("/account/subscriptionType").and_then(Value::as_str).map(str::to_owned);
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
@@ -1277,7 +1290,10 @@ impl Session {
                     if info.get("status").and_then(Value::as_str) == Some("rejected") {
                         st.limit_resets_ms = info.get("resetsAt").and_then(Value::as_f64).map(|s| s * 1000.0);
                     }
-                    updates.extend(st.tr.on_rate_limit(&info));
+                    if let Some(mut report) = st.tr.on_rate_limit(&info) {
+                        report.update["plan"] = json!(st.subscription);
+                        updates.push(report);
+                    }
                 }
                 "command_lifecycle" => {
                     let uuid = msg.get("command_uuid").and_then(Value::as_str);

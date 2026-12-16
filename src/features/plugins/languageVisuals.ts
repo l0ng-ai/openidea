@@ -95,6 +95,7 @@ class ActionMarker extends GutterMarker {
     el.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const current = actionsCurrent(view.state);
       void runEditorAction(view, this.ctx, {
         plugin: this.plugin,
         command: this.action.command,
@@ -102,7 +103,9 @@ class ActionMarker extends GutterMarker {
         title: this.action.tooltip,
         pos: view.posAtDOM(el),
         // Edited since the plugin placed it: the action may no longer mean this line.
-        current: actionsCurrent(view.state),
+        current,
+      }).then(() => {
+        if (current && view.dom.isConnected) view.dispatch({ effects: refreshActions.of(null) });
       });
     };
     return el;
@@ -110,6 +113,7 @@ class ActionMarker extends GutterMarker {
 }
 type PlacedAction = { pos: number; marker: ActionMarker };
 const setActions = StateEffect.define<PlacedAction[]>();
+const refreshActions = StateEffect.define<null>();
 /**
  * The plugins' actions and the text they were placed for. After an edit they stay where the
  * edit moved them (no flicker while typing) but are inert until the providers answer for the
@@ -184,6 +188,7 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
            * request cache (or still late) shows it again instead of dropping it. */
           answered = { text: null as Text | null, epoch: -1, plugins: new Set<string>(), placed: [] as PlacedAction[] };
           closed = false;
+          fresh = false;
           off: () => void;
           hover: HoverActionLayer;
           refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 300);
@@ -198,13 +203,18 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
             this.refresh.schedule();
           }
           update(u: ViewUpdate) {
-            if (u.docChanged || (this.skipped && shownAgain(u))) this.refresh.schedule();
+            const asked = u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshActions)));
+            if (asked) this.fresh = true;
+            if (u.docChanged || (this.skipped && shownAgain(u)) || asked) this.refresh.schedule();
           }
           async run(ticket: number) {
             const text = view.state.doc;
+            const fresh = this.fresh;
+            this.fresh = false;
+            if (fresh) this.answered = { text: null, epoch: -1, plugins: new Set(), placed: [] };
             this.fulls++;
             try {
-              const result = await pluginVisuals(view, ctx);
+              const result = await pluginVisuals(view, ctx, fresh);
               const deco = await injectedHighlights(view.state, result.injections);
               const hover = await Promise.all(
                 (result.hoverActions ?? []).map(async ([plugin, a]) => ({

@@ -133,7 +133,7 @@ Besides syntax highlighting, colours from the language server's semantic tokens 
 
 Some strings are highlighted as the language they hold: JPQL or SQL in Spring Data's `@Query`, SQL in MyBatis's `@Select` and the other statement annotations, SpEL in Spring annotations, and CSS, GraphQL, SQL or HTML in tagged template literals.
 
-As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment right before a declaration, assignment, `return` or argument in Java, JavaScript or TypeScript highlights the string after it as that language. Literals joined with `+` count as one string. The id is IDEA's (`SQL`, `PostgreSQL`, `JSON`, `HTML`, `JPAQL`, `SpEL`…) or any language name the editor knows; it is completed after `language=`.
+As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# language=<id>` in Python) right before a declaration, assignment, `return` or argument in Java, JavaScript, TypeScript, Python, Go or Rust highlights the string after it as that language. Literals joined with `+`, or written next to each other in Python, count as one string. Delete the comment or change the id and the string follows. The id is IDEA's (`SQL`, `PostgreSQL`, `JSON`, `HTML`, `JPAQL`, `SpEL`…) or any language name the editor knows; it is completed after `language=`.
 
 ```java
 // language=SQL
