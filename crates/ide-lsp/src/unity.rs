@@ -3,7 +3,8 @@
 //! The language server validates the file, but it cannot resolve Unity's
 //! `guid:` / `GUID:` reference strings. A GUID is the name of the `.meta` file
 //! next to the referenced asset, so a go-to-definition request on one is
-//! answered by finding the `.meta` with that GUID under `Assets` or `Packages`.
+//! answered by finding the `.meta` with that GUID under `Assets`, `Packages`
+//! or `Library/PackageCache`.
 
 use ide_core::{Location, Range};
 use std::path::{Path, PathBuf};
@@ -25,9 +26,11 @@ pub(crate) fn guid_at(text: &str, offset: usize) -> Option<&str> {
     (id_start..=id_start + 32).contains(&offset).then_some(id)
 }
 
-/// The asset whose `.meta` file carries `guid`, in `Assets` or `Packages`.
+/// The asset whose `.meta` file carries `guid`, in `Assets`, `Packages` or
+/// `Library/PackageCache` (downloaded packages). The rest of `Library` is
+/// generated state and is not searched.
 pub(crate) fn asset_for_guid(root: &Path, guid: &str) -> Option<PathBuf> {
-    for folder in ["Assets", "Packages"] {
+    for folder in ["Assets", "Packages", "Library/PackageCache"] {
         let dir = root.join(folder);
         if !dir.is_dir() {
             continue;
@@ -138,6 +141,26 @@ mod tests {
         let offset = text.find("guid:").unwrap() + 6;
         let location = guid_navigation(root.to_path_buf(), &scene, &text, offset).await.unwrap();
         assert_eq!(location.path, asset);
+    }
+
+    #[test]
+    fn resolves_a_guid_to_an_asset_in_a_downloaded_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let asset = root.join("Library/PackageCache/com.example.tools@1.2.3/Runtime/Tool.cs");
+        std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+        std::fs::write(&asset, "").unwrap();
+        std::fs::write(asset.with_extension("cs.meta"), format!("fileFormatVersion: 2\nguid: {GUID}\n")).unwrap();
+
+        // The rest of Library is generated state, not a GUID search root.
+        let other = root.join("Library/Other/Other.cs");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "").unwrap();
+        let other_guid = "ffffffffffffffffffffffffffffffff";
+        std::fs::write(other.with_extension("cs.meta"), format!("fileFormatVersion: 2\nguid: {other_guid}\n")).unwrap();
+
+        assert_eq!(asset_for_guid(root, GUID), Some(asset));
+        assert_eq!(asset_for_guid(root, other_guid), None);
     }
 
     #[tokio::test]
