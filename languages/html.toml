@@ -55,6 +55,7 @@ install-hint = "npm i -g vscode-langservers-extracted"
 [language-servers.settings]
 # Read by every request (`experimental.useFlatConfig`); ESLint picks flat or legacy config itself.
 experimental = {}
+# The shared server probes for HTML support per document in handler.rs.
 validate = "on"
 run = "onType"
 quiet = false

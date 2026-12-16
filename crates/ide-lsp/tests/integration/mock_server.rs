@@ -3393,6 +3393,29 @@ async fn configuration_answer_resyncs_open_documents_of_opted_in_servers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn shared_eslint_probes_only_html_for_a_matching_parser() {
+    let servers = [("eslint", incremental_caps())];
+    let h = harness_languages(&[("javascript", "js", &servers), ("html", "html", &servers)], |cfg| {
+        cfg.settings = Some(json!({ "validate": "on" }));
+    });
+    let (_, script) = h.open("app.js", "alert(1)");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+    let template = h.root.join("demo.component.html");
+    h.mgr.did_open(DocId::next(), &template, &LanguageId::new("html"), 1, "<div/>");
+    let items = json!({ "items": [
+        { "scopeUri": uri_of(&template), "section": "" },
+        { "scopeUri": uri_of(&script), "section": "" },
+    ] });
+    let response: Value =
+        h.launcher.state("eslint").peer().request("workspace/configuration", items, None).await.unwrap();
+    assert_eq!(response[0]["validate"], "probe");
+    assert_eq!(response[1]["validate"], "on");
+    let params = json!({ "textDocument": { "uri": uri_of(&template) } });
+    h.launcher.state("eslint").peer().request::<_, Value>("eslint/probeFailed", params, None).await.unwrap();
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn eslint_configuration_includes_workspace_folder() {
     let h = harness_configured("mock", "mk", &[("eslint", incremental_caps()), ("mock", incremental_caps())], |cfg| {
         if cfg.name == "eslint" {
