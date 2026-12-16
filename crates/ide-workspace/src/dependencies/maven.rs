@@ -176,7 +176,25 @@ pub fn parse_metadata_versions(text: &str) -> Vec<String> {
 /// sp, unknown ones with releases lexically); missing parts rank as zero.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn tokens(v: &str) -> Vec<String> {
-        v.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_ascii_lowercase).collect()
+        let mut out = Vec::new();
+        for part in v.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()) {
+            let mut start = 0;
+            let mut previous_digit: Option<bool> = None;
+            for (index, ch) in part.char_indices() {
+                let digit = ch.is_ascii_digit();
+                if previous_digit.is_some_and(|previous| previous != digit) {
+                    if index > start {
+                        out.push(part[start..index].to_ascii_lowercase());
+                    }
+                    start = index;
+                }
+                previous_digit = Some(digit);
+            }
+            if start < part.len() {
+                out.push(part[start..].to_ascii_lowercase());
+            }
+        }
+        out
     }
     fn rank(t: &str) -> Option<u8> {
         match t {
@@ -301,6 +319,15 @@ mod tests {
             r#"<androidx.activity><activity versions="1.0,2.0"/><activity-compose versions="1.0"/></androidx.activity>"#,
         );
         assert_eq!(artifacts, ["activity", "activity-compose"]);
+    }
+
+    #[test]
+    fn attached_qualifier_digits_compare_numerically() {
+        assert_eq!(compare_versions("2.0.0-alpha01", "2.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.0-beta10", "2.0.0-beta2"), Ordering::Greater);
+        assert_eq!(compare_versions("2.0.0-rc1", "2.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.0-alpha2", "2.0.0-alpha10"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-M1", "1.0.0"), Ordering::Less);
     }
 
     #[test]

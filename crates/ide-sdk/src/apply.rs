@@ -795,6 +795,13 @@ pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
     })
 }
 
+/// The Gradle user home from settings, else GRADLE_USER_HOME, else ~/.gradle.
+pub fn gradle_user_home(root: &Path, s: &Settings) -> Option<PathBuf> {
+    setting_path(root, &s.languages.java.gradle.user_home)
+        .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
+        .or_else(|| Some(crate::home_dir()?.join(".gradle")))
+}
+
 /// The local repository a plain `mvn` uses when nothing is configured: `<localRepository>` of
 /// `~/.m2/settings.xml`, else `~/.m2/repository`.
 pub fn default_maven_repository() -> Option<PathBuf> {
