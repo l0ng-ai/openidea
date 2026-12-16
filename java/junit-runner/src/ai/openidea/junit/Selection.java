@@ -107,6 +107,9 @@ final class Selection {
         try {
             Class<?> type = Class.forName(name, false, loader);
             return !type.isInterface() && !Modifier.isAbstract(type.getModifiers());
+        } catch (UnsupportedClassVersionError e) {
+            // Classes compiled for a newer Java must fail the run, not vanish from it.
+            throw e;
         } catch (ClassNotFoundException | LinkageError e) {
             return false;
         }

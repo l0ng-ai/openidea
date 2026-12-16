@@ -1427,6 +1427,21 @@ pub fn build_for_launch(
     Ok(built.pop().unwrap())
 }
 
+/// Why a failed build stops a launch: its first errors.
+pub fn launch_failure(result: &BuildResult) -> String {
+    let errors: Vec<String> = result
+        .messages
+        .iter()
+        .filter(|m| m.severity == Severity::Error)
+        .take(5)
+        .map(|m| match (&m.path, m.range) {
+            (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
+            _ => m.text.clone(),
+        })
+        .collect();
+    format!("Build failed:\n{}", errors.join("\n"))
+}
+
 /// [`build_for_launch`] of several modules of one Maven reactor in a single Maven run:
 /// one result per module, in order, sharing the build's failure.
 pub fn build_for_launches(
@@ -1440,21 +1455,7 @@ pub fn build_for_launches(
 ) -> IdeResult<Vec<LaunchBuild>> {
     let plan = merged_launch_plan(root, model, modules, test, kind, cancel)?;
     let result = run(root, &plan, cancel, on_event)?;
-    let failure = if !result.success {
-        let errors: Vec<String> = result
-            .messages
-            .iter()
-            .filter(|m| m.severity == Severity::Error)
-            .take(5)
-            .map(|m| match (&m.path, m.range) {
-                (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
-                _ => m.text.clone(),
-            })
-            .collect();
-        Some(format!("Build failed:\n{}", errors.join("\n")))
-    } else {
-        None
-    };
+    let failure = (!result.success).then(|| launch_failure(&result));
     let class_dirs = |module: &Path| {
         if plan.system == BuildSystem::Maven
             && let Some(m) = &model.maven

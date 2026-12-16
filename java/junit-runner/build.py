@@ -136,6 +136,7 @@ with tempfile.TemporaryDirectory() as scratch:
         assert not missing, missing
         assert ng.returncode == 1, ng.returncode
         assert not (Path(scratch) / "test-output").exists()
+        assert "Total tests run" not in out, out
         one = scan(testng_cp, "sample.TestngSampleTest#passes")
         assert one.returncode == 0 and "1 test completed" in one.stdout.decode(), one.stdout
         gone = scan(testng_cp, "sample.Missing")

@@ -82,6 +82,7 @@ final class TestngRunner implements ITestListener, IConfigurationListener {
 
         TestNG testng = new TestNG(false);
         testng.setXmlSuites(Collections.singletonList(suite));
+        testng.setVerbose(0);
         testng.addListener((ITestNGListener) listener);
         PrintStream stdout = System.out;
         PrintStream stderr = System.err;

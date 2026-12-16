@@ -296,6 +296,14 @@ jobs:
             curl -fsSL --create-dirs -o "$HOME/.m2/repository/$path" "https://repo1.maven.org/maven2/$path"
           done < java/junit-runner/build-dependencies.sha256
           python3 java/junit-runner/build.py --test
+      # java-analyzer for the run smoke of the Java project without a build tool.
+      - if: contains(matrix.group.languages, 'java')
+        run: |
+          mkdir -p "$RUNNER_TEMP/java-analyzer"
+          curl -fsSL "https://github.com/l0ng-ai/java-analyzer/releases/download/$JAVA_ANALYZER/java-analyzer-linux-$(uname -m).gz" \
+            | gunzip > "$RUNNER_TEMP/java-analyzer/java-analyzer"
+          chmod +x "$RUNNER_TEMP/java-analyzer/java-analyzer"
+          echo "OPENIDEA_SMOKE_JAVA_ANALYZER=$RUNNER_TEMP/java-analyzer" >> "$GITHUB_ENV"
 
       # The Kotlin fixture has no Gradle wrapper: the server imports it with the Gradle on PATH.
       - if: contains(matrix.group.languages, 'kotlin')

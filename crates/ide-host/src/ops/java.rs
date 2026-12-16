@@ -530,6 +530,7 @@ async fn resolve_launch_without_jdtls(
     let (model, built, by_service) = {
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+        let detected = project.detected_roots.read().clone();
         tokio::task::spawn_blocking(move || {
             let model = load_launch_model(&scope);
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
@@ -568,11 +569,34 @@ async fn resolve_launch_without_jdtls(
                     Err(e) => return (model, Some(Err(e)), false),
                 }
             }
+            let unmanaged = || {
+                build_unmanaged_launch(
+                    &scope,
+                    &detected,
+                    &service,
+                    &data_dir,
+                    test,
+                    (policy != BuildPolicy::NoBuild).then_some(kind),
+                    &cancel,
+                    &on_event,
+                )
+            };
             if policy == BuildPolicy::NoBuild {
-                return (model, None, false);
+                // Without a build tool there is nothing to ask for a classpath: the outputs of the last build.
+                return match unbuilt_by_tool(&model).then(unmanaged) {
+                    Some(Ok(Some(built))) => (model, Some(Ok(built)), true),
+                    _ => (model, None, false),
+                };
             }
-            let built = compile::build_for_launch(&scope.root, &model, &module, test, kind, &cancel, &on_event);
-            (model, Some(built), false)
+            match compile::build_for_launch(&scope.root, &model, &module, test, kind, &cancel, &on_event) {
+                // No build tool: the IDE's Java build of the Project Structure, as Build Project.
+                Err(e) if e.kind == ErrorKind::NotFound && unbuilt_by_tool(&model) => match unmanaged() {
+                    Ok(Some(built)) => (model, Some(Ok(built)), true),
+                    Ok(None) => (model, Some(Err(e)), false),
+                    Err(e) => (model, Some(Err(e)), false),
+                },
+                built => (model, Some(built), false),
+            }
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
@@ -638,7 +662,15 @@ async fn resolve_launch_without_jdtls(
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);
         }
-        apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
+        if unbuilt_by_tool(&model) {
+            // Run on the JDK that compiled the classes, whatever the server reports.
+            if let Some(jdk) = crate::ops::build::structure_inputs(root, settings, &[]).2 {
+                info.java_home = Some(jdk.home.into());
+            }
+            apply_library_classpath(&mut info, root, &unmanaged_libraries(root, &settings.project_structure), test);
+        } else {
+            apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
+        }
         finish_launch(&mut info, root, &module, settings, &model, &data_dir);
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -648,6 +680,122 @@ async fn resolve_launch_without_jdtls(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+fn unbuilt_by_tool(model: &BuildModel) -> bool {
+    model.maven.as_ref().is_none_or(|m| m.projects.is_empty()) && model.gradle.is_empty() && model.sbt.is_empty()
+}
+
+/// The Project Structure libraries of a project without a build tool; with none configured, the
+/// jars in `lib`, which jdtls references by default.
+fn unmanaged_libraries(
+    root: &Path,
+    ps: &ide_core::settings::ProjectStructureSettings,
+) -> Vec<ide_core::settings::ProjectLibrary> {
+    let mut libraries = ps.libraries.clone();
+    if libraries.is_empty() && !ide_core::settings::jar_files(&root.join("lib"), true).is_empty() {
+        libraries.push(ide_core::settings::ProjectLibrary {
+            name: "lib".into(),
+            classes: vec!["lib/**/*.jar".into()],
+            ..Default::default()
+        });
+    }
+    libraries
+}
+
+/// The source and test folders of a project without a build tool that marks none: the ones jdtls
+/// gets (`src` with `test` / `tests` beside it, or `src/{main,test}/java`).
+fn unmanaged_roots(
+    root: &Path,
+    ps: &ide_core::settings::ProjectStructureSettings,
+    roots: &mut compile::StructureRoots,
+) {
+    if !roots.sources.is_empty() || !roots.tests.is_empty() {
+        return;
+    }
+    for path in ide_workspace::roots::unmanaged_java_source_paths(root, root, ps).unwrap_or_default() {
+        let list = if matches!(path.as_str(), "test" | "tests" | "src/test/java") {
+            &mut roots.tests
+        } else {
+            &mut roots.sources
+        };
+        list.push(root.join(path));
+    }
+}
+
+/// Builds a project without a build tool for a launch no jdtls serves (java-analyzer). Without
+/// `kind` (no build before launch), the outputs of its last build. `None` without Java sources.
+#[allow(clippy::too_many_arguments)]
+fn build_unmanaged_launch(
+    scope: &workspace::Scope,
+    detected: &[ide_workspace::roots::SourceFolder],
+    service: &ide_build::jbuild::JavaBuildService,
+    data_dir: &Path,
+    test: bool,
+    kind: Option<compile::BuildKind>,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+) -> IdeResult<Option<compile::LaunchBuild>> {
+    let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
+    let (mut ps, mut roots, jdk) = crate::ops::build::structure_inputs(root, settings, detected);
+    ps.libraries = unmanaged_libraries(root, &ps);
+    unmanaged_roots(root, &ps, &mut roots);
+    let (main_out, test_out) = compile::structure_outputs(root, &ps);
+    let class_dirs = || {
+        [Some(main_out.clone()), test.then(|| test_out.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|d| d.is_dir())
+            .collect::<Vec<_>>()
+    };
+    let Some(kind) = kind else {
+        let class_dirs = class_dirs();
+        return Ok((!class_dirs.is_empty()).then(|| compile::LaunchBuild {
+            class_dirs,
+            failure: None,
+            written_classes: Vec::new(),
+        }));
+    };
+    let language_level = &settings.languages.java.language_level;
+    let incremental = match (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        (Some(jdk), Some(jar)) => compile::structure_build(
+            &compile::StructureBuildContext {
+                root,
+                ps: &ps,
+                roots: &roots,
+                jdk,
+                language_level,
+                cache,
+                jar: &jar,
+                service,
+            },
+            kind,
+            cancel,
+            on_event,
+        )
+        .inspect_err(|e| tracing::warn!("Incremental Project Structure build failed: {}", e.message))
+        .ok()
+        .flatten(),
+        _ => None,
+    };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let result = match incremental {
+        Some(result) => result,
+        None => {
+            let Some(plan) = compile::structure_plan(root, &ps, &roots, jdk.as_ref(), language_level, kind, cache)?
+            else {
+                return Ok(None);
+            };
+            compile::run(root, &plan, cancel, on_event)?
+        }
+    };
+    Ok(Some(compile::LaunchBuild {
+        class_dirs: class_dirs(),
+        failure: (!result.success).then(|| compile::launch_failure(&result)),
+        written_classes: Vec::new(),
+    }))
 }
 
 /// Picks the `java` launcher and how to shorten its command line, and explains likely
@@ -2079,3 +2227,37 @@ fn java_string_literal(s: &str) -> String {
 }
 
 ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);
+
+#[cfg(test)]
+mod unmanaged_launch_tests {
+    use super::{BuildModel, unbuilt_by_tool, unmanaged_libraries, unmanaged_roots};
+    use ide_build::compile::StructureRoots;
+    use ide_core::settings::{ProjectLibrary, ProjectStructureSettings};
+
+    #[test]
+    fn a_project_without_a_build_tool_gets_its_source_folders_and_lib_jars() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ps = ProjectStructureSettings::default();
+        assert!(unbuilt_by_tool(&BuildModel::default()));
+        assert!(unmanaged_libraries(root, &ps).is_empty(), "no lib folder");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        assert!(unmanaged_libraries(root, &ps).is_empty(), "no jar in lib");
+        std::fs::write(root.join("lib/junit.jar"), "").unwrap();
+        assert_eq!(unmanaged_libraries(root, &ps)[0].classes, ["lib/**/*.jar"]);
+        let configured = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary { name: "own".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(unmanaged_libraries(root, &configured).len(), 1, "configured libraries stay as they are");
+
+        let mut roots = StructureRoots::default();
+        unmanaged_roots(root, &ps, &mut roots);
+        assert_eq!((roots.sources, roots.tests), (vec![root.join("src")], vec![root.join("test")]));
+        let mut marked = StructureRoots { sources: vec![root.join("code")], ..Default::default() };
+        unmanaged_roots(root, &ps, &mut marked);
+        assert_eq!((marked.sources, marked.tests.len()), (vec![root.join("code")], 0), "marked folders win");
+    }
+}

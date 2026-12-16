@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { commands, type RunConfig } from "@/bindings";
 import { call, nextRequestId, onIdeEvent } from "@/platform/ipc";
@@ -33,6 +33,8 @@ interface Case {
   fixture: string;
   /** Runs in the project copy first (installs its dependencies). */
   setup?: (root: string) => void;
+  /** Environment of the case's server. */
+  env?: Record<string, string>;
   /** A configuration that runs to completion printing this, or a server stopped once it prints it. */
   run?: { config: string; prints: string; stop?: boolean };
   tests: {
@@ -79,6 +81,30 @@ function allPlainJavaTests(): RunConfig {
   };
   useRun.setState((s) => ({ configs: [...s.configs, config] }));
   return config;
+}
+
+const PLAIN_JAVA: Case = {
+  fixture: "java-plain",
+  setup: (root) => {
+    for (const artifact of PLAIN_JAVA_LIBRARIES)
+      execFileSync(
+        "mvn",
+        ["-q", "-B", "dependency:copy", `-Dartifact=${artifact}`, `-DoutputDirectory=${join(root, "lib")}`],
+        { cwd: root, stdio: "inherit" },
+      );
+  },
+  tests: {
+    config: allPlainJavaTests,
+    failing: (c) => ({ ...c, args: ["-DopenideaFail=true", ...c.args] }),
+    passed: 5,
+    failed: "intentionallyFails",
+    file: "CartTest.java",
+  },
+};
+
+function plainJavaWithAnalyzer(): Case[] {
+  const dir = process.env.OPENIDEA_SMOKE_JAVA_ANALYZER;
+  return dir ? [{ ...PLAIN_JAVA, env: { PATH: `${dir}${delimiter}${process.env.PATH}` } }] : [];
 }
 
 /** Each language's fixtures, run one after the other (the JavaScript test runners' in the TypeScript job). */
@@ -220,25 +246,10 @@ class PassingOrderBookTest {
         file: "OrderBookTest.java",
       },
     },
-    // No Maven or Gradle: a JUnit configuration for every test (JUnit 5, JUnit 4 and TestNG jars in `lib`).
-    {
-      fixture: "java-plain",
-      setup: (root) => {
-        for (const artifact of PLAIN_JAVA_LIBRARIES)
-          execFileSync(
-            "mvn",
-            ["-q", "-B", "dependency:copy", `-Dartifact=${artifact}`, `-DoutputDirectory=${join(root, "lib")}`],
-            { cwd: root, stdio: "inherit" },
-          );
-      },
-      tests: {
-        config: allPlainJavaTests,
-        failing: (c) => ({ ...c, args: ["-DopenideaFail=true", ...c.args] }),
-        passed: 5,
-        failed: "intentionallyFails",
-        file: "CartTest.java",
-      },
-    },
+    // No Maven or Gradle: jdtls builds the project; with java-analyzer installed (CI sets
+    // OPENIDEA_SMOKE_JAVA_ANALYZER to its folder) the IDE's Java build does.
+    PLAIN_JAVA,
+    ...plainJavaWithAnalyzer(),
   ],
   kotlin: {
     fixture: "kotlin-gradle",
@@ -298,12 +309,12 @@ async function close() {
 
 afterEach(close);
 
-async function open(c: Pick<Case, "fixture" | "setup">): Promise<string> {
+async function open(c: Pick<Case, "fixture" | "setup" | "env">): Promise<string> {
   base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-smoke-")));
   const root = join(base, c.fixture);
   cpSync(join(repoRoot, "fixtures", c.fixture), root, { recursive: true });
   c.setup?.(root);
-  server = await Server.start(join(base, "home"));
+  server = await Server.start(join(base, "home"), c.env);
   disconnect = connectDesktop(server);
   const unsubscribe = onIdeEvent("runExited", (e) => onRunExited(e.run, e.code));
   const previous = disconnect;

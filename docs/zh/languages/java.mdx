@@ -116,7 +116,7 @@ main 方法、测试类和测试方法旁的边栏图标会创建这些配置；
 
 在 Maven 模块的装订区域运行 JUnit 5 测试类或方法时，OpenIDEA 用自带的 JUnit Platform 运行器在 jdtls 的测试类路径上直接启动，不经过 Maven，与 IDEA 一致（**设置 › 构建、执行、部署 › Maven › 运行测试使用**）。项目没有 `junit-platform-launcher` 时，运行器会补上与 engine 同版本的 launcher（先找本地仓库，找不到再从 Maven Central 下载一次）。与 IDEA 一样，测试 JVM 会应用模块的 Surefire 配置：`argLine`（支持 `@{…}` 晚替换）、`systemPropertyVariables`、`environmentVariables`、`workingDirectory`、`additionalClasspathElements` 和 `classpathDependencyExcludes`，取自最近一次 Maven 同步的有效 POM（同步前取模块自己的 `pom.xml`）。资源过滤和 Surefire 的其他设置（fork、includes、groups）不会生效；需要时请选 **Maven**，通过 Surefire 运行。
 
-没有 Maven、Gradle 或 sbt 的项目中，JUnit 4、JUnit 5、TestNG 的测试类和方法同样有装订区域图标，**JUnit** 运行配置可以运行全部测试、某个包、类、方法或匹配模式。把测试框架的 jar 放进 `lib/` 或 **Project Structure** 的库中；JUnit 5 只需一个 `junit-platform-console-standalone` jar。项目由 jdtls 构建，测试由 OpenIDEA 的运行器启动；TestNG 通过它自身的 API 运行（不读 `testng.xml`）。`src` 与旁边的 `test`、`tests` 目录会自动识别；其他布局在 **Project Structure** 中标记。`lib/` 中有 `junit-platform-engine` 但没有 launcher 时，会从 Maven Central 下载一次对应版本的 launcher。Kotlin 测试需要 Gradle 或 Maven。
+没有 Maven、Gradle 或 sbt 的项目中，JUnit 4、JUnit 5、TestNG 的测试类和方法同样有装订区域图标，**JUnit** 运行配置可以运行全部测试、某个包、类、方法或匹配模式。把测试框架的 jar 放进 `lib/` 或 **Project Structure** 的库中；JUnit 5 只需一个 `junit-platform-console-standalone` jar。项目由 jdtls 构建；使用 java-analyzer 时由 IDE 的 Java 构建编译到 Project Structure 的输出目录（默认 `out`）。测试由 OpenIDEA 的运行器启动；TestNG 通过它自身的 API 运行（不读 `testng.xml`）。`src` 与旁边的 `test`、`tests` 目录会自动识别；其他布局在 **Project Structure** 中标记。`lib/` 中有 `junit-platform-engine` 但没有 launcher 时，会从 Maven Central 下载一次对应版本的 launcher。Kotlin 测试需要 Gradle 或 Maven。
 
 测试结果从 Maven 和 Gradle 生成的 JUnit XML 报告中读取，通过的测试也会列出；测试树支持只重跑失败的测试。Gradle 运行配置的 VM 选项会作用到 Gradle fork 出来的 JVM（`run`、`bootRun`、`test`）。类路径超出命令行长度限制时（Windows 上常见），会改用参数文件或只含 manifest 的 jar。
 
