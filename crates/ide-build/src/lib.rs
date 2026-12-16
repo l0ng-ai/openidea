@@ -6,6 +6,7 @@
 //! Maven / Gradle in the background) cached for the project.
 
 pub mod android;
+pub mod android_attrs;
 pub mod android_resources;
 pub mod application_update;
 pub mod compile;

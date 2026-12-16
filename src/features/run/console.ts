@@ -37,6 +37,9 @@ export class ConsoleModel {
   lines: ConsoleLine[] = [];
   /** Total lines ever dropped from the front. */
   dropped = 0;
+  /** Pause Output: the lines on screen while the process keeps writing. Kept with the model, so a
+   * console paused, switched away from and shown again stays paused. */
+  paused: readonly ConsoleLine[] | null = null;
   private nextId = 1;
   private open: ConsoleLine | null = null;
   private pendingCR = false;
@@ -165,6 +168,7 @@ export class ConsoleModel {
 
   clear() {
     this.lines = [];
+    this.paused = null;
     this.chars = 0;
     this.dropped = 0;
     this.open = null;

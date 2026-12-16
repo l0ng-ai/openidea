@@ -23,6 +23,7 @@ import { useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import {
   editorService,
+  registerEditorDropHandler,
   registerEditorKind,
   registerOverlay,
   registerProjectViewRoot,
@@ -36,6 +37,7 @@ import {
   notifyTabTintsChanged,
   provideDatabaseService,
 } from "@/workbench/contributions";
+import { DB_COLUMNS_DRAG, dropColumnNames, hideDropCursor, showDropCursor } from "./columnDrop";
 import { installCellActions } from "./cellActions";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
@@ -255,6 +257,13 @@ export function activate(): () => void {
     }),
     registerDatabaseWindow(),
     registerResultsDestination(),
+    // Dropping column rows on an editor inserts their names at the drop position, one per caret.
+    registerEditorDropHandler({
+      accepts: (type) => type === DB_COLUMNS_DRAG,
+      over: (_data, target) => showDropCursor(target),
+      leave: () => hideDropCursor(),
+      drop: (data, target) => dropColumnNames(data.payload, target),
+    }),
     registerEditorKind({
       kind: "db-workspace",
       singleton: true,
@@ -304,6 +313,14 @@ export function activate(): () => void {
       extensions: lazyEditorExtension(
         (ctx) => /\.xml$/i.test(ctx.path) && !ctx.virtual,
         () => import("./mybatis").then((m) => m.mapperExtension),
+      ),
+    }),
+    registerEditorContribution({
+      id: "database.javaSql",
+      order: 58,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "java" && !ctx.virtual,
+        () => import("./javaSql").then((m) => m.javaSqlExtension),
       ),
     }),
     // A reopened project starts with a fresh backend: forget the old one's state.

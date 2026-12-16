@@ -13,7 +13,7 @@ import { embeddedEditorKeys } from "./baseKeymap";
 import { openideaHighlightStyle } from "./highlight";
 import { openideaTheme } from "./theme";
 import { languageDescriptionFor, loadSupport, loadedSupport } from "./languages";
-import { fontExtension } from "./setup";
+import { fontExtension, wrapExtension } from "./setup";
 import { fileTabSizeExtension } from "../fileTabSize";
 import { tx } from "@/platform/i18n";
 import { selectableText } from "@/ui";
@@ -30,6 +30,7 @@ export async function previewExtensions(
     fontExtension(settings),
     openideaTheme,
     fileTabSizeExtension(path),
+    wrapExtension(settings, path),
     lineNumbers(),
     highlightSpecialChars(),
     syntaxHighlighting(openideaHighlightStyle),

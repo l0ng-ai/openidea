@@ -173,6 +173,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "run-exited",
     "terminal-exited",
     "content-tab-action",
+    "diff-review-action",
     "file-closed",
     "settings-changed",
     "input-mode-changed",
@@ -500,7 +501,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "agent-limits-changed") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "agent-limits-changed" | "diff-review-action"))
+            {
                 self.needs_api(&format!("`{event}`"), 24)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))

@@ -80,7 +80,13 @@ Kotlin files use `kotlin-lsp` by default, and Java files `java-analyzer` or `jdt
 
 In a module the Gradle sync reported as Android, <kbd>⌘B</kbd> goes from `R.string.title`, `R.layout.main` or `R.id.name` in Kotlin and Java to the declaration under `res/`, and from `@string/title` in resource XML and `AndroidManifest.xml`. On a declaration (a `name="…"` value or an `@+id/…`), it shows the usages, as does Find Usages. After `@` in resource XML, completion lists the project's resources.
 
-All source sets and qualified folders (`values-zh`, `layout-land`) are included. Attributes in the `android:` namespace, framework resources (`@android:…`, `android.R`) and ViewBinding classes are not resolved.
+In layouts, drawables and `AndroidManifest.xml`, completion also lists the `android:` attributes and their `enum`, flag and `true` / `false` values, read from the `attrs.xml` of the module's compile platform in the Android SDK.
+
+A use of a color resource (`@color/name`, `R.color.name`) and a `<color>` declaration show the color in the gutter. A use of a string resource shows its text as an inlay hint (**Settings › Editor › Inlay Hints › Other hints**). Both use the unqualified `values/` folder first.
+
+With ViewBinding, <kbd>⌘B</kbd> on a binding class (`ActivityMainBinding`) goes to its layout, and on a view's field (`binding.title`) to the `@+id/title` in it.
+
+All source sets and qualified folders (`values-zh`, `layout-land`) are included. Framework resources (`@android:…`, `android.R`) are not resolved.
 
 ## Run and debug
 
@@ -154,7 +160,7 @@ JVM stack frames in a message, such as `at com.example.Bar.baz(Bar.kt:42)`, and 
 These parts of Android development are not available in OpenIDEA yet. The order is not a promise.
 
 - **Attaching the debugger** from the menus to an app that is already running.
-- **`android:` attribute completion**, color swatches and string previews in resource references, ViewBinding navigation, Android Lint, and Android project templates.
+- Android Lint, and Android project templates.
 
 The [plugin marketplace](/en/plugins/index) has community plugins with more Android tools. They are written and maintained by their authors, not by OpenIDEA; read the permissions they ask for before you install one:
 

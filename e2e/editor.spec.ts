@@ -911,6 +911,34 @@ test("vertical tabs leave a narrow editor group most of its width", async ({ wor
   }
 });
 
+test("vertical editor tabs are as tall as horizontal ones and spaced like the tab strip", async ({
+  workbench: page,
+}) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "README.md");
+  const strip = page.getByRole("tablist", { name: "Editor tabs" });
+  const horizontal = (await strip.getByRole("tab").first().boundingBox())!.height;
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const schemaModule = "/src/features/settings/model/schema.ts";
+    const [{ useProject }, { DEFAULT_SETTINGS }] = await Promise.all([
+      import(/* @vite-ignore */ projectModule),
+      import(/* @vite-ignore */ schemaModule),
+    ]);
+    const base = useProject.getState().settings ?? DEFAULT_SETTINGS;
+    useProject.setState({
+      settings: { ...base, editor: { ...base.editor, tabs: { ...base.editor.tabs, placement: "left" } } },
+    });
+  });
+  await expect(strip).toHaveAttribute("aria-orientation", "vertical");
+  const [first, second] = await Promise.all([0, 1].map((i) => strip.getByRole("tab").nth(i).boundingBox()));
+  expect(first!.height).toBeCloseTo(horizontal, 0);
+  const header = await page.evaluate(() =>
+    parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--h-header")),
+  );
+  expect(second!.y - first!.y).toBeCloseTo(header, 0);
+});
+
 test("dragging the vertical tab column's edge resizes it and the width is kept", async ({ workbench: page }) => {
   await openFromTree(page, "settings.gradle.kts");
   const placeLeft = () =>

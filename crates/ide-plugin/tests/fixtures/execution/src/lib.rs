@@ -78,6 +78,15 @@ impl Plugin for Execution {
                 })?;
                 Ok(None)
             }
+            "review" => {
+                let diff = FileDiff {
+                    left: Some("first\nbefore".into()),
+                    right: Some("first\nafter".into()),
+                    ..Default::default()
+                };
+                host::open_review_diff(&diff, "revision-1", "src/review.rs", &review())?;
+                Ok(None)
+            }
             "diff" => {
                 host::open_diff(
                     &ContentDiff {
@@ -99,6 +108,10 @@ impl Plugin for Execution {
         let mut received: Vec<serde_json::Value> =
             host::storage::get("events").unwrap().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         for event in events {
+            if let Some(e) = event.diff_review_action() {
+                let reply = update_review(&e);
+                host::reply_diff_review(&e.request_id, reply.as_ref().map_err(|e| *e)).unwrap();
+            }
             if let Event::Other { kind, data } = event {
                 received.push(serde_json::json!({"kind": kind, "data": data}));
                 if kind == "content-tab-action" {
@@ -114,6 +127,43 @@ impl Plugin for Execution {
         host::storage::set("events", &serde_json::to_string(&received).unwrap()).unwrap();
     }
 }
+fn review() -> DiffReview {
+    host::storage::get("review")
+        .unwrap()
+        .map(|s| serde_json::from_str(&s).unwrap())
+        .unwrap_or(DiffReview { can_comment: true, threads: vec![] })
+}
+
+fn update_review(e: &DiffReviewEvent) -> Result<DiffReview, &'static str> {
+    if e.key != "revision-1" || e.path != "src/review.rs" {
+        return Err("Unexpected revision");
+    }
+    let mut review = review();
+    let comment = |body: &str| ReviewComment { author: "Reviewer".into(), body: body.into(), date: "Today".into() };
+    match &e.action {
+        DiffReviewAction::Comment { side, start, end, body } => review.threads.push(ReviewThread {
+            id: review.threads.len().to_string(),
+            side: *side,
+            start: *start,
+            end: *end,
+            comments: vec![comment(body)],
+            resolved: false,
+            can_reply: true,
+            can_resolve: true,
+        }),
+        DiffReviewAction::Reply { thread, body } => {
+            let t = review.threads.iter_mut().find(|t| &t.id == thread).ok_or("Unknown thread")?;
+            t.comments.push(comment(body));
+        }
+        DiffReviewAction::SetResolved { thread, resolved } => {
+            let t = review.threads.iter_mut().find(|t| &t.id == thread).ok_or("Unknown thread")?;
+            t.resolved = *resolved;
+        }
+    }
+    host::storage::set("review", &serde_json::to_string(&review).unwrap()).unwrap();
+    Ok(review)
+}
+
 impl LaunchConfigurations for Execution {
     fn launch_configurations(&mut self, _: &str) -> Vec<PluginLaunchConfiguration> {
         vec![
