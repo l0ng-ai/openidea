@@ -211,6 +211,7 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
             const text = view.state.doc;
             const fresh = this.fresh;
             this.fresh = false;
+            if (fresh) this.answered = { text: null, epoch: -1, plugins: new Set(), placed: [] };
             this.fulls++;
             try {
               const result = await pluginVisuals(view, ctx, fresh);

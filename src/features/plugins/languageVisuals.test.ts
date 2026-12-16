@@ -418,6 +418,38 @@ it("refreshes gutter actions after a button's command runs", async () => {
   expect(updated.innerHTML).not.toBe(before);
 });
 
+it("drops stale late-answer cache when refreshing after a button action", async () => {
+  vi.useFakeTimers();
+  let reviewed = false;
+  const action = (icon: string, tooltip: string) => ({
+    line: 0,
+    icon,
+    tooltip,
+    command: "toggle",
+    argument: null,
+  });
+  ipc.pluginLanguageVisuals.mockResolvedValue(late([], ["review"]));
+  ipc.pluginGutterActions.mockImplementation(async () => ({
+    status: "ok",
+    data: {
+      actions: [["review", reviewed ? action("implemented", "Reviewed") : action("run", "Mark reviewed")]],
+      late: [],
+    },
+  }));
+  const view = editor("fn review() {}");
+  await vi.advanceTimersByTimeAsync(1300);
+  const button = view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!;
+  expect(button.getAttribute("aria-label")).toBe("Mark reviewed");
+  ipc.lspExecuteCommand.mockImplementationOnce(async () => {
+    reviewed = true;
+    return { status: "ok", data: null };
+  });
+  button.click();
+  await vi.advanceTimersByTimeAsync(1300);
+  const updated = view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!;
+  expect(updated.getAttribute("aria-label")).toBe("Reviewed");
+});
+
 it("asks again once a tab hidden before the ask again is shown", async () => {
   vi.useFakeTimers();
   ipc.pluginLanguageVisuals.mockResolvedValue(late([], ["b"]));
