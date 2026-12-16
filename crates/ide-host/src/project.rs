@@ -416,10 +416,10 @@ impl Host {
             &settings.effective().languages.java.maven,
             trusted.load(Ordering::Acquire),
         ));
-        lsp.set_linked_build_roots(ide_build::maven::internal_pom_dirs(
-            &root,
-            &settings.effective().languages.java.maven.linked_projects,
-        ));
+        let mut linked =
+            ide_build::maven::internal_pom_dirs(&root, &settings.effective().languages.java.maven.linked_projects);
+        linked.extend(ide_build::gradle::internal_build_dirs(&root, &settings.effective().languages.java.gradle));
+        lsp.set_linked_build_roots(linked);
         lsp.set_java_workspace_projects(workspace_projects(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
@@ -2856,10 +2856,15 @@ impl Project {
             &self.settings.effective().languages.java.maven,
             self.is_trusted(),
         ));
-        self.lsp.set_linked_build_roots(ide_build::maven::internal_pom_dirs(
+        let mut linked = ide_build::maven::internal_pom_dirs(
             &self.root,
             &self.settings.effective().languages.java.maven.linked_projects,
+        );
+        linked.extend(ide_build::gradle::internal_build_dirs(
+            &self.root,
+            &self.settings.effective().languages.java.gradle,
         ));
+        self.lsp.set_linked_build_roots(linked);
         self.lsp.set_java_workspace_projects(workspace_projects(&self.root));
         let settings = self.settings.effective();
         self.index.set_scope(

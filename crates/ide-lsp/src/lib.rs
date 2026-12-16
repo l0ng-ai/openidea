@@ -1003,7 +1003,7 @@ impl LspManager {
     }
 
     /// The Java server root for a build marker, including the case of one java-analyzer
-    /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
+    /// shared by several Maven or Gradle builds; `project` is the root holding the file. java-analyzer
     /// imports one workspace: with several Maven projects linked side by side in the opened
     /// folder, their files are served from the opened root (which the server scans for every
     /// project), and in a workspace window the members' files are served from the window's

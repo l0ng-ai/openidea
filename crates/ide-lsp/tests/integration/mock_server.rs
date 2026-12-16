@@ -13605,3 +13605,32 @@ async fn roslyn_reloads_a_startup_project_when_its_reference_appears() {
     );
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_gradle_builds_side_by_side_share_one_java_analyzer() {
+    // #10564: independent Gradle builds side by side (no aggregator above them) share one
+    // java-analyzer rooted at the opened folder, so navigation between them lands on workspace
+    // sources instead of decompiled jar classes.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["settings.gradle".into()];
+    });
+    let mut files = vec![];
+    for name in ["framework", "product", "app"] {
+        let dir = h.root.join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("settings.gradle"), "").unwrap();
+        let file = dir.join("src/Main.java");
+        std::fs::write(&file, "class Main {}").unwrap();
+        files.push(file);
+    }
+    h.mgr.set_linked_build_roots(["framework", "product", "app"].map(|n| h.root.join(n)).to_vec());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    let roots: Vec<_> = state.requested("initialize").iter().map(|init| init["rootUri"].clone()).collect();
+    assert_eq!(roots, vec![json!(uri_of(&h.root))]);
+    assert_eq!(h.mgr.servers().len(), 1);
+    h.mgr.shutdown_all().await;
+}
