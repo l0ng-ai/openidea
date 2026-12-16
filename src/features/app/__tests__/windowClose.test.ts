@@ -894,3 +894,33 @@ describe("quitting from outside the window", () => {
     ]);
   });
 });
+
+describe("Don't Save on a project another window keeps", () => {
+  function withDirtyEditor() {
+    vi.mocked(services.maybeEditorService).mockReturnValue({
+      forgetSavedTabs: forget,
+      keepSavedTabs: keep,
+      flushSession,
+      dirtyDocumentIds: () => [7],
+      cancelClose: vi.fn(),
+    } as never);
+    return vi.spyOn(ipc.commands, "docClose").mockResolvedValue({ status: "ok", data: null });
+  }
+
+  it("closes the window's dirty documents so a discarded draft cannot reappear elsewhere", async () => {
+    deps.projectShared = vi.fn(async () => true);
+    const release = withDirtyEditor();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    await close({});
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
+    expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+  });
+
+  it("leaves documents alone when the close stops the project", async () => {
+    deps.projectShared = vi.fn(async () => false);
+    const release = withDirtyEditor();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    await close({ closeWithoutWelcome: true });
+    expect(release).not.toHaveBeenCalled();
+  });
+});

@@ -496,7 +496,10 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
       },
       {
         ...deps,
-        discardChanges: remote.session && !remote.lost && !stop ? discardRemoteChanges : undefined,
+        // A Don't Save that leaves the document host running must clear this window's
+        // dirty buffers: otherwise a discarded untitled draft stays in the shared
+        // project's registry and reappears when another window switches projects.
+        discardChanges: (remote.session && !remote.lost && !stop) || !stopsProject ? discardWindowChanges : undefined,
       },
     );
     if (!ok) return await cancel();
@@ -552,8 +555,8 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
   }
 }
 
-async function discardRemoteChanges() {
-  // Unlike an unexpected transport loss, Don't Save must not keep these buffers for reattachment.
+/** Don't Save closes the window's dirty documents so a host that outlives the window keeps nothing. */
+async function discardWindowChanges() {
   await Promise.all([...dirtyDocumentIds()].map((doc) => call(commands.docClose(doc))));
 }
 
