@@ -17,12 +17,13 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { CATALOG_SUFFIX, catalogDeclarations, enclosingBuild, join, readText } from "@/platform/gradleCatalogs";
+import { catalogDeclarationsForBuild, enclosingBuild, join, readText } from "@/platform/gradleCatalogs";
+import { isGradleVersionCatalog } from "@/platform/buildFiles";
 import { onOtherShare } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
 
-export { declaredCatalogs, defaultCatalogName, type DeclaredCatalog } from "@/platform/gradleCatalogs";
+export { declaredCatalogs, defaultCatalogName } from "@/platform/gradleCatalogs";
 
 type Section = "versions" | "libraries" | "bundles" | "plugins";
 
@@ -335,12 +336,7 @@ export async function readCatalogs(
   root: string,
 ): Promise<{ catalogs: Catalog[]; complete: boolean; sources: Set<string> }> {
   const { dir, settings } = await enclosingBuild(script, root);
-  const { declared, computed, defaultName } = catalogDeclarations(settings);
-  const add = (name: string, file: string) => {
-    if (!declared.some((d) => d.name === name)) declared.push({ name, file });
-  };
-  add(defaultName, "gradle/libs.versions.toml");
-  for (const name of computed) add(name, "gradle/" + name + CATALOG_SUFFIX);
+  const declared = catalogDeclarationsForBuild(settings);
   const sources = new Set<string>();
   const catalogs = await Promise.all(
     declared.map(async (d) => {
@@ -529,12 +525,12 @@ function scriptSupport(ctx: EditorDocContext): Extension {
 function catalogSupport(ctx: EditorDocContext): Extension {
   let parsed: { doc: Text; catalog: Catalog } | null = null;
   const ensureLoaded = () => {
-    if (ctx.path.endsWith(CATALOG_SUFFIX) || importedSource(ctx.path)) return;
+    if (isGradleVersionCatalog(ctx.path) || importedSource(ctx.path)) return;
     if (ctx.path.toLowerCase().endsWith(".toml") && !/(?:^|\/)(?:Cargo|pyproject)\.toml$/i.test(ctx.path))
       load(ctx.path);
   };
   const at = (state: EditorState, pos: number) => {
-    if (!ctx.path.endsWith(CATALOG_SUFFIX) && !importedSource(ctx.path)) {
+    if (!isGradleVersionCatalog(ctx.path) && !importedSource(ctx.path)) {
       ensureLoaded();
       return null;
     }
@@ -560,7 +556,7 @@ function catalogSupport(ctx: EditorDocContext): Extension {
     return hit && { from: hit.from, to: hit.to, markdown: hoverText(hit.catalog, hit.entry) };
   };
   const completion = (completion: CompletionContext): CompletionResult | null => {
-    if (!ctx.path.endsWith(CATALOG_SUFFIX) && !importedSource(ctx.path)) {
+    if (!isGradleVersionCatalog(ctx.path) && !importedSource(ctx.path)) {
       ensureLoaded();
       return null;
     }

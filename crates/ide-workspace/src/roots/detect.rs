@@ -200,7 +200,9 @@ pub fn affects_roots(rel: &Path) -> bool {
             name,
             "Assets" | "Packages" | "ProjectSettings" | "ProjectVersion.txt" | "pyvenv.cfg" | "conda-meta"
         )
-        || names.next() == Some("src")
+        // A Gradle source set (`src/integrationTest`) created or removed as a whole. Its name has
+        // no extension, unlike the source files saved directly in `src` (`src/lib.rs`, `src/index.ts`).
+        || (names.next() == Some("src") && !name.contains('.'))
 }
 
 /// Detects roots below `root`; paths in the result are unique and sorted.
@@ -894,7 +896,7 @@ mod tests {
         ] {
             assert!(affects_roots(Path::new(p)), "{p}");
         }
-        for p in ["src/main/java/A.java", "README.md", "docs/guide"] {
+        for p in ["src/main/java/A.java", "README.md", "docs/guide", "src/lib.rs", "web/src/index.ts"] {
             assert!(!affects_roots(Path::new(p)), "{p}");
         }
     }

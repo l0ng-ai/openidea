@@ -8,6 +8,7 @@ pub(super) mod workspace;
 
 use super::dependencies::{
     GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions,
+    gradle_project_files, is_declared_gradle_catalog,
 };
 use super::{blocking, blocking_value};
 use crate::ops::Channel;
@@ -1490,11 +1491,8 @@ pub async fn maven_managed_declarations(
     result
 }
 
-fn gradle_modules_cache() -> Option<PathBuf> {
-    let home = std::env::var_os("GRADLE_USER_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".gradle")))?;
-    Some(home.join("caches/modules-2/files-2.1"))
+fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
+    ide_sdk::apply::gradle_user_home(root, settings).map(|home| home.join("caches/modules-2/files-2.1"))
 }
 
 fn safe_cache_name(name: &str) -> bool {
@@ -1802,13 +1800,17 @@ pub async fn maven_dependency_completion(
                 return Ok(None);
             }
             if snap.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
+                let (settings_text, _) = gradle_project_files(&project, &snap.path);
+                if !is_declared_gradle_catalog(&settings_text, &snap.path) {
+                    return Ok(None);
+                }
                 let Some(target) = ide_workspace::dependencies::gradle::completion_target(&snap.text, offset) else {
                     return Ok(None);
                 };
                 let settings = project.settings.effective();
                 let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
                     .or_else(ide_build::maven::default_local_repo);
-                let gradle_cache = gradle_modules_cache();
+                let gradle_cache = gradle_modules_cache(&project.root, &settings);
                 let mut options = local_catalog_options(repo.as_deref(), gradle_cache.as_deref(), &target);
                 let remote = if !central {
                     Vec::new()
@@ -2017,8 +2019,22 @@ pub(crate) fn structure_inputs(
         resources: of(RootKind::Resources),
         test_resources: of(RootKind::TestResources),
         excluded: of(RootKind::Excluded),
+        // One `-encoding` for the whole build: the project's, as Settings › File Encodings sets it.
+        encoding: Some(project_javac_encoding(root, settings)),
+        javac_options: ide_run::import::split_args(&settings.build.javac_options),
     };
     (ps, roots, jdk)
+}
+
+/// The project's file encoding as javac names it.
+fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
+    let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
+    let label = defaults.project_encoding_for(root).label.to_owned();
+    match encoding_rs::Encoding::for_label(label.as_bytes()).map_or("UTF-8", |e| e.name()) {
+        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
+        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 fn cmake_plan(
@@ -3578,5 +3594,21 @@ mod cmake_reset_tests {
         // Nothing left to delete: not an error, and no build type.
         assert_eq!(reset_cmake_cache(build).unwrap(), "");
         assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}
+
+#[cfg(test)]
+mod structure_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_structure_build_compiles_in_the_project_encoding() {
+        let root = Path::new("/project");
+        let mut settings = Settings::default();
+        assert_eq!(project_javac_encoding(root, &settings), "UTF-8");
+        settings.editor.encodings.project = "GBK".into();
+        assert_eq!(project_javac_encoding(root, &settings), "GBK");
+        settings.editor.encodings.project = "windows-1252".into();
+        assert_eq!(project_javac_encoding(root, &settings), "windows-1252");
     }
 }

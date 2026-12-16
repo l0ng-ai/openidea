@@ -208,6 +208,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "before launch",
       "Xcode",
       "code insight",
+      "javac",
+      "Java Compiler",
     ],
     sections: [
       {
@@ -231,6 +233,18 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "build.xcodeIndexBuild",
             label: "Build Xcode projects in the background for code insight",
             hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
+          },
+        ],
+      },
+      {
+        title: "Java Compiler",
+        options: [
+          {
+            kind: "text",
+            key: "build.javacOptions",
+            label: "Additional command line parameters",
+            placeholder: "-parameters -Xlint:unchecked",
+            hint: "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.",
           },
         ],
       },
