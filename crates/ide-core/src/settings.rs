@@ -1460,6 +1460,8 @@ pub struct AppearanceSettings {
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
     pub project_colors_in_toolbar: bool,
+    /// Spread the project colour across the toolbar instead of centring it on the project icon.
+    pub project_color_full_width: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
     pub dnd_with_alt_only: bool,
@@ -1643,6 +1645,7 @@ impl Default for AppearanceSettings {
             full_path_in_title: false,
             project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
+            project_color_full_width: false,
             project_color_strength: 22,
             dnd_with_alt_only: false,
             menu_icons: true,
