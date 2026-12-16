@@ -9080,7 +9080,6 @@
   "Remove Docker Registry": "移除 Docker 注册表",
   "Remove Facet": "移除 Facet",
   "Remove File": "移除文件",
-  "Remove Open File": "移除打开的文件",
   "Remove File from Git": "从 Git 中移除文件",
   "Remove File from {system}": "从 {system} 中移除文件",
   "Remove Folder": "移除文件夹",

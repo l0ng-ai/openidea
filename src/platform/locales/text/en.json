@@ -4789,7 +4789,6 @@
   "Remove Artifact": "Remove Artifact",
   "Remove Facet": "Remove Facet",
   "Remove File": "Remove File",
-  "Remove Open File": "Remove Open File",
   "Remove File from {system}": "Remove File from {system}",
   "Remove Git records for these missing worktrees?\n{paths}": "Remove Git records for these missing worktrees?\n{paths}",
   "Remove Interpreter": "Remove Interpreter",
