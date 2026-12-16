@@ -17,6 +17,7 @@ import { splitCommandLine } from "@/platform/commandLine";
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import { registerRunConfigType, showServiceView, type RunConfigTypeContribution } from "@/workbench/contributions";
 import { hostOs } from "@/platform/remote";
+import { runTargets } from "@/platform/pluginRunTargets";
 import { imageTag, targetTitle, type DockerTarget } from "./compose";
 import { connectionState, connections, endpointOf, loadSettings, refresh, useServices } from "./store";
 import { isDevContainer, connectionKey, treeKey } from "./model";
@@ -126,7 +127,9 @@ async function withConnection(config: RunConfig): Promise<RunConfig> {
   if (config.params && "serverName" in config.params && !servers().some((c) => c.id === config.params?.connection)) {
     throw new Error(tx`Select a Docker server for '${config.name}' before running it`);
   }
-  const env = await call(commands.dockerRunEnv(endpointOf(config.params?.connection || "default")));
+  const env = { ...(await call(commands.dockerRunEnv(endpointOf(config.params?.connection || "default")))) };
+  // dockerRunEnv adds the local CLI directory. An SSH run uses the target's PATH.
+  if (config.target && runTargets().some((t) => t.id === config.target && t.kind === "ssh")) delete env.PATH;
   return { ...config, env: { ...env, ...config.env } };
 }
 

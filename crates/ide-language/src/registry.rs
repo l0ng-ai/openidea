@@ -1016,7 +1016,7 @@ mod tests {
         );
         assert_eq!(
             names("html"),
-            ["angular-language-server", "vscode-html-language-server", "tailwindcss-language-server"]
+            ["angular-language-server", "vscode-html-language-server", "eslint", "tailwindcss-language-server"]
         );
         for lang in ["typescript", "html"] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1104,7 +1104,9 @@ mod tests {
         std::fs::write(root.join("apps/web/eslint.config.mjs"), "export default [];").unwrap();
         std::fs::write(root.join("apps/admin/package.json"), r#"{"eslintConfig": {"root": true}}"#).unwrap();
         std::fs::write(root.join("apps/api/package.json"), r#"{"name": "api"}"#).unwrap();
-        for lang in ["javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte", "astro"] {
+        // HTML too: ESLint with a template parser lints Angular component templates (#10594).
+        for lang in ["html", "javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte", "astro"]
+        {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
             let eslint = cfg.language_servers.iter().find(|s| s.name == "eslint").unwrap();
             assert_eq!(eslint.command, "vscode-eslint-language-server", "{lang}");

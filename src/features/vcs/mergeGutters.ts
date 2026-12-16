@@ -484,11 +484,6 @@ export function mergeStripe(pane: MergeSide | "result"): Extension {
 }
 
 export const mergeTheme = EditorView.baseTheme({
-  // Keep the trailing buttons clear of the overview scrollbar even when scrolled horizontally.
-  "&.cm-openidea-withOverview .cm-gutters-after": {
-    insetInlineEnd: "var(--cm-overview-width)",
-    marginInlineEnd: "var(--cm-overview-width)",
-  },
   // A fixed width, so the text does not shift as controls come and go while scrolling.
   ".cm-merge-gutter": { minWidth: "34px" },
   ".cm-merge-ops": { display: "flex", alignItems: "center", justifyContent: "center", height: "100%" },

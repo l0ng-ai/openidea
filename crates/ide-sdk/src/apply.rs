@@ -6,7 +6,9 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
+use ide_core::settings::{
+    DependencyScope, InspectionLevel, InspectionSettings, LanguageServerSettings, ProjectLibrary, Settings, TsServerLog,
+};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -1280,6 +1282,61 @@ fn environment_of(python: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Records the Project Structure libraries in a java-analyzer's configuration, which sends them
+/// with `java-analyzer/replaceLibraries`; jdtls takes them as `referencedLibraries`.
+pub fn configure_java_analyzer_libraries(cfg: &mut LanguageServerConfig, root: &Path, libraries: &[ProjectLibrary]) {
+    if cfg.name != "java-analyzer" {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let entries: Vec<Value> = libraries
+        .iter()
+        .flat_map(|library| {
+            // java-analyzer hides a `test` library from main code, which `provided` ones are for;
+            // runs drop them from the classpath themselves.
+            let test = library.scope == DependencyScope::Test;
+            library
+                .classes
+                .iter()
+                .flat_map(|entry| crate::libraries::library_class_paths(root, entry))
+                .map(move |path| (path, test))
+        })
+        .filter(|entry| seen.insert(entry.clone()))
+        .map(|(path, test)| json!({ "path": path, "test": test }))
+        .collect();
+    // Absent, not empty, without libraries: a server nobody configured is left alone.
+    if !entries.is_empty() {
+        let settings = cfg.settings.get_or_insert_with(|| json!({}));
+        settings["openidea"]["libraries"] = Value::Array(entries);
+        settings["openidea"]["modules"] = json!(build_module_dirs(root));
+    }
+}
+
+/// Folders below `root` with a Maven or Gradle build file. java-analyzer gives a library only to
+/// the module a request names (a parent's submodules don't inherit it), so each one is named.
+fn build_module_dirs(root: &Path) -> Vec<PathBuf> {
+    use ide_core::project_roots::{is_linked_worktree, is_skipped_dir};
+    // Bound wide monorepos as well as deep ones, as for tsconfig plugin discovery.
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.max_depth(Some(7)).follow_links(false).filter_entry(|entry| {
+        entry.depth() == 0
+            || !entry.file_type().is_some_and(|ty| ty.is_dir())
+            || (entry.file_name() != "src"
+                && !is_skipped_dir(&entry.file_name().to_string_lossy())
+                && !is_linked_worktree(entry.path()))
+    });
+    let mut dirs: Vec<_> = walker
+        .build()
+        .take(50_000)
+        .flatten()
+        .filter(|e| matches!(e.file_name().to_str(), Some("pom.xml" | "build.gradle" | "build.gradle.kts")))
+        .filter_map(|e| e.path().parent().map(Path::to_path_buf))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
 pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root: &Path, s: &Settings) {
     let mut path_dirs: Vec<PathBuf> = Vec::new();
     if let Some(custom) = tool_command(root, s, &cfg.command) {
@@ -1513,12 +1570,14 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
     let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
     let vue_pkg = vue::server_package(&vue_command, &search_path());
+    // Walks the project, so only for the server whose Vue support it decides.
+    let is_vue = name == "vtsls" && vue_pkg.is_some() && vue::used(server_root, root);
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
     // support; elsewhere the native server still wins.
     if matches!(name, "vtsls" | "typescript-language-server")
-        && !(name == "vtsls" && vue_pkg.is_some() && (vue::vue_project(server_root) || vue::vue_project(root)))
+        && !is_vue
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1532,9 +1591,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         cfg.tsserver_project = false;
         return;
     }
-    if name == "vtsls"
-        && let Some(vue) = vue_pkg
-    {
+    if is_vue && let Some(vue) = vue_pkg {
         let plugin = vue::tsserver_plugin(&vue);
         merge_init_options(cfg, json!({ "vtsls": { "tsserver": { "globalPlugins": [plugin] } } }));
         cfg.tsserver_project_extras.extensions = vec![vue::EXTENSION.into()];
@@ -1545,11 +1602,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
             cfg,
             json!({ "typescript": { "tsserver": { "useSyntaxServer": "never", "maxTsServerMemory": 8192 } } }),
         );
+    }
+    if name == "vtsls"
+        && server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
+    {
         // A configured project resolves its own types; the typings installer only
         // serves inferred projects and keeps scanning npm in the background.
-        if server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file()) {
-            merge_init_options(cfg, json!({ "typescript": { "disableAutomaticTypeAcquisition": true } }));
-        }
+        merge_init_options(cfg, json!({ "typescript": { "disableAutomaticTypeAcquisition": true } }));
     }
     let memory = s.languages.typescript.tsserver_max_memory;
     if name == "vtsls" && memory > 0 {
@@ -2654,6 +2713,25 @@ mod python_user_path_tests {
 }
 
 #[cfg(test)]
+mod java_library_tests {
+    use super::*;
+
+    #[test]
+    fn project_libraries_skip_build_output_and_nested_worktrees() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        for dir in ["app", "app/sub", "target/output", "out/generated", "copy", "copy/app"] {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("pom.xml"), "").unwrap();
+        }
+        std::fs::write(root.join("copy/.git"), "gitdir: ../.git/worktrees/copy").unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        assert_eq!(build_module_dirs(root), [root.join("app"), root.join("app/sub")]);
+    }
+}
+
+#[cfg(test)]
 mod java_compiler_tests {
     use super::*;
 
@@ -2847,6 +2925,7 @@ mod maven_linkage_tests {
         let mut s = Settings::default();
         s.tools
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#).unwrap();
         std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
         let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
@@ -2982,7 +3061,20 @@ mod maven_linkage_tests {
         let mut s = Settings::default();
         s.tools
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
-        // No tsconfig/jsconfig anywhere: inferred projects still want the typings installer.
+        // Non-Vue projects do not receive Vue plugins or the 8 GB hybrid heap cap even when
+        // vue-language-server is installed.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
+        let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+        configure_server(&mut cfg, root, root, &s);
+        let options = serde_json::to_value(cfg.initialization_options).unwrap();
+        assert!(options.pointer("/vtsls/tsserver/globalPlugins").is_none());
+        assert!(options.pointer("/typescript/tsserver/useSyntaxServer").is_none());
+        assert!(options.pointer("/typescript/tsserver/maxTsServerMemory").is_none());
+        assert!(cfg.tsserver_project_extras.extensions.is_empty());
+
+        // Vue project without tsconfig/jsconfig: hybrid mode applies, and inferred projects
+        // still keep automatic type acquisition.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#).unwrap();
         let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();

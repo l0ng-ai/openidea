@@ -181,6 +181,49 @@ it("counts a process with an attached debugger once (#10381)", () => {
   expect(screen.queryByRole("button", { name: /Stop \(/ })).toBeNull();
 });
 
+it("lists a debugged run process once in the stop menu (#10697)", async () => {
+  const session = debug(app);
+  useRun.setState({ sessions: [{ ...run(app), runId: 7 }, run(npm, 3)] });
+  useDebugRunSessions.setState({
+    sessions: [session],
+    serviceSessions: [
+      {
+        id: 1,
+        config: app,
+        startedAt: 2,
+        status: "running",
+        processId: 7,
+        rerun: null,
+        stop: async () => {},
+        show: () => {},
+      },
+    ],
+  });
+  const unregister = registerMenuGroup({
+    id: "test.stopDebugMenu",
+    menus: ["stopProcess"],
+    items: () => [{ label: app.name, run: () => session.stop() }],
+  });
+  try {
+    render(<RunWidget />);
+    await executeAction("run.stop");
+    const items = useContextMenuStore.getState().menu!.items;
+    expect(items.map((i) => ("label" in i ? i.label : i.kind))).toEqual([
+      "Stop Process",
+      npm.name,
+      app.name,
+      "separator",
+      "Stop All",
+    ]);
+    (items[2] as { run: () => void }).run();
+    expect(session.stop).toHaveBeenCalledOnce();
+    expect(useRun.getState().sessions[0]?.stopped).toBeUndefined();
+  } finally {
+    unregister();
+    useContextMenuStore.setState({ menu: null });
+  }
+});
+
 it("offers a stop list when the selection is idle and several other sessions run", () => {
   useRun.setState({ sessions: [run(npm), run(config("other"))] });
   render(<RunWidget />);

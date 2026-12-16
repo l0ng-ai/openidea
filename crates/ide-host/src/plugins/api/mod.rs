@@ -1664,10 +1664,21 @@ impl PluginApi {
     }
 
     fn require_process_trust(&self, root: Option<&Path>) -> Result<(), HostError> {
-        if let Some(root) = root
-            && !self.shared.workspace().is_some_and(|workspace| workspace.trusted(root))
-        {
-            return Err(HostError::Denied("project is not trusted for process execution".into()));
+        match root {
+            Some(root) => {
+                if !self.shared.workspace().is_some_and(|workspace| workspace.trusted(root)) {
+                    return Err(HostError::Denied("project is not trusted for process execution".into()));
+                }
+            }
+            None => {
+                if self
+                    .shared
+                    .workspace()
+                    .is_some_and(|workspace| workspace.projects().iter().any(|p| !workspace.trusted(p)))
+                {
+                    return Err(HostError::Denied("project is not trusted for process execution".into()));
+                }
+            }
         }
         Ok(())
     }
@@ -4817,6 +4828,13 @@ impl HostApi for PluginApi {
             Err(e) => return Err(not_writable(real, e)),
         };
         let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
         check_write_path(real)?;
         if private {
             let bytes = ide_vfs::encode(text, &encoding, has_bom).map_err(|e| not_writable(real, e))?;
@@ -4829,6 +4847,13 @@ impl HostApi for PluginApi {
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError> {
         check_unsaved(self.shared.workspace(), real)?;
         let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
         check_write_path(real)?;
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))

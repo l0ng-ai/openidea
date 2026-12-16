@@ -59,9 +59,8 @@ export function serverOnlyColors(state: EditorState, language: string, list: Doc
     const line = state.doc.lineAt(from);
     if (!scanned.has(line.number)) {
       scanned.add(line.number);
-      // The first swatch the built-in preview shows on the line (a literal or a resolved variable).
-      const first = lineSwatches(state, line.from, language)[0];
-      if (first) taken.add(`${line.from + first.from}:${line.from + first.to}`);
+      // The swatches the built-in preview shows on the line (literals and resolved variables).
+      for (const s of lineSwatches(state, line.from, language)) taken.add(`${line.from + s.from}:${line.from + s.to}`);
     }
     const key = `${from}:${to}`;
     if (taken.has(key)) return false;

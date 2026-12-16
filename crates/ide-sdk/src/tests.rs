@@ -2188,6 +2188,46 @@ fn relative_requirements_resolve_against_the_project() {
 }
 
 #[test]
+fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
+    use crate::python::{installer_with, pip_command};
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), "my env");
+    std::fs::write(tmp.path().join("my env/pyvenv.cfg"), "uv = 0.9.0\r\nversion_info = 3.13\r\n").unwrap();
+    let bin = tmp.path().join("uv tools");
+    std::fs::create_dir(&bin).unwrap();
+    let uv = bin.join(exe("uv"));
+    std::fs::write(&uv, "").unwrap();
+    #[cfg(unix)]
+    working_python(&uv);
+
+    let installer = installer_with(&python, None, [bin]).unwrap();
+    for sub in ["list", "install", "uninstall"] {
+        let (program, args) = pip_command(&python, &installer, &[sub]);
+        assert_eq!(program, uv);
+        assert_eq!(args, ["pip", sub, "--python", python.to_str().unwrap()]);
+    }
+    assert!(installer_with(&python, None, []).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn uv_created_venvs_use_uv_and_others_keep_pip() {
+    use crate::python::{Installer, installer_with};
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    working_python(&python);
+    std::fs::write(&python, "#!/bin/sh\necho pip\n").unwrap();
+    let uv = tmp.path().join("uv");
+    // uv on PATH does not replace the pip of a venv uv did not create.
+    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Pip)));
+    assert!(matches!(installer_with(&python, None, []), Ok(Installer::Pip)));
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "uv = 0.9.0\n").unwrap();
+    working_python(&uv);
+    assert!(matches!(installer_with(&python, None, [tmp.path().to_owned()]), Ok(Installer::Uv(_))));
+    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Uv(_))));
+}
+
+#[test]
 fn editable_installs_put_e_right_before_the_path() {
     use crate::python::{Installer, install_args, pip_command};
     let python = Path::new("/env/bin/python");

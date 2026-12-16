@@ -940,6 +940,9 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       const root = ref.current;
       if (!root) return;
       const body = root.querySelector<HTMLElement>("[data-toolwindow-body]");
+      // Content that took focus itself while opening (the agent composer after Send to Agent) keeps it.
+      const active = root.ownerDocument.activeElement;
+      if (body && active instanceof HTMLElement && active !== body && body.contains(active)) return;
       // Like IDEA, activation focuses visible content (a field, list or tree), never a button,
       // link, or hidden / inert target: a scripted focus on a button draws its focus ring, and
       // focusing a hidden element (e.g. a file input or inactive tab panel) is a silent no-op

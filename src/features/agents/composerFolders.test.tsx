@@ -48,7 +48,7 @@ import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
 import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import { composerDraft, flushComposerDrafts, loadSavedComposerDrafts, sendMessage, updateComposer } from "./store";
+import { composerDraft, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
 
 const ID = "folders-test";
@@ -611,87 +611,33 @@ describe("Composer current file", () => {
     };
   }
 
-  it("follows the open file, sends only its path and flags, and excludes outside files", async () => {
+  it("keeps the focused file out of the composer and the prompt when switching tabs", async () => {
     const file = editor("/p/src/main.ts");
     try {
       const box = renderComposer();
-      expect(screen.getByTitle("src/main.ts")).toHaveTextContent("main.ts");
+      expect(screen.queryByText("main.ts")).toBeNull();
       typeIn(box, "explain");
       file.select("/p/src/lib.ts");
-      expect(screen.queryByTitle("src/main.ts")).toBeNull();
-      expect(screen.getByTitle("src/lib.ts")).toHaveTextContent("lib.ts");
+      expect(screen.queryByText("lib.ts")).toBeNull();
       await act(() => sendMessage(ID, false));
-      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
-        text: "explain",
-        files: [],
-        images: [],
-        editor: { path: "/p/src/lib.ts", visible: true, dirty: false },
-      });
-      file.select("/private/other.ts");
-      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
-      typeIn(box, "again");
-      await act(() => sendMessage(ID, false));
-      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "again", files: [], images: [] });
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
     } finally {
       file.dispose();
     }
   });
 
-  it("uses the last open text tab in an agent editor, excluding slash commands", async () => {
-    const file = editor(null);
+  it("does not attach the last text tab from an agent editor", async () => {
     provideEditorService({
       activeInput: () => ({ kind: "agent-session", key: "agent:one" }),
       lastTextEditor: () => ({ path: "/p/lib/test.ts" }),
     } as unknown as EditorService);
     try {
       const box = renderComposer();
-      expect(screen.getByTitle("lib/test.ts")).toHaveTextContent("test.ts");
-      typeIn(box, "/review changes");
-      expect(screen.queryByTitle("lib/test.ts")).toBeNull();
       typeIn(box, "explain");
-      await act(() => sendMessage(ID, false));
-      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
-        text: "explain",
-        files: [],
-        images: [],
-        editor: { path: "/p/lib/test.ts", visible: false, dirty: false },
-      });
-    } finally {
-      provideEditorService(undefined);
-      file.dispose();
-    }
-  });
-
-  it("keeps a removal through tab switches for that draft and until another file for the next", async () => {
-    const file = editor("/p/src/a.ts");
-    try {
-      const box = renderComposer();
-      const remove = () => screen.queryByRole("button", { name: "Remove Open File" });
-      const button = screen.getByRole("button", { name: "Remove Open File" });
-      expect(button.tabIndex).toBe(0);
-      fireEvent.click(button);
-      expect(box).toHaveFocus();
-      file.select("/p/src/b.ts");
-      expect(remove()).toBeNull();
-      file.select("/p/src/a.ts");
-      typeIn(box, "explain");
-      flushComposerDrafts();
-      expect(loadSavedComposerDrafts().get(ID)?.removedEditor).toEqual({ path: "/p/src/a.ts", untilSend: true });
       await act(() => sendMessage(ID, false));
       expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
-      expect(remove()).toBeNull();
-      file.select("/p/src/b.ts");
-      expect(remove()).toBeInTheDocument();
-      file.select("/p/src/a.ts");
-      expect(remove()).toBeInTheDocument();
-      typeIn(box, "x");
-      fireEvent.keyDown(box, { key: "Backspace" });
-      expect(remove()).toBeInTheDocument();
-      typeIn(box, "");
-      fireEvent.keyDown(box, { key: "Backspace" });
-      expect(remove()).toBeNull();
     } finally {
-      file.dispose();
+      provideEditorService(undefined);
     }
   });
 });

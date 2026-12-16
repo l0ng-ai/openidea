@@ -47,6 +47,10 @@ pub struct AgentCapabilities {
     pub background_tasks: bool,
     /// The connected agent can report a breakdown of its context window.
     pub context_usage: bool,
+    /// The live session can report account usage without sending a prompt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub usage_limits: bool,
 }
 
 /// Why `AgentManager` is shutting down its live tasks.
@@ -553,22 +557,6 @@ pub struct AgentPrompt {
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,
-    /// The file open in the editor when the message was sent. Only a hint of where the user
-    /// is looking; unlike `files`, its text is never embedded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub editor: Option<EditorContext>,
-}
-
-/// The editor state the user's message was sent from.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct EditorContext {
-    pub path: IpcPath,
-    /// The file's tab was shown; `false` while another tab (this chat) was.
-    pub visible: bool,
-    /// The editor holds changes that are not saved to the file.
-    pub dirty: bool,
 }
 
 /// Provenance carried with a scheduled turn (`SameTask`, `Send Later`, or `/loop`), including
@@ -1342,7 +1330,13 @@ pub enum AgentEvent {
     /// An agent reported the usage limits of its account (shared by every task of `provider`).
     Limits {
         provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         limits: Vec<AgentLimit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
     },
     /// A model lookup started or completed, including unsuccessful lookups.
     ModelCatalog {

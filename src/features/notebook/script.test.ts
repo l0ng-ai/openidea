@@ -23,6 +23,23 @@ describe("notebookToScript", () => {
     );
   });
 
+  it("keeps Python operators on continuation lines and comments a following magic", () => {
+    const code = ["n = (17", "     % 5", ")", "ok = (n", "      != 0)", "print(n, ok)"].join("\n");
+    expect(notebookToScript([{ cellType: "code", source: code + "\n%time n" }])).toBe(`# %%\n${code}\n# %time n\n`);
+  });
+
+  it("keeps a modulo expression continued with a backslash", () => {
+    const source = "n = 17 \\\n    % divisor";
+    expect(notebookToScript([{ cellType: "code", source }])).toBe(`# %%\n${source}\n`);
+  });
+
+  it("ignores brackets in strings and comments when identifying IPython escapes", () => {
+    const source = ['s = "("  # [', "!pwd", 'text = """', "% literal", '"""', "?len"].join("\n");
+    expect(notebookToScript([{ cellType: "code", source }])).toBe(
+      ["# %%", 's = "("  # [', "# !pwd", 'text = """', "% literal", '"""', "# ?len", ""].join("\n"),
+    );
+  });
+
   it("keeps an empty notebook empty", () => {
     expect(notebookToScript([])).toBe("");
   });
