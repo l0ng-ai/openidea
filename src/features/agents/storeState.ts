@@ -15,7 +15,6 @@ import type {
 import type { ComposerDraft } from "./composerModel";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
 import {
-  DRAFT_KEY,
   HISTORY_KEY,
   HOME,
   PINNED_MODELS_KEY,
@@ -23,7 +22,7 @@ import {
   load,
   loadSavedComposerDrafts,
   loadSavedStashes,
-  savedDraft,
+  lastDraft,
   type Draft,
   type QueuedEditState,
   type SessionLocation,
@@ -124,7 +123,7 @@ export const useAgents = create<AgentsState>(() => ({
   modelCatalogs: new Map(),
   modelRequests: new Set(),
   modelRequestTargets: new Map(),
-  draft: savedDraft(load<Partial<Draft>>(DRAFT_KEY, {})),
+  draft: lastDraft(),
   composers: loadSavedComposerDrafts(),
   queuedEdits: new Map(),
   stashes: loadSavedStashes(),

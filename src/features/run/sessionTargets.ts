@@ -25,7 +25,14 @@ export function selectedTarget(
         stop: () => void stopSession(s.id),
         resume: () => {},
       })),
-    ...debug.filter((s) => s.configId != null && s.configId === selectedId).map((s) => ({ ...s, debug: true })),
+    ...debug
+      .filter(
+        (s) =>
+          s.configId != null &&
+          s.configId === selectedId &&
+          (!instance || !s.config || sameRunInstance(s.config, instance)),
+      )
+      .map((s) => ({ ...s, debug: true })),
   ];
   return candidates.sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
 }

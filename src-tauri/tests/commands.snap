@@ -974,7 +974,9 @@ term_store_image                             always             project_host bin
 term_write                                   always             project_host bindings sync
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
+tools_download_update                        outside_restricted project_host bindings async
 tools_install                                outside_restricted project_host bindings async
+tools_install_downloaded_updates             outside_restricted project_host bindings async
 tools_list                                   outside_restricted project_host bindings async
 tools_uninstall                              outside_restricted project_host bindings async
 tools_updates                                outside_restricted project_host bindings async
@@ -1088,6 +1090,8 @@ vcs_rebase                                   trusted            project_host bin
 vcs_rebase_editor_reply                      trusted            project_host bindings sync
 vcs_rebase_with                              trusted            project_host bindings async
 vcs_rebase_with_editor                       trusted            project_host bindings async
+vcs_refresh_revision_documents               always             project_host bindings async
+vcs_refresh_roots                            always             project_host bindings async
 vcs_remote                                   trusted            project_host bindings async
 vcs_remotes                                  always             project_host bindings async
 vcs_remove_worktree                          trusted            project_host bindings async

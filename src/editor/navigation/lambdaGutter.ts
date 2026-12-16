@@ -171,7 +171,7 @@ async function openLambdaTargets(
   const targets = dedupeLocations(answer.flat());
   if (!targets.length || superseded()) return;
   const title = tx`Choose Super Method of ${"lambda"} (${targets.length} found)`;
-  await openTargets(targets, anchor, title, "lambda", { isCurrent: () => !superseded() });
+  await openTargets(targets, anchor, title, "lambda", { targetKind: "superMethod", isCurrent: () => !superseded() });
 }
 
 const key = (p: Pos) => `${p.line}:${p.col}`;

@@ -20,6 +20,7 @@ import {
   maybeEditorService,
   notifications,
   provideEditorService,
+  type EditorInput,
   type EditorService,
   type OpenOptions,
 } from "@/workbench/contributions";
@@ -29,6 +30,7 @@ const REQUEST_ACTIONS = "openidea://settings/request-actions";
 const ACTIONS = "openidea://settings/actions";
 const EXEC = "openidea://settings/exec";
 const OPEN_FILE = "openidea://settings/open-file";
+const OPEN_INPUT = "openidea://settings/open-input";
 
 export type ActionInfo = Pick<
   Action,
@@ -113,7 +115,15 @@ async function openFileInParent(path: string, options?: OpenOptions): Promise<vo
   }
 }
 
-/** Project window side: serves the action list, runs forwarded actions, and opens requested files. */
+async function openInputInParent(input: EditorInput, options?: OpenOptions): Promise<void> {
+  if (input.kind === "file" && input.path) {
+    return openFileInParent(input.path, options);
+  }
+  await editorService().openInput(input, options);
+  if (options?.focus !== false) await focusCurrentWindow();
+}
+
+/** Project window side: serves the action list, runs forwarded actions, and opens requested editors. */
 export function installSettingsHost(): () => void {
   const label = currentLabel();
   if (!label || settingsWindowParent(label)) return () => {};
@@ -137,6 +147,17 @@ export function installSettingsHost(): () => void {
         });
       });
     }),
+    listen<{ input: EditorInput; options?: OpenOptions }>(OPEN_INPUT, ({ input, options }) => {
+      void openInputInParent(input, options).catch((error: unknown) => {
+        const name = input.path ? basename(input.path) : input.key;
+        notifications().notify({
+          level: "error",
+          title: t("app.window.openFailed", { name }),
+          body: error instanceof Error ? error.message : String(error),
+          key: `app.open:${input.path ?? input.key}`,
+        });
+      });
+    }),
     // Pushed on every change (and once now, for a settings window that outlived a reload of this one).
     useActions.subscribe((s, prev) => {
       if (s.actions !== prev.actions) schedule();
@@ -150,15 +171,18 @@ export function installSettingsHost(): () => void {
 }
 
 /**
- * Settings window side: forwards editor opens (e.g. Open SKILL.md) to the
- * parent window, since the standalone settings window does not host editors.
+ * Settings window side: forwards editor opens (files and virtual tabs like
+ * Agent Automations) to the parent window, since the standalone settings window
+ * does not host editors.
  */
 export function installEditorProxy(parent: string): () => void {
   const previous = maybeEditorService();
   const proxy: EditorService = {
     openFile: (path, options) => emitTo(parent, OPEN_FILE, { path, options }),
     openInput: (input, options) =>
-      input.path ? emitTo(parent, OPEN_FILE, { path: input.path, options }) : Promise.resolve(),
+      input.kind === "file" && input.path
+        ? emitTo(parent, OPEN_FILE, { path: input.path, options })
+        : emitTo(parent, OPEN_INPUT, { input, options }),
     activePath: () => null,
     activeCursor: () => null,
     saveAll: () => Promise.resolve(),

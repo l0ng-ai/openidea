@@ -1038,6 +1038,57 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
   });
 
+  const selectSeparateRows = () => {
+    const rows = screen.getAllByRole("row");
+    fireEvent.mouseDown(rows[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rows[3]!.firstElementChild!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+  };
+
+  it.each([
+    [false, null],
+    [true, "x"],
+  ] as const)("edits separate selected rows with Set NULL / Set DEFAULT (shift: %s)", (shiftKey, value) => {
+    const onEdit = vi.fn();
+    render(<Grid columns={[columns[0]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
+    selectSeparateRows();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true, shiftKey });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, value],
+      [2, 0, value],
+    ]);
+  });
+
+  it("keeps additional rows whole when Shift narrows the lead selection", () => {
+    const onEdit = vi.fn();
+    render(<Grid columns={[columns[0]!, columns[2]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
+    selectSeparateRows();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, null],
+      [0, 1, null],
+      [2, 0, null],
+    ]);
+  });
+
+  it("checks defaults on earlier selected rows even when the lead row is new", () => {
+    render(
+      <Grid
+        columns={[columns[2]!]}
+        rowCount={3}
+        value={() => "old"}
+        editable
+        onEdit={vi.fn()}
+        onResetCell={vi.fn()}
+        rowState={(r) => (r === 2 ? "inserted" : null)}
+      />,
+    );
+    selectSeparateRows();
+    expect(isActionEnabled(getAction("db.setCellDefault")!)).toBe(false);
+  });
+
   it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {
     render(
       <>
@@ -1476,6 +1527,102 @@ describe("the data view's context menu (DataGrip)", () => {
       fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
     });
     expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city = 'Beijing'");
+  });
+
+  it.each([
+    ["sql", "INSERT INTO cities (id, city) VALUES (2, 'Beijing');"],
+    ["sqlUpdates", "UPDATE cities SET city = 'Beijing' WHERE id = 2;"],
+    ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+    ["where", "WHERE city = 'Beijing'"],
+  ] as const)(
+    "copies selected cells with the %s extractor from the context menu Copy item",
+    async (format, expected) => {
+      const writeText = vi.fn((_text: string) => Promise.resolve());
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+      const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+      render(
+        <>
+          <DataView
+            columns={keyed}
+            rowCount={2}
+            value={value}
+            panel={null}
+            onPanelChange={() => {}}
+            extractor={{ value: format, onChange: () => {}, table }}
+          />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+      await act(
+        async () =>
+          void fireEvent.click(screen.getByRole("menuitem", { name: /^Copy\b(?! as| with| Rows| Aggregation)/ })),
+      );
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
+  it("writes WHERE across multiple selected cells from the context menu Copy item", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <>
+        <DataView
+          columns={keyed}
+          rowCount={2}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          extractor={{ value: "where", onChange: () => {}, table }}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(
+      async () =>
+        void fireEvent.click(screen.getByRole("menuitem", { name: /^Copy\b(?! as| with| Rows| Aggregation)/ })),
+    );
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city IN ('Shanghai', 'Beijing')");
+  });
+
+  it("keeps non-SQL extractors working from the context menu Copy item", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const table = () => ({ columns, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <>
+        <DataView
+          columns={columns}
+          rowCount={2}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          copyFormat="csv"
+          extractor={{ value: "csv", onChange: () => {}, table }}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[1]!);
+    fireEvent.mouseUp(window);
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(
+      async () =>
+        void fireEvent.click(screen.getByRole("menuitem", { name: /^Copy\b(?! as| with| Rows| Aggregation)/ })),
+    );
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("1,Shanghai");
   });
 });
 

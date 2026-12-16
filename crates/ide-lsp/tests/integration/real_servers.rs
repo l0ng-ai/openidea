@@ -2409,3 +2409,74 @@ async fn java_analyzer_finds_usages_in_libraries() {
     assert!(files.iter().any(|f| f == "Menus.java"), "{files:?}");
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
+
+/// A jar a Project Structure library adds resolves with java-analyzer, and stops resolving
+/// once the library is removed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires OPENIDEA_TEST_JAVA_ANALYZER (0.3.26 or later), javac and jar on PATH"]
+async fn java_analyzer_resolves_project_structure_libraries() {
+    use ide_core::settings::ProjectLibrary;
+    let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("lib-src/demo/Vendor.java", "package demo;\npublic class Vendor {}\n");
+    let source = "import demo.Vendor;\nclass App {\n  Vendor v;\n}\n";
+    // A submodule of a Maven parent: the library has to reach it, not only the parent.
+    let pom = "<project><modelVersion>4.0.0</modelVersion>";
+    write(
+        "pom.xml",
+        &format!(
+            "{pom}<groupId>g</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>app</module></modules></project>"
+        ),
+    );
+    write(
+        "app/pom.xml",
+        &format!(
+            "{pom}<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>app</artifactId></project>"
+        ),
+    );
+    let app = write("app/src/main/java/App.java", source);
+    std::fs::create_dir(root.join("vendor")).unwrap();
+    let run = |command: &mut std::process::Command| assert!(command.current_dir(&root).status().unwrap().success());
+    run(std::process::Command::new("javac").args(["-d", "classes", "lib-src/demo/Vendor.java"]));
+    run(std::process::Command::new("jar").args(["--create", "--file", "vendor/vendor.jar", "-C", "classes", "."]));
+
+    let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "java-analyzer");
+    java.language_servers[0].command = analyzer;
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![java]));
+    let libraries = Arc::new(std::sync::Mutex::new(Vec::<ProjectLibrary>::new()));
+    let (configured, project) = (libraries.clone(), root.clone());
+    mgr.set_config_hook(Box::new(move |cfg, _| {
+        ide_sdk::apply::configure_java_analyzer_libraries(cfg, &project, &configured.lock().unwrap());
+    }));
+    let doc = DocId::next();
+    mgr.did_open(doc, &app, &LanguageId::new("java"), 1, source);
+    // Only references are captured, so the closure can be called for every retry.
+    let (server, own) = (&mgr, &app);
+    let definition = move |found: bool| async move {
+        let targets = server.goto(doc, Pos::new(2, 3), GotoKind::Definition).await.unwrap_or_default();
+        // The import is a fallback target while the class itself is unknown.
+        (targets.iter().any(|t| t.path.to_path_buf() != *own) == found).then_some(())
+    };
+    retry("no library yet", Duration::from_secs(60), || definition(false)).await;
+    libraries.lock().unwrap().push(ProjectLibrary {
+        name: "vendor".into(),
+        classes: vec!["vendor".into()],
+        // Like servlet-api: main code compiles against it though no run has it.
+        scope: ide_core::settings::DependencyScope::Provided,
+        ..Default::default()
+    });
+    mgr.reconfigure().await;
+    retry("library added", Duration::from_secs(60), || definition(true)).await;
+    libraries.lock().unwrap().clear();
+    mgr.reconfigure().await;
+    retry("library removed", Duration::from_secs(60), || definition(false)).await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}

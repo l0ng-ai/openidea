@@ -53,7 +53,7 @@ const MIX_FUNCTION = String.raw`\bcolor-mix\(\s*in\b(?:[^()]|\([^()]*\))*\)`;
 // No lookbehind (WebKit before 16.4 can't parse it): a name's preceding character is checked in code.
 const COLOR_RE = new RegExp(
   `${FUNCTION}|${MODERN_FUNCTION}|${COLOR_FUNCTION}|${MIX_FUNCTION}|${HEX}|[a-zA-Z]{3,20}(?![\\w(-])`,
-  "g",
+  "gi",
 );
 /** Before a name, these make it part of a selector, variable or longer word (`.red`, `$white`, `off-white`). */
 const NAME_PREFIX = /[\w.#$@-]/;

@@ -55,6 +55,28 @@ async function stubRepository(page: Page) {
   }, ROOT);
 }
 
+test("commit message completes included files automatically and on Ctrl+Space", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubRepository(page);
+  await page.keyboard.press("Meta+k");
+  const message = page.getByRole("textbox", { name: "Commit message" });
+  await expect(message).toBeFocused();
+  const list = page.getByRole("listbox", { name: "Included files" });
+  await page.keyboard.type("Fix buil");
+  await expect(list).toBeHidden();
+  await page.keyboard.press("d");
+  await expect(list.getByRole("option", { name: "build.gradle.kts" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(message).toBeFocused();
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Space");
+  await expect(list).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(list).toBeHidden();
+  await expect(message).toHaveText("Fix build.gradle.kts");
+  await expect(message).toBeFocused();
+});
+
 test("⌘K commits the checked changes with the typed message", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
   await stubRepository(page);
