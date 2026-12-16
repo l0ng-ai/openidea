@@ -128,5 +128,23 @@ describe("Following run output after layout changes", () => {
     fireEvent.scroll(log);
     expect(onFollowChange).toHaveBeenCalledWith(false);
     expect(top()).toBe(400);
+
+    // Scrolling back to the bottom re-enables follow.
+    onFollowChange.mockClear();
+    setTop(700);
+    fireEvent.scroll(log);
+    expect(onFollowChange).toHaveBeenCalledWith(true);
+  });
+
+  it("does not re-pin on scroll growth while text is selected", () => {
+    const { log, top, setContentHeight } = setup(true);
+    const row = log.querySelector('[data-index="0"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    window.getSelection()!.addRange(range);
+    const before = top();
+    setContentHeight(1500);
+    fireEvent.scroll(log);
+    expect(top()).toBe(before);
   });
 });

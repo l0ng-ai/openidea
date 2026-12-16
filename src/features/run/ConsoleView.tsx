@@ -415,6 +415,16 @@ export function ConsoleView({
   const wasFollowing = useRef(follow);
   const totalSize = virtualizer.getTotalSize();
 
+  const hasLiveSelection = (el: HTMLElement | null) => {
+    const selection = el?.ownerDocument.getSelection();
+    return (
+      !!el &&
+      !!selection &&
+      !selection.isCollapsed &&
+      (el.contains(selection.anchorNode) || el.contains(selection.focusNode))
+    );
+  };
+
   useLayoutEffect(() => {
     const resumed = !wasFollowing.current && follow;
     wasFollowing.current = follow;
@@ -424,14 +434,9 @@ export function ConsoleView({
     // `useConsoleSelection` must not scroll the text out from under it (#9343). Turning following
     // back on (Scroll to End) is an explicit request to scroll: it drops the selection, as moving
     // the caret to the end does, so the output after it is followed too.
-    const selection = el?.ownerDocument.getSelection();
-    const held =
-      !!el &&
-      !!selection &&
-      !selection.isCollapsed &&
-      (el.contains(selection.anchorNode) || el.contains(selection.focusNode));
+    const held = hasLiveSelection(el);
     if (held && !resumed) return;
-    if (held) selection.removeAllRanges();
+    if (held) el?.ownerDocument.getSelection()?.removeAllRanges();
     programmatic.current = true;
     if (softWrap) {
       virtualizer.scrollToIndex(count - 1, { align: "end" });
@@ -453,7 +458,7 @@ export function ConsoleView({
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight;
     if (atBottom && selecting) return;
     const leftEnd = movedUp || performance.now() - wheelUpAt.current < WHEEL_GESTURE_MS;
-    if (follow && !atBottom && !leftEnd) {
+    if (follow && !atBottom && !leftEnd && !selecting && !hasLiveSelection(el)) {
       // Wrapped rows measured after the pin, or a delayed browser scroll event, can leave the
       // viewport short of the end while following. Pin it again rather than treating that layout
       // change as the reader scrolling away.
