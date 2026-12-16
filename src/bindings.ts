@@ -9643,6 +9643,8 @@ export type DebugCapabilities = {
 	disassemble: boolean,
 	/**  Steps can move by one instruction ([`DebugManager::step_instruction`]). */
 	instructionStepping: boolean,
+	/**  `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it. */
+	clipboardContext?: boolean,
 };
 
 /**  A completion the adapter offers for an expression (DAP `completions`). */
