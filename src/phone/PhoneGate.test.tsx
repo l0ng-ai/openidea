@@ -220,7 +220,9 @@ it("lists a newly scanned host under Direct Connections without pairing a deskto
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   await screen.findByText("Direct Connections");
   expect(screen.queryByText("Paired Computers")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(screen.getByRole("button", { name: "Projects", description: /box/ })).toBeVisible();
+  await act(async () => disconnected());
+  fireEvent.click(await screen.findByRole("button", { name: "Connect", description: /box/ }));
   await screen.findByText("offline");
   expect(phoneConnect).toHaveBeenCalledExactlyOnceWith(box.id);
 });
