@@ -30,8 +30,7 @@ import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
-import { useCommitFilePathCompletion } from "./CommitFilePathCompletion";
-import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
+import { useCommitMessageCompletion } from "./CommitMessageCompletion";
 import {
   reformatActiveCommitMessage,
   registerCommitMessageField,
@@ -1787,20 +1786,10 @@ export function CommitMessageField({
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
-  const trailerCompletion = useCommitTrailerCompletion({
-    enabled: git,
+  const completion = useCommitMessageCompletion({
+    trailers: git,
+    files: useIncludedFiles(),
     message,
-    field,
-    fieldAnchor,
-    onApplied: (nextMessage) => {
-      useCommit.setState({ message: nextMessage });
-      runner.clearEmptyError();
-    },
-  });
-  const fileCompletion = useCommitFilePathCompletion({
-    enabled: true,
-    message,
-    paths: useIncludedFiles().map((f) => f.relPath),
     field,
     fieldAnchor,
     onApplied: (nextMessage) => {
@@ -1892,14 +1881,13 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
-        ariaControls={fileCompletion.listboxId ?? trailerCompletion.listboxId}
-        ariaActiveDescendant={fileCompletion.activeOptionId ?? trailerCompletion.activeOptionId}
+        ariaControls={completion.listboxId}
+        ariaActiveDescendant={completion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
         onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
-          trailerCompletion.onBlur();
-          fileCompletion.onBlur();
+          completion.onBlur();
           setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
@@ -1918,16 +1906,14 @@ export function CommitMessageField({
               selection: EditorSelection.cursor(wrapped.caret),
               annotations: fieldEcho.of(true),
             });
-          trailerCompletion.onChange(wrapped?.text ?? text, view);
-          fileCompletion.onChange(wrapped?.text ?? text, view);
+          completion.onChange(
+            wrapped?.text ?? text,
+            view,
+            update.transactions.some((tr) => tr.isUserEvent("input.type")),
+          );
         }}
-        onSelectionChange={(head, view) => {
-          trailerCompletion.onSelectionChange(head, view);
-          fileCompletion.onSelectionChange(head, view);
-        }}
-        onKeyDownFirst={(event, view) =>
-          trailerCompletion.onKeyDownFirst(event, view) || fileCompletion.onKeyDownFirst(event, view)
-        }
+        onSelectionChange={completion.onSelectionChange}
+        onKeyDownFirst={completion.onKeyDownFirst}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1937,8 +1923,7 @@ export function CommitMessageField({
           return false;
         }}
       />
-      {trailerCompletion.popup}
-      {fileCompletion.popup}
+      {completion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>

@@ -131,6 +131,52 @@ describe("Commit message file-name completion (#10539)", () => {
     vi.restoreAllMocks();
   });
 
+  it("automatically offers filename prefixes at five characters without taking Enter", async () => {
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+    typeDoc(view, "Fix ommit");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    typeDoc(view, "Fix comm");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    typeDoc(view, "Fix commi");
+    const list = await screen.findByRole("listbox", { name: "Included files" });
+    expect(view.contentDOM).toHaveAttribute("aria-controls", list.id);
+    expect(view.contentDOM).not.toHaveAttribute("aria-activedescendant");
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    expect(view.state.doc.toString()).toBe("Fix commi\n");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("selects an automatic suggestion with the keyboard and replaces just the prefix", async () => {
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+    typeDoc(view, "Fix Commi now", 9);
+    const file = await screen.findByRole("option", { name: "CommitView.tsx" });
+    fireEvent.keyDown(view.contentDOM, { key: "ArrowDown" });
+    expect(view.contentDOM).toHaveAttribute("aria-activedescendant", file.id);
+    expect(file).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(view.contentDOM, { key: "Tab" });
+    expect(view.state.doc.toString()).toBe("Fix CommitView.tsx now");
+    expect(view.contentDOM).not.toHaveAttribute("aria-controls");
+    expect(view.contentDOM).not.toHaveAttribute("aria-activedescendant");
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it("ends explicit completion on the next word and ignores excluded files while typing", () => {
+    useCommit.setState({ checks: new Map([[FILES[0]!.path, "none"]]) });
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+    typeDoc(view, "Commi");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    typeDoc(view, "Re");
+    ctrlSpace(view);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    typeDoc(view, "Re ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    typeDoc(view, "Re s");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("opens the changed-file list on Ctrl+Space, narrows on typing, and inserts the relative path", async () => {
     render(<CommitMessageField runner={runnerOf()} />);
     const view = viewOf();

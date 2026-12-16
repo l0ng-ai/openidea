@@ -1,7 +1,7 @@
 import { wordMatch } from "@/ui/match";
 
 /** Characters that make up a file path fragment worth completing (no spaces). */
-const PATH_CHAR_RE = /[A-Za-z0-9._/-]/;
+const PATH_CHAR_RE = /[\p{L}\p{N}\p{M}._/-]/u;
 
 /** A fragment this long is prose, not a path being typed: no list. */
 const MAX_QUERY_LENGTH = 200;
@@ -59,7 +59,13 @@ function matchRank(path: string, query: string, indices: readonly number[]): num
 }
 
 /** Filters and ranks included file paths for a fragment (file-name hits first). */
-export function matchFilePaths(paths: readonly string[], query: string): FilePathSuggestion[] {
+export function matchFilePaths(paths: readonly string[], query: string, automatic = false): FilePathSuggestion[] {
+  if (automatic) {
+    const prefix = query.toLowerCase();
+    paths = paths
+      .map((path) => path.slice(path.lastIndexOf("/") + 1))
+      .filter((name) => name.toLowerCase().startsWith(prefix));
+  }
   const unique = [...new Set(paths)];
   const sorted = unique.sort((a, b) => {
     const baseA = a.slice(a.lastIndexOf("/") + 1);
