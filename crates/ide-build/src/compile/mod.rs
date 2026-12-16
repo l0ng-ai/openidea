@@ -968,13 +968,18 @@ fn build_slot(root: &Path) -> Arc<Mutex<()>> {
 fn acquire_build_turn<'a>(
     slot: &'a Mutex<()>,
     cancel: &'a CancellationToken,
+    on_wait: impl FnOnce(),
 ) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    let mut on_wait = Some(on_wait);
     loop {
         match slot.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(std::sync::TryLockError::WouldBlock) => {
                 if cancel.is_cancelled() {
                     return Err(IdeError::cancelled());
+                }
+                if let Some(said) = on_wait.take() {
+                    said();
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -992,7 +997,12 @@ pub fn run(
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
     let slot = build_slot(root);
-    let _turn = acquire_build_turn(&slot, cancel)?;
+    let _turn = acquire_build_turn(&slot, cancel, || {
+        on_event(BuildEvent::Progress {
+            message: "Waiting for the running build of this project".into(),
+            fraction: None,
+        })
+    })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
     let paths = PathMap::new(root);
@@ -2429,8 +2439,15 @@ mod tests {
             steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
         };
         let started = Instant::now();
-        let res = run(&root, &quick, &CancellationToken::new(), &|_| {}).unwrap();
+        let waiting = std::sync::atomic::AtomicBool::new(false);
+        let res = run(&root, &quick, &CancellationToken::new(), &|e| {
+            if matches!(e, BuildEvent::Progress { ref message, .. } if message.starts_with("Waiting for the running build")) {
+                waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .unwrap();
         assert!(res.success);
+        assert!(waiting.load(std::sync::atomic::Ordering::Relaxed), "the waiting build says why it has not started");
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(450), "the second build waited for the first, took {waited:?}");
         holder.join().unwrap();
