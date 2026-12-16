@@ -1671,6 +1671,9 @@ fn remote_catalog_options(
         CompletionKind::Group => {
             if let Ok(groups) = cache.versions(&GoogleMavenGroups, "groups", cancel) {
                 for group in groups.into_iter().filter(|group| group.starts_with(&target.typed)) {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
                     out.push(PomCompletionOption { label: group, detail: None });
                 }
             }
@@ -1678,21 +1681,34 @@ fn remote_catalog_options(
                 && let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel)
             {
                 for group in groups {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
                     out.push(PomCompletionOption { label: group, detail: None });
                 }
             }
         }
         CompletionKind::Name => {
             if let Some(group) = &target.group {
+                if cancel.is_cancelled() {
+                    return dedupe_options(out);
+                }
                 if let Ok(artifacts) = cache.versions(&GoogleMavenArtifacts { group: group.clone() }, group, cancel) {
                     for artifact in artifacts.into_iter().filter(|artifact| artifact.starts_with(&target.typed)) {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
                         out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
                     }
                 }
-                if let Ok(artifacts) =
-                    cache.versions(&MavenCentralArtifacts { group: group.clone() }, &target.typed, cancel)
+                if !cancel.is_cancelled()
+                    && let Ok(artifacts) =
+                        cache.versions(&MavenCentralArtifacts { group: group.clone() }, &target.typed, cancel)
                 {
                     for artifact in artifacts {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
                         out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
                     }
                 }
@@ -1719,20 +1735,34 @@ fn remote_catalog_options(
             } else if !target.typed.is_empty() {
                 let groups = cache.versions(&GoogleMavenGroups, "groups", cancel).unwrap_or_default();
                 for group in groups.into_iter().filter(|group| group.starts_with(&target.typed)).take(6) {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
                     if let Ok(artifacts) =
                         cache.versions(&GoogleMavenArtifacts { group: group.clone() }, &group, cancel)
                     {
                         for artifact in artifacts {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
                             out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
                         }
                     }
                 }
-                if let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel) {
+                if !cancel.is_cancelled()
+                    && let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel)
+                {
                     for group in groups.into_iter().take(6) {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
                         if let Ok(artifacts) =
                             cache.versions(&MavenCentralArtifacts { group: group.clone() }, "", cancel)
                         {
                             for artifact in artifacts {
+                                if cancel.is_cancelled() {
+                                    break;
+                                }
                                 out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
                             }
                         }
@@ -1784,12 +1814,15 @@ pub async fn maven_dependency_completion(
                     Vec::new()
                 } else {
                     let (cache, target) = (cache.clone(), target.clone());
+                    let worker_cancel = cancel.child_token();
+                    let worker_token = worker_cancel.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
-                        let detached = ide_core::CancellationToken::new();
-                        let _ = tx.send(remote_catalog_options(&cache, &target, &detached));
+                        let _ = tx.send(remote_catalog_options(&cache, &target, &worker_token));
                     });
-                    rx.recv_timeout(CENTRAL_WAIT).unwrap_or_default()
+                    let remote = rx.recv_timeout(CENTRAL_WAIT).unwrap_or_default();
+                    worker_cancel.cancel();
+                    remote
                 };
                 if cancel.is_cancelled() {
                     return Err(IdeError::cancelled());

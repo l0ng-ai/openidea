@@ -526,7 +526,7 @@ describe("in the editor", () => {
     files = { "/p/settings.gradle.kts": "", "/p/gradle/libs.versions.toml": toml };
   });
   afterEach(() => {
-    for (const path of ["/p/build.gradle.kts", "/p/build.gradle", "/p/gradle/deps.toml"])
+    for (const path of ["/p/build.gradle.kts", "/p/build.gradle", "/p/gradle/deps.toml", "/shared/deps.toml"])
       _emitEditorEvent({ type: "docClosed", doc: 1, path });
     views.forEach((v) => v.destroy());
     views = [];
@@ -660,6 +660,15 @@ describe("in the editor", () => {
     const refPos = toml.indexOf('"springBoot"') + 1;
     await vi.waitFor(() => expect(goto(cat, refPos)).toBe(true));
     expect(hoverAt(cat, refPos)?.markdown).toContain("3.5.16");
+  });
+
+  it("recognizes a catalog outside the project root declared by root settings", async () => {
+    const path = "/shared/deps.toml";
+    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("shared") { from(files("../shared/deps.toml")) } }';
+    files[path] = toml;
+    const cat = editor(path, toml);
+    const refPos = toml.indexOf('"springBoot"') + 1;
+    await vi.waitFor(() => expect(goto(cat, refPos)).toBe(true));
   });
 
   it("completes catalog references and build script accessors", async () => {

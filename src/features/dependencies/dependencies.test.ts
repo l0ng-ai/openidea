@@ -320,6 +320,19 @@ describe("Gradle catalog settings discovery", () => {
     expect(result).toMatchObject({ from, options: [{ label: "3.5.0" }, { label: "3.4.0" }] });
   });
 
+  it("enables a catalog outside the project root declared by root settings", async () => {
+    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("shared") { from(files("../shared/deps.toml")) } }';
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    const view = editor("/shared/deps.toml", false, source);
+    view.dispatch({ selection: { anchor: from } });
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    await settle();
+    expect(diagnosticsFor("/shared/deps.toml")).toMatchObject([
+      { source: "Gradle", message: "A newer version is available: 3.5.0" },
+    ]);
+  });
+
   it("does not enable a toml file that settings does not declare as a catalog", async () => {
     files["/p/settings.gradle.kts"] =
       'dependencyResolutionManagement { versionCatalogs { create("tools") { from(files("gradle/other.toml")) } } }';

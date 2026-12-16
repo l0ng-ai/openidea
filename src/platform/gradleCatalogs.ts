@@ -153,7 +153,8 @@ export async function enclosingBuild(script: string, root: string): Promise<{ di
     dir = parent;
   }
   const settings = scanSettings((await readSettings(root)) ?? "");
-  return mapsSubproject(settings, root, script)
+  const declaresCatalog = catalogFiles(settings, root).some((file) => ipcPath(file) === ipcPath(script));
+  return mapsSubproject(settings, root, script) || declaresCatalog
     ? { dir: root, settings }
     : { dir: dirname(script), settings: scanSettings("") };
 }
@@ -174,6 +175,11 @@ export function catalogFiles(settings: Settings, dir: string): string[] {
 
 /** Whether path is a local catalog file this project's settings declare, whatever its file name. */
 export async function isDeclaredCatalogFile(path: string, root: string): Promise<boolean> {
+  const target = ipcPath(path);
   const { dir, settings } = await enclosingBuild(path, root);
-  return catalogFiles(settings, dir).some((file) => ipcPath(file) === ipcPath(path));
+  if (catalogFiles(settings, dir).some((file) => ipcPath(file) === target)) return true;
+  const rootSettings = await readSettings(root);
+  return (
+    rootSettings !== null && catalogFiles(scanSettings(rootSettings), root).some((file) => ipcPath(file) === target)
+  );
 }
