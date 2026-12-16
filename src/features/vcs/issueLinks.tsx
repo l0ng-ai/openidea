@@ -1,6 +1,6 @@
 /** Settings › Version Control › Issue Navigation: issue ids in commit messages become links. */
 import type { ReactNode } from "react";
-import { isTauri } from "@/platform/ipc";
+import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { useWorkflowSettings, type IssueLinkValid } from "@/platform/workflowSettings";
 import styles from "./GitLog.module.css";
 
@@ -25,6 +25,7 @@ export function linkifyIssues(text: string, links: readonly IssueLinkValid[]): I
     for (const m of text.matchAll(re)) {
       if (!m[0]) continue;
       const url = link.replace(/\$(\d)/g, (_, n: string) => m[Number(n)] ?? "");
+      if (!isOpenable(url)) continue;
       matches.push({ start: m.index!, end: m.index! + m[0].length, url });
     }
   }
@@ -42,10 +43,7 @@ export function linkifyIssues(text: string, links: readonly IssueLinkValid[]): I
 }
 
 export async function openUrl(url: string) {
-  if (isTauri()) {
-    const { openUrl: open } = await import("@tauri-apps/plugin-opener");
-    await open(url);
-  } else window.open(url, "_blank", "noopener");
+  await openExternalUrl(url);
 }
 
 /** Commit message text with issue links. */

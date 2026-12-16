@@ -11,6 +11,7 @@ use ide_host::catalogue::Mode;
 const OFF_MAIN_THREAD: &[&str] = &[
     "project_workspace_members",
     "project_workspace_member_set",
+    "fs_create_file",
     "history_list",
     "history_content",
     "find_files",

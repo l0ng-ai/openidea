@@ -220,10 +220,19 @@ pub fn arguments(
         return vec!["format".into(), path];
     }
     if tool == "prettier" {
+        // Prettier infers the `angular` parser from a `*.component.html` stdin
+        // filename. Pinning `--parser html` overrides that inference and mangles
+        // Angular control-flow blocks (`@if`/`@for`) inside component templates,
+        // so only pin the parser when the filename cannot infer Angular.
+        let angular_template = config.parser == "html"
+            && file
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".component.html"));
+        if !angular_template {
+            args.extend(["--parser", config.parser.as_str()].map(OsString::from));
+        }
         args.extend(
             [
-                "--parser",
-                config.parser.as_str(),
                 "--config-precedence",
                 "file-override",
                 "--tab-width",
@@ -663,6 +672,26 @@ mod tests {
             assert!(args.windows(2).any(|a| a == ["--use-tabs", "true"]));
             assert_eq!(args.contains(&"--range-start".into()), supports_range);
             assert!(!args.contains(&"--write".into()));
+        }
+    }
+
+    #[test]
+    fn prettier_omits_the_html_parser_for_angular_component_templates() {
+        let config = FormatterConfig { tool: "prettier".into(), parser: "html".into(), range: false };
+        for file in ["/project/src/app/list.component.html", "/project/src/app/List.COMPONENT.HTML"] {
+            let args: Vec<_> = arguments("prettier", &config, Path::new(file), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            // Prettier infers the `angular` parser from `*.component.html`; don't override it.
+            assert!(!args.contains(&"--parser".into()), "{file}: {args:?}");
+        }
+        for file in ["/project/src/index.html", "/project/src/page.shtml", "/project/src/page.html.tmpl"] {
+            let args: Vec<_> = arguments("prettier", &config, Path::new(file), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{file}: {args:?}");
         }
     }
 

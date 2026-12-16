@@ -114,7 +114,7 @@ describe("extractInlineTags", () => {
     const { text, html } = extractInlineTags(
       'See <img alt="{@link Foo}" title=" onerror=alert(1) x=" src="x.png"> and {@link Bar}.',
     );
-    const restored = restoreInlineTags(markdownToSafeHtml(text), html);
+    const restored = restoreInlineTags(markdownToSafeHtml(text, false), html);
     const root = document.createElement("div");
     root.innerHTML = restored;
     const img = root.querySelector("img")!;

@@ -2932,6 +2932,9 @@ fn merge_indexed_rename(
     let server = std::mem::take(&mut renamed.edit.files);
     let mut additions: Vec<Vec<FileEdit>> = vec![vec![]; server.len() + 1];
     for file in &symbol.files {
+        if ide_core::real_path::names_git_dir(&file.path) {
+            continue;
+        }
         let mut path = dunce::simplified(&file.path).to_path_buf();
         let mut at = server.len();
         for (index, operation) in server.iter().enumerate() {
