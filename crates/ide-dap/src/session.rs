@@ -141,6 +141,10 @@ pub(crate) struct Session {
     pub(crate) unity_startup_activity: Mutex<Instant>,
     /// Temporary pathing jars / argfiles created for this session; removed on stop/drop.
     temp_files: Mutex<Vec<TempFile>>,
+    /// The command line the console shows for a JVM the IDE itself starts (java-analyzer's
+    /// `runInTerminal`, Kotlin), held back until then: the console shows the line actually run,
+    /// with its shortened classpath, as Run's does. See [`Session::print_launch_echo`].
+    pub(crate) launch_echo: Mutex<Option<String>>,
 }
 
 struct TempFile(PathBuf);
@@ -389,7 +393,16 @@ impl Session {
             quirks: kotlin_lsp::Quirks::default(),
             unity_startup_activity: Mutex::new(Instant::now()),
             temp_files: Mutex::new(Vec::new()),
+            launch_echo: Mutex::new(None),
         }
+    }
+
+    /// Prints the command line held back in `launch_echo`, once: `actual`, the line the IDE
+    /// runs, when it starts the program itself, else the one the launch planned.
+    pub(crate) fn print_launch_echo(&self, actual: Option<String>) {
+        let Some(planned) = self.launch_echo.lock().take() else { return };
+        let line = actual.unwrap_or(planned);
+        self.emit(DebugEvent::Output { category: "console".into(), output: format!("{line}\n") });
     }
 
     pub fn kotlin_lsp_quirks(&self) -> Option<&kotlin_lsp::Quirks> {
@@ -1157,6 +1170,8 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     let Some((program, rest)) = argv.split_first() else {
         return Err("runInTerminal without args".into());
     };
+    let shown: Vec<String> = rest.iter().filter(|a| *a != "--clear-screen").cloned().collect();
+    s.print_launch_echo(Some(command_line_text(program, &shown)));
     let pair = native_pty_system()
         .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
@@ -1394,6 +1409,29 @@ fn kotlin_jvm_args(user: Vec<String>, windows: bool) -> Vec<String> {
     args
 }
 
+/// `program args…` as the console shows a launch: an argument with a space or a quote quoted,
+/// its quotes and backslashes escaped (the frontend's `joinJavaArgs`).
+pub(crate) fn command_line_text(program: &str, args: &[String]) -> String {
+    let quote = |a: &str| {
+        if a.is_empty() {
+            "\"\"".to_owned()
+        } else if a.contains(char::is_whitespace) || a.contains('"') {
+            let mut q = String::from('"');
+            for c in a.chars() {
+                if matches!(c, '"' | '\\') {
+                    q.push('\\');
+                }
+                q.push(c);
+            }
+            q.push('"');
+            q
+        } else {
+            a.to_owned()
+        }
+    };
+    std::iter::once(program).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ")
+}
+
 fn json_string_list(args: &Value, key: &str) -> Vec<String> {
     args.get(key)
         .and_then(Value::as_array)
@@ -1449,18 +1487,20 @@ fn shorten_java_analyzer_classpath_with(
     let extra_len = json_args_len(args, "vmArgs")
         + json_args_len(args, "args")
         + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
-    let Some(jar) = ide_run::java_cmdline::shorten_classpath_to_jar(
-        Path::new(java),
-        &class_paths,
-        &module_paths,
-        extra_len,
-        cwd,
-        windows,
-        temp_dir,
-    )?
-    else {
+    let java = Path::new(java);
+    if !ide_run::java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
         return Ok(None);
-    };
+    }
+    // Run's automatic choice (IDEA's for a JDK 9+): an @argfile, which java-analyzer writes
+    // itself; a pathing jar on older or unknown JDKs and for non-ASCII paths.
+    let all = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
+    if ide_run::java_cmdline::choose(true, ide_run::java_cmdline::java_feature_version(java), &all)
+        == ide_run::java_cmdline::Shortening::ArgFile
+    {
+        args["shortenCommandLine"] = json!("argfile");
+        return Ok(None);
+    }
+    let jar = ide_run::java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
     args["classPaths"] = json!([jar.to_string_lossy()]);
     Ok(Some(jar))
 }
@@ -1506,6 +1546,7 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
         java_args = shortened.args;
         s.temp_files.lock().push(TempFile(shortened.file));
     }
+    s.print_launch_echo(Some(command_line_text(java, &java_args)));
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
     ide_core::process::prepare(cmd.as_std_mut());
@@ -1869,6 +1910,21 @@ mod tests {
         let replaced = long_args["classPaths"].as_array().unwrap();
         assert_eq!(replaced.len(), 1);
         assert_eq!(replaced[0].as_str().unwrap(), jar.to_string_lossy());
+
+        // On JDK 9+ the line goes to an @argfile java-analyzer writes, as Run's does.
+        let jdk = dir.path().join("jdk-21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.3\"\n").unwrap();
+        std::fs::write(jdk.join("bin/java.exe"), "").unwrap();
+        let mut modern = serde_json::json!({
+            "javaExec": jdk.join("bin/java.exe").to_string_lossy(),
+            "mainClass": "com.example.App",
+            "classPaths": many,
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut modern, dir.path(), true, dir.path()).unwrap();
+        assert!(jar.is_none());
+        assert_eq!(modern["shortenCommandLine"], "argfile");
+        assert_eq!(modern["classPaths"].as_array().unwrap().len(), many.len());
 
         // The configuration's choice: None and @argfile leave the line to java-analyzer, a JAR
         // manifest is made even for a short classpath.

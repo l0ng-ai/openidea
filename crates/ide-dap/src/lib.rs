@@ -1488,8 +1488,17 @@ impl DebugManager {
             parent,
         });
         if let Some(echo) = launch_echo {
-            session
-                .emit(ide_core::event::DebugEvent::Output { category: "console".into(), output: format!("{echo}\n") });
+            // A JVM the IDE starts itself: its console line waits for the command actually run.
+            if session.request == "launch"
+                && (session.adapter == adapter::JAVA_ANALYZER || kotlin::is_kotlin(&session.adapter))
+            {
+                *session.launch_echo.lock() = Some(echo);
+            } else {
+                session.emit(ide_core::event::DebugEvent::Output {
+                    category: "console".into(),
+                    output: format!("{echo}\n"),
+                });
+            }
         }
         tokio::spawn(session::event_loop(self.me.clone(), session.clone(), incoming));
 
@@ -1779,6 +1788,8 @@ impl DebugManager {
             unity::settle_startup(s).await;
             s.emit(ide_core::event::DebugEvent::Initialized);
         }
+        // The adapter started the program without asking the IDE to: the planned line.
+        s.print_launch_echo(None);
         Ok(())
     }
 
