@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { TodoItem } from "@/platform/todo";
 import { setContext } from "@/platform/context";
-import { renderHook } from "@testing-library/react";
-import { useTodoHeaderMenu, useTodoLead } from "./TodoView";
+import { createElement } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { resolveMenuItems } from "@/ui";
+import { TodoView, useTodoLead, todoContextMenuItems } from "./TodoView";
+import { useTodos } from "./store";
 
 const { writeClipboardText } = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
 vi.mock("@/platform/clipboard", async (importOriginal) => ({
@@ -66,11 +69,35 @@ it("disables the actions without a selected TODO and rejects explicit invalid ar
   expect(writeClipboardText).not.toHaveBeenCalled();
 });
 
-it("offers copy actions for the selected TODO node in the tool window menu", () => {
-  useTodoLead.setState({ lead });
-  const { result } = renderHook(() => useTodoHeaderMenu());
-  const copyText = result.current.find((i) => "action" in i && i.action === "todo.copyText");
-  const copyLocation = result.current.find((i) => "action" in i && i.action === "todo.copyLocation");
-  expect(copyText).toMatchObject({ arg: item });
-  expect(copyLocation).toMatchObject({ arg: item });
+it("offers Jump to Source + both copy actions on a TODO row's context menu", () => {
+  const activate = vi.fn();
+  const rows = resolveMenuItems(todoContextMenuItems(lead, activate));
+  expect(rows.map((r) => (r.kind === "separator" ? "-" : r.label))).toEqual([
+    "Jump to Source",
+    "-",
+    "Copy",
+    "Copy Location",
+  ]);
+  rows[0]!.run!();
+  expect(activate).toHaveBeenCalledWith(item, true);
+  rows[2]!.run!();
+  expect(writeClipboardText).toHaveBeenLastCalledWith("TODO: fix the parser");
+  rows[3]!.run!();
+  expect(writeClipboardText).toHaveBeenLastCalledWith("P:/src/a.ts:5");
+});
+
+it("offers only Jump to Source on a file group row", () => {
+  const node = { kind: "file" as const, key: "a.ts", group: { path: item.path, items: [item] } };
+  const rows = resolveMenuItems(todoContextMenuItems(node, vi.fn()));
+  expect(rows.map((r) => (r.kind === "separator" ? "-" : r.label))).toEqual(["Jump to Source"]);
+});
+
+it("copies the selected row's text on Cmd/Ctrl+C", async () => {
+  act(() => useTodos.setState({ scannedOnce: true, scanned: new Map([[item.path, [item]]]) }));
+  render(createElement(TodoView));
+  const tree = screen.getByRole("tree", { name: "TODO items" });
+  // On the project tab no row is preselected, so select one first to populate the lead.
+  fireEvent.mouseDown(screen.getByText(": fix the parser").closest("[role=treeitem]")!);
+  fireEvent.copy(tree);
+  await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("TODO: fix the parser"));
 });

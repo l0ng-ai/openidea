@@ -1,5 +1,13 @@
 /** TODO tool window: "Project", "Current File", "Scope Based" and "Changes" tabs, grouped by file. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type ReactNode,
+} from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import clsx from "clsx";
@@ -16,6 +24,7 @@ import {
   IconButton,
   Menu,
   Select,
+  showContextMenu,
   SourcePreview,
   SplitGroup,
   SplitHandle,
@@ -212,7 +221,6 @@ useTodoViewOptions.subscribe((s) => {
 export function useTodoHeaderMenu(): MenuItem[] {
   const o = useTodoViewOptions();
   const review = useTodoView((state) => state.activeReview !== null);
-  const lead = useTodoLead((state) => state.lead);
   const items: MenuItem[] = [
     {
       id: "preview",
@@ -228,23 +236,46 @@ export function useTodoHeaderMenu(): MenuItem[] {
       checked: o.autoscroll,
       run: () => useTodoViewOptions.setState({ autoscroll: !o.autoscroll }),
     });
-  return [...copyTodoActions(lead), ...items];
+  return items;
 }
 
 type Node = { kind: "file"; key: string; group: TodoGroup } | { kind: "item"; key: string; item: TodoItem };
 
-/** The selected TODO node, shared with the tool window's header menu. */
+/** The selected TODO node, shared with the copy actions' selection fallback. */
 export const useTodoLead = create<{ lead: Node | null }>(() => ({ lead: null }));
 
-/** Copy actions for the lead item when a TODO row is selected. */
-function copyTodoActions(lead: Node | null): MenuItem[] {
-  const item = lead?.kind === "item" ? lead.item : null;
-  return item
-    ? [
-        { kind: "action", action: "todo.copyText", arg: item },
-        { kind: "action", action: "todo.copyLocation", arg: item },
-      ]
-    : [];
+/** Copy action rows for a TODO item, bound to the item so resolution is deterministic. */
+function copyTodoActions(item: TodoItem): MenuItem[] {
+  return [
+    { kind: "action", action: "todo.copyText", label: "Copy", arg: item },
+    { kind: "action", action: "todo.copyLocation", label: "Copy Location", arg: item },
+  ];
+}
+
+/** Row context menu: Jump to Source, plus copy actions for a TODO item row. */
+export function todoContextMenuItems(
+  node: Node | null,
+  activate: (item: TodoItem, focus: boolean) => void,
+): MenuItem[] {
+  if (!node) return [];
+  const item = node.kind === "item" ? node.item : (node.group.items[0] ?? null);
+  if (!item) return [];
+  const jump: MenuItem = {
+    id: "jumpToSource",
+    label: "Jump to Source",
+    icon: "edit-source",
+    shortcut: "F4",
+    run: () => activate(item, true),
+  };
+  if (node.kind !== "item") return [jump];
+  return [jump, { kind: "separator" }, ...copyTodoActions(item)];
+}
+
+/** ⌘C / Ctrl+C over the items panel: the native Edit menu may pre-empt keydown. */
+function onTodoCopy(e: ReactClipboardEvent<HTMLElement>) {
+  if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]")) return;
+  e.preventDefault();
+  void executeAction("todo.copyText");
 }
 
 function keywordFilter(hidden: readonly string[], all: readonly string[]): Set<string> | null {
@@ -765,7 +796,7 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
       storageKey={showPreview ? "openidea.todo.previewSplit" : undefined}
       className={styles.body}
     >
-      <SplitPanel id="items" minSize={160} className={styles.panel}>
+      <SplitPanel id="items" minSize={160} className={styles.panel} onCopy={onTodoCopy}>
         <Tree<Node>
           handleRef={tree}
           roots={roots}
@@ -789,6 +820,10 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
           onSelectionChange={(_selection, node) => {
             setLead(node);
             if (!review && node?.kind === "item" && useTodoViewOptions.getState().autoscroll) open(node.item, false);
+          }}
+          onContextMenu={(node, _selection, e) => {
+            const items = todoContextMenuItems(node, activate);
+            if (items.length) showContextMenu(e, items);
           }}
           activateExpandable={false}
           multiSelect={false}
