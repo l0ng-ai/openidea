@@ -595,8 +595,7 @@ pub async fn serve(
 /// same client replaced it first (and cleaned up then).
 pub async fn watch_client(host: Arc<Host>, clients: Arc<Clients>, peer: ide_jsonrpc::Peer, generation: u64) {
     peer.closed().await;
-    let Some(kind) = clients.remove(generation) else { return };
-    let _ = tokio::task::spawn_blocking(move || clients.left(&host, &kind)).await;
+    let _ = tokio::task::spawn_blocking(move || clients.leave(&host, generation)).await;
 }
 
 /// The idle timeout the environment sets for this daemon, if any (`OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS`).

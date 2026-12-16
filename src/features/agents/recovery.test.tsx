@@ -28,6 +28,7 @@ const backend = vi.hoisted(() => ({
   active: null as EditorInput | null,
   tabs: [] as OpenEditorTab[],
   channel: null as { onmessage: (event: AgentEvent) => void } | null,
+  subscribeCalls: 0,
   tasks: [] as AgentTask[],
   entries: [] as AgentEntry[],
   report: {
@@ -71,6 +72,7 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       agentSubscribe: async (channel: typeof backend.channel) => {
+        backend.subscribeCalls += 1;
         backend.channel = channel;
         return { status: "ok", data: backend.tasks };
       },
@@ -135,6 +137,7 @@ beforeEach(() => {
   resetRecoveryState();
   disableRemote();
   useProject.setState({ project: { root: "/project", name: "project", trusted: true } } as never);
+  backend.subscribeCalls = 0;
   backend.tasks = [];
   backend.entries = [];
   backend.report = {
@@ -502,5 +505,78 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
 
     expect(screen.getByRole("separator")).toHaveTextContent("Resumed after window close");
     expect(screen.queryByText(/The previous turn was interrupted because/)).not.toBeInTheDocument();
+  });
+});
+
+describe("remote session & transport switch re-subscription", () => {
+  it("re-subscribes agentSubscribe on SSH <-> P2P transport switch, same-location reconnect, and remote <-> local switch with the same root", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/project",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    backend.tasks = [makeTask("hyperlink", { status: "running" })];
+    backend.report = { instanceId: "daemon-1", firstReconcile: false, autoResumed: [], interrupted: [] };
+
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(useAgents.getState().tasks.get("hyperlink")?.status).toBe("running"));
+      expect(backend.subscribeCalls).toBe(1);
+      const sshChannel = backend.channel!;
+
+      // Simulate `switchRemoteTransport` (SSH -> P2P iroh on the same host and project root):
+      // `attachRemote` calls `enableRemote(nextSession)` before updating `useProject.project`.
+      enableRemote({
+        target: { kind: "iroh", host: "peer-1" },
+        root: "/project",
+        host: "devbox",
+        os: "linux",
+        commands: [],
+      });
+      // An unrelated settings update mid-attach must not prematurely re-subscribe before `project` updates.
+      useProject.setState({ settings: {} as never });
+      expect(backend.subscribeCalls).toBe(1);
+
+      backend.tasks = [makeTask("hyperlink", { status: "ready" })];
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true } as never });
+
+      await vi.waitFor(() => expect(backend.subscribeCalls).toBe(2));
+      await vi.waitFor(() => expect(useAgents.getState().tasks.get("hyperlink")?.status).toBe("ready"));
+      const irohChannel = backend.channel!;
+      expect(irohChannel).not.toBe(sshChannel);
+
+      // Live events (such as a newly started automation run) arrive on the new transport channel,
+      // while stale events on the replaced SSH channel are ignored.
+      irohChannel.onmessage({ type: "task", task: makeTask("auto-run-4", { status: "running" }) });
+      expect(useAgents.getState().tasks.get("auto-run-4")?.status).toBe("running");
+      sshChannel.onmessage({ type: "task", task: makeTask("stale-ssh", { status: "running" }) });
+      expect(useAgents.getState().tasks.has("stale-ssh")).toBe(false);
+
+      // Re-connecting to the same remote location (`connectRemote` replacing the underlying connection)
+      // creates a fresh RemoteSession object and must also re-subscribe.
+      enableRemote({
+        target: { kind: "iroh", host: "peer-1" },
+        root: "/project",
+        host: "devbox",
+        os: "linux",
+        commands: [],
+      });
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true } as never });
+      await vi.waitFor(() => expect(backend.subscribeCalls).toBe(3));
+
+      // Switching from remote `/project` to local `/project` (same root string) must also re-subscribe.
+      disableRemote();
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true } as never });
+      await vi.waitFor(() => expect(backend.subscribeCalls).toBe(4));
+
+      // A project metadata refresh without a location, session, or trust change must not re-subscribe.
+      useProject.setState({ project: { root: "/project", name: "project", trusted: true, unity: null } as never });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(backend.subscribeCalls).toBe(4);
+    } finally {
+      dispose();
+    }
   });
 });

@@ -19,7 +19,7 @@ import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { ask } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { editorService, notifications } from "@/workbench/contributions";
 import { AUTOMATIONS_KEY, AUTOMATIONS_KIND, isBusy, isInterrupted } from "./model";
 
@@ -857,6 +857,7 @@ export async function loadMoreRuns(backend: AutomationsBackend = defaultAutomati
 export function useAutomationsSync(backend: AutomationsBackend = defaultAutomationsBackend): void {
   const root = useProject((s) => s.project?.root);
   const trusted = useProject((s) => s.project?.trusted);
+  const session = useRemote((s) => s.session);
   useEffect(() => {
     void refreshAutomations(backend);
     if (!eventsSubscribed && isTauri() && typeof onIdeEvent === "function") {
@@ -865,7 +866,7 @@ export function useAutomationsSync(backend: AutomationsBackend = defaultAutomati
         void refreshAutomations(backend);
       });
     }
-  }, [root, trusted, backend]);
+  }, [root, trusted, session, backend]);
 }
 
 /** Returns the single latest non-archived task id per automation schedule (by runNumber, then updatedMs). */
