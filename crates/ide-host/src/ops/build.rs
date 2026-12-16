@@ -1497,15 +1497,20 @@ fn gradle_modules_cache() -> Option<PathBuf> {
     Some(home.join("caches/modules-2/files-2.1"))
 }
 
+fn safe_cache_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 fn catalog_dir_names(dir: &Path, prefix: &str) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<String> = entries
         .flatten()
         .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| {
-            name.starts_with(prefix) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        })
+        .filter(|name| name.starts_with(prefix) && safe_cache_name(name))
         .collect();
     out.sort();
     out
@@ -1535,7 +1540,9 @@ fn gradle_cache_options(
             }
         }
         CompletionKind::Name => {
-            if let Some(group) = &target.group {
+            if let Some(group) = &target.group
+                && safe_cache_name(group)
+            {
                 for artifact in catalog_dir_names(&root.join(group), &target.typed) {
                     out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
                 }
@@ -1593,17 +1600,35 @@ fn local_catalog_options(
                 }
             }
             CompletionKind::Module => {
-                if let Some((group, artifact_prefix)) = target.typed.split_once(':')
-                    && !group.is_empty()
-                {
-                    for option in local_options(
-                        repo,
-                        &synthetic(PomCompletionKind::ArtifactId, artifact_prefix.to_owned(), Some(group.to_owned())),
-                    ) {
-                        out.push(PomCompletionOption {
-                            label: format!("{group}:{}", option.label),
-                            detail: option.detail,
-                        });
+                if let Some((group, artifact_prefix)) = target.typed.split_once(':') {
+                    if !group.is_empty() {
+                        for option in local_options(
+                            repo,
+                            &synthetic(
+                                PomCompletionKind::ArtifactId,
+                                artifact_prefix.to_owned(),
+                                Some(group.to_owned()),
+                            ),
+                        ) {
+                            out.push(PomCompletionOption {
+                                label: format!("{group}:{}", option.label),
+                                detail: option.detail,
+                            });
+                        }
+                    }
+                } else if !target.typed.is_empty() {
+                    let groups =
+                        local_options(repo, &synthetic(PomCompletionKind::GroupId, target.typed.clone(), None));
+                    for group in groups.into_iter().take(8) {
+                        for option in local_options(
+                            repo,
+                            &synthetic(PomCompletionKind::ArtifactId, String::new(), Some(group.label.clone())),
+                        ) {
+                            out.push(PomCompletionOption {
+                                label: format!("{}:{}", group.label, option.label),
+                                detail: option.detail,
+                            });
+                        }
                     }
                 }
             }
@@ -1676,6 +1701,17 @@ fn remote_catalog_options(
                     {
                         for artifact in artifacts {
                             out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                        }
+                    }
+                }
+                if let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel) {
+                    for group in groups.into_iter().take(6) {
+                        if let Ok(artifacts) =
+                            cache.versions(&MavenCentralArtifacts { group: group.clone() }, "", cancel)
+                        {
+                            for artifact in artifacts {
+                                out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                            }
                         }
                     }
                 }
