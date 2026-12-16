@@ -108,24 +108,22 @@ function ContainingBranches({
           {branches.length > 0 && ` (${branches.length})`}: {!branches.length && tx("None")}
         </span>
         {branches.length > 1 && (
-          <span className={styles.containingBranchesTools}>
-            <IconButton
-              icon="sort"
-              size="small"
-              title="Sort Containing Branches"
-              aria-haspopup="menu"
-              onClick={(e) => menuBelow(e, sortMenu)}
-            />
-            {branches.length > FOLDED_BRANCHES && (
-              <button type="button" className={styles.linkButton} aria-expanded={all} onClick={() => setAll((v) => !v)}>
-                {all ? tx("Show less") : tx("Show all")}
-              </button>
-            )}
-          </span>
+          <IconButton
+            icon="sort"
+            size="small"
+            title="Sort Containing Branches"
+            aria-haspopup="menu"
+            onClick={(e) => menuBelow(e, sortMenu)}
+          />
+        )}
+        {branches.length > FOLDED_BRANCHES && (
+          <button type="button" className={styles.linkButton} aria-expanded={all} onClick={() => setAll((v) => !v)}>
+            {all ? tx("Show less") : tx("Show all")}
+          </button>
         )}
       </div>
       {shown.map((branch) => (
-        <div key={branch} className={styles.containingBranchRow}>
+        <div key={branch}>
           <button type="button" className={clsx(styles.linkButton, styles.branchLink)} onClick={() => goTo(branch)}>
             {branch}
           </button>
