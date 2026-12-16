@@ -115,6 +115,17 @@ async function openFileInParent(path: string, options?: OpenOptions): Promise<vo
   }
 }
 
+export function openFileFromSettings(path: string, options?: OpenOptions) {
+  void openFileInParent(path, options).catch((error: unknown) => {
+    notifications().notify({
+      level: "error",
+      title: t("app.window.openFailed", { name: basename(path) }),
+      body: error instanceof Error ? error.message : String(error),
+      key: `app.open:${path}`,
+    });
+  });
+}
+
 async function openInputInParent(input: EditorInput, options?: OpenOptions): Promise<void> {
   if (input.kind === "file" && input.path) {
     return openFileInParent(input.path, options);
@@ -138,14 +149,7 @@ export function installSettingsHost(): () => void {
     listen<null>(REQUEST_ACTIONS, send),
     listen<{ id: string; arg?: unknown }>(EXEC, ({ id, arg }) => void executeAction(id, arg)),
     listen<{ path: string; options?: OpenOptions }>(OPEN_FILE, ({ path, options }) => {
-      void openFileInParent(path, options).catch((error: unknown) => {
-        notifications().notify({
-          level: "error",
-          title: t("app.window.openFailed", { name: basename(path) }),
-          body: error instanceof Error ? error.message : String(error),
-          key: `app.open:${path}`,
-        });
-      });
+      openFileFromSettings(path, options);
     }),
     listen<{ input: EditorInput; options?: OpenOptions }>(OPEN_INPUT, ({ input, options }) => {
       void openInputInParent(input, options).catch((error: unknown) => {

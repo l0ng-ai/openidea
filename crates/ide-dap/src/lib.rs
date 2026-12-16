@@ -1488,8 +1488,17 @@ impl DebugManager {
             parent,
         });
         if let Some(echo) = launch_echo {
-            session
-                .emit(ide_core::event::DebugEvent::Output { category: "console".into(), output: format!("{echo}\n") });
+            // A JVM the IDE starts itself: its console line waits for the command actually run.
+            if session.request == "launch"
+                && (session.adapter == adapter::JAVA_ANALYZER || kotlin::is_kotlin(&session.adapter))
+            {
+                *session.launch_echo.lock() = Some(echo);
+            } else {
+                session.emit(ide_core::event::DebugEvent::Output {
+                    category: "console".into(),
+                    output: format!("{echo}\n"),
+                });
+            }
         }
         tokio::spawn(session::event_loop(self.me.clone(), session.clone(), incoming));
 
@@ -1507,6 +1516,8 @@ impl DebugManager {
             _ = cancel.cancelled() => ConfigOutcome::Cancelled,
             result = self.configure(&session, arguments, launch_after_configuration) => ConfigOutcome::Done(result),
         };
+        // An adapter can finish or fail startup without ever requesting a terminal.
+        session.print_launch_echo(None);
         match configured {
             ConfigOutcome::Done(Ok(())) => Ok(id),
             ConfigOutcome::Stopped => Err(IdeError::cancelled()),

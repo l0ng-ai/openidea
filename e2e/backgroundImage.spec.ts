@@ -4,11 +4,16 @@ import { expect, openFromTree, PROJECT, stubDesktop, test } from "./fixtures";
 
 type CmContent = HTMLElement & { cmTile: { view: EditorView } };
 
+// WebKit serializes a computed `-webkit-filter()` image as `filter()`.
+const FILTERED = /(?:-webkit-)?filter\(/;
+
+// The nearest background that draws an image: a gradient alone, such as the editor's
+// right margin guide on `.cm-content`, is not the workbench background image.
 async function paintedBackground(target: Locator) {
   return target.evaluate((el) => {
     for (let node: Element | null = el; node; node = node.parentElement) {
       const image = getComputedStyle(node).backgroundImage;
-      if (image !== "none") return image;
+      if (image.includes("url(")) return image;
     }
     return "none";
   });
@@ -116,11 +121,9 @@ test("the background image stays behind editor text and tool window labels", asy
       const backgroundImage = await paintedBackground(target);
       if (supportsColorMix) {
         expect(backgroundImage, `${surface} uses the layered rule on color-mix WebKit`).toContain("linear-gradient");
-        expect(backgroundImage, `${surface} does not use the cached -webkit-filter() background`).not.toContain(
-          "-webkit-filter",
-        );
+        expect(backgroundImage, `${surface} does not use the cached -webkit-filter() background`).not.toMatch(FILTERED);
       } else {
-        expect(backgroundImage, `${surface} uses the filter fallback before color-mix()`).toContain("-webkit-filter");
+        expect(backgroundImage, `${surface} uses the filter fallback before color-mix()`).toMatch(FILTERED);
       }
     }
   }
@@ -145,7 +148,7 @@ test("the background image stays behind editor text and tool window labels", asy
     const imageColor = [30, 180, 90].map((channel) => Math.round(255 + ((channel - 255) * 30) / 100));
     for (const [surface, target] of surfaces) {
       const backgroundImage = await paintedBackground(target);
-      expect(backgroundImage, `${surface} filter fallback is applied`).toContain("-webkit-filter");
+      expect(backgroundImage, `${surface} filter fallback is applied`).toMatch(FILTERED);
       const { imagePixels } = await paintedColors(target, imageColor);
       expect(imagePixels, `${surface} filter fallback paints the image before color-mix()`).toBeGreaterThan(0);
     }

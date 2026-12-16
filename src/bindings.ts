@@ -281,11 +281,6 @@ export const commands = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
-	/**
-	 *  The file open in the editor when the message was sent. Only a hint of where the user
-	 *  is looking; unlike `files`, its text is never embedded.
-	 */
-	editor?: EditorContext | null,
 } | null, IdeError>(__TAURI_INVOKE("agent_rollback", { task, turns, files })),
 	/**  Rollback: the task's changed files among `paths` (all without) back as `view` compares them. */
 	agentRollbackChanges: (task: string, paths: string[] | null, view: 
@@ -2870,6 +2865,8 @@ export const commands = {
 	 *  saved credentials, without writing anything.
 	 */
 	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
+	/**  Claim the warnings for this window, once per settings file across all windows of this host. */
+	settingsTakeWarnings: () => typedError<SettingsWarning[], IdeError>(__TAURI_INVOKE("settings_take_warnings")),
 	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
 	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
 	/**
@@ -5309,11 +5306,6 @@ export type AgentPrompt_Deserialize = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
-	/**
-	 *  The file open in the editor when the message was sent. Only a hint of where the user
-	 *  is looking; unlike `files`, its text is never embedded.
-	 */
-	editor?: EditorContext | null,
 };
 
 /**  A message to the agent: text, plus files to look at and images. */
@@ -5325,11 +5317,6 @@ export type AgentPrompt_Serialize = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
-	/**
-	 *  The file open in the editor when the message was sent. Only a hint of where the user
-	 *  is looking; unlike `files`, its text is never embedded.
-	 */
-	editor?: EditorContext | null,
 };
 
 export type AgentProvider = AgentProvider_Serialize | AgentProvider_Deserialize;
@@ -10739,15 +10726,6 @@ export type EditorConfigProps = {
 	maxLineLength: number | null,
 };
 
-/**  The editor state the user's message was sent from. */
-export type EditorContext = {
-	path: IpcPath,
-	/**  The file's tab was shown; `false` while another tab (this chat) was. */
-	visible: boolean,
-	/**  The editor holds changes that are not saved to the file. */
-	dirty: boolean,
-};
-
 /**  Editor › General (mouse, scrolling, soft wraps, virtual space, saving). */
 export type EditorGeneralSettings = {
 	/**  Change font size with ⌘ + mouse wheel. */
@@ -13671,6 +13649,13 @@ export type InterfaceMember = {
 
 /**  Why an in-flight turn stopped before completing. */
 export type InterruptionReason = "windowClose" | "quit" | "restart" | "backendUpgrade" | "backendStop" | "unexpectedExit" | "networkTimeout" | "cursorCapacity";
+
+/**  A value of a settings layer that doesn't deserialize: its key path and serde's message. */
+export type InvalidSetting = {
+	/**  Empty when the entire layer was ignored. */
+	path: string[],
+	message: string,
+};
 
 /**  Optional parts of the invalidation; the symbol index is always rebuilt. */
 export type InvalidateCachesOptions = {
@@ -19708,6 +19693,12 @@ export type SettingsSyncSettings = {
 	ui?: boolean,
 	/**  The list of installed plugins: missing ones are offered, never installed or removed. */
 	plugins?: boolean,
+};
+
+export type SettingsWarning = {
+	file: IpcPath,
+	scope: SettingsScope,
+	invalid: InvalidSetting[],
 };
 
 export type SettingsWindowInit = SettingsWindowInit_Serialize | SettingsWindowInit_Deserialize;

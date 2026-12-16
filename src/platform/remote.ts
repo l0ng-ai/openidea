@@ -67,7 +67,7 @@ export function encodeArgs(args: unknown): { json: string; channels: Map<number,
   return { json: JSON.stringify(plain), channels };
 }
 
-async function remoteInvoke(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<unknown> {
+export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   const { json, channels } = encodeArgs(args);
   if (cmd === "db_execute_stream" || cmd === "vcs_watch_commit_messages" || cmd.startsWith("docker_")) {
     // These callbacks are reached through onChannel; their own Tauri registrations are unused.
