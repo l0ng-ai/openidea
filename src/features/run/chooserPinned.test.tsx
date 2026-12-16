@@ -387,3 +387,15 @@ it("marks a configuration recent when a run or debug session starts", async () =
   await loadConfigs();
   expect(useRun.getState().recent[0]).toBe(`c${MAX_RECENT + 1}`);
 });
+
+it("keeps row keys unique when a configuration's id equals its type", () => {
+  const same = [config("phpunit", "phpunit"), config("other", "phpunit"), config("serve")];
+  for (const rows of [
+    buildRows(same, ""),
+    buildRows(same, "", null, [], ["serve"], [], true),
+    buildRows([...same, config("a"), config("b"), config("c"), config("d")], "", null, [], ["serve"], [], true),
+  ]) {
+    const keys = rows.map((r) => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  }
+});
