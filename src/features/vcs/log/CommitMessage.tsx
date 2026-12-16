@@ -123,11 +123,17 @@ function ContainingBranches({
         )}
       </div>
       {shown.map((branch) => (
-        <div key={branch}>
+        <div key={branch} className={styles.containingBranch}>
           <button type="button" className={clsx(styles.linkButton, styles.branchLink)} onClick={() => goTo(branch)}>
             {branch}
           </button>
-          <IconButton icon="copy" size="small" title="Copy Branch Name" onClick={() => void copyWithHint(branch)} />
+          <IconButton
+            icon="copy"
+            size="small"
+            className={styles.branchCopy}
+            title="Copy Branch Name"
+            onClick={() => void copyWithHint(branch)}
+          />
         </div>
       ))}
       {dropdown}
