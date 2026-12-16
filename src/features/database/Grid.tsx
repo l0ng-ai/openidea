@@ -603,13 +603,18 @@ export function Grid(props: GridProps) {
   });
   useEffect(() => registerCellGrid(scrollRef.current!, cellActions.current), []);
 
+  const copySelection = () => {
+    if (!sel) return;
+    if (props.copySelectedCells) void props.copySelectedCells(selectedRows(), selectedCols());
+    else void copy(copyFormat, false);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      if (props.copySelectedCells && sel) void props.copySelectedCells(selectedRows(), selectedCols());
-      else copy(copyFormat, false);
+      copySelection();
       return;
     }
     if (mod && e.key.toLowerCase() === "f" && props.onFind) {
@@ -721,7 +726,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     if (!sel) return;
     const items: MenuItem[] = [
-      { label: "Copy", shortcut: "⌘C", run: () => copy(copyFormat, false) },
+      { label: "Copy", shortcut: "⌘C", run: copySelection },
       {
         label: "Copy as",
         submenu: [
