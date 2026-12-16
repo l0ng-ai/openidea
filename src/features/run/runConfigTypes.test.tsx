@@ -100,6 +100,28 @@ describe("configuration types", () => {
     expect(newConfigOfType(typeFor("shell")!, [], template).emulateTerminal).toBe(false);
   });
 
+  it("keeps a CMake configuration's generated metadata when its arguments are edited (#10642)", () => {
+    const config = cfg("cmake:profile:target:main:build", {
+      kind: "cmake",
+      command: "cmake",
+      args: ["--build", "cmake-build-debug", "--target", "main", "--config", "Debug", "-j", "12"],
+      params: { cmakeProfile: "Debug", cmakeTargetKind: "EXECUTABLE", cmakeToolchain: "" },
+    });
+    const change = vi.fn();
+    render(
+      <ConfigForm config={config} all={[config]} type={undefined} errors={{}} onChange={change} modifyRequest={0} />,
+    );
+    fireEvent.change(screen.getByLabelText("Arguments"), {
+      target: { value: "--build cmake-build-debug --target main --config Debug -j 6" },
+    });
+    expect(change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        args: ["--build", "cmake-build-debug", "--target", "main", "--config", "Debug", "-j", "6"],
+        params: { cmakeProfile: "Debug", cmakeTargetKind: "EXECUTABLE", cmakeToolchain: "" },
+      }),
+    );
+  });
+
   it("shows the JAR fields, validates the path and edits shared working directory and environment", () => {
     const type = typeFor("jar-application")!;
     const config = newConfigOfType(type, []);
