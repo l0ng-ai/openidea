@@ -73,7 +73,7 @@ import {
 import { initProjectRoots, useDetectedRoots } from "@/platform/projectRoots";
 import { FormGroup, Row, SearchLabel, Section } from "../components/Form";
 import { detectSdks, forgetSdk, rememberSdk, useSdks, type SdkKind } from "./api";
-import { choosePath } from "@/platform/choosePath";
+import { choosePath, choosePaths } from "@/platform/choosePath";
 import { DownloadJdkDialog } from "./DownloadJdkDialog";
 import { SdkField, tildify, useDetected, useJdtlsJdk, useProjectSetting } from "./components";
 import styles from "./Sdk.module.css";
@@ -1432,23 +1432,28 @@ function LibrariesSection() {
     setRawLibs(next);
   };
 
+  /** The chosen roots, relative to the project when inside it. */
+  const chooseRoots = async (directory: boolean, allowDirectory: boolean, title: string) =>
+    (await choosePaths({ directory, allowDirectory, title, defaultPath: root ?? undefined })).map((picked) =>
+      root && inside(root, picked) ? relativePath(root, picked) : picked,
+    );
+
+  /** One library holding every chosen JAR or folder, named after the first. */
   const addLibrary = async (directory: boolean) => {
-    const picked = await choosePath({
+    const picked = await chooseRoots(
       directory,
-      allowDirectory: !directory,
-      title: directory ? tx("Select Classes Directory") : tx("JAR or Directory…"),
-      defaultPath: root ?? undefined,
-    });
-    if (!picked) return;
-    const rel = root && inside(root, picked) ? relativePath(root, picked) : picked;
+      !directory,
+      directory ? tx("Select Classes Directory") : tx("JAR or Directory…"),
+    );
+    if (!picked.length) return;
     const baseName =
-      picked
+      picked[0]!
         .split(/[\\/]/)
         .pop()
         ?.replace(/\.jar$/i, "") || "Library";
     const created: ProjectLibraryValid = {
       name: baseName,
-      classes: [rel],
+      classes: [...new Set(picked)],
       sources: [],
       javadocs: [],
       scope: "compile",
@@ -1478,17 +1483,9 @@ function LibrariesSection() {
 
   const appendPath = async (field: LibraryRootKind, directory: boolean, title: string) => {
     if (!current) return;
-    const picked = await choosePath({
-      directory,
-      allowDirectory: field === "classes" && !directory,
-      title,
-      defaultPath: root ?? undefined,
-    });
-    if (!picked) return;
-    const rel = root && inside(root, picked) ? relativePath(root, picked) : picked;
-    if (!current[field].includes(rel)) {
-      updateCurrent({ [field]: [...current[field], rel] });
-    }
+    const picked = await chooseRoots(directory, field === "classes" && !directory, title);
+    const added = picked.filter((rel, i) => !current[field].includes(rel) && picked.indexOf(rel) === i);
+    if (added.length) updateCurrent({ [field]: [...current[field], ...added] });
   };
 
   return (
