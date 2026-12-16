@@ -220,6 +220,17 @@ pub fn arguments(
         return vec!["format".into(), path];
     }
     if tool == "prettier" {
+        // Prettier infers the `angular` parser from a `*.component.html` stdin
+        // filename. Pinning `--parser html` overrides that inference and mangles
+        // Angular control-flow blocks (`@if`/`@for`) inside component templates,
+        // so only pin the parser when the filename cannot infer Angular.
+        let angular_template = config.parser == "html"
+            && file
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".component.html"));
+        if !angular_template {
+            args.extend(["--parser", config.parser.as_str()].map(OsString::from));
+        }
         args.extend(
             [
                 "--config-precedence",
@@ -231,18 +242,6 @@ pub fn arguments(
             ]
             .map(OsString::from),
         );
-        // Prettier infers the `angular` parser from a `*.component.html` stdin
-        // filename. Pinning `--parser html` overrides that inference and mangles
-        // Angular control-flow blocks (`@if`/`@for`) inside component templates,
-        // so only pin the parser when the filename cannot infer Angular.
-        let angular_template = config.parser == "html"
-            && file
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".component.html"));
-        if !angular_template {
-            args.extend(["--parser", config.parser.as_str()].map(OsString::from));
-        }
     }
     args.extend(["--stdin-filepath".into(), file.as_os_str().to_owned()]);
     if supports_range(tool, config)
@@ -679,17 +678,21 @@ mod tests {
     #[test]
     fn prettier_omits_the_html_parser_for_angular_component_templates() {
         let config = FormatterConfig { tool: "prettier".into(), parser: "html".into(), range: false };
-        let args: Vec<_> = arguments("prettier", &config, Path::new("/project/src/app/list.component.html"), 2, true, None, None)
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        // Prettier infers the `angular` parser from `*.component.html`; don't override it.
-        assert!(!args.contains(&"--parser".into()), "{args:?}");
-        let args: Vec<_> = arguments("prettier", &config, Path::new("/project/src/index.html"), 2, true, None, None)
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{args:?}");
+        for file in ["/project/src/app/list.component.html", "/project/src/app/List.COMPONENT.HTML"] {
+            let args: Vec<_> = arguments("prettier", &config, Path::new(file), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            // Prettier infers the `angular` parser from `*.component.html`; don't override it.
+            assert!(!args.contains(&"--parser".into()), "{file}: {args:?}");
+        }
+        for file in ["/project/src/index.html", "/project/src/page.shtml", "/project/src/page.html.tmpl"] {
+            let args: Vec<_> = arguments("prettier", &config, Path::new(file), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{file}: {args:?}");
+        }
     }
 
     #[test]
