@@ -60,10 +60,28 @@ export interface StashedPrompt {
   savedAtMs: number;
 }
 
-/** The last New Task settings of any project: what a project without its own starts with. */
 export const DRAFT_KEY = "openidea.agents.draft.v2";
-/** A project's own New Task settings, so each project keeps the agent last chosen there. */
-export const projectDraftKey = (location: string) => `${DRAFT_KEY}:${location}`;
+export const lastMemberKey = (location: string) => `${DRAFT_KEY}:member:${location}`;
+export const projectDraftKey = (location: string, member?: string | null) =>
+  `${DRAFT_KEY}:${JSON.stringify([location, member])}`;
+
+// Older versions stored the entire draft globally. Only the agent and model can
+// follow the user to another project: even a provider-specific mode may grant access.
+export function saveLastChoice(draft: Draft, modelId = "model") {
+  const model = draft.config[modelId];
+  save(DRAFT_KEY, { provider: draft.provider, modelId, config: model === undefined ? {} : { [modelId]: model } });
+}
+
+export function lastDraft(fallback: Partial<Draft> = {}): Draft {
+  const saved = load<Partial<Draft> & { modelId?: string }>(DRAFT_KEY, fallback);
+  const id = saved.modelId ?? "model";
+  const model = saved.config?.[id];
+  return savedDraft({
+    ...(saved.provider ? { provider: saved.provider } : {}),
+    config: typeof model === "string" ? { [id]: model } : {},
+  });
+}
+
 const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
 const MAX_SAVED_DRAFTS = 50;
