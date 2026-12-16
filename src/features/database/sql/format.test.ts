@@ -73,8 +73,14 @@ describe("formatSql", () => {
 
   it("keeps PostgreSQL array overlap intact across repeated formatting", () => {
     const sql = formatted("select 1 from t where tags && $1::int[];", "postgres");
-    expect(sql).toBe("select 1\nfrom t\nwhere tags && $1::int [ ];");
+    expect(sql).toBe("select 1\nfrom t\nwhere tags && $1::int[];");
     expect(formatted(sql, "postgres")).toBe(sql);
+  });
+
+  it("keeps PostgreSQL array types and subscripts written without spaces", () => {
+    expect(formatted("select a[1], a[1:2], '{1}'::text[] from t;", "postgres")).toBe(
+      "select a[1],\n       a[1:2],\n       '{1}'::text[]\nfrom t;",
+    );
   });
 
   it.each(["@>", "<@", "?|", "?&", "||"])("keeps PostgreSQL %s as a single operator", (op) => {
