@@ -85,6 +85,7 @@ import {
   applyChunk,
   arrowControls,
   chunkAt,
+  diffDocument,
   exposeHunkButtons,
   hoverRevert,
   hunkButtons,
@@ -150,6 +151,7 @@ import {
   commitLineTarget,
   EXCLUDE_COMMIT_LINES,
   INCLUDE_COMMIT_LINES,
+  inclusionBaseChanged,
   inclusionGutter,
   inclusionIcon,
   toggleFileInclusion,
@@ -354,9 +356,13 @@ const NO_CONTRIBUTIONS: DiffViewerContribution[] = [];
 /** A file without a language; one value, so finding none again doesn't rebuild the views. */
 const NO_LANGUAGE: Extension = [];
 
-/** The read-only revision document a `rev` side shows, so its pane navigates like an editor. */
+/**
+ * The read-only revision document a `rev` side shows, so its pane navigates like an editor. The
+ * host keeps one of a revision that moves (HEAD, a branch) on what it names now. An index side has
+ * none: its staged document is that pane's.
+ */
 function revisionUri(side: DiffSide, path: string): string | null {
-  if (side.type !== "rev") return null;
+  if (side.type !== "rev" || isIndex(side)) return null;
   const target = side.path ?? path;
   const repo = repoOf(target);
   if (!repo) return null;
@@ -812,6 +818,14 @@ function TwoPaneDiff({
     [reload],
   );
 
+  // Refresh: the host reads a revision pane's document again (no repository event may have come),
+  // the other sides reload here.
+  const refresh = () => {
+    if ((left.type === "rev" && attached?.a) || (right.type === "rev" && attached?.b))
+      void call(commands.vcsRefreshRevisionDocuments()).catch(() => {});
+    return reload();
+  };
+
   // Initial load and reload whenever repository state changes (staging, commits…).
   useEffect(() => {
     void reload();
@@ -1150,7 +1164,7 @@ function TwoPaneDiff({
             focusTracker("b"),
             findWatch("b"),
             keepEdits("b"),
-            includable ? inclusionGutter(path, textA, setFileInclusion) : [],
+            includable ? inclusionGutter(path, () => merge?.a.state.doc ?? diffDocument(textA), setFileInclusion) : [],
             canRevert && !includable ? hoverRevert((_v, i) => apply(i, "a")) : [],
           ],
         },
@@ -1169,6 +1183,15 @@ function TwoPaneDiff({
       });
       merge = mv;
       panes?.attach(mv);
+      // The left side's document moved on (the host read its revision again): the count and the
+      // include-in-commit gutter's base follow it.
+      const stop = attached.a?.subscribeExternalChanges(() =>
+        queueMicrotask(() => {
+          if (merge !== mv) return;
+          updateChunkInfo(true);
+          mv.b.dispatch({ effects: inclusionBaseChanged.of(null) });
+        }),
+      );
       views = {
         key: builtKey,
         unifiedOnLeft: false,
@@ -1177,6 +1200,8 @@ function TwoPaneDiff({
         merge: mv,
         panes,
         destroy: () => {
+          stop?.();
+          merge = null;
           panes?.destroy();
           mv.destroy();
         },
@@ -1213,7 +1238,7 @@ function TwoPaneDiff({
           single ? [] : unifiedLineNumbers(unifiedOnLeft),
           indexControls("b"),
           includable
-            ? inclusionGutter(path, textA, setFileInclusion, revert)
+            ? inclusionGutter(path, (v) => getOriginalDoc(v.state), setFileInclusion, revert)
             : revert
               ? unifiedRevertGutter(revert)
               : [],
@@ -1233,12 +1258,14 @@ function TwoPaneDiff({
         ],
       });
       const updateOriginal = (changes: ChangeSet) => {
-        view.dispatch({ effects: originalDocChangeEffect(view.state, changes) });
+        view.dispatch({ effects: [originalDocChangeEffect(view.state, changes), inclusionBaseChanged.of(null)] });
         updateChunkInfo(true);
       };
       const stop = unifiedOnLeft
         ? attached.b?.subscribeExternalChanges(updateOriginal)
-        : indexSide === "a" && stage?.subscribeChanges(updateOriginal);
+        : indexSide === "a"
+          ? stage?.subscribeChanges(updateOriginal)
+          : attached.a?.subscribeExternalChanges(updateOriginal);
       views = {
         key: builtKey,
         unifiedOnLeft,
@@ -2103,8 +2130,10 @@ function TwoPaneDiff({
   const editedB = edited[originOf("b", swapped)];
   const contentsA = attached?.a?.contents();
   const contentsB = attached?.b?.contents();
-  const attachedEolA = attached?.a?.lineEnding();
-  const attachedEolB = attached?.b?.lineEnding();
+  // Through the documents' store: a side's line separator can change without its text (the host
+  // read a moved revision again), and the badges and notices follow it.
+  const attachedEolA = useDocMeta((s) => attached?.a && (s[attached.a.path]?.lineEnding ?? attached.a.lineEnding()));
+  const attachedEolB = useDocMeta((s) => attached?.b && (s[attached.b.path]?.lineEnding ?? attached.b.lineEnding()));
   const liveA = !!attached?.a || stagedA;
   const liveB = !!attached?.b || stagedB;
   const indexText = indexState.text;
@@ -2360,7 +2389,7 @@ function TwoPaneDiff({
             icon="refresh"
             title="Refresh"
             size="small"
-            onClick={() => void (gitlink ? refreshNow() : reload())}
+            onClick={() => void (gitlink ? refreshNow() : refresh())}
           />
           <div className={styles.statusTools}>
             <span className={styles.count}>

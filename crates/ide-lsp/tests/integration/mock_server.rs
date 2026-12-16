@@ -13634,3 +13634,42 @@ async fn linked_gradle_builds_side_by_side_share_one_java_analyzer() {
     assert_eq!(h.mgr.servers().len(), 1);
     h.mgr.shutdown_all().await;
 }
+
+/// What a revision pane's document relies on when it is read again while a revision request on it
+/// runs: restoring with `check_busy` leaves that request its text, and the next request with the
+/// pane's new text swaps that text in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_revision_request_keeps_its_text_and_the_next_one_swaps_a_new_text_in() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "let working = 1;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+    s.respond("textDocument/definition", Value::Null);
+    let sent = || {
+        let changes = s.notified("textDocument/didChange");
+        changes.last().unwrap()["contentChanges"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            held.hold();
+        }
+        None
+    }));
+
+    let mgr = h.mgr.clone();
+    let click = tokio::spawn(async move { mgr.revision_definition(doc, "let old = 1;\n", Pos::new(0, 5)).await });
+    eventually(|| gate.entered()).await;
+    assert!(!h.mgr.restore_revision_path(&path, true, None));
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(sent(), "let old = 1;\n");
+    gate.open();
+    click.await.unwrap().unwrap();
+
+    h.mgr.revision_definition(doc, "let new = 1;\n", Pos::new(0, 5)).await.unwrap();
+    assert_eq!(sent(), "let new = 1;\n");
+    assert!(h.mgr.restore_revision_path(&path, true, None));
+    eventually(|| sent() == "let working = 1;\n").await;
+}

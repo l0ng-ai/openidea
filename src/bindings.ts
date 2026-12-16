@@ -3385,6 +3385,11 @@ export const commands = {
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
 	/**
+	 *  Reads the open revision documents of a revision that moves again (a diff's Refresh), as a
+	 *  repository change does, and returns once that read is done.
+	 */
+	vcsRefreshRevisionDocuments: () => typedError<null, IdeError>(__TAURI_INVOKE("vcs_refresh_revision_documents")),
+	/**
 	 *  Retry for unavailable repositories: drops the linked worktrees Git removed while the project
 	 *  knew them; a repository that is only unreachable stays and comes back by itself.
 	 */

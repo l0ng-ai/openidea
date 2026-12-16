@@ -15,8 +15,11 @@ use std::sync::Arc;
 #[command(trust = always)]
 pub async fn doc_open_virtual(host: &Host, window: &str, uri: String) -> IdeResult<DocumentInfo> {
     let project = host.project(window)?;
+    let revisions = project.revision_documents.clone();
+    // A repository change published while a revision is read finds no document to refresh yet.
+    let changes = uri.starts_with("git-revision:").then(|| revisions.changes());
     let content = crate::ops::lsp::virtual_document_content(host, window, &uri).await?;
-    blocking(move || {
+    let opened = blocking(move || {
         let vd = content.document;
         project.documents.open_virtual_from(
             &vd.uri,
@@ -28,7 +31,11 @@ pub async fn doc_open_virtual(host: &Host, window: &str, uri: String) -> IdeResu
             content.provider,
         )
     })
-    .await
+    .await?;
+    if let Some(changes) = changes {
+        revisions.refresh_if_changed_since(changes);
+    }
+    Ok(opened)
 }
 
 /// The language and CodeMirror mode `path` is shown with in an editor, without opening
@@ -68,7 +75,9 @@ pub async fn doc_set_encoding(
             (content.document, content.provider)
         };
         return host
-            .blocking(move || project.documents.replace_virtual_from(doc, &vd.text, &vd.encoding, vd.has_bom, provider))
+            .blocking(move || {
+                project.documents.reload_virtual_with_encoding(doc, &vd.text, &vd.encoding, vd.has_bom, provider)
+            })
             .await;
     }
     host.blocking(move || project.documents.set_encoding(doc, &encoding, reload)).await
