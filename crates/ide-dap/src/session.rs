@@ -1463,41 +1463,34 @@ fn shorten_java_analyzer_classpath_with(
     windows: bool,
     temp_dir: &Path,
 ) -> ide_core::IdeResult<Option<PathBuf>> {
-    // Explicit choices take precedence even on short command lines.
-    match args.get("shortenCommandLine").and_then(Value::as_str) {
-        Some("none" | "argfile") => return Ok(None),
-        Some("jarmanifest") => {
-            let class_paths = json_string_list(args, "classPaths");
-            if class_paths.is_empty() {
-                return Ok(None);
-            }
-            let jar = ide_run::java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
-            args["classPaths"] = json!([jar.to_string_lossy()]);
-            return Ok(Some(jar));
-        }
-        _ => {}
+    use ide_run::java_cmdline::{self, Shortening};
+    let requested = args.get("shortenCommandLine").and_then(Value::as_str).and_then(Shortening::parse);
+    if matches!(requested, Some(Shortening::None | Shortening::ArgFile)) {
+        return Ok(None);
     }
-    let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
     let class_paths = json_string_list(args, "classPaths");
-    let module_paths = json_string_list(args, "modulePaths");
-    let extra_len = json_args_len(args, "vmArgs")
-        + json_args_len(args, "args")
-        + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
-    let java = Path::new(java);
-    if !ide_run::java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
+    if class_paths.is_empty() {
         return Ok(None);
     }
-    // Run's automatic choice (IDEA's for a JDK 9+): an @argfile, which java-analyzer writes
-    // itself; a pathing jar on older or unknown JDKs and for non-ASCII paths.
-    let all = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
-    if ide_run::java_cmdline::choose(true, ide_run::java_cmdline::java_feature_version(java), &all)
-        == ide_run::java_cmdline::Shortening::ArgFile
-    {
-        args["shortenCommandLine"] = json!("argfile");
-        return Ok(None);
+    if requested.is_none() {
+        let java = Path::new(args.get("javaExec").and_then(Value::as_str).unwrap_or("java"));
+        let module_paths = json_string_list(args, "modulePaths");
+        let extra_len = json_args_len(args, "vmArgs")
+            + json_args_len(args, "args")
+            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
+        if !java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
+            return Ok(None);
+        }
+        let paths = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
+        if java_cmdline::choose(true, java_cmdline::java_feature_version(java), &paths) == Shortening::ArgFile {
+            args["shortenCommandLine"] = json!("argfile");
+            return Ok(None);
+        }
     }
-    let jar = ide_run::java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
+    let jar = java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
     args["classPaths"] = json!([jar.to_string_lossy()]);
+    // Newer adapters also implement jarmanifest. Don't wrap the jar a second time.
+    args["shortenCommandLine"] = json!("none");
     Ok(Some(jar))
 }
 
@@ -1929,7 +1922,7 @@ mod tests {
             unicode[key].as_array_mut().unwrap().push(serde_json::json!(r"C:\用户\lib.jar"));
             let jar = super::shorten_java_analyzer_classpath_with(&mut unicode, dir.path(), true, dir.path()).unwrap();
             assert!(jar.unwrap().is_file());
-            assert!(unicode.get("shortenCommandLine").is_none());
+            assert_eq!(unicode["shortenCommandLine"], "none");
         }
 
         // The configuration's choice: None and @argfile leave the line to java-analyzer, a JAR
@@ -1939,6 +1932,7 @@ mod tests {
             let mut args = serde_json::json!({ "mainClass": "com.example.App", "classPaths": classpath, "shortenCommandLine": choice });
             let jar = super::shorten_java_analyzer_classpath_with(&mut args, dir.path(), true, dir.path()).unwrap();
             assert_eq!(jar.is_some(), shortened, "{choice}");
+            assert_eq!(args["shortenCommandLine"], if shortened { "none" } else { choice });
             assert_eq!(
                 args["classPaths"].as_array().unwrap().len() == 1,
                 shortened || classpath.len() == 1,
