@@ -1,9 +1,12 @@
 {
   "1 memory read": "1 memory read",
   "API key limit": "API key limit",
+  "Additional command line parameters": "Additional command line parameters",
+  "Java Compiler": "Java Compiler",
   "Last update: {time}": "Last update: {time}",
   "Monthly limit": "Monthly limit",
   "Other models": "Other models",
+  "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.": "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.",
   "Plan usage": "Plan usage",
   "Refresh required": "Refresh required",
   "Show subscription limits reported by the agent in chat.": "Show subscription limits reported by the agent in chat.",
