@@ -1,5 +1,7 @@
 /** Growing comment field with optional mentions. Submit failures keep the current draft. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useStore } from "zustand";
+import { createCommentDraft, type CommentDraft } from "./commentDraft";
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { TextField, type TextFieldHandle } from "@/editor/TextField";
@@ -33,6 +35,7 @@ const NO_EXTRA_ACTIONS: CommentEditorAction[] = [];
 
 export interface CommentEditorProps {
   initialText?: string;
+  draft?: CommentDraft;
   /** The primary button: "Comment", "Reply", "Save Changes"… */
   submitLabel: string;
   /** "⌘⏎ to comment" and the like (translated by the caller). */
@@ -53,6 +56,8 @@ export interface CommentEditorProps {
   autoFocus?: boolean;
   /** Empty the field after a successful submit (new comments and replies). */
   clearOnSubmit?: boolean;
+  /** Keep the draft editable if the provider withdraws permission while it is open. */
+  submitDisabled?: boolean;
   /** Allows submitting an empty text (editing a review body to nothing is not allowed). */
   allowEmpty?: boolean;
   /** Called as the text changes (a diff's new comment keeps its draft). */
@@ -63,6 +68,7 @@ export interface CommentEditorProps {
 
 export function CommentEditor({
   initialText = "",
+  draft,
   submitLabel,
   submitHint,
   onSubmit,
@@ -76,14 +82,16 @@ export function CommentEditor({
   placeholder,
   autoFocus,
   clearOnSubmit,
+  submitDisabled,
   allowEmpty,
   onTextChange,
   focusRequest,
 }: CommentEditorProps) {
   const t = useTx();
-  const [text, setText] = useState(initialText);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [local] = useState(() => draft ?? createCommentDraft(initialText));
+  const fieldState = draft ?? local;
+  const { text, busy, error } = useStore(fieldState);
+  const setText = (text: string) => fieldState.setState({ text });
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const [active, setActive] = useState(0);
   const matches = mention && mentions ? mentions(mention.query) : [];
@@ -98,34 +106,32 @@ export function CommentEditor({
     view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
   }, [autoFocus, focusRequest]);
 
-  const canSubmit = !busy && (allowEmpty || !!text.trim());
+  const canSubmit = !busy && !submitDisabled && (allowEmpty || !!text.trim());
 
   const submit = async () => {
-    if (!canSubmit) return;
-    setBusy(true);
-    setError(null);
+    if (!canSubmit || fieldState.getState().busy) return;
+    fieldState.setState({ busy: true, error: null });
     try {
-      await onSubmit(text);
+      await onSubmit(fieldState.getState().text);
       if (clearOnSubmit) {
         setText("");
         onTextChange?.("");
       }
     } catch (e) {
-      setError(errorMessage(e));
+      fieldState.setState({ error: errorMessage(e) });
     } finally {
-      setBusy(false);
+      fieldState.setState({ busy: false });
     }
   };
 
   const runExtra = async (a: CommentEditorAction) => {
-    setBusy(true);
-    setError(null);
+    fieldState.setState({ busy: true, error: null });
     try {
       await a.onClick();
     } catch (e) {
-      setError(errorMessage(e));
+      fieldState.setState({ error: errorMessage(e) });
     } finally {
-      setBusy(false);
+      fieldState.setState({ busy: false });
     }
   };
 
@@ -178,7 +184,7 @@ export function CommentEditor({
     if (e.key === "Escape" && !e.defaultPrevented && onCancel) {
       e.preventDefault();
       e.stopPropagation();
-      onCancel();
+      if (!fieldState.getState().busy) onCancel();
       return true;
     }
     if (e.key === "Enter" && (isMacHost() ? e.metaKey : e.ctrlKey)) {

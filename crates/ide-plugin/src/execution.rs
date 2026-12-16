@@ -117,6 +117,73 @@ impl From<ContentDiff> for FileDiff {
     }
 }
 
+/// A complete replacement of the discussions for one immutable diff.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffReview {
+    pub can_comment: bool,
+    pub threads: Vec<ReviewThread>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewThread {
+    pub id: String,
+    pub side: ReviewSide,
+    /// Zero-based, inclusive range in the original side's text.
+    pub start: u32,
+    pub end: u32,
+    pub resolved: bool,
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    pub comments: Vec<ReviewComment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewComment {
+    pub author: String,
+    pub body: String,
+    pub date: String,
+}
+
+/// Actions are scoped to the key and path supplied when the diff opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DiffReviewAction {
+    /// Zero-based, inclusive range.
+    Comment {
+        side: ReviewSide,
+        start: u32,
+        end: u32,
+        body: String,
+    },
+    Reply {
+        thread: String,
+        body: String,
+    },
+    SetResolved {
+        thread: String,
+        resolved: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffReviewEvent {
+    pub request_id: String,
+    pub key: String,
+    pub path: String,
+    pub action: DiffReviewAction,
+}
+
 /// ContentTabReply data exchanged with the IDE.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
