@@ -51,9 +51,13 @@ pub async fn unity_run_tests(
     window: &str,
     mode: UnityTestMode,
     filter: Option<String>,
+    request: RequestId,
 ) -> IdeResult<UnityTestRun> {
     let project = host.project(window)?;
-    super::blocking(move || project.unity_pipeline.run_tests(mode, filter)).await
+    let cancel = host.begin_project_request(window, request);
+    let result = super::blocking(move || project.unity_pipeline.run_tests_with_cancel(mode, filter, &cancel)).await;
+    host.end_request(request);
+    result
 }
 
 /// Adds the OpenIDEA package to the Unity project's manifest, or raises its version. Unity installs

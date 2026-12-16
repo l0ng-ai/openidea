@@ -3222,7 +3222,7 @@ export const commands = {
 	 *  Runs Unity EditMode or PlayMode tests, optionally filtered by test name, follows their progress
 	 *  through Editor reloads, publishes failed tests to Problems and returns the completed run.
 	 */
-	unityRunTests: (mode: UnityTestMode, filter: string | null) => typedError<UnityTestRun, IdeError>(__TAURI_INVOKE("unity_run_tests", { mode, filter })),
+	unityRunTests: (mode: UnityTestMode, filter: string | null, request: RequestId) => typedError<UnityTestRun, IdeError>(__TAURI_INVOKE("unity_run_tests", { mode, filter, request })),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {

@@ -719,13 +719,24 @@ impl UnityPipeline {
     /// Runs the requested Unity test suite asynchronously, follows its progress through Editor
     /// reloads and publishes failed tests to Problems.
     pub fn run_tests(&self, mode: UnityTestMode, filter: Option<String>) -> IdeResult<UnityTestRun> {
-        self.run_tests_until(mode, filter, TEST_RUN_TIMEOUT, RECONNECT)
+        self.run_tests_with_cancel(mode, filter, &CancellationToken::new())
+    }
+
+    /// Like [`run_tests`], stopping the Editor run when `cancel` is cancelled.
+    pub fn run_tests_with_cancel(
+        &self,
+        mode: UnityTestMode,
+        filter: Option<String>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<UnityTestRun> {
+        self.run_tests_until(mode, filter, cancel, TEST_RUN_TIMEOUT, RECONNECT)
     }
 
     fn run_tests_until(
         &self,
         mode: UnityTestMode,
         filter: Option<String>,
+        cancel: &CancellationToken,
         timeout: Duration,
         reconnect: Duration,
     ) -> IdeResult<UnityTestRun> {
@@ -744,9 +755,10 @@ impl UnityPipeline {
         }
         let _guard = RunningGuard(&self.test_running);
 
-        let client = PipelineClient::for_project(&self.root)
+        let mut client = PipelineClient::for_project(&self.root)
             .ok_or_else(|| IdeError::unavailable("No Unity Editor Pipeline service has this project open"))?;
-        let run = UnityTestRun {
+        client.cancel = cancel.clone();
+        let mut run = UnityTestRun {
             mode,
             filter: filter.clone(),
             status: UnityTestRunStatus::Running,
@@ -757,11 +769,17 @@ impl UnityPipeline {
         };
         self.publish_test_errors(&[]);
         self.emit_tests(&run);
+        if cancel.is_cancelled() || self.closed.is_cancelled() {
+            return self.cancel_test_run(run);
+        }
 
         let started_at = Instant::now();
         let trigger = match client.start_tests(mode, filter.as_deref()) {
             Ok(value) => value,
             Err(error) => {
+                if cancel.is_cancelled() || self.closed.is_cancelled() {
+                    return self.cancel_test_run(run);
+                }
                 let message = error.to_string();
                 return self.fail_test_run(&run, message.clone(), error.into_ide());
             }
@@ -772,8 +790,8 @@ impl UnityPipeline {
 
         let mut last_seen = Instant::now();
         loop {
-            if self.closed.is_cancelled() {
-                return self.fail_test_run(&run, "cancelled".to_owned(), IdeError::cancelled());
+            if cancel.is_cancelled() || self.closed.is_cancelled() {
+                return self.cancel_test_run(run);
             }
             if !self.allowed() || !super::is_project(&self.root) {
                 let message = "Unity controls are disabled in Restricted Mode.";
@@ -785,7 +803,8 @@ impl UnityPipeline {
             }
 
             let mut status = None;
-            if let Some(client) = PipelineClient::for_project(&self.root) {
+            if let Some(mut client) = PipelineClient::for_project(&self.root) {
+                client.cancel = cancel.clone();
                 match client.test_status() {
                     Ok(value) => {
                         last_seen = Instant::now();
@@ -797,15 +816,18 @@ impl UnityPipeline {
             if let Some(value) = status {
                 let payload = parse_test_payload(&self.root, &value);
                 match payload.status.to_ascii_lowercase().as_str() {
-                    "running" | "" => {}
+                    "running" | "" => {
+                        if apply_test_progress(&mut run, &payload) {
+                            self.publish_test_errors(&run.results);
+                            self.emit_tests(&run);
+                        }
+                    }
                     "completed" => return self.finish_test_run(run, payload),
                     "cancelled" | "canceled" => {
-                        let mut run = run;
+                        apply_test_progress(&mut run, &payload);
                         run.status = UnityTestRunStatus::Cancelled;
                         run.message = Some(payload.message.unwrap_or_else(|| "Test run cancelled.".to_owned()));
-                        run.summary = payload.summary;
-                        run.results = payload.results;
-                        run.duration_ms = payload.duration_ms;
+                        self.publish_test_errors(&run.results);
                         self.emit_tests(&run);
                         return Ok(run);
                     }
@@ -826,17 +848,29 @@ impl UnityPipeline {
                 let message = "The Unity Editor disconnected before the tests finished".to_owned();
                 return self.fail_test_run(&run, message.clone(), IdeError::unavailable(message));
             }
-            let _ = self.wait(TEST_POLL, &self.closed);
+            self.wait_for_test(TEST_POLL, cancel);
         }
     }
 
     fn finish_test_run(&self, mut run: UnityTestRun, status: TestStatus) -> IdeResult<UnityTestRun> {
         run.status = UnityTestRunStatus::Completed;
-        run.summary = status.summary;
-        run.results = status.results;
+        if !status.results.is_empty() || run.results.is_empty() {
+            run.summary = status.summary;
+            run.results = status.results;
+        }
         run.duration_ms = status.duration_ms;
         run.message = status.message;
         self.publish_test_errors(&run.results);
+        self.hurry();
+        self.emit_tests(&run);
+        Ok(run)
+    }
+
+    fn cancel_test_run(&self, mut run: UnityTestRun) -> IdeResult<UnityTestRun> {
+        run.status = UnityTestRunStatus::Cancelled;
+        if run.message.is_none() {
+            run.message = Some("Test run cancelled.".to_owned());
+        }
         self.hurry();
         self.emit_tests(&run);
         Ok(run)
@@ -867,6 +901,17 @@ impl UnityPipeline {
             std::thread::sleep(end.saturating_duration_since(Instant::now()).min(RECOMPILE_POLL));
         }
         Ok(())
+    }
+
+    /// Waits for the next test poll, waking early when the run or the project is cancelled.
+    fn wait_for_test(&self, duration: Duration, cancel: &CancellationToken) {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            if cancel.is_cancelled() || self.closed.is_cancelled() {
+                break;
+            }
+            std::thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
+        }
     }
 
     fn publish_compiler_errors(&self, messages: &[String]) {
@@ -1116,6 +1161,24 @@ fn seconds_to_ms(seconds: f64) -> u64 {
     (seconds.max(0.0) * 1000.0).round() as u64
 }
 
+/// Folds partial results and counts from a running status poll into the run snapshot.
+fn apply_test_progress(run: &mut UnityTestRun, progress: &TestStatus) -> bool {
+    let before = run.clone();
+    if !progress.results.is_empty() && progress.results != run.results {
+        run.results.clone_from(&progress.results);
+    }
+    if progress.summary != UnityTestSummary::default() && progress.summary != run.summary {
+        run.summary = progress.summary;
+    }
+    if progress.duration_ms > 0 && progress.duration_ms != run.duration_ms {
+        run.duration_ms = progress.duration_ms;
+    }
+    if progress.message.is_some() && progress.message != run.message {
+        run.message.clone_from(&progress.message);
+    }
+    *run != before
+}
+
 fn completed_trigger_payload(trigger: &Value) -> Option<Value> {
     let nested = field(trigger, &["result"]).filter(|value| value.is_object());
     for candidate in std::iter::once(trigger).chain(nested) {
@@ -1141,8 +1204,8 @@ fn parse_test_payload(root: &Path, value: &Value) -> TestStatus {
     };
     let results = field(value, &["results"])
         .and_then(Value::as_array)
-        .map(|items| items.iter().map(|item| parse_test_case(root, item)).collect())
-        .unwrap_or_else(Vec::new);
+        .map(|items| items.iter().map(|item| parse_test_case(root, item)).collect::<Vec<_>>())
+        .unwrap_or_default();
     let summary = parse_test_summary(value, &results);
     TestStatus {
         status,

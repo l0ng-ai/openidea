@@ -742,6 +742,8 @@ export function targetConfig(
           : [target.path.join(".")];
       return { ...named(file.args), params: { ...file.params, testMethods: JSON.stringify(methods) } };
     }
+    case "unity-test":
+      return { ...named(file.args), params: { ...file.params, filter: target.path.join(".") } };
     case "npm":
     case "bun":
     case "deno":

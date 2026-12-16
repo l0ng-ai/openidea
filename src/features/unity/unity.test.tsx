@@ -1,14 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  IdeEvent,
-  ProjectInfo,
-  UnityEditorState,
-  UnityPipelineState,
-  UnityTestCase,
-  UnityTestMode,
-  UnityTestRun,
-} from "@/platform/ipc";
+import type { IdeEvent, ProjectInfo, UnityEditorState, UnityPipelineState } from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   listeners: new Map<string, Set<(e: never) => void>>(),
@@ -17,8 +9,6 @@ const mocks = vi.hoisted(() => ({
   pipelineState: vi.fn(),
   recompile: vi.fn(),
   cancel: vi.fn(),
-  runTests: vi.fn(),
-  prompt: vi.fn(),
   addPackage: vi.fn(),
   saveAll: vi.fn(() => Promise.resolve()),
   notify: vi.fn(),
@@ -34,7 +24,6 @@ vi.mock("@/platform/ipc", async (original) => {
       unityPipelineState: mocks.pipelineState,
       unityRecompileScripts: mocks.recompile,
       cancelRequest: mocks.cancel,
-      unityRunTests: mocks.runTests,
       unityAddPackage: mocks.addPackage,
     },
     onIdeEvent: (type: string, listener: (e: never) => void) => {
@@ -49,7 +38,6 @@ vi.mock("@/workbench/contributions", async (original) => ({
   editorService: () => ({ saveAll: mocks.saveAll }),
   notifications: () => ({ notify: mocks.notify }),
 }));
-vi.mock("@/workbench/inputDialogs", () => ({ promptInput: mocks.prompt }));
 
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { deferred } from "@/test/deferred";
@@ -60,8 +48,6 @@ import { useContributions, useStatusInfo } from "@/workbench/contributions";
 import { cancelTask, useTasks } from "@/workbench/tasks";
 import { activate } from "./index";
 import { UnityTitleItem } from "./UnityTitleItem";
-import { UnityTestsView } from "./UnityTestsView";
-import { useUnityTests } from "./tests";
 
 const ok = (data: unknown) => Promise.resolve({ status: "ok", data });
 const connected = (over: Partial<Extract<UnityEditorState, { kind: "connected" }>> = {}): UnityEditorState => ({
@@ -83,37 +69,6 @@ const pipelineConnected = (
   playMode: "stopped",
   compiling: false,
   domainReload: false,
-  ...over,
-});
-const testCase = (
-  fullName: string,
-  status: UnityTestCase["status"],
-  message: string | null = null,
-  stackTrace: string | null = null,
-): UnityTestCase => ({
-  fullName,
-  status,
-  durationMs: 25,
-  message,
-  stackTrace,
-  location: stackTrace ? { file: "/Game/Assets/Tests/PlayerTests.cs", line: 42, column: 1 } : null,
-});
-const testRun = (mode: UnityTestMode, filter: string | null, over: Partial<UnityTestRun> = {}): UnityTestRun => ({
-  mode,
-  filter,
-  status: "completed",
-  summary: { total: 2, passed: 1, failed: 1, skipped: 0, inconclusive: 0 },
-  results: [
-    testCase("Game.Tests.PlayerTests.PlayerMoves", "passed"),
-    testCase(
-      "Game.Tests.PlayerTests.PlayerDies",
-      "failed",
-      "Expected true",
-      "Game.Tests.PlayerTests.PlayerDies () (at Assets/Tests/PlayerTests.cs:42)",
-    ),
-  ],
-  durationMs: 750,
-  message: null,
   ...over,
 });
 const open = (root: string | null, unity = true, trusted = true) =>
@@ -142,7 +97,6 @@ beforeEach(() => {
   mocks.command.mockImplementation(() => ok(null));
   mocks.pipelineState.mockImplementation(() => ok({ kind: "notConnected" }));
   mocks.recompile.mockImplementation(() => ok({ kind: "completed" }));
-  mocks.runTests.mockImplementation((mode: UnityTestMode, filter: string | null) => ok(testRun(mode, filter)));
   dispose = activate();
 });
 afterEach(() => {
@@ -443,78 +397,5 @@ describe("Unity controls", () => {
     expect(mocks.notify).not.toHaveBeenCalled();
     open(null);
     expect(isActionEnabled(getAction("unity.addPackage")!)).toBe(false);
-  });
-
-  it("run Unity EditMode and PlayMode tests with an optional filter", async () => {
-    open("/Game");
-    expect(isActionEnabled(getAction("unity.runEditModeTests")!)).toBe(false);
-    expect(isActionEnabled(getAction("unity.runPlayModeTests")!)).toBe(false);
-    pipelineState(pipelineConnected());
-    expect(isActionEnabled(getAction("unity.runEditModeTests")!)).toBe(true);
-    expect(isActionEnabled(getAction("unity.runPlayModeTests")!)).toBe(true);
-
-    mocks.prompt.mockResolvedValue("PlayerMoves");
-    await executeAction("unity.filterTests");
-    expect(mocks.prompt).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Filter Unity Tests", label: "Test name:", initial: "" }),
-    );
-    expect(useUnityTests.getState().filter).toBe("PlayerMoves");
-
-    const pendingRun = deferred<{ status: "ok"; data: UnityTestRun }>();
-    mocks.runTests.mockImplementationOnce(() => pendingRun.promise);
-    const request = executeAction("unity.runEditModeTests");
-    await waitFor(() => expect(mocks.runTests).toHaveBeenLastCalledWith("editMode", "PlayerMoves"));
-    expect(useUnityTests.getState().run).toMatchObject({
-      mode: "editMode",
-      filter: "PlayerMoves",
-      status: "running",
-    });
-    pendingRun.resolve({ status: "ok", data: testRun("editMode", "PlayerMoves") });
-    await request;
-    expect(useUnityTests.getState().run?.status).toBe("completed");
-    expect(useUnityTests.getState().results.counts()).toMatchObject({ passed: 1, failed: 1 });
-
-    await executeAction("unity.runPlayModeTests");
-    expect(mocks.runTests).toHaveBeenLastCalledWith("playMode", "PlayerMoves");
-    await executeAction("unity.clearTestFilter");
-    expect(useUnityTests.getState().filter).toBe("");
-    await executeAction("unity.runEditModeTests");
-    expect(mocks.runTests).toHaveBeenLastCalledWith("editMode", null);
-  });
-
-  it("show Unity test progress and results and report a disconnect", async () => {
-    open("/Game");
-    pipelineState(pipelineConnected());
-    render(<UnityTestsView />);
-    expect(screen.getByText("Run EditMode or PlayMode tests from the Unity Editor")).toBeTruthy();
-
-    pipelineState(pipelineConnected());
-    emit({
-      type: "unityTests",
-      run: testRun("editMode", null, {
-        status: "running",
-        summary: { total: 0, passed: 0, failed: 0, skipped: 0, inconclusive: 0 },
-        results: [],
-        durationMs: 0,
-      }),
-    } as IdeEvent);
-    expect(screen.getByText("Running EditMode tests…")).toBeTruthy();
-    expect(screen.getByText("Waiting for test results…")).toBeTruthy();
-
-    emit({ type: "unityTests", run: testRun("editMode", null) } as IdeEvent);
-    expect(screen.getByText("PlayerMoves")).toBeTruthy();
-    fireEvent.mouseDown(screen.getByText("PlayerDies"));
-    fireEvent.click(screen.getByText("PlayerDies"));
-    const output = screen.getByLabelText("Test output");
-    expect(output.textContent).toContain("Expected true");
-    expect(output.textContent).toContain("Game.Tests.PlayerTests.PlayerDies () (at Assets/Tests/PlayerTests.cs:42)");
-
-    mocks.runTests.mockResolvedValueOnce({
-      status: "error",
-      error: { kind: "unavailable", message: "The Unity Editor disconnected before the tests finished" },
-    });
-    await executeAction("unity.runPlayModeTests");
-    expect(useUnityTests.getState().run?.status).toBe("failed");
-    expect(await screen.findAllByText("The Unity Editor disconnected before the tests finished")).not.toHaveLength(0);
   });
 });

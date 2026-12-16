@@ -782,7 +782,13 @@ fn reports_a_disconnect_while_polling_tests_and_recovers_for_the_next_run() {
     let closed = CancellationToken::new();
     let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
     let error = pipeline
-        .run_tests_until(UnityTestMode::PlayMode, None, Duration::from_secs(2), Duration::from_millis(150))
+        .run_tests_until(
+            UnityTestMode::PlayMode,
+            None,
+            &CancellationToken::new(),
+            Duration::from_secs(2),
+            Duration::from_millis(150),
+        )
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Unavailable);
     assert_eq!(error.message, "The Unity Editor disconnected before the tests finished");
@@ -861,4 +867,133 @@ fn completed_compile_with_compilation_failed_is_a_failure() {
         opened.pipeline.recompile_scripts(&CancellationToken::new()).unwrap(),
         UnityRecompileResult::Failed { errors: 1 }
     );
+}
+
+#[test]
+fn emits_test_progress_incrementally_as_results_arrive() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([
+            json!({
+                "status": "running",
+                "results": [{"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25}],
+            }),
+            json!({
+                "status": "completed",
+                "duration": 0.5,
+                "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "inconclusive": 0},
+                "results": [
+                    {"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25},
+                    {
+                        "fullName": "Game.Tests.PlayerTests.PlayerDies",
+                        "status": "Failed",
+                        "duration": 0.25,
+                        "message": "Expected true",
+                    },
+                ],
+            }),
+        ]);
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let run = pipeline.run_tests(UnityTestMode::EditMode, None).unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.results.len(), 2);
+    let emitted = events.tests.lock();
+    assert_eq!(emitted[0].status, UnityTestRunStatus::Running);
+    assert!(emitted[0].results.is_empty());
+    let partial = emitted
+        .iter()
+        .find(|run| run.status == UnityTestRunStatus::Running && run.results.len() == 1)
+        .expect("the running snapshot with the first result was emitted");
+    assert_eq!(partial.results[0].full_name, "Game.Tests.PlayerTests.PlayerMoves");
+    assert_eq!(emitted.last().unwrap().status, UnityTestRunStatus::Completed);
+    assert_eq!(emitted.last().unwrap().results.len(), 2);
+}
+
+#[test]
+fn cancelling_a_test_request_emits_cancelled_and_keeps_partial_results() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        let running = json!({
+            "status": "running",
+            "results": [{"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25}],
+        });
+        state.test_statuses = VecDeque::from([running.clone()]);
+        state.last_test_status = running;
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let cancel = CancellationToken::new();
+    let worker = {
+        let pipeline = pipeline.clone();
+        let token = cancel.clone();
+        std::thread::spawn(move || pipeline.run_tests_with_cancel(UnityTestMode::EditMode, None, &token))
+    };
+    eventually(
+        || events.tests.lock().iter().any(|run| run.status == UnityTestRunStatus::Running && run.results.len() == 1),
+        || "the first test result to arrive".into(),
+    );
+    cancel.cancel();
+    let run = worker.join().unwrap().unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Cancelled);
+    assert_eq!(run.results.len(), 1);
+    let emitted = events.tests.lock();
+    assert_eq!(emitted.last().unwrap().status, UnityTestRunStatus::Cancelled);
+    assert!(emitted.iter().all(|run| run.status != UnityTestRunStatus::Failed));
+    drop(emitted);
+
+    // The next run is not blocked by the cancelled one.
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([json!({
+            "status": "completed",
+            "duration": 0.1,
+            "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "inconclusive": 0},
+            "results": [{"fullName": "Game.Tests.EditModeTest", "status": "Passed", "duration": 0.1}],
+        })]);
+    }
+    let run = pipeline.run_tests(UnityTestMode::EditMode, None).unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+}
+
+#[test]
+fn closing_the_project_during_a_test_run_emits_cancelled() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([json!({"status": "running"})]);
+        state.last_test_status = json!({"status": "running"});
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let worker = {
+        let pipeline = pipeline.clone();
+        std::thread::spawn(move || pipeline.run_tests(UnityTestMode::EditMode, None))
+    };
+    eventually(
+        || server.state.lock().requests.iter().any(|request| request["command"] == "script test_status"),
+        || "the test status poll".into(),
+    );
+    closed.cancel();
+    let run = worker.join().unwrap().unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Cancelled);
+    assert_eq!(events.tests.lock().last().unwrap().status, UnityTestRunStatus::Cancelled);
 }

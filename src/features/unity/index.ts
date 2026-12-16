@@ -2,7 +2,6 @@
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { lazyComponent } from "@/ui";
 import {
   registerStatusItem,
   registerTitleItem,
@@ -11,7 +10,6 @@ import {
 } from "@/workbench/contributions";
 import { UnityProjectModelView } from "./UnityProjectModelView";
 import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
-import { UNITY_TESTS, clearUnityTestFilter, promptUnityTestFilter, runUnityTests, watchUnityTests } from "./tests";
 import {
   CAN_PLAY,
   CONNECTED,
@@ -63,7 +61,6 @@ function trackProject(): () => void {
             order: 32,
             component: UnityProjectModelView,
           }),
-          watchUnityTests(),
           registerTitleItem({
             id: "unity.controls",
             title: "Unity Editor",
@@ -156,50 +153,6 @@ export function activate(): () => void {
         run: recompileScripts,
       },
       {
-        id: "unity.runEditModeTests",
-        title: "Run Unity EditMode Tests",
-        description: "Runs the Unity EditMode tests in the connected Unity Editor",
-        category: "Unity",
-        icon: "run",
-        when: PIPELINE_CONNECTED,
-        visibleWhen: PROJECT,
-        keywords: ["test", "editmode", "unity"],
-        run: () => runUnityTests("editMode"),
-      },
-      {
-        id: "unity.runPlayModeTests",
-        title: "Run Unity PlayMode Tests",
-        description: "Runs the Unity PlayMode tests in the connected Unity Editor",
-        category: "Unity",
-        icon: "run",
-        when: PIPELINE_CONNECTED,
-        visibleWhen: PROJECT,
-        keywords: ["test", "playmode", "unity"],
-        run: () => runUnityTests("playMode"),
-      },
-      {
-        id: "unity.filterTests",
-        title: "Filter Unity Tests",
-        description: "Sets the test name filter for Unity test runs",
-        category: "Unity",
-        icon: "filter",
-        when: PROJECT,
-        visibleWhen: PROJECT,
-        keywords: ["test", "filter", "unity"],
-        run: promptUnityTestFilter,
-      },
-      {
-        id: "unity.clearTestFilter",
-        title: "Clear Unity Test Filter",
-        description: "Runs all Unity tests regardless of their name",
-        category: "Unity",
-        icon: "close",
-        when: PROJECT,
-        visibleWhen: PROJECT,
-        keywords: ["test", "filter", "unity"],
-        run: clearUnityTestFilter,
-      },
-      {
         id: "unity.addPackage",
         title: "Add or Update OpenIDEA Package",
         description: "Adds the OpenIDEA package to the Unity project's manifest, or raises its version",
@@ -210,15 +163,6 @@ export function activate(): () => void {
         run: addPackage,
       },
     ]),
-    registerToolWindow({
-      id: UNITY_TESTS,
-      title: "Unity Tests",
-      icon: "toolwindow-unit-tests",
-      anchor: "bottom",
-      stripe: "onUse",
-      order: 8,
-      component: lazyComponent(() => import("./UnityTestsView").then((m) => m.UnityTestsView)),
-    }),
     trackProject(),
   ];
   return () => disposers.forEach((d) => d());

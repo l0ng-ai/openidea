@@ -644,7 +644,15 @@ async fn pipeline_test_run_emits_progress_and_publishes_failures() {
     host.open_project("main", &root).unwrap();
     host.set_project_trust(&root, true, false).await.unwrap();
 
-    let run = ops::unity::unity_run_tests(&host, "main", UnityTestMode::EditMode, Some("Player".into())).await.unwrap();
+    let run = ops::unity::unity_run_tests(
+        &host,
+        "main",
+        UnityTestMode::EditMode,
+        Some("Player".into()),
+        ide_core::RequestId(3),
+    )
+    .await
+    .unwrap();
     assert_eq!(run.mode, UnityTestMode::EditMode);
     assert_eq!(run.filter.as_deref(), Some("Player"));
     assert_eq!(run.status, UnityTestRunStatus::Completed);
@@ -652,10 +660,11 @@ async fn pipeline_test_run_emits_progress_and_publishes_failures() {
     assert_eq!(run.summary.failed, 1);
     assert_eq!(run.results[1].status, UnityTestOutcome::Failed);
     assert_eq!(run.results[1].location.as_ref().unwrap().line, 42);
-    let emitted = tests.lock().unwrap();
-    assert_eq!(emitted.first().unwrap().status, UnityTestRunStatus::Running);
-    assert_eq!(emitted.iter().filter(|run| run.status == UnityTestRunStatus::Completed).count(), 1);
-    drop(emitted);
+    {
+        let emitted = tests.lock().unwrap();
+        assert_eq!(emitted.first().unwrap().status, UnityTestRunStatus::Running);
+        assert_eq!(emitted.iter().filter(|run| run.status == UnityTestRunStatus::Completed).count(), 1);
+    }
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -674,5 +683,13 @@ async fn pipeline_test_run_emits_progress_and_publishes_failures() {
         assert!(std::time::Instant::now() < deadline, "failed test diagnostics not published");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    // Cancelling the request stops the run and reports the Cancelled status instead of a failure.
+    let cancelled = ide_core::RequestId(4);
+    host.cancel_request(cancelled);
+    let run = ops::unity::unity_run_tests(&host, "main", UnityTestMode::PlayMode, None, cancelled).await.unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Cancelled);
+    assert_eq!(run.mode, UnityTestMode::PlayMode);
+    assert_eq!(tests.lock().unwrap().last().unwrap().status, UnityTestRunStatus::Cancelled);
     host.close_project("main");
 }

@@ -7775,5 +7775,12 @@
   "Unity tests failed to run": "Unity tests failed to run",
   "Unity tests were cancelled": "Unity tests were cancelled",
   "Run EditMode or PlayMode tests from the Unity Editor": "Run EditMode or PlayMode tests from the Unity Editor",
-  "Unity Tests": "Unity Tests"
+  "Unity Tests": "Unity Tests",
+  "Unity EditMode Tests": "Unity EditMode Tests",
+  "Unity PlayMode Tests": "Unity PlayMode Tests",
+  "EditMode": "EditMode",
+  "PlayMode": "PlayMode",
+  "Test name filter": "Test name filter",
+  "Namespace.Class.Method": "Namespace.Class.Method",
+  "Runs the tests whose name contains this text; empty runs the whole suite": "Runs the tests whose name contains this text; empty runs the whole suite"
 }

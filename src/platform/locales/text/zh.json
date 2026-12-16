@@ -14598,5 +14598,12 @@
   "Unity tests failed to run": "Unity 测试运行失败",
   "Unity tests were cancelled": "Unity 测试已取消",
   "Run EditMode or PlayMode tests from the Unity Editor": "从 Unity 编辑器运行编辑模式或播放模式测试",
-  "Unity Tests": "Unity 测试"
+  "Unity Tests": "Unity 测试",
+  "Unity EditMode Tests": "Unity 编辑模式测试",
+  "Unity PlayMode Tests": "Unity 播放模式测试",
+  "EditMode": "编辑模式",
+  "PlayMode": "播放模式",
+  "Test name filter": "测试名称筛选器",
+  "Namespace.Class.Method": "Ns.Class.Method",
+  "Runs the tests whose name contains this text; empty runs the whole suite": "运行名称包含此文本的测试；留空则运行整个测试套件"
 }
