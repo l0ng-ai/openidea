@@ -11,6 +11,10 @@ import type { OutlineItem, SymbolKind } from "@/platform/ipc";
 import {
   PathViews,
   attributeNames,
+  baseTypes,
+  buildOutput,
+  codeMention,
+  scanAll,
   isApplicationProject,
   outside,
   referencesVerdict,
@@ -270,6 +274,11 @@ describe("unused C# types", () => {
     expect(declaration("Guarded").exported).toBe(false);
   });
 
+  it("depends on the project only through exported types, so the rest is worked out once per text", () => {
+    for (const d of declarations)
+      expect(usedImplicitly(d, text, true), d.name).toBe(d.exported || usedImplicitly(d, text, false));
+  });
+
   it("leaves alone types found by assembly scanning and DI conventions", () => {
     for (const name of [
       "MappingProfile",
@@ -343,9 +352,10 @@ describe("unused C# types", () => {
     expect(usedImplicitly(declaration("Plain"), text, false)).toBe(false);
   });
 
-  it("reads the header up to the body, attributes included", () => {
-    expect(declaration("Marked").header).toContain("[UsedImplicitly]");
-    expect(declaration("CouponIssueActionService").header).toContain(": ICouponIssueActionService");
+  it("reads the attributes, modifiers and base list up to the body", () => {
+    expect(declaration("Marked").attributes).toEqual(["UsedImplicitly"]);
+    expect(declaration("Marked").modifiers).toMatch(/^sealed class\s*$/);
+    expect(declaration("CouponIssueActionService").tail).toContain(": ICouponIssueActionService");
     const t = declaration("CouponIssueActionService");
     expect(text.sliceString(t.bodyFrom, t.to)).toContain("nameof(CouponIssueActionService)");
   });
@@ -353,18 +363,18 @@ describe("unused C# types", () => {
   it("does not count references inside the type itself", () => {
     const t = declaration("CouponIssueActionService");
     const isOutside = outside("/p/A.cs", t);
-    expect(isOutside(location("/p/A.cs", t.startLine + 2))).toBe(false);
-    expect(isOutside(location("/p/A.cs", t.endLine + 3))).toBe(true);
-    expect(isOutside(location("/p/B.cs", t.startLine + 2))).toBe(true);
+    expect(isOutside(location("/p/A.cs", t.range.start.line + 2))).toBe(false);
+    expect(isOutside(location("/p/A.cs", t.range.end.line + 3))).toBe(true);
+    expect(isOutside(location("/p/B.cs", t.range.start.line + 2))).toBe(true);
   });
 
   it("says nothing when the references search is incomplete", () => {
     const t = declaration("CouponIssueActionService");
     expect(referencesVerdict(references([], "indexing"), "/p/A.cs", t)).toBe("unknown");
     expect(referencesVerdict(references([], "tooManyFiles"), "/p/A.cs", t)).toBe("unknown");
-    expect(referencesVerdict(references([location("/p/A.cs", t.startLine + 2)]), "/p/A.cs", t)).toBe("unused");
+    expect(referencesVerdict(references([location("/p/A.cs", t.range.start.line + 2)]), "/p/A.cs", t)).toBe("unused");
     expect(referencesVerdict(references([location("/p/B.cs", 3)]), "/p/A.cs", t)).toBe("used");
-    expect(unusedDiagnostic(t)).toMatchObject({ severity: "warning", unnecessary: true });
+    expect(unusedDiagnostic(t)).toMatchObject({ severity: "info", unnecessary: true });
   });
 
   it("is an inspection the profile can turn off", () => {
@@ -429,5 +439,154 @@ describe("diagnostics lifetime", () => {
     // Removing an editor twice, or one never added, clears nothing.
     expect(views.remove("/p/Old.cs", "only")).toBe(false);
     expect(views.remove("/p/New.cs", "other")).toBe(false);
+  });
+});
+
+describe("declarations as the language server reports them", () => {
+  const src = String.raw`[Description("a [b] c")] internal class Described { }
+class Repo<T> where T : class { }
+class A { } class B { A a; }`;
+  const doc = Text.of(src.split("\n"));
+  const p = (offset: number) => {
+    const line = doc.lineAt(offset);
+    return { line: line.number - 1, col: offset - line.from };
+  };
+  /** Roslyn's outline item: the range starts at the attributes, the name may carry type parameters. */
+  const outlined = (name: string, header: string, identifier: string): OutlineItem => {
+    const from = src.indexOf(header);
+    const at = src.indexOf(identifier, from);
+    return {
+      name,
+      detail: null,
+      kind: "class",
+      range: { start: p(from), end: p(src.indexOf("}", from) + 1) },
+      selection_range: { start: p(at), end: p(at + identifier.length) },
+      children: [],
+    };
+  };
+  const [described, repo, a] = typeDeclarations(
+    [
+      outlined("Described", "[Description", "Described"),
+      outlined("Repo<T>", "class Repo", "Repo"),
+      outlined("A", "class A", "A"),
+      outlined("B", "class B", "B"),
+    ],
+    doc,
+  );
+  const location = (path: string, offset: number): Location => ({
+    path,
+    uri: null,
+    range: { start: p(offset), end: p(offset + 1) },
+  });
+
+  it("names a generic type by its identifier, as edits and text searches see it", () => {
+    expect(repo!.name).toBe("Repo");
+    expect(repo!.tail).toContain("where T : class");
+  });
+
+  it("reads the modifiers past attributes with brackets in their arguments", () => {
+    expect(described!.attributes).toEqual(["Description"]);
+    expect(described!.modifiers.trim()).toBe("internal class");
+    expect(described!.exported).toBe(false);
+    expect(usedImplicitly(described!, doc, false)).toBe(false);
+  });
+
+  it("tells a usage from the declaration on the same line, and compares Windows paths without case", () => {
+    expect(outside("/p/A.cs", a!)(location("/p/A.cs", src.indexOf("A a;")))).toBe(true);
+    expect(outside("/p/A.cs", a!)(location("/p/A.cs", src.indexOf("A {")))).toBe(false);
+    expect(outside("C:\\p\\A.cs", a!)(location("c:/p/A.cs", src.indexOf("A {")))).toBe(false);
+  });
+
+  it("reads attribute lists past verbatim strings and comparisons", () => {
+    expect(attributeNames(String.raw`[Description(@"C:\"), UsedImplicitly]`)).toEqual([
+      "Description",
+      "UsedImplicitly",
+    ]);
+    expect(attributeNames('[Description(@"say ""hi"""), UsedImplicitly]')).toEqual(["Description", "UsedImplicitly"]);
+    expect(attributeNames("[DefaultValue(A > B), UsedImplicitly]")).toEqual(["DefaultValue", "UsedImplicitly"]);
+  });
+
+  it("reads project SDKs in single quotes", () => {
+    expect(isApplicationProject("<Project Sdk='Microsoft.NET.Sdk.Worker'></Project>")).toBe(true);
+  });
+});
+
+describe("far-reaching edits", () => {
+  const farReaching = (line: string) => {
+    const before = Text.of(["class A", "{", "}"]);
+    const changes = ChangeSet.of([{ from: before.line(2).to, insert: `\n${line}` }], before.length);
+    return touched(before, changes.apply(before), changes).farReaching;
+  };
+
+  it("a using directive resolves names of the whole file, a using statement does not", () => {
+    expect(farReaching("using static System.Math;")).toBe(true);
+    expect(farReaching("global using System.Linq;")).toBe(true);
+    expect(farReaching("using Json = System.Text.Json;")).toBe(true);
+    expect(farReaching("using Map = System.Collections.Generic.Dictionary<string, int>;")).toBe(true);
+    expect(farReaching("    using var stream = Open();")).toBe(false);
+    expect(farReaching("    using (var stream = Open())")).toBe(false);
+    expect(farReaching("    using FileStream stream = Open();")).toBe(false);
+  });
+
+  it("a region is no directive that hides code, a verbatim interpolated string spans lines", () => {
+    expect(farReaching("#region Fields")).toBe(false);
+    expect(farReaching("#endregion")).toBe(false);
+    expect(farReaching("#if DEBUG")).toBe(true);
+    expect(farReaching('var s = @$"')).toBe(true);
+  });
+});
+
+describe("build output", () => {
+  it("is what a build or restore writes under bin/ and obj/, on any platform", () => {
+    expect(buildOutput("/p/App/obj/Debug/net9.0/App.AssemblyInfo.cs")).toBe(true);
+    expect(buildOutput("/p/App/obj/App.csproj.nuget.g.props")).toBe(true);
+    expect(buildOutput("C:\\p\\App\\bin\\Debug\\appsettings.json")).toBe(true);
+    expect(buildOutput("/p/App/Bin/App.dll.config")).toBe(true);
+    expect(buildOutput("/p/App/Services/Binder.cs")).toBe(false);
+    expect(buildOutput("/p/App/objects/Order.cs")).toBe(false);
+    expect(buildOutput("/p/App/App.csproj")).toBe(false);
+  });
+});
+
+describe("assembly scanning", () => {
+  it("reads the bases past type parameters, a primary constructor and constraints", () => {
+    expect(baseTypes(" : IPlugin, global::App.IDisposable ")).toEqual(["IPlugin", "IDisposable"]);
+    expect(baseTypes("<T>(Dictionary<string, int> map) : Repo<T, int>, IRepo<T> where T : class, new() ")).toEqual([
+      "Repo",
+      "IRepo",
+    ]);
+    expect(baseTypes('([property: JsonPropertyName("id")] int Id) : Entity')).toEqual(["Entity"]);
+    expect(baseTypes("<T> where T : IComparable<T> ")).toEqual([]);
+    expect(baseTypes(" ")).toEqual([]);
+  });
+
+  it("finds a type through the base a scan filters by, on either side of the filter", () => {
+    const found = (line: string) => new RegExp(codeMention("CsvExporter", ["IExporter", "ExporterBase"])).test(line);
+    expect(found(".Where(t => typeof(IExporter).IsAssignableFrom(t))")).toBe(true);
+    expect(found(".Where(t => t.IsSubclassOf(typeof(ExporterBase)))")).toBe(true);
+    expect(found(".AddClasses(c => c.AssignableTo<IExporter>())")).toBe(true);
+    expect(found(".Where(t => t.GetInterfaces().Contains(typeof(IExporter)))")).toBe(true);
+    expect(found('Type.GetType("App.CsvExporter")')).toBe(true);
+    expect(found("IExporter exporter = Create();")).toBe(false);
+    expect(found(".Where(t => typeof(IImporter).IsAssignableFrom(t))")).toBe(false);
+    expect(new RegExp(codeMention("Plain", [])).test(".Where(t => typeof(Plain).IsAssignableFrom(t))")).toBe(false);
+  });
+
+  it("knows registrations of every class of an assembly from filtered ones", () => {
+    expect(
+      scanAll.test("services.Scan(s => s.FromAssemblyOf<Program>().AddClasses().AsImplementedInterfaces());"),
+    ).toBe(true);
+    expect(scanAll.test("s.AddClasses(publicOnly: false)")).toBe(true);
+    expect(scanAll.test("builder.RegisterAssemblyTypes(typeof(Program).Assembly);")).toBe(true);
+    expect(scanAll.test(".AddClasses(c => c.AssignableTo<IService>())")).toBe(false);
+  });
+
+  it("an edit of a scanning line can make any type of its base used", () => {
+    const before = Text.of(["class A", "{", "}"]);
+    const changes = ChangeSet.of(
+      [{ from: before.line(2).to, insert: "\n    var t = typeof(IPlugin).IsAssignableFrom(x);" }],
+      before.length,
+    );
+    expect(touched(before, changes.apply(before), changes).farReaching).toBe(true);
   });
 });
