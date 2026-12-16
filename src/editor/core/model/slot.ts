@@ -284,10 +284,17 @@ export class EditorSlot {
         // Gutters sit outside the content DOM. Gutter extensions with their own menu (breakpoints,
         // annotations) handle the event first and prevent its default.
         const onContextMenu = (e: MouseEvent) => {
-          if (e.defaultPrevented || !inGutterMenuArea(e.target)) return;
-          e.preventDefault();
-          const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
-          showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
+          if (e.defaultPrevented) return;
+          if (inGutterMenuArea(e.target)) {
+            e.preventDefault();
+            const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
+            showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
+            return;
+          }
+          // Blank editor space outside the content DOM (below the last line, beside a short
+          // line) still belongs to the editor menu, not the generic text-field menu.
+          if (view.contentDOM.contains(e.target as Node)) return;
+          this.host.onContextMenu(this, e);
         };
         view.dom.addEventListener("contextmenu", onContextMenu);
         return { destroy: () => view.dom.removeEventListener("contextmenu", onContextMenu) };
