@@ -256,7 +256,8 @@ export function PhoneGate({
           onCancel={screen.back}
           onPaired={(session) => {
             forgetPhoneProject();
-            refreshDesktops();
+            if (session.host) rememberHost(session.desktop);
+            else refreshDesktops();
             routeToDesktop(session);
             setScreen({ kind: "projects", session });
           }}
@@ -383,12 +384,12 @@ function PairScreen({
     >
       <Icon name="mobile" size={32} />
       <h1 className={styles.title}>
-        <T>Pair with Your Computer</T>
+        <T>Pair with a Computer or Remote Host</T>
       </h1>
       <p className={styles.hint}>
         <T>
-          On the computer, open OpenIDEA and run Pair Mobile Device… Then scan its QR code, or paste its pairing code
-          here.
+          In OpenIDEA, choose Pair Mobile Device from the settings menu or the remote host menu. Scan the QR code or
+          paste the pairing code here.
         </T>
       </p>
       <Input
@@ -811,7 +812,7 @@ function Computers({
       )}
       <Button variant="ghost" className={styles.pairAnother} onClick={onPair}>
         <Icon name="plus" size={16} />
-        <T>Pair with Another Computer</T>
+        <T>Pair with a Computer or Remote Host</T>
       </Button>
     </section>
   );

@@ -11,6 +11,7 @@ import {
   phoneDisconnect,
   phoneHostConnect,
   phoneHostForget,
+  phonePair,
   phoneStatus,
   reopenOnPhone,
   routeToDesktop,
@@ -34,6 +35,7 @@ vi.mock("./route", async (original) => ({
   phoneConnect: vi.fn(),
   phoneHostConnect: vi.fn(),
   phoneHostForget: vi.fn(),
+  phonePair: vi.fn(),
   routeToDesktop: vi.fn(),
   reopenOnPhone: vi.fn(),
 }));
@@ -141,9 +143,9 @@ it("does not switch to a host after leaving the picker during SSH setup", async 
     }),
   );
   fireEvent.click(allow);
-  fireEvent.click(screen.getByRole("button", { name: "Pair with Another Computer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Pair with a Computer or Remote Host" }));
   await act(async () => finish("box"));
-  expect(screen.getByText("Pair with Your Computer")).toBeTruthy();
+  expect(screen.getByText("Pair with a Computer or Remote Host")).toBeTruthy();
   expect(phoneHostConnect).not.toHaveBeenCalled();
 });
 
@@ -161,7 +163,29 @@ it("offers a saved direct host even without a paired computer", async () => {
 it("starts with pairing when there are no saved connections", async () => {
   vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [], connected: false });
   mount();
-  await screen.findByText("Pair with Your Computer");
+  await screen.findByText("Pair with a Computer or Remote Host");
+  expect(phoneConnect).not.toHaveBeenCalled();
+});
+
+it("lists a newly scanned host under Direct Connections without pairing a desktop", async () => {
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [], connected: false });
+  vi.mocked(phonePair).mockResolvedValueOnce({
+    id: "id",
+    desktop: "box",
+    host: true,
+    commands: [],
+    os: "linux",
+    home: "/",
+  });
+  vi.spyOn(commands, "recentProjects").mockResolvedValue([]);
+  mount();
+  fireEvent.change(await screen.findByLabelText("Pairing code"), { target: { value: "openidea-pair:example" } });
+  fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connections" }));
+  await screen.findByText("Direct Connections");
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await screen.findByText("offline");
+  expect(phoneHostConnect).toHaveBeenCalledExactlyOnceWith("box");
   expect(phoneConnect).not.toHaveBeenCalled();
 });
 

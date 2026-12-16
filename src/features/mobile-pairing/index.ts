@@ -1,11 +1,10 @@
 /**
- * Pairing phones with this desktop: a QR code the phone scans, and the paired devices. A
- * paired phone reaches this desktop's backend over iroh (`src-tauri/src/mobile.rs`).
+ * Pairing phones with this desktop or directly with the active remote host.
  */
 import { registerAction } from "@/platform/actions";
 import { registerMenuSlotItem, registerOverlay } from "@/workbench/contributions";
 import { PairHost } from "./PairDialog";
-import { openPairDialog } from "./model";
+import { openPairDialog, pairingHost } from "./model";
 
 export function activate(): () => void {
   const pair = {
@@ -15,11 +14,27 @@ export function activate(): () => void {
     category: "Tools",
     icon: "mobile",
     keywords: ["phone", "mobile", "ios", "android", "pair", "qr", "remote"],
-    run: openPairDialog,
+    run: () => openPairDialog(),
   };
   const disposers = [
     registerOverlay({ id: pair.id, component: PairHost }),
     registerAction(pair),
+    registerAction({
+      id: "mobile.pairRemote",
+      title: "Pair Mobile Device with Remote Host…",
+      category: pair.category,
+      icon: pair.icon,
+      keywords: pair.keywords,
+      when: "projectRemote && !remoteConnectionLost",
+      enabled: ({ arg }) => {
+        const host = pairingHost();
+        return !!host && (arg === undefined || arg === host);
+      },
+      run: () => {
+        const host = pairingHost();
+        if (host) openPairDialog(host);
+      },
+    }),
     registerMenuSlotItem("pluginTools", { action: pair.id, label: pair.title }),
   ];
   return () => disposers.reverse().forEach((d) => d());
