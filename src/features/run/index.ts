@@ -554,13 +554,23 @@ function stopAction(arg?: unknown) {
     }
   }
   const debug = useDebugRunSessions.getState().sessions;
+  // A debugger attached to the process Run started (Tomcat, Maven/Gradle launches) is the same
+  // process: list it once, through the debug session, like the widget counts it once.
+  const attached = new Set(
+    useDebugRunSessions
+      .getState()
+      .serviceSessions.filter((d) => d.status !== "terminated" && d.processId !== null)
+      .map((d) => `${d.config.id}\u0000${d.processId}`),
+  );
   const items = [
-    ...running.map((s): MenuItem => ({
-      label: s.config.name,
-      verbatim: true,
-      icon: "run",
-      run: () => void stopSession(s.id),
-    })),
+    ...running
+      .filter((s) => s.runId === null || !attached.has(`${s.config.id}\u0000${s.runId}`))
+      .map((s): MenuItem => ({
+        label: s.config.name,
+        verbatim: true,
+        icon: "run",
+        run: () => void stopSession(s.id),
+      })),
     ...menuGroupItems("stopProcess", { paths: [] }),
     // The build running in the Build window (Build Project, a CMake build configuration).
     ...(ctx["build.running"] && getAction("build.stop")
