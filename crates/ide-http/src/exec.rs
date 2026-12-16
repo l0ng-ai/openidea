@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -84,7 +85,7 @@ pub(crate) struct Substitution<'a> {
     pub envs: &'a Environments,
     pub env: Option<&'a str>,
     pub globals: &'a HashMap<String, String>,
-    pub base_dir: Option<&'a Path>,
+    pub files: &'a BodyFiles,
     pub request_vars: &'a HashMap<String, String>,
     pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
     pub overrides: &'a [(String, String)],
@@ -110,7 +111,7 @@ pub fn prepare(
             envs,
             env,
             globals,
-            base_dir,
+            files: &BodyFiles::new(base_dir, None),
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: &[],
@@ -124,7 +125,7 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let headers = substituted_headers(raw, &resolver, &mut missing);
     resolver.budget.check()?;
-    let body = fill_body(&raw.body, &headers, &resolver, sub.base_dir, &mut missing, false)?;
+    let body = fill_body(&raw.body, &headers, &resolver, sub.files, &mut missing, false)?;
     resolver.budget.check()?;
     if !missing.is_empty() {
         let names: Vec<_> = missing.into_iter().collect();
@@ -160,14 +161,14 @@ pub(crate) fn preview_substituted_body(
     body: &[BodyPart],
     headers: &[(String, String)],
     resolver: &Resolver<'_>,
-    base_dir: Option<&Path>,
+    files: &BodyFiles,
 ) -> Result<String, String> {
     if body.is_empty() {
         return Ok(String::new());
     }
     let mut missing = BTreeSet::new();
     let headers = preview_dependency(headers, "content-type", resolver);
-    let filled = fill_body(body, &headers, resolver, base_dir, &mut missing, true).map_err(|e| e.message)?;
+    let filled = fill_body(body, &headers, resolver, files, &mut missing, true).map_err(|e| e.message)?;
     Ok(filled.display())
 }
 
@@ -240,11 +241,46 @@ fn media_type(headers: &[(String, String)]) -> String {
     content_type.split(';').next().unwrap_or_default().trim().to_owned()
 }
 
+#[derive(Clone)]
+pub(crate) struct BodyFiles {
+    base_dir: Option<PathBuf>,
+    boundary: Option<PathBuf>,
+}
+
+impl BodyFiles {
+    pub(crate) fn new(base_dir: Option<&Path>, root: Option<&Path>) -> Self {
+        let boundary = root.or(base_dir).and_then(|dir| dir.canonicalize().ok());
+        Self { base_dir: base_dir.map(Path::to_path_buf), boundary }
+    }
+
+    fn resolve(&self, raw: &str, written: &str) -> IdeResult<PathBuf> {
+        let refused = || IdeError::invalid(format!("body file `{raw}` is outside the project or not found"));
+        let boundary = self.boundary.as_deref().ok_or_else(refused)?;
+        let path = self.base_dir.as_deref().unwrap_or(boundary).join(written);
+        match path.canonicalize() {
+            Ok(resolved) if resolved.starts_with(boundary) => Ok(resolved),
+            Err(e) if e.kind() == ErrorKind::NotFound && missing_inside(&path, boundary) => {
+                Err(IdeError::not_found(format!("cannot read {}: {e}", path.display())))
+            }
+            _ => Err(refused()),
+        }
+    }
+}
+
+// Only strip missing names, never a dangling symlink or an unresolved `..`.
+fn missing_inside(mut path: &Path, boundary: &Path) -> bool {
+    while path.file_name().is_some() && path.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        let Some(parent) = path.parent() else { return false };
+        path = parent;
+    }
+    path.canonicalize().is_ok_and(|dir| dir.starts_with(boundary))
+}
+
 fn fill_body(
     raw: &[BodyPart],
     headers: &[(String, String)],
     resolver: &Resolver<'_>,
-    base_dir: Option<&Path>,
+    files: &BodyFiles,
     missing: &mut BTreeSet<String>,
     lossy_files: bool,
 ) -> IdeResult<RequestBody> {
@@ -275,10 +311,7 @@ fn fill_body(
             }
             BodyPart::File(p) => {
                 let written = resolver.substitute(p, missing);
-                let path = match base_dir {
-                    Some(d) if Path::new(&written).is_relative() => d.join(&written),
-                    _ => PathBuf::from(&written),
-                };
+                let path = files.resolve(p, &written)?;
                 let bytes = resolver.budget.read(&path)?;
                 if lossy_files {
                     let text = String::from_utf8_lossy(&bytes);

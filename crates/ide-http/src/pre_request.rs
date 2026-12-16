@@ -3,13 +3,12 @@
 //! timeout or out-of-memory error still includes the lines recorded before it.
 
 use crate::budget::Budget;
-use crate::exec::{preview_header, preview_substituted_body, preview_url};
+use crate::exec::{BodyFiles, preview_header, preview_substituted_body, preview_url};
 use crate::parse::BodyPart;
 use ide_core::CancellationToken;
 use rquickjs::{Context, Ctx, Exception, Function, Runtime, Value, promise::PromiseState};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +28,7 @@ pub(crate) struct PreRequestInput<'a> {
     pub env_first: bool,
     pub globals: &'a HashMap<String, String>,
     pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
-    pub base_dir: Option<&'a Path>,
+    pub files: &'a BodyFiles,
     /// `run` overrides. Visible to `tryGetSubstituted`, not to `request.environment.get`.
     pub overrides: &'a [(String, String)],
     pub budget: Rc<Budget>,
@@ -88,7 +87,7 @@ struct Snap {
     env_first: bool,
     overrides: Vec<(String, String)>,
     dynamic: Rc<RefCell<HashMap<String, String>>>,
-    base_dir: Option<PathBuf>,
+    files: BodyFiles,
     method: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -130,7 +129,7 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
         env_first: input.env_first,
         overrides: input.overrides.to_vec(),
         dynamic: Rc::clone(input.dynamic),
-        base_dir: input.base_dir.map(Path::to_path_buf),
+        files: input.files.clone(),
         method: input.method.to_owned(),
         url: input.url.to_owned(),
         headers: input.headers.to_vec(),
@@ -160,7 +159,7 @@ pub(crate) fn run_http_pre_request(
     env: &HashMap<String, String>,
     globals: &HashMap<String, String>,
     env_first: bool,
-    base_dir: Option<&Path>,
+    base_dir: Option<&std::path::Path>,
     cancel: &CancellationToken,
 ) -> Result<PreRequestOutcome, PreRequestError> {
     let parsed = crate::parse::parse(text).map_err(|error| PreRequestError::Failed(error.message))?;
@@ -194,7 +193,7 @@ pub(crate) fn run_http_pre_request(
         env_first,
         globals,
         dynamic: &dynamic,
-        base_dir,
+        files: &BodyFiles::new(base_dir, None),
         overrides: &[],
         budget: Rc::new(Budget::new(cancel)),
     })
@@ -406,7 +405,7 @@ fn bind_natives(ctx: &Ctx<'_>, snap: &Rc<Snap>, flags: &Arc<Flags>) -> Result<()
     let (snap_body, f) = (Rc::clone(snap), flags.clone());
     native(ctx, "__subBody", move |ctx: Ctx| -> rquickjs::Result<String> {
         with_resolver(&ctx, &snap_body, &f, |resolver| {
-            preview_substituted_body(&snap_body.body, &snap_body.headers, resolver, snap_body.base_dir.as_deref())
+            preview_substituted_body(&snap_body.body, &snap_body.headers, resolver, &snap_body.files)
         })?
         .map_err(|e| Exception::throw_message(&ctx, &e))
     })?;
@@ -777,7 +776,7 @@ fn previews_and_digests_release_temporary_space() {
         env_first: false,
         globals: &HashMap::new(),
         dynamic: &Default::default(),
-        base_dir: None,
+        files: &BodyFiles::new(None, None),
         overrides: &[],
         budget,
     })
