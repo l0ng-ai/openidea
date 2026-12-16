@@ -1168,6 +1168,17 @@ impl Host {
         // The source keeps its documents until fallible destination setup finishes.
         self.close_project_for_switch(window, &mut carried);
         self.wait_detached_closes_for(&root);
+        // Detaching the previous project may have cleared its indexing state in this window;
+        // re-send the new project's state if its scan already started above.
+        let status = index.status();
+        if status.indexing {
+            (self.window_sink_for)(window).emit(IdeEvent::IndexState {
+                indexing: true,
+                scan: status.scan,
+                files: status.files,
+                symbols: status.symbols,
+            });
+        }
         // Start the new project environment after the old remote environment was cleared.
         let post_start =
             trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
