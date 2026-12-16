@@ -20,6 +20,7 @@ import type {
   DockerVolume,
 } from "@/platform/ipc";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
 import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
@@ -742,12 +743,7 @@ function CommandField({ command, actions }: { command: FormattedDockerCommand; a
 
 async function openExternalUrl(url: string): Promise<void> {
   try {
-    if (isTauri()) {
-      const opener = await import("@tauri-apps/plugin-opener");
-      await opener.openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openPlatformExternalUrl(url);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

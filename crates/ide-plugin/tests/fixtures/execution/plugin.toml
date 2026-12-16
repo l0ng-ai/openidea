@@ -1,7 +1,7 @@
 id = "execution"
 name = "Plugin execution tests"
 version = "0.1.0"
-engines.openidea = "^1.9"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 [capabilities]
@@ -39,6 +39,10 @@ title = "write"
 [[contributes.commands]]
 id = "content"
 title = "content"
+
+[[contributes.commands]]
+id = "review"
+title = "Review diff"
 
 [[contributes.commands]]
 id = "diff"

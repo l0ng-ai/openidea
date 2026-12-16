@@ -6,13 +6,14 @@ import type { DependencyVersions } from "@/bindings";
 
 const dependencyVersions = vi.fn();
 const cancelRequest = vi.fn(async () => {});
+const fsReadText = vi.fn();
 const lspCodeActions = vi.fn(async () => ({ status: "error", error: { kind: "unavailable", message: "No server" } }));
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, dependencyVersions, cancelRequest, lspCodeActions },
+    commands: { ...actual.commands, dependencyVersions, cancelRequest, lspCodeActions, fsReadText },
   };
 });
 const { activate, versionCompletions } = await import("./index");
@@ -32,8 +33,13 @@ const item: DependencyVersions = {
 };
 let deactivate: () => void;
 const views: EditorView[] = [];
+let files: Record<string, string> = {};
 beforeEach(() => {
   vi.useFakeTimers();
+  files = {};
+  fsReadText.mockImplementation(async (path: string) =>
+    path in files ? { status: "ok", data: files[path] } : { status: "error", error: { kind: "notFound" } },
+  );
   dependencyVersions.mockResolvedValue({ status: "ok", data: [item] });
   useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
   deactivate = activate();
@@ -206,6 +212,135 @@ describe("Cargo dependency versions", () => {
     const context = new CompletionContext(state, 4, true);
     const result = versionCompletions({ ...item, dependency: { ...item.dependency, from: 0, to: 4 } }, context);
     expect(result.options[0]).toMatchObject({ label: "2.0.0-beta.1", apply: "^2.0.0-beta.1" });
+  });
+});
+
+describe("Gradle version catalog dependency versions", () => {
+  const source = [
+    "[versions]",
+    'spring-boot = "3.4.0"',
+    "[libraries]",
+    'starter = { module = "org.springframework.boot:spring-boot-starter", version.ref = "spring-boot" }',
+    "",
+  ].join("\n");
+  const from = source.indexOf('"3.4.0"') + 1;
+  const catalogItem: DependencyVersions = {
+    dependency: {
+      package: "org.springframework.boot:spring-boot-starter",
+      requirement: "3.4.0",
+      from,
+      to: from + "3.4.0".length,
+    },
+    versions: ["3.5.0", "3.4.0"],
+    update: { latest: "3.5.0", replacement: "3.5.0" },
+  };
+
+  it("publishes an inspection, updates the version and completes versions", async () => {
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    const view = editor("/p/gradle/libs.versions.toml", false, source);
+    view.dispatch({ selection: { anchor: from } });
+    await settle();
+    expect(dependencyVersions).toHaveBeenCalledWith(7, null, expect.any(Number));
+    expect(diagnosticsFor("/p/gradle/libs.versions.toml")).toMatchObject([
+      {
+        severity: "info",
+        message: "A newer version is available: 3.5.0",
+        source: "Gradle",
+        range: { start: { line: 1, col: 15 }, end: { line: 1, col: 20 } },
+      },
+    ]);
+    const [fix] = contributedIntentions(view);
+    expect(fix?.label).toBe("Update to 3.5.0");
+    await fix!.run();
+    expect(view.state.doc.toString()).toContain('spring-boot = "3.5.0"');
+
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<unknown>>(
+      "openideaCompletion",
+      from,
+    )[0]!;
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    const result = await complete(new CompletionContext(view.state, from + 3, true, view));
+    expect(result).toMatchObject({
+      from,
+      to: from + "3.4.0".length,
+      options: [{ label: "3.5.0" }, { label: "3.4.0" }],
+    });
+  });
+});
+
+describe("Gradle catalog settings discovery", () => {
+  const source = [
+    "[versions]",
+    'spring-boot = "3.4.0"',
+    "[libraries]",
+    'starter = { module = "org.springframework.boot:spring-boot-starter", version.ref = "spring-boot" }',
+    "",
+  ].join("\n");
+  const from = source.indexOf('"3.4.0"') + 1;
+  const catalogItem: DependencyVersions = {
+    dependency: {
+      package: "org.springframework.boot:spring-boot-starter",
+      requirement: "3.4.0",
+      from,
+      to: from + "3.4.0".length,
+    },
+    versions: ["3.5.0", "3.4.0"],
+    update: { latest: "3.5.0", replacement: "3.5.0" },
+  };
+
+  it("enables checks and completion for a settings-declared catalog with any file name", async () => {
+    files["/p/settings.gradle.kts"] =
+      'dependencyResolutionManagement { versionCatalogs { create("tools") { from(files("gradle/deps.toml")) } } }';
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    const view = editor("/p/gradle/deps.toml", false, source);
+    view.dispatch({ selection: { anchor: from } });
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    await settle();
+    expect(dependencyVersions).toHaveBeenCalledWith(7, null, expect.any(Number));
+    expect(diagnosticsFor("/p/gradle/deps.toml")).toMatchObject([
+      {
+        severity: "info",
+        message: "A newer version is available: 3.5.0",
+        source: "Gradle",
+        range: { start: { line: 1, col: 15 }, end: { line: 1, col: 20 } },
+      },
+    ]);
+    const [fix] = contributedIntentions(view);
+    expect(fix?.label).toBe("Update to 3.5.0");
+    await fix!.run();
+    expect(view.state.doc.toString()).toContain('spring-boot = "3.5.0"');
+
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<unknown>>(
+      "openideaCompletion",
+      from,
+    )[0]!;
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    const result = await complete(new CompletionContext(view.state, from + 3, true, view));
+    expect(result).toMatchObject({ from, options: [{ label: "3.5.0" }, { label: "3.4.0" }] });
+  });
+
+  it("enables a catalog outside the project root declared by root settings", async () => {
+    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("shared") { from(files("../shared/deps.toml")) } }';
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    const view = editor("/shared/deps.toml", false, source);
+    view.dispatch({ selection: { anchor: from } });
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    await settle();
+    expect(diagnosticsFor("/shared/deps.toml")).toMatchObject([
+      { source: "Gradle", message: "A newer version is available: 3.5.0" },
+    ]);
+  });
+
+  it("does not enable a toml file that settings does not declare as a catalog", async () => {
+    files["/p/settings.gradle.kts"] =
+      'dependencyResolutionManagement { versionCatalogs { create("tools") { from(files("gradle/other.toml")) } } }';
+    editor("/p/gradle/deps.toml", false, source);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(fsReadText).toHaveBeenCalledWith("/p/settings.gradle.kts");
+    expect(dependencyVersions).not.toHaveBeenCalled();
   });
 });
 

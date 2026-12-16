@@ -809,11 +809,12 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // A selected template placeholder is replaced, as CodeMirror's own string completions do.
     const sel = view.state.selection.main;
     if (to === sel.from) to = sel.to;
+    const escape = (value: string) => sql.escape?.(view.state, from, value) ?? value;
     if (c.snippet) {
-      snippet(c.snippet)(view, completion, from, to);
+      snippet(escape(c.snippet))(view, completion, from, to);
       return;
     }
-    const text = c.insert ?? c.label;
+    const text = escape(c.insert ?? c.label);
     if (!c.addFrom) {
       // Every cursor, so a template variable used twice (`$alias$`) follows along.
       view.dispatch({
@@ -829,8 +830,9 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // Re-read the statement as it is now: the user may have typed on since the popup opened.
     const a = analyze(sql.text(view.state), to, driver);
     if (a.fromInsert !== null) {
-      const clause = ` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`;
-      if (a.fromInsert <= to) changes[0]!.insert += clause;
+      const clause = escape(` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`);
+      // Embedded SQL: the statement's end may not be a place in the host file's strings.
+      if (a.fromInsert <= to || (sql.at && !sql.at(view.state, a.fromInsert))) changes[0]!.insert += clause;
       else changes.push({ from: a.fromInsert, insert: clause });
     }
     view.dispatch({

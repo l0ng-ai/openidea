@@ -2057,7 +2057,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::AgentLimitsChanged
+        if matches!(kind, EventKind::AgentLimitsChanged | EventKind::DiffReviewAction)
             && let Err(e) = self.host.require_api(kind.name(), 24)
         {
             return Ok(Err(to_wit(e)));
@@ -3084,18 +3084,78 @@ impl views::Host for StoreData {
             )
             .map_err(to_wit))
     }
+    fn open_review_diff(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .require_api("views.open-review-diff", 24)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into()))
+            .map_err(to_wit))
+    }
+
+    fn reply_diff_review(&mut self, request_id: String, reply: Result<views::DiffReview, String>) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .require_api("views.reply-diff-review", 24)
+            .and_then(|()| {
+                self.host.reply_diff_review(
+                    self.invocation.client.as_deref().unwrap(),
+                    &request_id,
+                    reply.map(Into::into),
+                )
+            })
+            .map_err(to_wit))
+    }
+
     fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
         if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let diff = crate::FileDiff::from(crate::ContentDiff::from(diff));
-        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name).map_err(to_wit))
+        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name, None).map_err(to_wit))
     }
     fn open_file_diff(&mut self, diff: views::FileDiff, file_name: Option<String>) -> Fallible<()> {
         if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
-        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
+        Ok(self
+            .host
+            .open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name, None)
+            .map_err(to_wit))
+    }
+    fn open_file_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        file_name: Option<String>,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-file-diff-at", 24)
+            .and_then(|()| {
+                self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name, Some(at))
+            })
+            .map_err(to_wit))
     }
     fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
         self.request_revision_comparison(comparison)
@@ -3699,6 +3759,35 @@ fn validate_ui_path(path: &str) -> Result<(), wit::Error> {
 impl From<bindings::openidea::plugin::views::ContentAction> for crate::ContentAction {
     fn from(v: bindings::openidea::plugin::views::ContentAction) -> Self {
         Self { id: v.id, label: v.label, icon: v.icon, primary: v.primary, save: v.save }
+    }
+}
+
+impl From<views::DiffReview> for crate::DiffReview {
+    fn from(v: views::DiffReview) -> Self {
+        Self {
+            can_comment: v.can_comment,
+            threads: v
+                .threads
+                .into_iter()
+                .map(|t| crate::ReviewThread {
+                    id: t.id,
+                    start: t.start,
+                    end: t.end,
+                    side: match t.side {
+                        views::ReviewSide::Left => crate::ReviewSide::Left,
+                        views::ReviewSide::Right => crate::ReviewSide::Right,
+                    },
+                    resolved: t.resolved,
+                    can_reply: t.can_reply,
+                    can_resolve: t.can_resolve,
+                    comments: t
+                        .comments
+                        .into_iter()
+                        .map(|c| crate::ReviewComment { author: c.author, body: c.body, date: c.date })
+                        .collect(),
+                })
+                .collect(),
+        }
     }
 }
 

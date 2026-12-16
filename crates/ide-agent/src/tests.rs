@@ -4113,6 +4113,7 @@ async fn deleting_a_task_can_also_delete_the_agents_own_session() {
 
     // Without the option, the CLI's history stays.
     let kept = mgr.import_session("claude", OTHER).unwrap().id;
+    assert_eq!(mgr.session_id(&kept).unwrap().as_deref(), Some(OTHER), "Copy Session ID gives the CLI's id");
     mgr.delete(&kept, false, false).await.unwrap();
     assert!(claude.join(format!("{OTHER}.jsonl")).is_file());
 

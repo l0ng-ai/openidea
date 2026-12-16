@@ -61,7 +61,10 @@ import {
   planRefresh,
   visibleEntries,
   visibleInfo,
+  unityAssetsRoot,
+  unityPackagesRoot,
   unityPathVisible,
+  unityViewRootFor,
   unrealPathVisible,
   type ExtraRoot,
   type Placeholder,
@@ -362,6 +365,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
   const contributed = paneViewRoots(s, extras);
+  const unityRoot = s.mode === "unity" && s.unity && s.root ? s.root : null;
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
     .sort((a, b) => {
@@ -381,10 +385,30 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
       }
       return a.path === s.root ? -1 : b.path === s.root ? 1 : compareNames(a.label, b.label);
     });
+  // Contributed roots inside the Unity project but outside Assets / Packages were hidden by
+  // the old project root; keep them out of the rooted view too (before-project generated
+  // roots and library groups keep their own handling).
+  const unityContributed =
+    unityRoot && !memberRoots
+      ? contributed.filter(
+          (r) =>
+            r.beforeProject ||
+            r.path === undefined ||
+            !isSameOrInside(r.path, unityRoot) ||
+            unityViewRootFor(unityRoot, r.path) !== null,
+        )
+      : contributed;
   const project = () =>
     memberRoots
       ? withExtraRoots(EMPTY_MODEL, memberRoots, s.listings, options, placeholder)
-      : buildModel({ path: s.root!, name: s.name }, s.listings, options, placeholder);
+      : unityRoot && !s.members
+        ? buildModel(
+            { path: unityAssetsRoot(unityRoot), name: nameOf(unityAssetsRoot(unityRoot)) },
+            s.listings,
+            options,
+            placeholder,
+          )
+        : buildModel({ path: s.root!, name: s.name }, s.listings, options, placeholder);
   let model = EMPTY_MODEL;
   if (s.root) {
     if (s.mode === "projectFiles") model = project();
@@ -405,16 +429,28 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         files,
         s.options.foldersFirst,
       );
-    else
-      model = withExtraRoots(
-        project(),
-        s.options.showScratches ? contributed : contributed.filter((r) => r.scope !== "scratches"),
-        s.listings,
-        options,
-        placeholder,
-      );
-    if (s.unity && s.mode === "unity" && model.roots[0])
-      model.roots[0].detail = s.unity.editorVersion ? `Unity ${s.unity.editorVersion}` : "Unity";
+    else {
+      const roots = s.options.showScratches
+        ? unityContributed
+        : unityContributed.filter((r) => r.scope !== "scratches");
+      const modelRoots: ExtraRoot[] =
+        unityRoot && !s.members
+          ? [
+              {
+                id: "unity.packages",
+                label: nameOf(unityPackagesRoot(unityRoot)),
+                icon: "folder",
+                path: unityPackagesRoot(unityRoot),
+              },
+              ...roots,
+            ]
+          : roots;
+      model = withExtraRoots(project(), modelRoots, s.listings, options, placeholder);
+    }
+    if (s.unity && s.mode === "unity" && s.root) {
+      const assets = model.byKey.get(unityAssetsRoot(s.root)) ?? model.roots[0];
+      if (assets) assets.detail = s.unity.editorVersion ? `Unity ${s.unity.editorVersion}` : "Unity";
+    }
     if (s.unreal && s.mode === "unreal" && model.roots[0])
       model.roots[0].detail = s.unreal.engine ? `Unreal ${s.unreal.engine.id}` : "Unreal · engine not found";
     const configured = validateProjectStructure(useProject.getState().settings?.projectStructure).libraries;
@@ -601,7 +637,7 @@ export function initProjectTree(
     projectTypes,
     listings: new Map(),
     slowListings: new Set(),
-    expanded: initialExpanded(root, mode, members),
+    expanded: initialExpanded(root, mode, members, unity),
     individualFolders: new Set(),
     selected: new Set(),
     selectedSegments: new Map(),
@@ -621,7 +657,12 @@ const modeExpanded = new Map<ViewMode, ReadonlySet<string>>();
 const autoExpanded = new Set<string>();
 
 /** "Project" restores the persisted expansion; other panes start with their roots open. */
-function initialExpanded(root: string | null, mode: ViewMode, members = get().members): Set<string> {
+function initialExpanded(
+  root: string | null,
+  mode: ViewMode,
+  members = get().members,
+  unity = get().unity,
+): Set<string> {
   if (!root || isFilteredMode(mode)) return new Set();
   if (mode === "scratches")
     return new Set(
@@ -638,6 +679,7 @@ function initialExpanded(root: string | null, mode: ViewMode, members = get().me
       ? (readJson<string[]>(expandedKey(scope)) ?? (scope !== root ? readJson<string[]>(expandedKey(root)) : null))
       : null;
   if (persisted) return new Set(persisted);
+  if (mode === "unity" && unity) return new Set([unityAssetsRoot(root)]);
   return new Set(members ?? [root]);
 }
 
@@ -666,7 +708,7 @@ export function setViewMode(mode: ViewMode) {
   set({
     mode,
     projectViewProjections: EMPTY_PROJECTIONS,
-    expanded: modeExpanded.get(mode) ?? initialExpanded(s.root, mode),
+    expanded: modeExpanded.get(mode) ?? initialExpanded(s.root, mode, s.members, s.unity),
     selected: new Set(),
     selectedSegments: new Map(),
     lead: null,
@@ -1584,6 +1626,7 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
     folders.flatMap((r) => (r.path?.endsWith("!") ? [[ipcPath(r.path), r.path] as const] : [])),
   );
   const archives = [...archiveRoots.keys()];
+  const unityRoot = state.mode === "unity" && state.unity ? project : null;
   const rootOf = (p: string): { root: string; beforeProject?: boolean } | null => {
     const archive = p.indexOf("!/");
     if (archive !== -1) {
@@ -1595,7 +1638,10 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
       if (isSameOrInside(p, r.path!) && !excludedInFolder(p, r) && (!best || r.path!.length > best.length))
         best = r.path!;
     if (best) return { root: best, beforeProject: true };
-    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p, folders));
+    const fallback =
+      memberRootOf(p) ??
+      (unityRoot ? unityViewRootFor(unityRoot, p) : null) ??
+      (isSameOrInside(p, project) ? project : extraRootOf(p, folders));
     return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
@@ -1852,8 +1898,13 @@ export function modeShows(path: string, mode = get().mode): boolean {
   if (!state.root) return false;
   if (isPluginProjectViewPane(mode)) return !hiddenScratch(path, state);
   switch (mode) {
-    case "unity":
-      return !!state.unity && unityPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
+    case "unity": {
+      if (!state.unity || !unityPathVisible(path, treeOptions({ ...state, mode })) || hiddenScratch(path, state))
+        return false;
+      if (state.root && unityViewRootFor(state.root, path)) return true;
+      const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
+      return extraFolders(contributed).some((r) => r.path !== undefined && isSameOrInside(path, r.path));
+    }
     case "unreal":
       return !!state.unreal && unrealPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
     case "project":

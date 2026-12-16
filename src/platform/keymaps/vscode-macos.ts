@@ -519,6 +519,9 @@ export const vscodeMacos: Record<string, string[]> = {
   "diff.focusOppositePane": [],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": [],
+  // Compare Directories has no VS Code counterpart.
+  "diff.dirs.synchronizeAll": [],
+  "diff.dirs.showDiff": [],
   // HTTP Client / Database console: run the request or statement at the caret.
   "http.runRequest": ["Meta+Enter"],
   "graphql.runQuery": ["Meta+Enter"],

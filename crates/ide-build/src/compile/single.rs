@@ -234,7 +234,7 @@ fn single_file_classpath_cancellable(
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
     let scope = if target.test { "test" } else { "compile" };
-    classpath(root, model, target, scope, false, cancel)
+    classpath(root, model, target, scope, false, false, cancel)
 }
 
 /// Runtime (or test) dependency classpath for a launch module.
@@ -242,16 +242,18 @@ fn single_file_classpath_cancellable(
 /// The Java language server runs on its own JDK, so its Maven model can select a
 /// different JDK profile and dependency classifier than the project launch. Use the
 /// same Maven process that builds the module instead.
+#[allow(clippy::too_many_arguments)]
 pub fn module_classpath(
     root: &Path,
     model: &BuildModel,
     module: &Path,
     test: bool,
+    include_provided: bool,
     local_repo: Option<PathBuf>,
     cache: &Path,
     cancel: &ide_core::CancellationToken,
 ) -> IdeResult<String> {
-    module_classpaths(root, model, &[module.to_path_buf()], test, local_repo, cache, cancel)
+    module_classpaths(root, model, &[module.to_path_buf()], test, include_provided, local_repo, cache, cancel)
 }
 
 /// Uses the last launch classpath, or probes dependencies without invoking the compile lifecycle.
@@ -260,14 +262,16 @@ pub fn module_classpath_without_build(
     model: &BuildModel,
     module: &Path,
     test: bool,
+    include_provided: bool,
     cache: &Path,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    let include_provided = include_provided && !test;
     let target = module_target(root, model, module, test)?;
-    if let Some(path) = classpath_cache_path(root, cache, module, test)
+    if let Some(path) = classpath_cache_path(root, cache, module, test, include_provided)
         && let Ok(bytes) = fs::read(path)
         && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
         && cached.version == CLASSPATH_CACHE_VERSION
@@ -275,21 +279,25 @@ pub fn module_classpath_without_build(
     {
         return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
     }
-    classpath(root, model, &target, if test { "test" } else { "runtime" }, false, cancel)
+    classpath(root, model, &target, if test { "test" } else { "runtime" }, false, include_provided, cancel)
 }
 
 /// [`module_classpath`] of `modules[0]`. The other modules, launched together with it
 /// (#3971), share its Maven probe when they have no cached classpath, which leaves
-/// theirs cached for their own launches.
+/// theirs cached for their own launches. `include_provided` adds the `provided` dependencies
+/// to a runtime classpath (Spring Boot launches).
+#[allow(clippy::too_many_arguments)]
 pub fn module_classpaths(
     root: &Path,
     model: &BuildModel,
     modules: &[PathBuf],
     test: bool,
+    include_provided: bool,
     local_repo: Option<PathBuf>,
     cache: &Path,
     cancel: &ide_core::CancellationToken,
 ) -> IdeResult<String> {
+    let include_provided = include_provided && !test;
     let mut probes: Vec<Probe> = Vec::new();
     for (i, module) in modules.iter().enumerate() {
         let target = match module_target(root, model, module, test) {
@@ -301,7 +309,7 @@ pub fn module_classpaths(
             continue;
         }
         let fingerprint = launch_fingerprint(root, model, &target.module, test, local_repo.clone(), cancel)?;
-        let cache_path = classpath_cache_path(root, cache, &target.module, test);
+        let cache_path = classpath_cache_path(root, cache, &target.module, test, include_provided);
         if let (Some(fingerprint), Some(path)) = (&fingerprint, &cache_path)
             && let Ok(bytes) = fs::read(path)
             && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
@@ -318,11 +326,11 @@ pub fn module_classpaths(
     }
     let scope = if test { "test" } else { "runtime" };
     let targets: Vec<&SingleFileTarget> = probes.iter().map(|p| &p.0).collect();
-    let classpaths = match classpaths(root, model, &targets, scope, true, cancel) {
+    let classpaths = match classpaths(root, model, &targets, scope, true, include_provided, cancel) {
         Ok(classpaths) => classpaths,
         // Another module's failure must not cost this launch its own probe.
         Err(_) if targets.len() > 1 && !cancel.is_cancelled() => {
-            classpaths(root, model, &targets[..1], scope, true, cancel)?
+            classpaths(root, model, &targets[..1], scope, true, include_provided, cancel)?
         }
         Err(e) => return Err(e),
     };
@@ -346,11 +354,21 @@ struct Probe(SingleFileTarget, Option<LaunchFingerprint>, Option<PathBuf>);
 
 /// One cache file per module and scope. Mirroring the module path keeps nested
 /// modules and their different dependency scopes from overwriting each other.
-fn classpath_cache_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<PathBuf> {
+fn classpath_cache_path(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    include_provided: bool,
+) -> Option<PathBuf> {
     let relative = module.strip_prefix(root).ok()?;
     let mut path = cache.join("java-launch/classpaths");
     path.push(if relative.as_os_str().is_empty() { Path::new("_root") } else { relative });
-    path.push(if test { "test.json" } else { "runtime.json" });
+    path.push(match (test, include_provided) {
+        (true, _) => "test.json",
+        (false, false) => "runtime.json",
+        (false, true) => "runtime-provided.json",
+    });
     Some(path)
 }
 
@@ -384,9 +402,10 @@ fn classpath(
     target: &SingleFileTarget,
     scope: &str,
     compile_first: bool,
+    include_provided: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
-    let classpath = classpaths(root, model, &[target], scope, compile_first, cancel)?.pop().unwrap();
+    let classpath = classpaths(root, model, &[target], scope, compile_first, include_provided, cancel)?.pop().unwrap();
     Ok(with_system_classpath(root, model, &target.module, classpath))
 }
 
@@ -398,13 +417,36 @@ fn classpaths(
     targets: &[&SingleFileTarget],
     scope: &str,
     compile_first: bool,
+    include_provided: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<String>> {
     let probe = run_probe(root, targets, scope, compile_first, cancel)?;
-    let mut classpaths: Vec<String> =
-        targets.iter().map(|target| target_classpath(root, model, target, scope, &probe)).collect::<IdeResult<_>>()?;
-    // Maven's runtime scope leaves system-scope dependencies out; its other scopes have them.
-    if scope == "runtime" {
+    let provided = include_provided && scope == "runtime";
+    let mut classpaths: Vec<String> = targets
+        .iter()
+        .map(|target| target_classpath(root, model, target, scope, provided, &probe))
+        .collect::<IdeResult<_>>()?;
+    // Maven's runtime scope leaves provided dependencies out, as an embedded servlet container
+    // declared `provided` in a war project. The compile scope has them, so append what it adds.
+    if provided {
+        let probe = run_probe(root, targets, "compile", compile_first, cancel)?;
+        for (target, classpath) in targets.iter().zip(&mut classpaths) {
+            let mut entries: Vec<String> =
+                std::env::split_paths(classpath.as_str()).map(|p| p.to_string_lossy().into_owned()).collect();
+            let known = entries.len();
+            for entry in probe_entries(target, &probe)? {
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
+            }
+            if entries.len() > known {
+                *classpath = join_classpath(entries);
+            }
+        }
+    }
+    // Maven's runtime scope leaves system-scope dependencies out; its other scopes have them
+    // (the compile probe above already added them).
+    if scope == "runtime" && !provided {
         let needs_maven = |target: &SingleFileTarget| {
             model
                 .maven
@@ -492,6 +534,7 @@ fn target_classpath(
     model: &BuildModel,
     target: &SingleFileTarget,
     scope: &str,
+    include_provided: bool,
     probe: &str,
 ) -> IdeResult<String> {
     let mut entries: Vec<String> = Vec::new();
@@ -506,8 +549,8 @@ fn target_classpath(
     if let Some(m) = &model.maven {
         // Upstream reactor modules first: their freshly built classes shadow
         // installed snapshots of the same artifacts. A runtime classpath leaves the
-        // `provided` ones out, as `dependency:build-classpath` would.
-        let projects = if scope == "runtime" {
+        // `provided` ones out, as `dependency:build-classpath` would, unless asked to keep them.
+        let projects = if scope == "runtime" && !include_provided {
             maven_classpath_projects(root, m, &target.module, target.test)
         } else {
             maven_launch_projects(root, m, &target.module, target.test)
@@ -899,8 +942,16 @@ done
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let model = crate::load(&root, &root.join("cache"), None);
         let cancel = CancellationToken::new();
-        let cp = module_classpath_without_build(&root, &model, &root.join("app"), false, &root.join("cache"), &cancel)
-            .unwrap();
+        let cp = module_classpath_without_build(
+            &root,
+            &model,
+            &root.join("app"),
+            false,
+            false,
+            &root.join("cache"),
+            &cancel,
+        )
+        .unwrap();
         let paths: Vec<_> = std::env::split_paths(&cp).collect();
         assert!(paths.contains(&root.join("lib/target/classes")), "{cp}");
         assert!(paths.contains(&root.join("shared/target/classes")), "{cp}");
@@ -910,7 +961,7 @@ done
         assert!(!args.lines().any(|a| matches!(a, "compile" | "package" | "test-compile")), "{args}");
         assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
 
-        module_classpath(&root, &model, &root.join("app"), false, None, &root.join("cache"), &cancel).unwrap();
+        module_classpath(&root, &model, &root.join("app"), false, false, None, &root.join("cache"), &cancel).unwrap();
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "compile"), "{args}");
     }
@@ -940,14 +991,22 @@ done
         let model = crate::load(&root, &root.join("cache"), None);
         let cancel = CancellationToken::new();
         let previous =
-            module_classpath(&root, &model, &root.join("app"), false, None, &root.join("cache"), &cancel).unwrap();
+            module_classpath(&root, &model, &root.join("app"), false, false, None, &root.join("cache"), &cancel)
+                .unwrap();
         assert!(previous.contains("repo/runtime.jar"), "{previous}");
 
         let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
         write(&root, "app/pom.xml", &pom.replace("</project>", "<description>changed</description></project>"));
-        let launch =
-            module_classpath_without_build(&root, &model, &root.join("app"), false, &root.join("cache"), &cancel)
-                .unwrap();
+        let launch = module_classpath_without_build(
+            &root,
+            &model,
+            &root.join("app"),
+            false,
+            false,
+            &root.join("cache"),
+            &cancel,
+        )
+        .unwrap();
         assert!(launch.contains("repo/runtime.jar"), "{launch}");
         assert!(!launch.contains("runtime-v2.jar"), "{launch}");
         assert_eq!(fs::read_to_string(root.join("calls.txt")).unwrap().lines().count(), 1);
@@ -1063,7 +1122,8 @@ done
         }
         let cache = root.join("cache");
         let runtime =
-            module_classpath(root, &model, &root.join("app"), false, None, &cache, &CancellationToken::new()).unwrap();
+            module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &CancellationToken::new())
+                .unwrap();
         let paths: Vec<_> = std::env::split_paths(&runtime).collect();
         assert!(paths.contains(&root.join("app/target/classes")), "{runtime}");
         assert!(paths.contains(&root.join("lib/target/classes")), "{runtime}");
@@ -1081,7 +1141,8 @@ done
         let runtime_probe = args.lines().find_map(|a| a.strip_prefix("-Dmdep.outputFile=")).unwrap();
 
         let test =
-            module_classpath(root, &model, &root.join("app"), true, None, &cache, &CancellationToken::new()).unwrap();
+            module_classpath(root, &model, &root.join("app"), true, false, None, &cache, &CancellationToken::new())
+                .unwrap();
         assert!(test.contains("/repo/fixture-tests.jar"), "{test}");
         let paths: Vec<_> = std::env::split_paths(&test).collect();
         assert!(paths.contains(&root.join("app/target/test-classes")), "{test}");
@@ -1095,6 +1156,46 @@ done
         assert!(test_args.lines().any(|a| a == "-DincludeScope=test"), "{test_args}");
         let test_probe = test_args.lines().find_map(|a| a.strip_prefix("-Dmdep.outputFile=")).unwrap();
         assert_ne!(runtime_probe, test_probe);
+    }
+
+    /// A Spring Boot launch keeps `provided` dependencies such as the embedded servlet container of a
+    /// war project; Maven's runtime scope leaves them out, its compile scope has them.
+    #[cfg(unix)]
+    #[test]
+    fn launch_module_classpath_adds_provided_dependencies_when_asked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        fixture(root);
+        let script = root.join("mvnw");
+        fs::write(
+            &script,
+            probe_script(
+                "printf '%s\\n' \"$@\" >> args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\ncase \"$probe\" in\n*ide-compile-cp.txt) printf '/repo/web.jar:/repo/tomcat-embed-core.jar:/repo/jdbc.jar' > \"$pl/$probe\";;\n*) printf '/repo/web.jar:/repo/jdbc.jar' > \"$pl/$probe\";;\nesac\n",
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let model = crate::load(root, &root.join("cache"), None);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+
+        let plain = module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
+        assert!(!plain.contains("tomcat-embed-core.jar"), "{plain}");
+
+        let provided = module_classpath(root, &model, &root.join("app"), false, true, None, &cache, &cancel).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&provided).collect();
+        assert!(paths.contains(&PathBuf::from("/repo/tomcat-embed-core.jar")), "{provided}");
+        assert_eq!(paths.iter().filter(|p| p.as_path() == Path::new("/repo/web.jar")).count(), 1, "{provided}");
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(args.lines().any(|a| a == "-DincludeScope=compile"), "{args}");
+
+        let cached = module_classpath(root, &model, &root.join("app"), false, true, None, &cache, &cancel).unwrap();
+        assert_eq!(cached, provided);
+        let test = module_classpath(root, &model, &root.join("app"), true, true, None, &cache, &cancel).unwrap();
+        assert!(!test.contains("tomcat-embed-core.jar"), "{test}");
     }
 
     #[cfg(unix)]
@@ -1141,7 +1242,7 @@ done
         let plan = compile_file_plan(&root, &model, &file).unwrap();
         assert!(plan.steps[0].args.windows(2).any(|arg| arg[0] == "-cp" && Path::new(&arg[1]) == jar));
         let cancel = CancellationToken::new();
-        let cp = module_classpath(&root, &model, &module, false, None, &cache, &cancel).unwrap();
+        let cp = module_classpath(&root, &model, &module, false, false, None, &cache, &cancel).unwrap();
         let paths: Vec<_> = std::env::split_paths(&cp).collect();
         assert_eq!(paths, [module.join("target/classes"), jar.clone()]);
         assert!(maven_system_classpath(&root, &model, &root).is_empty());
@@ -1150,7 +1251,7 @@ done
         fs::remove_file(jar).unwrap();
         write(&root, &format!("{jars}/late.jar"), "");
         fs::remove_file(root.join("mvnw")).unwrap();
-        let cp = module_classpath_without_build(&root, &model, &module, false, &cache, &cancel).unwrap();
+        let cp = module_classpath_without_build(&root, &model, &module, false, false, &cache, &cancel).unwrap();
         let paths: Vec<_> = std::env::split_paths(&cp).collect();
         assert_eq!(paths, [module.join("target/classes"), root.join(jars).join("late.jar")]);
     }
@@ -1179,22 +1280,23 @@ done
         let cancel = CancellationToken::new();
         let calls = || fs::read_to_string(root.join("calls.txt")).unwrap_or_default().lines().count();
         let modules = [root.join("app"), root.join("lib"), root.join("app")];
-        let app = module_classpaths(root, &model, &modules, false, None, &cache, &cancel).unwrap();
+        let app = module_classpaths(root, &model, &modules, false, false, None, &cache, &cancel).unwrap();
         assert!(app.contains("/repo/app.jar") && !app.contains("repo/lib.jar"), "{app}");
         assert_eq!(calls(), 1);
         assert!(fs::read_to_string(root.join("calls.txt")).unwrap().contains("-pl app,lib -am compile"));
-        let lib = module_classpath(root, &model, &root.join("lib"), false, None, &cache, &cancel).unwrap();
+        let lib = module_classpath(root, &model, &root.join("lib"), false, false, None, &cache, &cancel).unwrap();
         assert!(lib.contains("/repo/lib.jar"), "{lib}");
         assert_eq!(calls(), 1, "lib's classpath came from the shared probe");
         // A probe another module breaks is retried for the first module alone.
         write(root, "lib/src/main/java/demo/Lib.java", "class Lib { int changed; }");
         write(root, "lib/broken", "");
-        let app = module_classpaths(root, &model, &[root.join("app"), root.join("lib")], false, None, &cache, &cancel)
-            .unwrap();
+        let app =
+            module_classpaths(root, &model, &[root.join("app"), root.join("lib")], false, false, None, &cache, &cancel)
+                .unwrap();
         assert!(app.contains("/repo/app.jar"), "{app}");
         assert_eq!(calls(), 3, "the shared probe failed, then app was probed alone");
         // The first module's own failure stays its failure.
-        assert!(module_classpath(root, &model, &root.join("lib"), false, None, &cache, &cancel).is_err());
+        assert!(module_classpath(root, &model, &root.join("lib"), false, false, None, &cache, &cancel).is_err());
     }
 
     /// The launch classpath follows the Maven runner JDK and is reused until that
@@ -1231,14 +1333,14 @@ done
         for project in &mut model.maven.as_mut().unwrap().projects {
             project.env.insert("JAVA_HOME".into(), jdk21.to_string_lossy().into_owned());
         }
-        let first = module_classpath(root, &model, &root.join("app"), false, None, &cache, &cancel).unwrap();
+        let first = module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
         assert!(first.contains("jdk21/classpath/jdk.jar"), "{first}");
         assert!(!first.contains("jdk8/classpath/jdk.jar"), "{first}");
-        let second = module_classpath(root, &model, &root.join("app"), false, None, &cache, &cancel).unwrap();
+        let second = module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
         assert_eq!(second, first);
         assert_eq!(fs::read_to_string(root.join("calls.txt")).unwrap(), "x");
 
-        let record = classpath_cache_path(root, &cache, &root.join("app"), false).unwrap();
+        let record = classpath_cache_path(root, &cache, &root.join("app"), false, false).unwrap();
         let current: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
         let test_output = root.join("lib/target/test-classes");
         fs::create_dir_all(&test_output).unwrap();
@@ -1253,11 +1355,13 @@ done
                 stale.as_object_mut().unwrap().remove("version");
             }
             fs::write(&record, serde_json::to_vec(&stale).unwrap()).unwrap();
-            let rebuilt = module_classpath(root, &model, &root.join("app"), false, None, &cache, &cancel).unwrap();
+            let rebuilt =
+                module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
             assert_eq!(rebuilt, first, "incompatible cache format {version:?} must be rebuilt");
             calls.push('x');
             assert_eq!(fs::read_to_string(root.join("calls.txt")).unwrap(), calls);
-            let reused = module_classpath(root, &model, &root.join("app"), false, None, &cache, &cancel).unwrap();
+            let reused =
+                module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
             assert_eq!(reused, rebuilt);
             assert_eq!(fs::read_to_string(root.join("calls.txt")).unwrap(), calls);
         }
@@ -1266,7 +1370,7 @@ done
         for project in &mut model.maven.as_mut().unwrap().projects {
             project.env.insert("JAVA_HOME".into(), jdk8.to_string_lossy().into_owned());
         }
-        let switched = module_classpath(root, &model, &root.join("app"), false, None, &cache, &cancel).unwrap();
+        let switched = module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
         assert!(switched.contains("jdk8/classpath/jdk.jar"), "{switched}");
         assert!(!switched.contains("jdk21/classpath/jdk.jar"), "{switched}");
         calls.push('x');
@@ -1711,7 +1815,7 @@ esac
             let cache = root.join("cache");
             let model = crate::load(&root, &cache, None);
             let cancel = CancellationToken::new();
-            let launch = || module_classpath(&root, &model, &root, false, None, &cache, &cancel).unwrap();
+            let launch = || module_classpath(&root, &model, &root, false, false, None, &cache, &cancel).unwrap();
             let cp = launch();
             let scopes = || {
                 fs::read_to_string(root.join("scopes.txt")).unwrap().split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1785,10 +1889,10 @@ esac
         let app = root.join("app");
         let provided = root.join("license/target/classes");
         let runtime: Vec<PathBuf> =
-            std::env::split_paths(&module_classpath(root, &model, &app, false, None, &cache, &cancel).unwrap())
+            std::env::split_paths(&module_classpath(root, &model, &app, false, false, None, &cache, &cancel).unwrap())
                 .collect();
         let test: Vec<PathBuf> =
-            std::env::split_paths(&module_classpath(root, &model, &app, true, None, &cache, &cancel).unwrap())
+            std::env::split_paths(&module_classpath(root, &model, &app, true, false, None, &cache, &cancel).unwrap())
                 .collect();
         let file = root.join("app/src/main/java/demo/Main.java");
         let target = single_file_target(root, &model, &file).unwrap();
@@ -1814,9 +1918,9 @@ esac
         let text = fs::read_to_string(&pom).unwrap().replace("<scope>provided</scope>", "<scope>test</scope>");
         fs::write(pom, text).unwrap();
         let model = crate::load(root, &cache, None);
-        let runtime_cp = module_classpath(root, &model, &app, false, None, &cache, &cancel).unwrap();
+        let runtime_cp = module_classpath(root, &model, &app, false, false, None, &cache, &cancel).unwrap();
         assert!(!std::env::split_paths(&runtime_cp).any(|p| p == provided), "{runtime_cp}");
-        let test_cp = module_classpath(root, &model, &app, true, None, &cache, &cancel).unwrap();
+        let test_cp = module_classpath(root, &model, &app, true, false, None, &cache, &cancel).unwrap();
         assert!(std::env::split_paths(&test_cp).any(|p| p == provided), "{test_cp}");
     }
 }

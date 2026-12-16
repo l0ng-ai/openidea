@@ -28,6 +28,7 @@ import {
   hideSideToolWindows,
   hideToolWindow,
   jumpToLastToolWindow,
+  toggleAnchorToolWindows,
   lastUsedToolWindow,
   openInActionId,
   openInEnabled,
@@ -262,6 +263,30 @@ export function installToolWindowActions(): () => void {
       keywords: ["tool window"],
       when: "projectOpen && !popupOpen",
       run: hideSideToolWindows,
+    },
+    {
+      id: "toolwindow.toggleLeft",
+      title: "Toggle Left Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "left", "sidebar"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("left"),
+    },
+    {
+      id: "toolwindow.toggleRight",
+      title: "Toggle Right Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "right", "sidebar"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("right"),
+    },
+    {
+      id: "toolwindow.toggleBottom",
+      title: "Toggle Bottom Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "bottom", "panel"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("bottom"),
     },
     {
       // Close Content, as IDEA (⌘W / Ctrl+F4 in a tool window): the selected closable tab, else the window.

@@ -1050,7 +1050,7 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     }
     let maven_repo = crate::apply::maven_local_repository(root, s).or_else(crate::apply::default_maven_repository);
     // The home Gradle runs with, not just the one this process inherited.
-    let gradle_home = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
+    let gradle_home = crate::apply::gradle_user_home(root, s);
     let files: Vec<PathBuf> = JAVA_MANIFESTS.iter().map(|n| root.join(n)).collect();
     let key = format!("{maven_repo:?}\n{gradle_home:?}\n{deps:?}");
     let id = (root.to_path_buf(), "buildDependencies");
@@ -1096,12 +1096,6 @@ fn version_folders(d: &BuildDependency, maven_repo: Option<&Path>, gradle_home: 
     let gradle =
         gradle_home.map(|h| h.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version));
     maven.into_iter().chain(gradle).collect()
-}
-
-/// `$GRADLE_USER_HOME`, else `~/.gradle`: what Gradle uses when Settings › Gradle ›
-/// user home is empty.
-fn gradle_user_home() -> Option<PathBuf> {
-    std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from).or_else(|| Some(crate::home_dir()?.join(".gradle")))
 }
 
 /// One `Maven: g:a:v` / `Gradle: g:a:v` group per dependency whose jar is in a
@@ -1152,7 +1146,7 @@ pub fn published_version_catalog(root: &Path, s: &Settings, coordinates: &str) -
         return None;
     }
     let file = format!("{}-{}.toml", d.artifact, d.version);
-    let gradle = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
+    let gradle = crate::apply::gradle_user_home(root, s);
     let cached = gradle.and_then(|home| {
         let dir = home.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version);
         let mut found: Vec<PathBuf> =

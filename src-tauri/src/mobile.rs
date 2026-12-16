@@ -20,8 +20,10 @@
 
 use crate::commands::window::OpenProject;
 use crate::remote_dev::{Connection, MirroredEdit};
+use crate::remote_iroh::IrohHostInfo;
 use crate::state::AppState;
 use ide_command::desktop_command;
+use ide_core::remote_settings::SshConfiguration;
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{self, BoxFuture, Call, Dispatcher};
@@ -192,6 +194,14 @@ async fn serve(app: AppHandle, session: Session) {
         let app = open.clone();
         async move { Ok(open_projects(&app, &c.window)) }
     });
+    let naming = app.clone();
+    dispatcher.add("mobile_host_names", TrustClass::Always, move |_| {
+        let app = naming.clone();
+        async move {
+            let state = app.state::<AppState>();
+            Ok(host_names(state.ssh.configs(), state.iroh.hosts()))
+        }
+    });
     let closing = app.clone();
     dispatcher.add(CLOSE_COMMAND, TrustClass::Always, move |c| {
         let app = closing.clone();
@@ -264,6 +274,19 @@ fn add_font_commands(dispatcher: &mut Dispatcher) {
         use base64::Engine as _;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     });
+}
+
+/// Project locations keep their routing IDs. Send only the labels, not the connection profiles.
+fn host_names(configs: Vec<SshConfiguration>, hosts: Vec<IrohHostInfo>) -> Value {
+    let ssh: HashMap<_, _> = configs
+        .into_iter()
+        .map(|c| {
+            let name = if c.name.trim().is_empty() { c.host } else { c.name };
+            (c.id, name)
+        })
+        .collect();
+    let iroh: HashMap<_, _> = hosts.into_iter().map(|h| (h.id, h.name)).collect();
+    serde_json::json!({ "ssh": ssh, "iroh": iroh })
 }
 
 /// The location of the project `window` shows: a local folder, or `ssh://…` / `wsl://…` through
@@ -757,3 +780,32 @@ pub async fn mobile_device_remove(app: AppHandle, state: State<'_, AppState>, id
 }
 
 ide_command::desktop_domain!(mobile_cancel_pairing, mobile_device_remove, mobile_devices, mobile_pair);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_host_names_keep_transport_ids_separate_and_omit_connection_details() {
+        let configs = vec![
+            SshConfiguration {
+                id: "one".into(),
+                name: "Build VM".into(),
+                host: "build.example.com".into(),
+                user: "dev".into(),
+                ..Default::default()
+            },
+            SshConfiguration { id: "two".into(), name: "  ".into(), host: "lab".into(), ..Default::default() },
+        ];
+        let hosts = vec![IrohHostInfo {
+            id: "one".into(),
+            name: "Studio".into(),
+            paired_at: 1,
+            ssh_config: Some("two".into()),
+        }];
+        assert_eq!(
+            host_names(configs, hosts),
+            serde_json::json!({ "ssh": { "one": "Build VM", "two": "lab" }, "iroh": { "one": "Studio" } })
+        );
+    }
+}

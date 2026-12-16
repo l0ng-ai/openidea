@@ -235,6 +235,7 @@ pub enum EventKind {
     RunExited,
     TerminalExited,
     ContentTabAction,
+    DiffReviewAction,
     ExtensionsChanged,
     FileOpened,
     FileSaved,
@@ -266,7 +267,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -277,6 +278,7 @@ impl EventKind {
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
+        Self::DiffReviewAction,
         Self::ExtensionsChanged,
         Self::FileOpened,
         Self::FileSaved,
@@ -308,6 +310,7 @@ impl EventKind {
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
+            Self::DiffReviewAction => "diff-review-action",
             Self::ExtensionsChanged => "extensions-changed",
             Self::FileOpened => "file-opened",
             Self::FileSaved => "file-saved",
@@ -345,6 +348,7 @@ impl EventKind {
             | Self::RunExited
             | Self::TerminalExited
             | Self::ContentTabAction
+            | Self::DiffReviewAction
             | Self::ExtensionsChanged => None,
             _ => Some(ide_extension::Capability::Events),
         }
@@ -530,6 +534,7 @@ pub enum WorkbenchEvent {
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
+    DiffReviewAction(crate::DiffReviewEvent),
     FileClosed(String),
     SettingsChanged(Vec<String>),
     /// Ids of extension points the receiving plugin declares whose contributions changed.
@@ -575,6 +580,7 @@ impl WorkbenchEvent {
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
+            Self::DiffReviewAction(_) => EventKind::DiffReviewAction,
             Self::FileClosed(_) => EventKind::FileClosed,
             Self::SettingsChanged(_) => EventKind::SettingsChanged,
             Self::ExtensionsChanged(_) => EventKind::ExtensionsChanged,
