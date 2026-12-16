@@ -3,6 +3,7 @@ import type { IndexScan } from "@/bindings";
 import { create } from "zustand";
 import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { progressFraction, type ProgressSnapshot } from "./contributions/tasks";
 
@@ -311,12 +312,22 @@ export function installTaskEvents(): () => void {
       })
       .catch(() => {});
   }
+  const offProject = useProject.subscribe((state, previous) => {
+    // Closing a project (Welcome / LightEdit) leaves no project index behind, even if the
+    // backend did not emit a trailing `indexState: false` event.
+    if (!previous.project || state.project) return;
+    indexBackendTask = null;
+    useTasks.setState((s) => ({
+      tasks: s.tasks.filter((t) => t.id !== INDEX_TASK_ID),
+      indexing: null,
+    }));
+  });
   const offRemote = useRemote.subscribe((state, previous) => {
     const changedSession = state.session !== previous.session;
     const lostConnection = state.lost !== null && previous.lost === null;
     if (!previous.session || (!changedSession && !lostConnection)) return;
 
-    // The previous backend can no longer send completion events for its numeric task IDs.
+    // The previous backend can no longer send completion events for its numeric or plugin task IDs.
     indexBackendTask = null;
     for (const [id, timer] of pending) {
       if (typeof id !== "number") continue;
@@ -325,7 +336,12 @@ export function installTaskEvents(): () => void {
       latest.delete(id);
     }
     useTasks.setState((s) => ({
-      tasks: s.tasks.filter((t) => typeof t.id !== "number" && t.id !== INDEX_TASK_ID),
+      tasks: s.tasks.filter(
+        (t) =>
+          typeof t.id !== "number" &&
+          t.id !== INDEX_TASK_ID &&
+          !(typeof t.id === "string" && t.id.startsWith("plugin:")),
+      ),
       indexing: null,
     }));
   });
@@ -337,6 +353,7 @@ export function installTaskEvents(): () => void {
     latest.clear();
     a();
     b();
+    offProject();
     offRemote();
   };
 }
