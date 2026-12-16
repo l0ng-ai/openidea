@@ -5810,6 +5810,7 @@
   "Skipped {name} because its parent repository did not update": "Skipped {name} because its parent repository did not update",
   "Skipped {skipped} empty commits": "Skipped {skipped} empty commits",
   "Slash only": "Slash only",
+  "Sleeping": "Sleeping",
   "Slower, but matches git status where encryption or file protection software makes files look modified.": "Slower, but matches git status where encryption or file protection software makes files look modified.",
   "Small": "Small",
   "Smart Checkout shelves your changes and restores them after checkout.": "Smart Checkout shelves your changes and restores them after checkout.",

@@ -113,6 +113,33 @@ pub struct WindowTab {
     pub current: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_host: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dormant: bool,
+}
+
+pub(crate) fn dormant_tab_from_path(path: &std::path::Path) -> windows::DormantTab {
+    if let Some(remote) = windows::saved_remote(path) {
+        let name = remote
+            .path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty() && *s != "~")
+            .unwrap_or(&remote.path)
+            .to_owned();
+        let remote_host = match &remote.target {
+            crate::remote_dev::RemoteTarget::Ssh { config } => Some(config.clone()),
+            crate::remote_dev::RemoteTarget::Wsl { distro } => Some(distro.clone()),
+            crate::remote_dev::RemoteTarget::DevContainer { .. } | crate::remote_dev::RemoteTarget::Iroh { .. } => None,
+        };
+        return windows::DormantTab { path: path.to_path_buf(), name, remote_host };
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.display().to_string());
+    windows::DormantTab { path: path.to_path_buf(), name, remote_host: None }
 }
 
 pub fn current(app: &AppHandle, caller: &str) -> Vec<WindowTab> {
@@ -123,6 +150,16 @@ pub fn current(app: &AppHandle, caller: &str) -> Vec<WindowTab> {
         .members
         .iter()
         .filter_map(|label| {
+            if let Some(d) = state.dormant(label) {
+                return Some(WindowTab {
+                    label: label.clone(),
+                    name: d.name,
+                    root: Some(d.path.into()),
+                    current: false,
+                    remote_host: d.remote_host,
+                    dormant: true,
+                });
+            }
             let window = app.get_webview_window(label)?;
             let (name, root, remote_host) = if let Some(c) = host.remote_dev.get(label) {
                 let loc = crate::remote_dev::remote_location(&c.target, &c.root);
@@ -152,7 +189,7 @@ pub fn current(app: &AppHandle, caller: &str) -> Vec<WindowTab> {
             } else {
                 (window.title().unwrap_or_default(), None, None)
             };
-            Some(WindowTab { label: label.clone(), name, root, current: label == caller, remote_host })
+            Some(WindowTab { label: label.clone(), name, root, current: label == caller, remote_host, dormant: false })
         })
         .collect()
 }
@@ -212,17 +249,52 @@ pub fn toggle_fullscreen(window: &WebviewWindow) -> IdeResult<bool> {
 }
 
 pub fn select(app: &AppHandle, caller: &str, target: &str) -> IdeResult<()> {
-    let to = app.get_webview_window(target).ok_or_else(|| IdeError::not_found("Window closed"))?;
+    select_returning_label(app, caller, target).map(|_| ())
+}
+
+/// Selects `target`, waking it first when it is a dormant tab; returns the selected window's label.
+fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeResult<String> {
     let state = app.state::<WindowsState>();
-    let previous = state.groups.lock().select(caller, target)?;
+    let live_target = if let Some(dormant) = state.dormant(target) {
+        if !state.groups.lock().in_same_group(caller, target) {
+            return Err(IdeError::invalid("The window is not in this group"));
+        }
+        match windows::wake_dormant_window(app, &dormant.path, true)? {
+            Some(window) => {
+                let new_label = window.label().to_owned();
+                let replaced = state.groups.lock().replace_member(target, &new_label);
+                if replaced {
+                    state.take_dormant(target);
+                    new_label
+                } else {
+                    let _ = window.close();
+                    return Err(IdeError::not_found("This window is not grouped"));
+                }
+            }
+            None => {
+                state.groups.lock().detach(target);
+                state.take_dormant(target);
+                changed(app);
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = persist(&app_clone).await;
+                });
+                return Err(IdeError::not_found("Project folder no longer exists"));
+            }
+        }
+    } else {
+        target.to_owned()
+    };
+    let to = app.get_webview_window(&live_target).ok_or_else(|| IdeError::not_found("Window closed"))?;
+    let previous = state.groups.lock().select(caller, &live_target)?;
     #[cfg(target_os = "macos")]
     let result = native_select(app, &previous, &to);
     #[cfg(not(target_os = "macos"))]
-    let result = frames::present(app, &previous, target, &to);
+    let result = frames::present(app, &previous, &live_target, &to);
     if let Err(error) = &result {
-        tracing::debug!(caller, target, error = %error.message, "window group select failed");
+        tracing::debug!(caller, target = %live_target, error = %error.message, "window group select failed");
     } else {
-        tracing::debug!(caller, target, "window group select succeeded");
+        tracing::debug!(caller, target = %live_target, "window group select succeeded");
     }
     if result.is_err() {
         let _ = state.groups.lock().select(caller, &previous.selected);
@@ -234,12 +306,61 @@ pub fn select(app: &AppHandle, caller: &str, target: &str) -> IdeResult<()> {
         frames::restore_selection(app, &previous);
     } else if !state.quitting() {
         #[cfg(not(target_os = "macos"))]
-        frames::selected(app, target);
+        frames::selected(app, &live_target);
     }
     changed(app);
     // A tab shown in a fullscreen group is in full screen too; its title bar asks again.
     app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
-    result
+    result.map(|()| live_target)
+}
+
+/// Opens the project at `path` in the window of its dormant tab instead of a new one.
+pub(crate) fn wake_dormant_by_path(
+    app: &AppHandle,
+    path: &std::path::Path,
+    files: &[PathBuf],
+    tab_anchor: Option<&str>,
+) -> IdeResult<Option<String>> {
+    let state = app.state::<WindowsState>();
+    let Some(dormant_label) = state.find_dormant_by_path(path) else {
+        return Ok(None);
+    };
+    let Some(dormant) = state.dormant(&dormant_label) else {
+        return Ok(None);
+    };
+    let group_selected = state.groups.lock().group(&dormant_label).map(|g| g.selected.clone());
+    let Some(caller) = tab_anchor
+        .map(str::to_owned)
+        .filter(|a| state.groups.lock().in_same_group(a, &dormant_label))
+        .or(group_selected)
+        .filter(|l| app.get_webview_window(l).is_some())
+    else {
+        // No window of its group is open to show it: wake it as the group's window.
+        let Some(window) = windows::wake_dormant_window(app, &dormant.path, false)? else {
+            state.groups.lock().detach(&dormant_label);
+            state.take_dormant(&dormant_label);
+            changed(app);
+            return Ok(None);
+        };
+        let label = window.label().to_owned();
+        if state.groups.lock().replace_member(&dormant_label, &label) {
+            state.take_dormant(&dormant_label);
+        }
+        if !files.is_empty() {
+            windows::send_files(app, &window, files.to_vec());
+        } else {
+            windows::focus(&window);
+        }
+        changed(app);
+        return Ok(Some(label));
+    };
+    let live_label = select_returning_label(app, &caller, &dormant_label)?;
+    if !files.is_empty()
+        && let Some(window) = app.get_webview_window(&live_label)
+    {
+        windows::send_files(app, &window, files.to_vec());
+    }
+    Ok(Some(live_label))
 }
 
 /// Shows `to` as the selected tab of the group's native tab group.
@@ -408,7 +529,24 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
             }
         }
     }
-    state.groups.lock().merge(members, caller)?;
+    // Dormant tabs of the groups being merged stay in the new group.
+    let dormant_extras: Vec<String> = {
+        let groups = state.groups.lock();
+        let mut extras = Vec::new();
+        for group in groups.groups() {
+            if group.members.iter().any(|m| member_set.contains(m.as_str())) {
+                for m in &group.members {
+                    if state.is_dormant(m) && !member_set.contains(m.as_str()) && !extras.iter().any(|e| e == m) {
+                        extras.push(m.clone());
+                    }
+                }
+            }
+        }
+        extras
+    };
+    let mut merged = members;
+    merged.extend(dormant_extras);
+    state.groups.lock().merge(merged, caller)?;
     select(app, caller, caller)
 }
 
@@ -418,6 +556,22 @@ static DEFERRED_DETACH: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::ne
 pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let err = |e: tauri::Error| IdeError::internal(e.to_string());
     let state = app.state::<WindowsState>();
+    if let Some(dormant) = state.dormant(caller) {
+        let woken = windows::reopen_saved_window(app, &dormant.path)?;
+        let next = state.groups.lock().detach(caller);
+        state.take_dormant(caller);
+        if let Some(next_label) = next
+            && let Some(next_win) = app.get_webview_window(&next_label)
+            && state.groups.lock().group(next_win.label()).is_some()
+        {
+            let _ = select(app, next_win.label(), next_win.label());
+        }
+        if let Some(window) = woken {
+            windows::focus(&window);
+        }
+        changed(app);
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     if state.groups.lock().group(caller).is_some()
         && app.get_webview_window(caller).is_some_and(|w| crate::macos::fullscreen_in_background(&w))
@@ -469,6 +623,28 @@ pub fn detach_deferred(app: &AppHandle) {
 
 pub fn destroyed(app: &AppHandle, caller: &str) {
     let Some(state) = app.try_state::<WindowsState>() else { return };
+    let single_close = state.take_single_tab_close(caller);
+    let has_other_live = state
+        .groups
+        .lock()
+        .group(caller)
+        .is_some_and(|g| g.members.iter().any(|m| m != caller && app.get_webview_window(m).is_some()));
+    // The group's last window closed other than by closing its own tab: its dormant tabs go too.
+    if !state.quitting() && !single_close && !has_other_live {
+        if let Some(removed) = state.groups.lock().remove_group_containing(caller) {
+            for member in &removed.members {
+                if member != caller {
+                    state.take_dormant(member);
+                }
+            }
+            changed(app);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = persist(&app).await;
+            });
+        }
+        return;
+    }
     let next = state.groups.lock().detach(caller);
     let batch_done_keep = {
         let mut batch = state.tab_closes.lock();
@@ -490,8 +666,23 @@ pub fn destroyed(app: &AppHandle, caller: &str) {
             {
                 windows::focus(&window);
             }
-        } else if !next_closing && let Some(window) = next.as_deref().and_then(|label| app.get_webview_window(label)) {
-            windows::focus(&window);
+        } else if !next_closing && let Some(next_label) = next.as_deref() {
+            if let Some(dormant) = state.dormant(next_label) {
+                let app_clone = app.clone();
+                let next_owned = next_label.to_owned();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(Some(window)) = windows::wake_dormant_window(&app_clone, &dormant.path, false) {
+                        let st = app_clone.state::<WindowsState>();
+                        st.groups.lock().replace_member(&next_owned, window.label());
+                        st.take_dormant(&next_owned);
+                        windows::focus(&window);
+                        changed(&app_clone);
+                        let _ = persist(&app_clone).await;
+                    }
+                });
+            } else if let Some(window) = app.get_webview_window(next_label) {
+                windows::focus(&window);
+            }
         }
         if !more_closing {
             let app = app.clone();
@@ -503,6 +694,28 @@ pub fn destroyed(app: &AppHandle, caller: &str) {
     if !next_closing || !more_closing {
         changed(app);
     }
+}
+
+/// Closes the project tab `label`, a dormant one included.
+pub fn close(app: &AppHandle, label: &str) -> IdeResult<()> {
+    let state = app.state::<WindowsState>();
+    if state.is_dormant(label) {
+        state.groups.lock().detach(label);
+        state.take_dormant(label);
+        changed(app);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = persist(&app).await;
+        });
+        return Ok(());
+    }
+    let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
+    state.mark_single_tab_close(label);
+    if let Err(err) = window.close() {
+        state.take_single_tab_close(label);
+        return Err(IdeError::internal(err.to_string()));
+    }
+    Ok(())
 }
 
 /// Tabs closing together in a batch (Close Other / Left / Right Tabs), keeping `keep`.
@@ -538,14 +751,38 @@ pub fn close_tabs(app: &AppHandle, caller: &str, keep: &str, labels: Vec<String>
     if targets.is_empty() {
         return Ok(());
     }
-    let pending: HashSet<String> = targets.iter().cloned().collect();
+    let mut dormant_targets = Vec::new();
+    let mut live_targets = Vec::new();
+    for label in targets {
+        if state.is_dormant(&label) {
+            dormant_targets.push(label);
+        } else {
+            live_targets.push(label);
+        }
+    }
+    if !dormant_targets.is_empty() {
+        let mut groups = state.groups.lock();
+        for label in &dormant_targets {
+            groups.detach(label);
+            state.take_dormant(label);
+        }
+        changed(app);
+        if live_targets.is_empty() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = persist(&app).await;
+            });
+            return Ok(());
+        }
+    }
+    let pending: HashSet<String> = live_targets.iter().cloned().collect();
     *state.tab_closes.lock() = Some(TabCloses { keep: keep.to_owned(), pending });
     // Pre-register every target before invoking `close()` so early responders see the full cohort.
-    for label in &targets {
+    for label in &live_targets {
         state.close_requested(label);
     }
     let mut any_sent = false;
-    for label in targets {
+    for label in live_targets {
         if let Some(window) = app.get_webview_window(&label)
             && window.close().is_ok()
         {
@@ -730,9 +967,15 @@ fn finish_cohort_visuals(
     let group_snapshot = state.groups.lock().group(label).cloned();
     if let Some(group) = group_snapshot {
         let cohort_set: HashSet<&str> = cohort.iter().map(String::as_str).collect();
-        let all_closing = group.members.iter().all(|m| cohort_set.contains(m.as_str()));
+        let all_closing = group
+            .members
+            .iter()
+            .filter(|m| app.get_webview_window(m).is_some())
+            .all(|m| cohort_set.contains(m.as_str()));
         if all_closing {
-            let to_hide = state.claim_hide(&group.members);
+            let live_members: Vec<String> =
+                group.members.iter().filter(|m| app.get_webview_window(m).is_some()).cloned().collect();
+            let to_hide = state.claim_hide(&live_members);
             let windows: Vec<_> = to_hide.into_iter().filter_map(|l| app.get_webview_window(&l)).collect();
             windows::hide_windows(windows);
         } else {
@@ -779,6 +1022,9 @@ pub async fn persist(app: &AppHandle) -> IdeResult<()> {
     let groups = state.groups.lock().groups().to_vec();
     let windows = labels_in_order(app);
     let project_of = |label: &str| {
+        if let Some(dormant) = state.dormant(label) {
+            return Some(dormant.path);
+        }
         if let Some(path) = windows::window_project_path(app, label) {
             return Some(path);
         }
@@ -846,14 +1092,31 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         group.projects.iter().any(|path| windows::same_saved_project(path, &root))
     };
     let order = saved.iter().filter(|group| owns(group)).chain(saved.iter().filter(|group| !owns(group)));
+    let merge_all = open_in_tab_enabled(app);
+    let can_wake = |path: &std::path::Path| windows::saved_project_launch(path).is_some();
     let mut restored = Vec::new();
     for group in order {
+        let group_owns_caller = owns(group);
+        // The caller's group, and every group once all are merged into it, has a window on screen
+        // already: its other tabs wait as dormant tabs. A group shown on its own opens its selected
+        // tab, or the first one left when that folder is gone.
+        let shown_path = if merge_all || group_owns_caller {
+            None
+        } else {
+            group
+                .projects
+                .get(group.selected)
+                .filter(|p| can_wake(p))
+                .or_else(|| group.projects.iter().find(|p| can_wake(p)))
+        };
         let mut labels = Vec::new();
         let mut selected = None;
+        let selected_path = group.projects.get(group.selected);
         for path in &group.projects {
-            let label = if windows::same_saved_project(path, &root) {
+            let is_caller = windows::same_saved_project(path, &root);
+            let label = if is_caller {
                 Some(caller.to_owned())
-            } else {
+            } else if shown_path == Some(path) {
                 match windows::reopen_saved_window(app, path) {
                     Ok(Some(w)) => Some(w.label().to_owned()),
                     Ok(None) => None,
@@ -862,9 +1125,15 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
                         None
                     }
                 }
+            } else if let Some(w) = windows::find_project_window(app, path) {
+                Some(w.label().to_owned())
+            } else if can_wake(path) {
+                Some(state.insert_dormant(dormant_tab_from_path(path)))
+            } else {
+                None
             };
             if let Some(label) = label {
-                if group.projects.get(group.selected) == Some(path) {
+                if selected_path == Some(path) {
                     selected = Some(label.clone());
                 }
                 labels.push(label);
@@ -874,10 +1143,22 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
             restored.push((labels, selected));
         }
     }
-    for group in ide_workspace::window_groups::plan_restore(&restored, caller, open_in_tab_enabled(app)) {
-        state.groups.lock().merge(group.members, &group.selected)?;
-        select(app, &group.selected, &group.selected)?;
+    for group in ide_workspace::window_groups::plan_restore(&restored, caller, merge_all) {
+        // A dormant tab cannot be shown: the first live window of the group is selected instead.
+        let active = if state.is_dormant(&group.selected) {
+            group
+                .members
+                .iter()
+                .find(|m| !state.is_dormant(m) && app.get_webview_window(m).is_some())
+                .cloned()
+                .unwrap_or_else(|| caller.to_owned())
+        } else {
+            group.selected.clone()
+        };
+        state.groups.lock().merge(group.members.clone(), &active)?;
+        select(app, &active, &active)?;
     }
+    changed(app);
     Ok(())
 }
 
@@ -924,5 +1205,31 @@ mod tests {
         let group = groups.group("a").unwrap();
         assert_eq!(group.members, members(&["a", "b"]));
         assert_eq!(group.selected, "a");
+    }
+
+    #[test]
+    fn dormant_tab_metadata_and_windows_state_tracking() {
+        use super::dormant_tab_from_path;
+        use crate::windows::WindowsState;
+        use std::path::Path;
+
+        let local = dormant_tab_from_path(Path::new("/projects/traffic-core"));
+        assert_eq!(local.name, "traffic-core");
+        assert_eq!(local.remote_host, None);
+        let remote = dormant_tab_from_path(Path::new("ssh://box/home/me/traffic-core/"));
+        assert_eq!(remote.name, "traffic-core");
+        assert_eq!(remote.remote_host.as_deref(), Some("box"));
+
+        let state = WindowsState::default();
+        let dormant_label = state.insert_dormant(local);
+        assert!(dormant_label.starts_with("dormant-"));
+        assert!(state.is_dormant(&dormant_label));
+        assert_eq!(state.find_dormant_by_path(Path::new("/projects/traffic-core")), Some(dormant_label.clone()));
+        assert!(state.take_dormant(&dormant_label).is_some());
+        assert!(!state.is_dormant(&dormant_label));
+
+        state.mark_single_tab_close("project-2");
+        assert!(state.take_single_tab_close("project-2"));
+        assert!(!state.take_single_tab_close("project-2"));
     }
 }

@@ -151,16 +151,18 @@ export function WindowGroupTabs() {
       >
         {tabs.map((tab, index) => {
           const remote = resolveTabRemote(tab.root, tab.remoteHost);
-          const tabTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
+          const baseTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
+          const tabTitle = tab.dormant ? `${baseTitle} (${tx("Sleeping")})` : baseTitle;
           return (
             <div
               ref={(el) => {
                 if (el) itemRefs.current.set(tab.label, el);
                 else itemRefs.current.delete(tab.label);
               }}
-              className={`${styles.item} ${tab.current ? styles.selected : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
+              className={`${styles.item} ${tab.current ? styles.selected : ""} ${tab.dormant ? styles.dormant : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
               key={tab.label}
               data-project-tab={tab.label}
+              data-dormant={tab.dormant ? "" : undefined}
               onPointerDown={(e) => {
                 if (!(e.target as Element).closest('[role="tab"]')) return;
                 cancelDrag.current = startPointerDrag(
@@ -240,6 +242,7 @@ export function WindowGroupTabs() {
                   run(executeAction("window.selectTab", tabs[next]!.label));
                 }}
               >
+                {tab.dormant && <Icon name="moon" size={12} className={styles.dormantIcon} />}
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
                   <span className={styles.remoteChip} data-remote-kind={remote.kind}>
