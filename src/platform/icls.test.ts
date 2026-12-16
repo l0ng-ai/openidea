@@ -17,6 +17,7 @@ import { colorSchemeItems } from "@/workbench/quickSwitch";
 import { useProject } from "./project";
 import type { Settings } from "./ipc";
 import { isClientSetting } from "./clientSettings";
+import { languageDefaultsCss } from "@/test/colorScheme";
 
 const fixture = (name: string, ext = "icls") =>
   readFileSync(`src/platform/__fixtures__/colorSchemes/${name}.${ext}`, "utf8");
@@ -751,7 +752,7 @@ describe(".icls schemes", () => {
       const deleted = deleteScheme(customs, overrides, id, id);
       expect(deleted).toEqual({ customs: {}, overrides: {}, selected: "theme-default" });
       expect(effectiveScheme(id, root, deleted.customs)).toBe(theme);
-      expect(schemeCss(deleted.selected, deleted.overrides, root, deleted.customs)).toBe("");
+      expect(schemeCss(deleted.selected, deleted.overrides, root, deleted.customs)).toBe(languageDefaultsCss(theme));
       expect(deleteScheme(customs, overrides, "light", id).selected).toBe("light");
     }
   });
