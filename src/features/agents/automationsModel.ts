@@ -719,7 +719,10 @@ export function setAutomationsTab(tab: "schedules" | "runs"): void {
   useAutomations.setState({ activeTab: tab });
 }
 
-export function openAutomations(opts?: { tab?: "schedules" | "runs"; automationId?: string | null }): void {
+export async function openAutomations(opts?: {
+  tab?: "schedules" | "runs";
+  automationId?: string | null;
+}): Promise<void> {
   if (opts?.tab || opts?.automationId !== undefined) {
     useAutomations.setState((s) => ({
       activeTab: opts.tab ?? s.activeTab,
@@ -727,7 +730,7 @@ export function openAutomations(opts?: { tab?: "schedules" | "runs"; automationI
       focusSeq: opts.automationId ? s.focusSeq + 1 : s.focusSeq,
     }));
   }
-  void editorService().openInput({
+  await editorService().openInput({
     kind: AUTOMATIONS_KIND,
     key: AUTOMATIONS_KEY,
     data: {},
