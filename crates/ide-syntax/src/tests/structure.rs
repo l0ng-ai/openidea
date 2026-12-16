@@ -543,6 +543,27 @@ fn structural_ranges_switch_and_when_branches() {
 }
 
 #[test]
+fn html_greater_than_signs_in_text_are_not_syntax_errors() {
+    let html = lang("html");
+    let errors = |src: &str| service().syntax_errors(&snap(&html, src), &none()).unwrap().errors;
+    for src in [
+        "<pre>tar czf backup.tar.gz data 2>/dev/null || true</pre>",
+        "<p>a > b <!-- comparison --> and b > c</p>",
+        "<code>echo hello >> log</code>",
+        "a > b",
+    ] {
+        assert_eq!(errors(src), [], "{src}");
+    }
+
+    // The parser can group broken markup into the same error as the text.
+    assert!(!errors("<p>1 > 0 <></p>").is_empty());
+    let src = "<p>𝑥 > 1</p><span class=>bad</span>";
+    let errs = errors(src);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].range, span(src, "="));
+}
+
+#[test]
 fn xml_comments_between_attributes_are_not_syntax_errors() {
     let xml = lang("xml");
     let errors = |src: &str| service().syntax_errors(&snap(&xml, src), &none()).unwrap().errors;

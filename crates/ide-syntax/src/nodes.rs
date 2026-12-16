@@ -251,6 +251,19 @@ pub(crate) fn structural_ranges(cx: &Ctx, pos: Pos) -> StructuralRanges {
     }
 }
 
+// tree-sitter-html excludes `>` from text and can fold the following text into the
+// same ERROR. Keep errors that also contain markup, apart from complete comments.
+fn is_html_text_error(cx: &Ctx, node: Node) -> bool {
+    cx.grammar == "html"
+        && cx.text()[node.byte_range()].starts_with('>')
+        && node.parent().is_some_and(|p| matches!(p.kind(), "element" | "document"))
+        && node.children(&mut node.walk()).all(|child| match child.kind() {
+            ">" | "comment" => true,
+            "ERROR" => child.child_count() == 0,
+            _ => false,
+        })
+}
+
 pub(crate) fn syntax_errors(cx: &Ctx) -> StructureResult<SyntaxErrors> {
     let text = cx.text();
     let mut out = SyntaxErrors::default();
@@ -278,14 +291,16 @@ pub(crate) fn syntax_errors(cx: &Ctx) -> StructureResult<SyntaxErrors> {
             });
             descend = false;
         } else if node.is_error() {
-            let snippet: String = text[node.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet: String = snippet.chars().take(32).collect();
-            out.errors.push(SyntaxError {
-                kind: SyntaxErrorKind::Unexpected,
-                range: cx.range(&node),
-                message: if snippet.is_empty() { "syntax error".into() } else { format!("unexpected `{snippet}`") },
-                expected: None,
-            });
+            if !is_html_text_error(cx, node) {
+                let snippet: String = text[node.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");
+                let snippet: String = snippet.chars().take(32).collect();
+                out.errors.push(SyntaxError {
+                    kind: SyntaxErrorKind::Unexpected,
+                    range: cx.range(&node),
+                    message: if snippet.is_empty() { "syntax error".into() } else { format!("unexpected `{snippet}`") },
+                    expected: None,
+                });
+            }
             descend = false;
         }
         if out.errors.len() > MAX_SYNTAX_ERRORS {
