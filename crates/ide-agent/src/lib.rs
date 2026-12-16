@@ -33,6 +33,7 @@ mod node_runtime;
 pub mod observability;
 pub mod plugins;
 mod provider;
+mod quota;
 pub mod registry;
 pub mod security;
 mod shell;
@@ -361,8 +362,12 @@ type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Cond
 
 #[derive(Default)]
 struct ProviderLimits {
+    revision: u64,
+    last_read: Option<std::time::Instant>,
     generation: u64,
     windows: Vec<AgentLimit>,
+    /// Task/model-scoped reports were sent; clearing must reach them too.
+    scoped: bool,
 }
 
 struct Shared {
@@ -481,20 +486,93 @@ impl Shared {
         self.limits.read().get(provider).map_or(0, |p| p.generation)
     }
 
-    fn record_limits(&self, provider: String, limits: Vec<AgentLimit>, generation: u64) {
+    async fn read_limits(&self, live: &Live, scope: Option<(&str, Option<&str>)>) -> IdeResult<()> {
+        let revision = {
+            let mut cache = self.limits.write();
+            let entry = cache.entry(live.provider.clone()).or_default();
+            if entry.generation != live.limits_generation
+                || (scope.is_none() && entry.last_read.is_some_and(|t| t.elapsed() < Duration::from_secs(300)))
+            {
+                return Ok(());
+            }
+            entry.last_read = Some(std::time::Instant::now());
+            entry.revision
+        };
+        let request = async {
+            match live.quota.as_deref()? {
+                quota::Source::Native => live
+                    .peer
+                    .request::<_, Value>("_openidea/usage_limits", json!({"sessionId":live.session}), None)
+                    .await
+                    .ok(),
+                source => source.read(scope?.1).await,
+            }
+        };
+        let update = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .ok()
+            .flatten()
+            .filter(|u| u["limits"].as_array().is_some_and(|v| !v.is_empty()))
+            .ok_or_else(|| IdeError::unavailable("usage limits unavailable"))?;
+        let scope = scope.filter(|_| !matches!(live.quota.as_deref(), Some(quota::Source::Native)));
+        // Reads from different task/model pairs may complete independently.
+        self.record_limits(
+            live.provider.clone(),
+            &update,
+            live.limits_generation,
+            scope.is_none().then_some(revision),
+            scope,
+        );
+        Ok(())
+    }
+
+    fn record_limits(
+        &self,
+        provider: String,
+        update: &Value,
+        generation: u64,
+        revision: Option<u64>,
+        scope: Option<(&str, Option<&str>)>,
+    ) {
+        let mut limits = config::limits_of(update);
         let changed = {
             let mut cache = self.limits.write();
             let entry = cache.entry(provider.clone()).or_default();
-            if entry.generation != generation {
+            // A notification received during an account read wins over that older response.
+            if entry.generation != generation || revision.is_some_and(|r| r != entry.revision) {
                 return;
             }
-            let changed = entry.windows != limits;
-            if changed {
-                entry.windows.clone_from(&limits);
+            // A task/model-scoped read may come from another account than the provider's
+            // shared report: only that task hears of it.
+            if scope.is_some() {
+                entry.scoped = true;
+                false
+            } else {
+                entry.revision += 1;
+                if update["partial"] == true {
+                    for old in &entry.windows {
+                        if let Some(next) = limits.iter_mut().find(|w| w.window == old.window) {
+                            next.resets_ms = next.resets_ms.or(old.resets_ms.filter(|t| *t > now_ms()));
+                        } else if old.resets_ms.is_none_or(|t| t > now_ms()) {
+                            limits.push(old.clone());
+                        }
+                    }
+                }
+                let changed = entry.windows != limits;
+                if changed {
+                    entry.windows.clone_from(&limits);
+                }
+                changed
             }
-            changed
         };
-        self.emit(AgentEvent::Limits { provider: provider.clone(), limits });
+        let plan = update["plan"].as_str().map(str::to_owned);
+        self.emit(AgentEvent::Limits {
+            provider: provider.clone(),
+            limits,
+            plan,
+            task: scope.map(|(task, _)| task.to_owned()),
+            model: scope.and_then(|(_, model)| model.map(str::to_owned)),
+        });
         if changed && let Some(hook) = self.limits_changed_hook.read().clone() {
             hook(&provider);
         }
@@ -511,14 +589,23 @@ impl Shared {
             if generation.is_some_and(|g| g != entry.generation) {
                 return false;
             }
-            entry.generation += 1;
-            !std::mem::take(&mut entry.windows).is_empty()
+            let generation = entry.generation + 1;
+            let old = std::mem::replace(entry, ProviderLimits { generation, ..Default::default() });
+            (!old.windows.is_empty(), old.scoped)
         };
-        if removed {
-            self.emit(AgentEvent::Limits { provider: provider.to_owned(), limits: Vec::new() });
-            if let Some(hook) = self.limits_changed_hook.read().clone() {
-                hook(provider);
-            }
+        if removed.0 || removed.1 {
+            self.emit(AgentEvent::Limits {
+                provider: provider.to_owned(),
+                limits: Vec::new(),
+                plan: None,
+                task: None,
+                model: None,
+            });
+        }
+        if removed.0
+            && let Some(hook) = self.limits_changed_hook.read().clone()
+        {
+            hook(provider);
         }
         true
     }
@@ -1239,6 +1326,8 @@ impl Drop for McpSessionNonceGuard {
 /// A running agent and its session.
 #[derive(Clone)]
 struct Live {
+    quota: Option<Arc<quota::Source>>,
+    limits_generation: u64,
     provider: String,
     driver: provider::Driver,
     sign_in_message: String,
@@ -1298,6 +1387,7 @@ struct Task {
     force_resume_now: AtomicBool,
     /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
     network_poke: tokio::sync::Notify,
+    preview_requested: tokio::sync::Notify,
     /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
     auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
@@ -1579,7 +1669,13 @@ impl AgentManager {
 
     /// Replaces the cached usage-limit windows for `provider`, notifying listeners when they change.
     pub fn set_usage_limits(&self, provider: &str, limits: Vec<AgentLimit>) {
-        self.shared.record_limits(provider.to_owned(), limits, self.shared.limits_generation(provider));
+        self.shared.record_limits(
+            provider.to_owned(),
+            &json!({"limits": limits}),
+            self.shared.limits_generation(provider),
+            None,
+            None,
+        );
     }
 
     /// Clears cached usage-limit windows for `provider`, notifying listeners when any were cached.
@@ -4046,6 +4142,23 @@ impl AgentManager {
         }
     }
 
+    /// Refresh limits for a connected agent without opening a session or sending a prompt.
+    pub async fn refresh_usage_limits(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let live = task
+            .live
+            .lock()
+            .clone()
+            .filter(|l| {
+                l.quota.is_some()
+                    && !l.peer.is_closed()
+                    && l.limits_generation == self.shared.limits_generation(&l.provider)
+            })
+            .ok_or_else(|| IdeError::unavailable("no connected agent"))?;
+        let model = task.state.lock().task.model.clone();
+        self.shared.read_limits(&live, Some((id, model.as_deref()))).await
+    }
+
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
         let task = self.task(id)?;
         let live = task.live.lock().clone().ok_or_else(|| IdeError::unavailable("the agent session is offline"))?;
@@ -5786,6 +5899,7 @@ impl Task {
             auto_resume_on_close: AtomicBool::new(false),
             force_resume_now: AtomicBool::new(false),
             network_poke: tokio::sync::Notify::new(),
+            preview_requested: tokio::sync::Notify::new(),
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
@@ -5865,6 +5979,94 @@ impl Task {
             s.history.turns.push(turn);
         }
         self.persist_soon_for_epoch(epoch);
+    }
+
+    // Commands can write without reporting a patch. Keep the net result on the turn:
+    // concurrent commands and the user can all be changing the same checkout.
+    async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
+        let (cwd, Some(start), dir) = self.last_turn() else { return };
+        let (index, reported, anchor, previous) = {
+            let s = self.state.lock();
+            let entries = &s.history.conversation.main.entries;
+            let Some(index) = running_turn(entries) else { return };
+            let mut reported = BTreeSet::new();
+            let mut anchor = None;
+            for entry in &entries[index..] {
+                if let AgentEntry::Tool { id, kind, diffs, status, .. } = entry {
+                    if may_write_files(kind)
+                        && diffs.is_empty()
+                        && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                    {
+                        anchor = Some(id);
+                    }
+                    if *status != AgentToolStatus::Failed {
+                        reported.extend(diffs.iter().map(|d| worktree::normalize_path_key(cwd.join(&d.path.0))));
+                    }
+                }
+            }
+            if anchor.is_none() || start.changed.as_ref().is_some_and(BTreeSet::is_empty) {
+                drop(s);
+                self.set_turn_previews(index, Vec::new(), None, epoch);
+                return;
+            }
+            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
+            (index, reported, anchor.cloned(), previous)
+        };
+        let read = read_changes(&self.shared, cwd.clone(), move |wc| {
+            let live;
+            let changed = if let Some(changed) = &start.changed {
+                changed
+            } else {
+                live = match wc {
+                    Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                    None => worktree::changed_in_turn(&cwd, &start)?.1,
+                };
+                &live
+            };
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+        })
+        .await;
+        if let Ok(diffs) = read {
+            self.set_turn_previews(index, diffs, anchor, epoch);
+        }
+    }
+
+    fn set_turn_previews(
+        self: &Arc<Self>,
+        index: usize,
+        mut diffs: Vec<AgentToolDiff>,
+        anchor: Option<String>,
+        epoch: u64,
+    ) {
+        let mut s = self.state.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let Some(AgentEntry::User { turn_diffs, .. }) = s.history.conversation.main.entries.get_mut(index) else {
+            return;
+        };
+        // Keep each file where it first appeared, even if a later command changes it again.
+        for diff in &mut diffs {
+            diff.after_tool_id = turn_diffs
+                .iter()
+                .find(|old| old.path == diff.path)
+                .and_then(|old| old.after_tool_id.clone())
+                .or_else(|| anchor.clone());
+        }
+        if *turn_diffs != diffs {
+            *turn_diffs = diffs;
+            drop(s);
+            self.mark_dirty([(None, index)]);
+        }
+    }
+
+    async fn stream_turn_previews(self: &Arc<Self>, epoch: u64) {
+        loop {
+            self.preview_requested.notified().await;
+            self.refresh_turn_previews(epoch).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
@@ -6316,6 +6518,7 @@ impl Task {
                         recovery: None,
                         retry_attempt: None,
                         turn_tokens: None,
+                        turn_diffs: Vec::new(),
                     });
                 }
                 if in_flight {
@@ -6714,7 +6917,10 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let mut result = self.turn(&prompt, epoch).await;
+            let mut result = tokio::select! {
+                result = self.turn(&prompt, epoch) => result,
+                () = self.stream_turn_previews(epoch) => unreachable!(),
+            };
             if self.shared.shut_down_since(epoch) {
                 return;
             }
@@ -6723,6 +6929,7 @@ impl Task {
                 return;
             }
             self.record_turn_changes(epoch).await;
+            self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
             }
@@ -7461,6 +7668,7 @@ impl Task {
             recovery: None,
             retry_attempt: None,
             turn_tokens: None,
+            turn_diffs: Vec::new(),
         });
         Ok(())
     }
@@ -7498,6 +7706,7 @@ impl Task {
                 recovery,
                 retry_attempt,
                 turn_tokens: None,
+                turn_diffs: Vec::new(),
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -7836,6 +8045,13 @@ impl Task {
             *slot = Some(live.clone());
         }
         *self.connecting_peer.lock() = None;
+        if matches!(live.quota.as_deref(), Some(quota::Source::Native)) && !self.state.lock().ephemeral {
+            let shared = self.shared.clone();
+            let connected = live.clone();
+            self.shared.runtime.spawn(async move {
+                let _ = shared.read_limits(&connected, None).await;
+            });
+        }
         Ok(live)
     }
 
@@ -7959,7 +8175,9 @@ impl Task {
         }
         let sign_in_message = login_spec.sign_in_message(&init.auth_methods);
         let can_load = init.load_session();
-        let (capabilities, embedded) = capabilities_of(&init);
+        let (mut capabilities, embedded) = capabilities_of(&init);
+        let quota = quota::Source::for_session(login_spec, remote.is_some()).map(Arc::new);
+        capabilities.usage_limits = quota.is_some();
         let (mcp_overrides, project_root) = {
             let s = self.state.lock();
             (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
@@ -8466,6 +8684,8 @@ impl Task {
         self.emit_task();
         stop_on_err.hand_off();
         Ok(Live {
+            quota,
+            limits_generation: client.limits_generation,
             provider: provider_id.to_owned(),
             driver: spec.driver,
             sign_in_message,
@@ -8637,7 +8857,7 @@ impl Task {
                         self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
                     }
                 } else {
-                    self.shared.record_limits(provider, config::limits_of(update), limits_generation);
+                    self.shared.record_limits(provider, update, limits_generation, None, None);
                 }
             }
             return;
@@ -8828,6 +9048,7 @@ impl Task {
                     recovery: None,
                     retry_attempt: None,
                     turn_tokens: None,
+                    turn_diffs: Vec::new(),
                 })
             }
         };
@@ -8837,7 +9058,22 @@ impl Task {
     fn apply(self: &Arc<Self>, session: Option<&str>, kind: &str, update: &Value, epoch: u64) {
         // Output again: the retried request went through.
         self.set_retry(None);
-        let applied = self.state.lock().history.conversation.apply(session, update, now_ms());
+        let applied = {
+            let mut s = self.state.lock();
+            let conversation = &mut s.history.conversation;
+            let applied = conversation.apply(session, update, now_ms());
+            if applied.iter().any(|(owner, index)| {
+                let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
+                    return false;
+                };
+                owner.is_none()
+                    && may_write_files(kind)
+                    && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+            }) {
+                self.preview_requested.notify_one();
+            }
+            applied
+        };
         self.mark_dirty(applied);
         // A subagent that stopped working no longer waits for what it asked.
         if kind == "subagent_update"
@@ -9765,6 +10001,7 @@ fn capabilities_of(init: &acp::Negotiated) -> (AgentCapabilities, bool) {
         steer: steer_method(init).is_some(),
         background_tasks: meta("/openidea/backgroundTasks"),
         context_usage: meta("/openidea/contextUsage"),
+        usage_limits: false,
     };
     (capabilities, init.prompt("embeddedContext"))
 }
@@ -9777,6 +10014,10 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
         .filter(|(_, e)| matches!(e, AgentEntry::User { steered: false, .. }))
         .map(|(i, _)| i)
         .collect()
+}
+
+fn may_write_files(kind: &str) -> bool {
+    matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
 }
 
 /// The turn running now: the last message that started one, until the turn ends.

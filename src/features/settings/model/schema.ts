@@ -152,8 +152,25 @@ export interface ValidSettings extends WorkflowSettings {
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
-  /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
+  /** Tools › Web Server (global). Empty username: `user`; no port/host: 8080 on 127.0.0.1. */
+  webServer: {
+    username: string;
+    password: string;
+    token: string;
+    port: number | null;
+    host: string | null;
+  };
+  /**
+   * Tools › Download sources: a mirror prefix for the installer's release downloads. System
+   * Settings › Updates: the daily check for language server updates and their automatic download.
+   */
+  toolDownloads: {
+    githubMirror: string;
+    configuredRegistriesOnly: boolean;
+    vueLanguageServerVersion: string;
+    autoCheckUpdates: boolean;
+    autoDownloadUpdates: boolean;
+  };
   /** Tools › Mobile Pairing: the relay servers phones pair through. */
   mobile: { relayUrls: string };
   /** Settings Sync (global): the repository and the categories that sync. */
@@ -294,7 +311,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
+  toolDownloads: {
+    githubMirror: "",
+    configuredRegistriesOnly: false,
+    vueLanguageServerVersion: "",
+    autoCheckUpdates: true,
+    autoDownloadUpdates: false,
+  },
   mobile: { relayUrls: "https://122.51.164.233" },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
@@ -321,6 +344,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectLimit: 8,
     disabledTools: [],
   },
+  webServer: { username: "", password: "", token: "", port: null, host: null },
   ...DEFAULT_WORKFLOW,
 };
 
@@ -606,6 +630,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
           : "",
+      autoCheckUpdates: obj(root.toolDownloads).autoCheckUpdates !== false,
+      autoDownloadUpdates: obj(root.toolDownloads).autoDownloadUpdates === true,
     },
     mobile: {
       relayUrls:
@@ -713,6 +739,18 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         true,
       ),
     },
+    webServer: (() => {
+      const ws = obj(root.webServer);
+      const text = (v: unknown) => (typeof v === "string" ? v : "");
+      const port = typeof ws.port === "number" && Number.isInteger(ws.port) && ws.port >= 1 && ws.port <= 65535;
+      return {
+        username: text(ws.username),
+        password: text(ws.password),
+        token: text(ws.token),
+        port: port ? (ws.port as number) : null,
+        host: typeof ws.host === "string" && ws.host.trim() ? ws.host : null,
+      };
+    })(),
     ...validateWorkflow(root),
   };
 }

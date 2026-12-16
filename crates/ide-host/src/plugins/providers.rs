@@ -42,6 +42,7 @@ pub enum ProviderKind {
     LineMarkers,
     SemanticTokens,
     Hover,
+    HoverAppend,
     InlayHints,
     Diagnostics,
     Formatting,
@@ -114,9 +115,13 @@ impl Providers {
 
     /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
     pub fn languages(&self, kind: ProviderKind) -> Vec<String> {
+        self.languages_for(kind, None)
+    }
+
+    pub(super) fn languages_for(&self, kind: ProviderKind, plugin: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
-        for (_, _, kinds, languages) in self.items.read().iter() {
-            if !kinds.contains(&kind) {
+        for (_, id, kinds, languages) in self.items.read().iter() {
+            if plugin.is_some_and(|p| p != id) || !kinds.contains(&kind) {
                 continue;
             }
             for language in languages {
@@ -232,6 +237,12 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::Hover) {
             pkg.manifest.needs_api("contributes.providers: hover", 3)?;
+        }
+        if d.kinds.contains(&ProviderKind::HoverAppend) {
+            pkg.manifest.needs_api("contributes.providers: hover-append", 24)?;
+            if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::CodeSemantics) {
+                return Err("contributes.providers: hover-append needs the `code.semantics` capability".into());
+            }
         }
         if d.kinds.contains(&ProviderKind::InlayHints) {
             pkg.manifest.needs_api("contributes.providers: inlay-hints", 3)?;
@@ -841,6 +852,62 @@ impl PluginHost {
                     .filter(move |h| h.range.is_none_or(|r| bounds.contains(r)))
             })
             .collect()
+    }
+
+    fn can_append_hover(&self, plugin: &LoadedPlugin, path: &std::path::Path) -> bool {
+        if !self.enabled_for_path(plugin, path) {
+            return false;
+        }
+        self.ledger
+            .lock()
+            .get(&plugin.subject())
+            .is_some_and(|grant| grant.confirmed && grant.has(&Capability::CodeSemantics))
+    }
+
+    pub(crate) fn has_hover_append(&self, path: &std::path::Path, language: &str) -> bool {
+        self.provider_plugins(ProviderKind::HoverAppend, language).into_iter().any(|p| self.can_append_hover(&p, path))
+    }
+
+    /// Mouse hover only, using the language server's unmerged documentation.
+    pub fn provide_hover_append(
+        &self,
+        path: &std::path::Path,
+        language: &str,
+        markup: ide_lsp::types::Markup,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Vec<String> {
+        let markup = Arc::new(markup);
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = self
+                .provider_plugins(ProviderKind::HoverAppend, language)
+                .into_iter()
+                .filter(|p| self.can_append_hover(p, path))
+                .take(4)
+                .map(|plugin| {
+                    let markup = Arc::clone(&markup);
+                    let invocation = invocation.clone();
+                    let language = language.to_owned();
+                    scope.spawn(move || {
+                        if cancel.is_cancelled() || !self.can_append_hover(&plugin, path) {
+                            return None;
+                        }
+                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                        if activated {
+                            self.changed();
+                        }
+                        let started = Instant::now();
+                        let result = actor.call_bounded(cancel, CANCEL_GRACE, timeout, move |rt| {
+                            rt.provide_hover_append(&language, &markup.kind, &markup.value, invocation, timeout)
+                        });
+                        let answer = self.finish_provider_call(&plugin, &actor, started, result)?;
+                        (!cancel.is_cancelled() && self.can_append_hover(&plugin, path)).then_some(answer).flatten()
+                    })
+                })
+                .collect();
+            calls.into_iter().filter_map(|call| call.join().ok().flatten()).collect()
+        })
     }
 
     pub fn provide_inlay_hints(&self, doc: &ProviderDocument, range: ide_core::Range) -> Vec<PluginInlayHint> {

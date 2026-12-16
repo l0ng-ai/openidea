@@ -2016,6 +2016,7 @@ export function Composer(props: ComposerProps) {
               <IconButton
                 type="button"
                 className={styles.removeChip}
+                title={tx("Remove File")}
                 aria-label={tx("Remove File")}
                 onClick={() =>
                   updateComposer(id, {

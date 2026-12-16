@@ -37,6 +37,7 @@ import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
+import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { rootOfPath } from "@/platform/projectRoots";
@@ -955,6 +956,12 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 // --- library sources -----------------------------------------------------------------
 
 const libraryRoots = new Map<string, readonly string[]>();
+const libraryRootListeners = new Set<() => void>();
+
+export function onLibraryRootsChanged(listener: () => void): () => void {
+  libraryRootListeners.add(listener);
+  return () => libraryRootListeners.delete(listener);
+}
 
 /**
  * Folders of library / SDK sources ("External Libraries") contributed by `owner`;
@@ -963,8 +970,11 @@ const libraryRoots = new Map<string, readonly string[]>();
  */
 export function setLibraryRoots(owner: string, roots: readonly string[]): () => void {
   libraryRoots.set(owner, roots);
+  notifyEach(libraryRootListeners, (l) => l(), "library roots");
   return () => {
-    if (libraryRoots.get(owner) === roots) libraryRoots.delete(owner);
+    if (libraryRoots.get(owner) !== roots) return;
+    libraryRoots.delete(owner);
+    notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
 }
 

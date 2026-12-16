@@ -50,7 +50,32 @@ describe("markdown rendering", () => {
     expect(el.querySelector(".cm-lsp-plain")?.textContent).toBe("**bold** <img src=x onerror=alert(1)>");
     await md.loadMarkdown();
     await vi.waitFor(() => expect(el.querySelector("strong")?.textContent).toBe("bold"));
-    expect(el.querySelector("img")?.getAttribute("onerror")).toBeNull();
+    // Passive by default: remote/embedded media tags are stripped.
+    expect(el.querySelector("img")).toBeNull();
+    // Explicit non-passive mode still strips event handlers.
+    const active = md.renderMarkup(
+      { kind: "markdown", value: "**bold** <img src=https://example.com/a.png onerror=alert(1)>" },
+      null,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(active.querySelector("img")?.getAttribute("onerror")).toBeNull();
+  });
+
+  it("keeps deferred plugin Markdown passive before and after the parser loads", async () => {
+    const md = await freshMarkdown();
+    const el = md.renderMarkup(
+      { kind: "markdown", value: "**Translated** ![image](https://example.com/i.png)" },
+      null,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(el.querySelector("img")).toBeNull();
+    await md.loadMarkdown();
+    await vi.waitFor(() => expect(el.querySelector("strong")?.textContent).toBe("Translated"));
+    expect(el.querySelector("img, [src], [srcset]")).toBeNull();
   });
 
   it("puts the names a grammar can't parse in spans too (signature links find them)", async () => {

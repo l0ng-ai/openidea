@@ -9,6 +9,7 @@ pub use crate::editor_settings::*;
 pub use crate::inspection_settings::*;
 pub use crate::proxy_settings::{ProxyKind, ProxyMode, ProxySettings};
 pub use crate::remote_settings::*;
+pub use crate::web_server_settings::*;
 pub use crate::workflow_settings::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -86,6 +87,8 @@ pub struct Settings {
     pub settings_sync: SettingsSyncSettings,
     /// Tools › Mobile Pairing: the relay servers phones pair through.
     pub mobile: MobileSettings,
+    /// Settings › Tools › Web Server (global only): the web IDE server's sign-in and listener.
+    pub web_server: WebServerSettings,
     /// Plugin settings (`[contributes.settings]`): plugin id → its values by key.
     #[specta(type = BTreeMap<String, BTreeMap<String, specta_typescript::Unknown>>)]
     pub plugins: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
@@ -822,7 +825,7 @@ impl Default for McpServerSettings {
 /// public GitHub proxies speak. Only `github.com` downloads are affected — those proxies
 /// hard-code that host, so Eclipse JDT LS and Open VSX keep their official addresses. Empty by
 /// default, so every download stays on its official host until the user opts in.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolDownloadSettings {
     /// Proxy prefixes prepended to `https://github.com/…` archive addresses only, separated by
@@ -837,6 +840,23 @@ pub struct ToolDownloadSettings {
     pub configured_registries_only: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
+    /// System Settings › Updates: look for newer versions of the language servers and debuggers
+    /// the IDE installed, once a day.
+    pub auto_check_updates: bool,
+    /// Download release archives for installation at the next startup. npm updates stay manual.
+    pub auto_download_updates: bool,
+}
+
+impl Default for ToolDownloadSettings {
+    fn default() -> Self {
+        Self {
+            github_mirror: String::new(),
+            configured_registries_only: false,
+            vue_language_server_version: String::new(),
+            auto_check_updates: true,
+            auto_download_updates: false,
+        }
+    }
 }
 
 /// Tools › Mobile Pairing: how phones pair with this machine (`[mobile]`).
@@ -1043,6 +1063,9 @@ pub struct Toolchain {
     pub c_compiler: String,
     pub cxx_compiler: String,
     pub debugger: String,
+    /// A script (`.sh`, or `.bat` / `.cmd` on Windows) run before the toolchain's tools; the
+    /// variables it sets reach CMake, the build, and the programs it runs. Empty = none.
+    pub environment_file: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1166,6 +1189,7 @@ impl Default for Settings {
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
             mobile: MobileSettings::default(),
+            web_server: WebServerSettings::default(),
             plugins: BTreeMap::new(),
         }
     }
@@ -1478,8 +1502,32 @@ pub struct AppearanceSettings {
     pub main_toolbar: Option<MainToolbarSettings>,
     /// Appearance › Background Image: an image shown through the IDE window.
     pub background_image: BackgroundImageSettings,
+    /// Translucent, blurred surfaces over the background image. `None` follows the
+    /// selected theme: its `glass` defaults, or off.
+    pub glass: Option<GlassSettings>,
     /// Appearance › Presentation Assistant: the name and shortcut of each action run.
     pub presentation_assistant: PresentationAssistantSettings,
+}
+
+/// Appearance › Glass: translucent, blurred surfaces that let the background image show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GlassSettings {
+    pub enabled: bool,
+    /// Percent, 0–100: how opaque the workbench surfaces stay (100 is opaque).
+    pub ui_solidity: u8,
+    /// Percent, 0–100: how opaque menus, popups and dialogs stay.
+    pub popup_solidity: u8,
+    /// Blur radius in pixels, 0–40.
+    pub blur: u8,
+    /// Percent, 100–300.
+    pub saturation: u16,
+}
+
+impl Default for GlassSettings {
+    fn default() -> Self {
+        Self { enabled: false, ui_solidity: 30, popup_solidity: 50, blur: 24, saturation: 180 }
+    }
 }
 
 /// Appearance › Presentation Assistant: shows the name and shortcut of each action the user runs.
@@ -1619,6 +1667,7 @@ impl Default for AppearanceSettings {
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
             background_image: BackgroundImageSettings::default(),
+            glass: None,
             presentation_assistant: PresentationAssistantSettings::default(),
         }
     }

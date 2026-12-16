@@ -38,6 +38,15 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("keeps an unsaved automation prompt when leaving the project is cancelled", async () => {
+    const { d } = deps([]);
+    d.confirmDiscardAutomationPrompt = async () => false;
+    d.prepareClose = vi.fn(async () => undefined);
+    await expect(decideClose({ ...base, saveConfirmed: true }, d)).resolves.toBe(false);
+    expect(d.prepareClose).not.toHaveBeenCalled();
+    expect(d.saveAll).not.toHaveBeenCalled();
+  });
+
   it("pauses autosave without preparing documents when process confirmation is cancelled", async () => {
     const { d } = deps([]);
     const resume = vi.fn();
@@ -166,17 +175,24 @@ describe("decideClose", () => {
     expect(confirmExitEnabled(null)).toBe(false);
   });
 
-  it("returns to Welcome unless the user chooses to close the last window", () => {
+  it("returns to Welcome on macOS unless the user chooses to close the last window", () => {
     const on = { general: { closeWithoutWelcome: true } };
     expect(closeWithoutWelcomeEnabled(null)).toBe(false);
     expect(closeWithoutWelcomeEnabled({ general: {} })).toBe(false);
     expect(closeWithoutWelcomeEnabled(on)).toBe(true);
-    expect(returnsToWelcome(false, 1, true, null)).toBe(true);
-    expect(returnsToWelcome(false, 1, true, { general: {} })).toBe(true);
-    expect(returnsToWelcome(false, 1, true, on)).toBe(false);
-    expect(returnsToWelcome(true, 1, true, null)).toBe(false);
-    expect(returnsToWelcome(false, 2, true, null)).toBe(false);
-    expect(returnsToWelcome(false, 1, false, null)).toBe(false);
+    expect(returnsToWelcome(false, 1, true, null, true)).toBe(true);
+    expect(returnsToWelcome(false, 1, true, { general: {} }, true)).toBe(true);
+    expect(returnsToWelcome(false, 1, true, on, true)).toBe(false);
+    expect(returnsToWelcome(true, 1, true, null, true)).toBe(false);
+    expect(returnsToWelcome(false, 2, true, null, true)).toBe(false);
+    expect(returnsToWelcome(false, 1, false, null, true)).toBe(false);
+  });
+
+  it("closes the last window instead of returning to Welcome on Windows and Linux", () => {
+    const on = { general: { closeWithoutWelcome: true } };
+    expect(returnsToWelcome(false, 1, true, null, false)).toBe(false);
+    expect(returnsToWelcome(false, 1, true, { general: {} }, false)).toBe(false);
+    expect(returnsToWelcome(false, 1, true, on, false)).toBe(false);
   });
 
   it("keeps editor tabs across a close unless the user chooses to drop them", () => {
@@ -327,30 +343,33 @@ it("counts untitled buffers when leaving a project another window keeps open", a
   }
 });
 
-it("Don't Save leaves a shared project without saving or closing its documents", async () => {
-  const service = await import("@/workbench/contributions");
-  const { commands } = await import("@/platform/ipc");
-  const { confirmLeave } = await import("../closeGuard");
-  const editorSaveAll = vi.fn(async () => {});
-  const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
-    dirtyDocumentIds: () => [7],
-    untitledDirtyDocumentIds: () => [7],
-    saveAll: editorSaveAll,
-  } as never);
-  const docClose = vi.spyOn(commands, "docClose");
-  try {
-    const shared = deps([{ button: "discard", checked: false }]);
-    shared.d.projectShared = vi.fn(async () => true);
-    await expect(confirmLeave(shared.d, "openidea", true)).resolves.toBe(true);
-    expect(shared.asked).toHaveLength(1);
-    expect(shared.d.saveAll).not.toHaveBeenCalled();
-    expect(editorSaveAll).not.toHaveBeenCalled();
-    expect(docClose).not.toHaveBeenCalled();
-  } finally {
-    spy.mockRestore();
-    docClose.mockRestore();
-  }
-});
+it.each([true, false])(
+  "Don't Save closes only this window's dirty documents when leaving a shared project (keepUntitled=%s)",
+  async (keepUntitled) => {
+    const service = await import("@/workbench/contributions");
+    const { commands } = await import("@/platform/ipc");
+    const { confirmLeave } = await import("../closeGuard");
+    const editorSaveAll = vi.fn(async () => {});
+    const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
+      dirtyDocumentIds: () => [7],
+      untitledDirtyDocumentIds: () => [7],
+      saveAll: editorSaveAll,
+    } as never);
+    const docClose = vi.spyOn(commands, "docClose").mockResolvedValue({ status: "ok", data: null });
+    try {
+      const shared = deps([{ button: "discard", checked: false }]);
+      shared.d.projectShared = vi.fn(async () => true);
+      await expect(confirmLeave(shared.d, "openidea", keepUntitled)).resolves.toBe(true);
+      expect(shared.asked).toHaveLength(1);
+      expect(shared.d.saveAll).not.toHaveBeenCalled();
+      expect(editorSaveAll).not.toHaveBeenCalled();
+      expect(docClose).toHaveBeenCalledExactlyOnceWith(7);
+    } finally {
+      spy.mockRestore();
+      docClose.mockRestore();
+    }
+  },
+);
 
 it.each(["remote", "unknown sharing status"])(
   "asks about drafts that cannot be safely carried from a project (%s)",

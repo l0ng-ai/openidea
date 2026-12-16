@@ -146,10 +146,11 @@ it("drops a server color on a style literal of a Vue file the parser hasn't reac
   expect(serverOnlyColors(state, "vue", [white])).toEqual([]);
 });
 
-it("keeps the server's swatch for the second literal on a line", () => {
-  const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; }" });
+it("drops server colors on every literal the gutter shows on a line", () => {
+  const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; border: 1px solid #0000ff; }" });
   const second = color(0, 32, 39, [0, 1, 0]);
-  expect(serverOnlyColors(state, "css", [literal, second])).toEqual([second]);
+  const third = color(0, 59, 66, [0, 0, 1]);
+  expect(serverOnlyColors(state, "css", [literal, second, third])).toEqual([]);
 });
 
 it("shows a Tailwind class's color in the text and a CSS value's in the gutter", async () => {

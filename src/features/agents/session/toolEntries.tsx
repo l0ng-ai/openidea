@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentPlanItem } from "@/bindings";
+import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
@@ -241,6 +241,157 @@ function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
   );
 }
 
+export function EditCards({
+  task,
+  diffs,
+  entry,
+  entryIndex,
+  live = false,
+  isFailed = false,
+}: {
+  task: RowTask;
+  diffs: AgentToolDiff[];
+  entry?: Extract<AgentEntry, { type: "tool" }>;
+  entryIndex?: number;
+  live?: boolean;
+  isFailed?: boolean;
+}) {
+  const tx = useTx();
+  const { expandToolOutput } = useAgentSettings();
+  const liveChanges = useAgents((s) => s.changes.get(task.id));
+  const openLocation = (path: string, line?: number) =>
+    openPathLink({
+      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      line,
+    });
+
+  const renderEdit = (diff: AgentToolDiff, index: number) => {
+    const foldId = entry ? `edit:${entry.id}:${index}:${diff.path}` : `observed:${entryIndex}:${diff.path}`;
+    const output = index === diffs.length - 1 ? entry?.output : null;
+    const fileName = basename(diff.path);
+    const fullPath = isAbsolute(diff.path) ? diff.path : `${task.cwd}/${diff.path}`;
+    const openDiff = () => {
+      void openChangeDiff(task, fullPath);
+    };
+    const relFull = shortTitle(task, diff.path);
+    const slash = relFull.lastIndexOf("/");
+    const relDir = slash > 0 ? relFull.slice(0, slash) : "";
+    const liveChange = liveChanges?.find((c) => c.path === diff.path || c.path === fullPath || c.relPath === relFull);
+    const deleted = entry?.kind === "delete" || liveChange?.kind === "deleted";
+    const canQuickReview = !!entry && diffs.length === 1 && !live && !isFailed && !!liveChange;
+    const cardHead = (
+      <>
+        <Icon name={fileIconName(fileName, diff.path)} size={14} className={styles.toolKindIcon} />
+        <button
+          type="button"
+          className={styles.toolCardFile}
+          title={diff.path}
+          onClick={(e) => {
+            e.preventDefault();
+            if (deleted) openDiff();
+            else openLocation(diff.path);
+          }}
+        >
+          {fileName}
+        </button>
+        {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
+        {(diff.added > 0 || diff.removed > 0) && (
+          <button
+            type="button"
+            className={styles.toolDiff}
+            title={tx("Open Diff")}
+            onClick={(e) => {
+              e.preventDefault();
+              openDiff();
+            }}
+          >
+            {diff.added > 0 && <span className={styles.added}>+{diff.added}</span>}{" "}
+            {diff.removed > 0 && <span className={styles.removed}>−{diff.removed}</span>}
+          </button>
+        )}
+        <span className={styles.toolEnd}>
+          {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+          {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
+          <span className={styles.toolCardAction}>
+            {canQuickReview && task.isolation === "worktree" && (
+              <IconButton
+                size="small"
+                icon="check"
+                title="Accept Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void acceptTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
+            {canQuickReview && (
+              <IconButton
+                size="small"
+                icon="revert"
+                title={
+                  task.expiredCheckpoints?.baseline
+                    ? "File rollback is unavailable because this checkpoint expired."
+                    : "Rollback Changes"
+                }
+                disabled={task.expiredCheckpoints?.baseline}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void rollbackTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
+            <IconButton
+              size="small"
+              icon="external-link"
+              title="Open Diff"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openDiff();
+              }}
+            />
+          </span>
+        </span>
+      </>
+    );
+    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+    const showOutput = output && output.trim() !== diff.preview?.patch.trim();
+    const body = diff.preview || showOutput;
+    return (
+      <div className={cardClass} data-entry-index={entryIndex} key={foldId}>
+        {!body ? (
+          <div className={styles.toolCardHeader}>{cardHead}</div>
+        ) : (
+          <Fold
+            className={styles.toolDetails}
+            id={foldId}
+            open={expandToolOutput || (live && !!showOutput)}
+            summary={
+              <summary className={styles.toolCardHeader}>
+                <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+                {cardHead}
+              </summary>
+            }
+          >
+            {diff.preview && (
+              <EditPreview path={fullPath} preview={diff.preview} openDiff={openDiff} deleted={deleted} />
+            )}
+            {showOutput && (
+              <InlineDiffOutput
+                text={output}
+                onOpenLine={diffs.length === 1 ? (line) => openLocation(diff.path, line - 1) : undefined}
+              />
+            )}
+          </Fold>
+        )}
+      </div>
+    );
+  };
+  return <>{diffs.map(renderEdit)}</>;
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
@@ -266,7 +417,6 @@ export const ToolEntry = memo(function ToolEntry({
   const isEditCard = entry.diffs.length > 0;
   const isCard = isExecuteCard || isEditCard;
   const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
-  const liveChanges = useAgents((s) => (isEditCard ? s.changes.get(task.id) : undefined));
   const quietRef = useRef<HTMLDivElement>(null);
   const hasQuietLocations = !isCard && entry.locations.length > 0;
   useEffect(
@@ -279,132 +429,17 @@ export const ToolEntry = memo(function ToolEntry({
       line,
     });
 
-  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, hover actions, inline diff body).
   if (isEditCard) {
-    const renderEdit = (diff: (typeof entry.diffs)[number], index: number) => {
-      const output = index === entry.diffs.length - 1 ? entry.output : null;
-      const fileName = basename(diff.path);
-      const fullPath = isAbsolute(diff.path) ? diff.path : `${task.cwd}/${diff.path}`;
-      const openDiff = () => {
-        void openChangeDiff(task, fullPath);
-      };
-      const relFull = shortTitle(task, diff.path);
-      const slash = relFull.lastIndexOf("/");
-      const relDir = slash > 0 ? relFull.slice(0, slash) : "";
-      const liveChange = liveChanges?.find((c) => c.path === diff.path || c.path === fullPath || c.relPath === relFull);
-      const deleted = entry.kind === "delete" || liveChange?.kind === "deleted";
-      const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
-      const cardHead = (
-        <>
-          <Icon name={fileIconName(fileName, diff.path)} size={14} className={styles.toolKindIcon} />
-          <button
-            type="button"
-            className={styles.toolCardFile}
-            title={diff.path}
-            onClick={(e) => {
-              e.preventDefault();
-              if (deleted) openDiff();
-              else openLocation(diff.path);
-            }}
-          >
-            {fileName}
-          </button>
-          {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
-          {(diff.added > 0 || diff.removed > 0) && (
-            <button
-              type="button"
-              className={styles.toolDiff}
-              title={tx("Open Diff")}
-              onClick={(e) => {
-                e.preventDefault();
-                openDiff();
-              }}
-            >
-              {diff.added > 0 && <span className={styles.added}>+{diff.added}</span>}{" "}
-              {diff.removed > 0 && <span className={styles.removed}>−{diff.removed}</span>}
-            </button>
-          )}
-          <span className={styles.toolEnd}>
-            {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
-            {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
-            <span className={styles.toolCardAction}>
-              {canQuickReview && task.isolation === "worktree" && (
-                <IconButton
-                  size="small"
-                  icon="check"
-                  title="Accept Changes"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void acceptTaskFile(task, liveChange.relPath);
-                  }}
-                />
-              )}
-              {canQuickReview && (
-                <IconButton
-                  size="small"
-                  icon="revert"
-                  title={
-                    task.expiredCheckpoints?.baseline
-                      ? "File rollback is unavailable because this checkpoint expired."
-                      : "Rollback Changes"
-                  }
-                  disabled={task.expiredCheckpoints?.baseline}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void rollbackTaskFile(task, liveChange.relPath);
-                  }}
-                />
-              )}
-              <IconButton
-                size="small"
-                icon="external-link"
-                title="Open Diff"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  openDiff();
-                }}
-              />
-            </span>
-          </span>
-        </>
-      );
-      const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
-      const showOutput = output && output.trim() !== diff.preview?.patch.trim();
-      const body = diff.preview || showOutput;
-      return (
-        <div className={cardClass} data-entry-index={entryIndex} key={`${entry.id}:${diff.path}:${index}`}>
-          {!body ? (
-            <div className={styles.toolCardHeader}>{cardHead}</div>
-          ) : (
-            <Fold
-              className={styles.toolDetails}
-              defaultOpen={!!diff.preview}
-              open={live || expandToolOutput}
-              summary={
-                <summary className={styles.toolCardHeader}>
-                  <Icon name="chevron-right" size={12} className={styles.toolChevron} />
-                  {cardHead}
-                </summary>
-              }
-            >
-              {diff.preview && (
-                <EditPreview path={fullPath} preview={diff.preview} openDiff={openDiff} deleted={deleted} />
-              )}
-              {showOutput && (
-                <InlineDiffOutput
-                  text={output}
-                  onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(diff.path, line - 1) : undefined}
-                />
-              )}
-            </Fold>
-          )}
-        </div>
-      );
-    };
-    return <>{entry.diffs.map(renderEdit)}</>;
+    return (
+      <EditCards
+        task={task}
+        diffs={entry.diffs}
+        entry={entry}
+        entryIndex={entryIndex}
+        live={live}
+        isFailed={isFailed}
+      />
+    );
   }
 
   // Weight 2B: Execute / Terminal card (command header, exit code, duration, Open in Terminal action).

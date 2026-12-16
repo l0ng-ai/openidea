@@ -33,6 +33,7 @@ import { ImageStrip } from "../ImageStrip";
 import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
+import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
@@ -53,6 +54,7 @@ import { type QuestionAnswer } from "./QuestionForm";
 import { useRowTask } from "./shared";
 import { createStreamFollow } from "./streamFollow";
 import { buildUserTurns, isVisibleUserMessage, PRELOAD_TURNS, TurnRail } from "./TurnRail";
+import { EditCards } from "./toolEntries";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -309,7 +311,7 @@ interface StreamProps {
   subagent: SubagentEntry | null;
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
-  onInspectTurn?: (turn: number) => void;
+  traceEntry?: number;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -400,7 +402,7 @@ export function Stream({
   subagent,
   rootCardIndex,
   onOpenSubagent,
-  onInspectTurn,
+  traceEntry,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -954,13 +956,23 @@ export function Stream({
     if (slack.current !== 0) setSlack(0);
     shownRow.current = null;
     follow.resume(el);
-    revealRowsAt(el, el.scrollHeight);
-    if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    else el.scrollTop = el.scrollHeight;
+    const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (gap > el.clientHeight) {
+      pinEnd(el);
+      // Zoomed WebKit can leave the composited viewport blank after jumping over
+      // skipped rows. Invalidate the scroll layer once they have been laid out.
+      requestAnimationFrame(() => {
+        if (ref.current !== el || !follow.position.stick || el.scrollTop !== follow.position.top) return;
+        const top = el.scrollTop;
+        el.scrollTop = top - 1;
+        el.scrollTop = top;
+      });
+    } else if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    else pinEnd(el);
     setAway(false);
     setActiveTurnRow(null);
     el.focus({ preventScroll: true });
-  }, [follow, setSlack]);
+  }, [follow, pinEnd, setSlack]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
   // Streaming appends only change agent text, thoughts and tool output.
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
@@ -1002,11 +1014,13 @@ export function Stream({
     });
     return headers;
   }, [rows]);
+  const providers = useAgents((s) => s.providers);
   const renderRow = useCallback(
-    (row: EntryRow) => (
+    (row: EntryRow, author: string) => (
       <Entry
         key={offset + row.index}
         index={row.index}
+        authorBase={row.entry.type === "error" ? (providers.find((p) => p.id === author)?.base ?? author) : undefined}
         task={rowTask}
         sessionKey={key}
         entry={row.entry}
@@ -1022,6 +1036,7 @@ export function Stream({
       />
     ),
     [
+      providers,
       rowTask,
       key,
       turns,
@@ -1046,7 +1061,7 @@ export function Stream({
     const pendingRuns: number[] = [];
     // Seed currentTurn from the latest non-steered prompt before the rendered slice so a
     // ProcessRun whose prompt is scrolled out of the initial window still maps to its real turn.
-    let currentTurn = 0;
+    let currentTurn = firstTurn(entries);
     const firstRowIndex = rows[0]?.index ?? 0;
     for (let i = firstRowIndex - 1; i >= 0; i--) {
       const e = entries[i];
@@ -1086,7 +1101,7 @@ export function Stream({
     return { runPlans: plans, runTurns: turnMap };
   }, [entries, rows, turns]);
   const renderConversationRow = useCallback(
-    (row: ConversationRow): ReactNode =>
+    (row: ConversationRow, author: string): ReactNode =>
       row.kind === "process" ? (
         <ProcessRun
           row={row}
@@ -1096,16 +1111,15 @@ export function Stream({
           busy={busy}
           thinking={thinking}
           planSteps={runPlans.get(row.index) ?? null}
-          turnIndex={runTurns.get(row.index) ?? 1}
-          onInspectTurn={onInspectTurn}
+          turnIndex={subagent ? undefined : runTurns.get(row.index)}
+          offset={offset}
           onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
-        renderRow(row)
+        renderRow(row, author)
       ),
-    [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, onInspectTurn, onDiagramDrawn, renderRow],
+    [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, subagent, offset, onDiagramDrawn, renderRow],
   );
-  const providers = useAgents((s) => s.providers);
   // Build markers from all entries so the turn rail still represents the whole conversation
   // when background preloading stops before entry 0.
   const userTurns = useMemo(() => buildUserTurns(entries, offset), [entries, offset]);
@@ -1196,6 +1210,38 @@ export function Stream({
       jumpToTurn(target);
     }
   }, [jumpToTurn, start, offset]);
+  // A trace can target a folded tool in a page that hasn't been mounted yet.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !entries || traceEntry == null) return;
+    if (traceEntry < offset) {
+      void loadEarlierEntries(task.id, null, traceEntry);
+      return;
+    }
+    const index = traceEntry - offset;
+    if (index < start) {
+      setShown((n) => Math.max(n, entries.length - index + ENTRY_BATCH));
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      useObservabilityUi.setState({ jump: undefined });
+      const group = [...el.querySelectorAll<HTMLElement>(":scope > [data-entry-index]")].find(
+        (row) =>
+          Number(row.dataset.entryIndex) <= traceEntry &&
+          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= traceEntry,
+      );
+      if (!group) return;
+      follow.release(el.scrollTop);
+      shownRow.current = null;
+      const fold = group.querySelector<HTMLDetailsElement>("details");
+      if (fold && !fold.open) fold.querySelector<HTMLElement>(":scope > summary")?.click();
+      const target = group.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? group;
+      target.scrollIntoView({ block: "center" });
+      follow.release(el.scrollTop);
+      updateJumpVisibility(el);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [traceEntry, task.id, entries, offset, start, follow, updateJumpVisibility]);
   const paintRow = useCallback(
     (row: ConversationRow) => {
       const index = subagent ? (rootCardIndex ?? -1) : offset + row.index;
@@ -1226,7 +1272,8 @@ export function Stream({
               </div>
             </div>
           )}
-          {renderConversationRow(row)}
+          {renderConversationRow(row, author)}
+          {row.previews && <EditCards task={rowTask} diffs={row.previews} entryIndex={entryEnd ?? index} />}
           {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
           {images.length > 0 && (
             <div className={styles.toolImages}>
@@ -1238,6 +1285,7 @@ export function Stream({
     },
     [
       authorHeaders,
+      rowTask,
       subagent,
       rootCardIndex,
       offset,
@@ -1421,7 +1469,7 @@ function JumpToLatest({ onJump }: { onJump: () => void }) {
     <IconButton
       className={styles.jumpToLatest}
       title="Jump to Latest"
-      icon="arrow-down"
+      icon="scroll-to-end"
       action="agents.jumpToLatest"
       actionArg={{ onJump }}
     />

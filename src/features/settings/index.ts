@@ -42,6 +42,7 @@ import {
 } from "./appearanceRuntime";
 import { PresentationAssistant } from "./presentation/PresentationAssistant";
 import { activateFileTypes } from "./fileTypesRuntime";
+import { startSettingsWarnings } from "./loadWarnings";
 import { trackRuntimeSettings } from "./runtime";
 import { activateSettingsWindow, relaunchSettings } from "./settingsWindow";
 import { installSettingsHost } from "./window/bridge";
@@ -77,6 +78,7 @@ const useAssignShortcutOpen = () => useAssignShortcut((s) => s.actionId !== null
 export function activate(): () => void {
   const disposers = [
     trackRuntimeSettings({ probeSystemHotkeys: true }),
+    startSettingsWarnings(),
     trackIconThemePages(),
     activatePythonStatus(),
     activatePhpStatus(),

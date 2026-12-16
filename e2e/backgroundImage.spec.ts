@@ -1,8 +1,43 @@
 import type { EditorView } from "@codemirror/view";
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, openFromTree, PROJECT, stubDesktop, test } from "./fixtures";
 
 type CmContent = HTMLElement & { cmTile: { view: EditorView } };
+
+// WebKit serializes a computed `-webkit-filter()` image as `filter()`.
+const FILTERED = /(?:-webkit-)?filter\(/;
+
+// The nearest background that draws an image: a gradient alone, such as the editor's
+// right margin guide on `.cm-content`, is not the workbench background image.
+async function paintedBackground(target: Locator) {
+  return target.evaluate((el) => {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const image = getComputedStyle(node).backgroundImage;
+      if (image.includes("url(")) return image;
+    }
+    return "none";
+  });
+}
+
+async function webkitFallbackCss(page: Page) {
+  return page.evaluate(() => {
+    for (const sheet of document.styleSheets) {
+      let rules: CSSRuleList;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        continue;
+      }
+      for (const rule of Array.from(rules)) {
+        if (!("cssRules" in rule) || !(rule as CSSGroupingRule).cssText.includes("-webkit-filter(")) continue;
+        return Array.from((rule as CSSGroupingRule).cssRules)
+          .map((inner) => inner.cssText)
+          .join("\n");
+      }
+    }
+    return "";
+  });
+}
 
 async function paintedColors(element: Locator, imageColor: number[]) {
   const screenshot = await element.screenshot({ animations: "disabled", scale: "css" });
@@ -58,10 +93,6 @@ test("the background image stays behind editor text and tool window labels", asy
   });
   await page.mouse.move(0, 0);
   await stubDesktop(page);
-  if (browserName === "webkit") {
-    // Simulate the invalid tint on WebKit before color-mix() support.
-    await page.addStyleTag({ content: "[data-project-frame] * { --background-image-tint: unsupported !important; }" });
-  }
 
   await page.evaluate(async () => {
     const appearance = "/src/features/settings/appearanceRuntime.ts";
@@ -84,6 +115,18 @@ test("the background image stays behind editor text and tool window labels", asy
     ["editor", line],
     ["Project tool window", project],
   ] as const;
+  if (browserName === "webkit") {
+    const supportsColorMix = await page.evaluate(() => CSS.supports("color", "color-mix(in srgb, red 50%, blue)"));
+    for (const [surface, target] of surfaces) {
+      const backgroundImage = await paintedBackground(target);
+      if (supportsColorMix) {
+        expect(backgroundImage, `${surface} uses the layered rule on color-mix WebKit`).toContain("linear-gradient");
+        expect(backgroundImage, `${surface} does not use the cached -webkit-filter() background`).not.toMatch(FILTERED);
+      } else {
+        expect(backgroundImage, `${surface} uses the filter fallback before color-mix()`).toMatch(FILTERED);
+      }
+    }
+  }
   for (const opacity of [100, 30]) {
     await page.evaluate(async (opacity) => {
       const appearance = "/src/features/settings/appearanceRuntime.ts";
@@ -98,4 +141,62 @@ test("the background image stays behind editor text and tool window labels", asy
       expect(imagePixels, `${surface} image is visible at ${opacity}% opacity behind the glyphs`).toBeGreaterThan(0);
     }
   }
+  if (browserName === "webkit") {
+    const fallbackCss = await webkitFallbackCss(page);
+    expect(fallbackCss).toContain("background-image: -webkit-filter(");
+    await page.addStyleTag({ content: fallbackCss });
+    const imageColor = [30, 180, 90].map((channel) => Math.round(255 + ((channel - 255) * 30) / 100));
+    for (const [surface, target] of surfaces) {
+      const backgroundImage = await paintedBackground(target);
+      expect(backgroundImage, `${surface} filter fallback is applied`).toMatch(FILTERED);
+      const { imagePixels } = await paintedColors(target, imageColor);
+      expect(imagePixels, `${surface} filter fallback paints the image before color-mix()`).toBeGreaterThan(0);
+    }
+  }
+});
+
+test("a Markdown tab draws the background image fixed to the window, not once per pane (#10680)", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const appearance = "/src/features/settings/appearanceRuntime.ts";
+    const { applyBackgroundImage } = await import(/* @vite-ignore */ appearance);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    window.__ipc.handlers.fs_read_image = () => canvas.toDataURL();
+    applyBackgroundImage({ path: "/image.png", opacity: 50, fill: "scale", anchor: "top" });
+  });
+  await openFromTree(page, "README.md");
+  const scroller = page.locator(".cm-scroller").filter({ visible: true }).first();
+  await expect(scroller).toBeVisible();
+  // A transformed ancestor ties a fixed background to itself: each pane would draw its own copy.
+  const transformed = await scroller.evaluate((el) => {
+    const found: string[] = [];
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.transform !== "none" || style.willChange.includes("transform")) found.push(node.className);
+    }
+    return found;
+  });
+  expect(transformed).toEqual([]);
+});
+
+test("the editor gutter paints the background image under its own colour (#10681)", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const appearance = "/src/features/settings/appearanceRuntime.ts";
+    const { applyBackgroundImage } = await import(/* @vite-ignore */ appearance);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    window.__ipc.handlers.fs_read_image = () => canvas.toDataURL();
+    applyBackgroundImage({ path: "/image.png", opacity: 50, fill: "scale", anchor: "top" });
+  });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image")))
+    .toContain("blob:");
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await expect(editor.locator(".cm-gutters")).toHaveCSS("background-image", /url\(/);
 });

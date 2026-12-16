@@ -531,6 +531,7 @@ pub struct Http {
     gh: Option<std::path::PathBuf>,
     explicit_github_token: Option<String>,
     https_only: bool,
+    follow_redirects: bool,
     revoke_best_effort: bool,
     accept: Option<&'static str>,
     compressed: bool,
@@ -547,16 +548,29 @@ impl Http {
             curl,
             gh,
             explicit_github_token,
-            https_only: false,
+            https_only: true,
+            follow_redirects: true,
             revoke_best_effort,
             accept: None,
             compressed: false,
         })
     }
 
-    /// Refuses every protocol but HTTPS, redirects included.
+    /// Refuses every protocol but HTTPS, redirects included (this is the default).
     pub fn https_only(mut self) -> Self {
         self.https_only = true;
+        self
+    }
+
+    /// Permits non-HTTPS URLs (e.g. loopback development registries or test fixtures).
+    pub fn allow_insecure(mut self) -> Self {
+        self.https_only = false;
+        self
+    }
+
+    /// Disables following HTTP redirects so requests only contact the initial host.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -616,7 +630,19 @@ impl Http {
             cmd.arg("-q");
         }
         own_group(ide_core::process::prepare(&mut cmd));
-        cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "-A", "openidea"]);
+        cmd.args([
+            if self.follow_redirects { "-fsSL" } else { "-fsS" },
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "20",
+            "-A",
+            "openidea",
+        ]);
+        if !self.follow_redirects {
+            // Overrides `location` if set in a user's curlrc while keeping proxy/TLS settings.
+            cmd.args(["--max-redirs", "0"]);
+        }
         // A connection that stops delivering (a stalled proxy or mirror) fails and is retried
         // instead of leaving the request waiting forever.
         cmd.args(["--speed-limit", "1", "--speed-time", "30"]);
@@ -1183,6 +1209,7 @@ mod tests {
             gh: None,
             explicit_github_token: None,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort: false,
             accept: None,
             compressed: false,
@@ -1337,6 +1364,7 @@ mod github_auth_tests {
                         gh: Some(gh),
                         explicit_github_token: None,
                         https_only: false,
+                        follow_redirects: true,
                         revoke_best_effort: false,
                         accept: None,
                         compressed: false,

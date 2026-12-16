@@ -332,6 +332,12 @@ export const lspTheme = EditorView.theme({
   },
   // With documentation the doc view pads its own body and keeps its toolbar at the bottom.
   ".cm-lsp-hover.cm-lsp-hover-doc": { padding: "0" },
+  ".cm-lsp-hover-doc > .cm-lsp-hover-append": {
+    borderTop: "1px solid var(--border-popup)",
+    maxHeight: "min(11rem, 26vh)",
+    overflow: "auto",
+    padding: "var(--space-2)",
+  },
   ".cm-lsp-hover-doc > .cm-lsp-hover-diagnostics": {
     padding: "10px 14px",
     borderBottom: "1px solid var(--border-popup)",
@@ -728,6 +734,16 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
   ".cm-sem-go-type": semanticStyle("go-type", "type"),
   ".cm-sem-go-call": semanticStyle("go-call", "function-call"),
+  ".cm-sem-rust-macro": inheritedStyle("rust-macro", "decorator"),
+  ".cm-sem-rust-self": inheritedStyle("rust-self", "keyword"),
+  ".cm-sem-rust-enum": inheritedStyle("rust-enum", "type"),
+  ".cm-sem-rust-enum-variant": inheritedStyle("rust-enum-variant", "constant"),
+  ".cm-sem-rust-trait": inheritedStyle("rust-trait", "type"),
+  ".cm-sem-rust-type-parameter": inheritedStyle("rust-type-parameter", "type"),
+  ".cm-sem-rust-lifetime": inheritedStyle("rust-lifetime", "decorator"),
+  ".cm-sem-rust-doc-comment": semanticStyle("doc-comment", "comment"),
+  // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
+  ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
   ".cm-sem-php-class-constant": {
     ...inheritedStyle("php-class-constant", "constant"),

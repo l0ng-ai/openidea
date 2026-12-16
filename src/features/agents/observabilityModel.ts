@@ -19,13 +19,13 @@ import type {
 } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
-import { OBSERVABILITY_KEY, OBSERVABILITY_KIND } from "./model";
+import { OBSERVABILITY_KEY, OBSERVABILITY_KIND, USAGE_KIND, usageKey } from "./model";
 import { useMcpCatalog } from "./mcpModel";
 import { useMemoryCatalog } from "./memoryModel";
 import { useSkillsCatalog } from "./skillsModel";
 import { useAgents } from "./store";
 
-export type ObservabilityFacet = "mcp" | "skills" | "memory" | "plugins";
+export type ObservabilityFacet = "trace" | "mcp" | "skills" | "memory" | "plugins";
 
 export interface ObservabilityBackend {
   sessionReport(taskId: string, scope: ObservabilityScope): Promise<SessionObservabilityReport>;
@@ -46,14 +46,7 @@ export interface EntryUsageSummary {
 }
 
 /** Compact attribution summary for a single folded ProcessRun row. */
-export interface ProcessAttributionSummary {
-  mcpCalls: number;
-  mcpServers: string[];
-  skills: string[];
-  memoryOps: number;
-  failures: number;
-  turnIndex: number;
-}
+type ProcessTool = Extract<AgentEntry, { type: "tool" }>;
 
 const EMPTY_USAGE: EntryUsageSummary = {
   totalCalls: 0,
@@ -166,37 +159,38 @@ export function summarizeEntriesUsage(entries: readonly AgentEntry[] | null | un
   return { totalCalls, mcpCalls, skillUses, memoryOps, failures, mcpByServer, skillsByName, memoryPaths };
 }
 
-/** Summarizes attribution badges for one collapsed ProcessRun row. */
-export function summarizeProcessEntries(entries: readonly AgentEntry[], turnIndex: number): ProcessAttributionSummary {
-  let mcpCalls = 0;
-  let memoryOps = 0;
-  let failures = 0;
+/** Tools behind each inline count, in execution order. A failed call can also be an MCP call. */
+export function summarizeProcessEntries(entries: readonly AgentEntry[]) {
+  const mcp: ProcessTool[] = [];
+  const skills: ProcessTool[] = [];
+  const memory: ProcessTool[] = [];
+  const failed: ProcessTool[] = [];
   const servers = new Set<string>();
-  const skills = new Set<string>();
-
+  const skillNames = new Set<string>();
   for (const entry of entries) {
     if (entry.type !== "tool") continue;
-    if (entry.status === "failed") failures += 1;
+    if (entry.status === "failed") failed.push(entry);
     const attr = entry.attribution;
-    const mcpServer = attr?.mcpServer ?? parseMcpFromTitle(entry.title, entry.kind)?.server ?? null;
-    if (attr?.category === "mcp" || mcpServer) {
-      mcpCalls += 1;
-      if (mcpServer) servers.add(mcpServer);
+    const server = attr?.mcpServer ?? parseMcpFromTitle(entry.title, entry.kind)?.server;
+    if (attr?.category === "mcp" || server) {
+      mcp.push(entry);
+      if (server) servers.add(server);
     }
-    const skillName = attr?.skillName ?? parseSkillFromTitle(entry.title);
-    if (skillName) skills.add(skillName);
-    if (attr?.memoryEntryId || entry.locations.some(isMemoryLikePath)) {
-      memoryOps += 1;
+    const skill =
+      attr?.skillName ??
+      parseSkillFromTitle(entry.title) ??
+      entry.locations
+        .find((loc) => loc.replace(/\\/g, "/").endsWith("/SKILL.md"))
+        ?.split(/[\\/]/)
+        .at(-2);
+    if (skill) {
+      skills.push(entry);
+      skillNames.add(skill);
     }
+    if (attr?.memoryEntryId || attr?.category === "memory" || entry.locations.some(isMemoryLikePath))
+      memory.push(entry);
   }
-  return {
-    mcpCalls,
-    mcpServers: [...servers],
-    skills: [...skills],
-    memoryOps,
-    failures,
-    turnIndex,
-  };
+  return { mcp, servers: [...servers], skills, skillNames: [...skillNames], memory, failed };
 }
 
 /** Pure TypeScript session report derivation used in plain-browser/e2e mode when Tauri is absent. */
@@ -1101,71 +1095,40 @@ export const defaultObservabilityBackend: ObservabilityBackend = {
   },
 };
 
+export interface TurnUsageTarget {
+  task: string;
+  turn: number;
+  facet: ObservabilityFacet;
+  focusEntry?: number;
+}
+
 export interface TaskInspectorUiState {
-  open: boolean;
+  focusEntry?: number;
   scope: ObservabilityScope;
   facet: ObservabilityFacet;
 }
 
 const DEFAULT_INSPECTOR_UI: TaskInspectorUiState = {
-  open: false,
   scope: { kind: "session" },
   facet: "mcp",
 };
 
 interface ObservabilityUiStore {
   byTask: Readonly<Record<string, TaskInspectorUiState>>;
-  openInspector: (taskId: string, opts?: { scope?: ObservabilityScope; facet?: ObservabilityFacet }) => void;
-  toggleInspector: (taskId: string) => void;
-  closeInspector: (taskId: string) => void;
+  jump?: { task: string; target: number | string };
   setScope: (taskId: string, scope: ObservabilityScope) => void;
   setFacet: (taskId: string, facet: ObservabilityFacet) => void;
 }
 
 export const useObservabilityUi = create<ObservabilityUiStore>((set) => ({
   byTask: {},
-  openInspector: (taskId, opts) =>
-    set((s) => {
-      const prev = s.byTask[taskId] ?? DEFAULT_INSPECTOR_UI;
-      return {
-        byTask: {
-          ...s.byTask,
-          [taskId]: {
-            open: true,
-            scope: opts?.scope ?? prev.scope,
-            facet: opts?.facet ?? prev.facet,
-          },
-        },
-      };
-    }),
-  toggleInspector: (taskId) =>
-    set((s) => {
-      const prev = s.byTask[taskId] ?? DEFAULT_INSPECTOR_UI;
-      return {
-        byTask: {
-          ...s.byTask,
-          [taskId]: { ...prev, open: !prev.open },
-        },
-      };
-    }),
-  closeInspector: (taskId) =>
-    set((s) => {
-      const prev = s.byTask[taskId];
-      if (!prev || !prev.open) return s;
-      return {
-        byTask: {
-          ...s.byTask,
-          [taskId]: { ...prev, open: false },
-        },
-      };
-    }),
   setScope: (taskId, scope) =>
     set((s) => {
       const prev = s.byTask[taskId] ?? DEFAULT_INSPECTOR_UI;
       return {
         byTask: {
           ...s.byTask,
-          [taskId]: { ...prev, scope },
+          [taskId]: { ...prev, scope, focusEntry: undefined },
         },
       };
     }),
@@ -1175,19 +1138,29 @@ export const useObservabilityUi = create<ObservabilityUiStore>((set) => ({
       return {
         byTask: {
           ...s.byTask,
-          [taskId]: { ...prev, facet },
+          [taskId]: { ...prev, facet, focusEntry: undefined },
         },
       };
     }),
 }));
+
+export function openSessionUsage(
+  task: string,
+  facet: ObservabilityFacet = "mcp",
+  scope: ObservabilityScope = { kind: "session" },
+  focusEntry?: number,
+) {
+  useObservabilityUi.setState((s) => ({ byTask: { ...s.byTask, [task]: { scope, facet, focusEntry } } }));
+  void editorService().openInput({ kind: USAGE_KIND, key: usageKey(task), data: { task } }, { focus: true });
+}
 
 export function taskInspectorUi(state: ObservabilityUiStore, taskId: string): TaskInspectorUiState {
   return state.byTask[taskId] ?? DEFAULT_INSPECTOR_UI;
 }
 
 /** Opens the Level 2 Workspace Agent Observability editor tab. */
-export function openWorkspaceObservability(): void {
-  void editorService().openInput({
+export async function openWorkspaceObservability(): Promise<void> {
+  await editorService().openInput({
     kind: OBSERVABILITY_KIND,
     key: OBSERVABILITY_KEY,
     data: {},

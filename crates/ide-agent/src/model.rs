@@ -47,6 +47,10 @@ pub struct AgentCapabilities {
     pub background_tasks: bool,
     /// The connected agent can report a breakdown of its context window.
     pub context_usage: bool,
+    /// The live session can report account usage without sending a prompt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub usage_limits: bool,
 }
 
 /// Why `AgentManager` is shutting down its live tasks.
@@ -606,6 +610,10 @@ pub struct AgentToolDiff {
     #[serde(default)]
     #[specta(optional)]
     pub preview: Option<AgentDiffPreview>,
+    /// Display position for an observed workspace change, not attribution to a tool.
+    #[serde(default)]
+    #[specta(optional)]
+    pub after_tool_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -852,6 +860,10 @@ pub enum AgentEntry {
         /// Token counts reported for the turn this message started, when available.
         #[serde(default)]
         turn_tokens: Option<AgentTokens>,
+        /// Checkout changes without an edit event, relative to this prompt's checkpoint.
+        #[serde(default)]
+        #[specta(optional)]
+        turn_diffs: Vec<AgentToolDiff>,
     },
     Agent {
         text: String,
@@ -1318,7 +1330,13 @@ pub enum AgentEvent {
     /// An agent reported the usage limits of its account (shared by every task of `provider`).
     Limits {
         provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         limits: Vec<AgentLimit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
     },
     /// A model lookup started or completed, including unsuccessful lookups.
     ModelCatalog {

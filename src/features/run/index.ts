@@ -35,9 +35,15 @@ import {
   registerTitleItem,
   registerToolWindow,
   onBuildCompleted,
+  onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
-import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
+import {
+  onFlutterDevice,
+  restartFlutterDaemon,
+  selectFlutterDevice,
+  useFlutterDevices,
+} from "@/workbench/flutterDevices";
 import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
 import {
   discover,
@@ -93,7 +99,7 @@ import {
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
-import { liveServiceSession, serviceSessions } from "./serviceSessions";
+import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
@@ -149,6 +155,7 @@ import {
   baseConfigOf,
   onRunExited,
   rerunFailed,
+  rerunConfig,
   rerunSession,
   resetRuns,
   runningSessions,
@@ -234,7 +241,7 @@ async function runSelected(arg?: unknown) {
   // otherwise it restarts the running one.
   const target = config.allowParallel
     ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions);
+    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
   if (target) {
     target.rerun?.();
     return;
@@ -251,12 +258,14 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
     return;
   }
   if (remoteDebugBlocked(config)) return;
+  config = onFlutterDevice(config);
   await debugSingleInstance(config, () => debugLaunch(config, chain, show));
 }
 
 async function debugLaunch(config: RunConfig, chain: readonly string[], show?: boolean): Promise<void> {
-  // An Android App is refused in remote development before an emulator is started for it.
-  if (config.kind === ANDROID_KIND && (await androidDebugRefused(config))) return;
+  // An Android App is refused (remote development, no debugger) before an emulator is started for it.
+  const android = config.kind === ANDROID_KIND;
+  if (android && (await androidDebugRefused(config, show))) return;
   config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);
@@ -264,7 +273,8 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     return notifyCwdError(config, e);
   }
   try {
-    config = await onDevice(config, "debug");
+    // An Android App's run gets the device ready itself, where Stop can end the wait for an emulator.
+    if (!android) config = await onDevice(config, "debug");
   } catch (e) {
     notifications().notify({
       group: "run",
@@ -314,7 +324,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     return;
   }
   // An Android App: started with `am start -D` on the chosen device, the JDWP debugger attaches to it.
-  if (config.kind === ANDROID_KIND && getAction("debug.androidApp")) {
+  if (android && getAction("debug.androidApp")) {
     await debugAndroidRun(config, show);
     return;
   }
@@ -516,8 +526,7 @@ function configFromArg(arg: unknown): RunConfig | undefined {
       mavenGoal?: boolean;
     };
     // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
-    if (saved)
-      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
+    if (saved) return rerunConfig({ config });
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
     return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
@@ -546,7 +555,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...running.map((s): MenuItem => ({
+    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
       label: s.config.name,
       verbatim: true,
       icon: "run",
@@ -612,10 +621,21 @@ function useRunningCount(): number | null {
 const CONFIG_FILES =
   /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
+const RELOAD_DEBOUNCE_MS = 300;
+const RELOAD_MAX_WAIT_MS = 1000;
 let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+let reloadFirstAt: number | undefined;
 function scheduleReload() {
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => void loadConfigs(), 300);
+  const now = Date.now();
+  reloadFirstAt ??= now;
+  const remaining = Math.max(0, RELOAD_MAX_WAIT_MS - (now - reloadFirstAt));
+  const delay = Math.min(RELOAD_DEBOUNCE_MS, remaining);
+  reloadTimer = setTimeout(() => {
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
+    void loadConfigs();
+  }, delay);
 }
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
@@ -1578,6 +1598,7 @@ export function activate(): () => void {
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();
     }),
+    onRunConfigurationsChanged(() => scheduleReload()),
     useContextKeys.subscribe((s, prev) => {
       if (prev["build.running"] && !s["build.running"]) scheduleReload();
     }),
@@ -1614,6 +1635,8 @@ export function activate(): () => void {
 
   return () => {
     clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
     disposers.reverse().forEach((d) => d());
     resetRuns();
   };

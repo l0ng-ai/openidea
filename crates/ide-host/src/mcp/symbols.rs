@@ -430,6 +430,94 @@ fn implementation_items(
     Ok(sorted.into_iter().map(|((shown, r), file)| place((file, shown), r)).collect())
 }
 
+pub fn get_type_hierarchy() -> Tool {
+    Tool::new(
+        "get_type_hierarchy",
+        "List direct subtypes or supertypes of the type at the position. Each item gives the name's \
+         range (1-based UTF-16, exclusive end). For another level, call again with a readable item's \
+         filePath, startLine and startColumn. Virtual URIs cannot be expanded. Results depend on \
+         language server support and can change during indexing.",
+        type_hierarchy,
+    )
+    .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
+    .param(Param::required("line", ParamType::Integer, "1-based line"))
+    .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
+    .param(Param::optional("direction", ParamType::String, "subtypes (default) or supertypes"))
+    .param(super::search::paths_param())
+    .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
+    .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+}
+
+#[derive(Serialize, Debug)]
+struct TypeItem {
+    name: String,
+    kind: SymbolKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(flatten)]
+    at: Place,
+}
+
+async fn type_hierarchy(call: Call) -> IdeResult<Output> {
+    let direction = match call.opt_str("direction")?.as_deref() {
+        None | Some("subtypes") => HierarchyDirection::Outgoing,
+        Some("supertypes") => HierarchyDirection::Incoming,
+        Some(_) => return Err(IdeError::invalid("direction must be subtypes or supertypes")),
+    };
+    let page = super::page::Page::of(&call, 100)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let opened = open_at(&call, path).await?;
+    let request = super::tool::request_id();
+    let work =
+        crate::ops::lsp::lsp_type_hierarchy(&call.host, &call.window, request, opened.doc, opened.pos, direction);
+    let found = race(&call, request, work, "type hierarchy timed out. Retry when analysis finishes.").await?;
+    drop(opened);
+    call.host
+        .clone()
+        .blocking(move || {
+            let in_scope = |i: &HierarchyItem| paths.is_all() || (i.uri.is_none() && paths.matches_path(&i.path.0));
+            let items = type_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            let items = page.take(items, &mut out);
+            out.insert("items".into(), json!(items));
+            Output::json(out)
+        })
+        .await
+}
+
+fn type_items(
+    items: impl IntoIterator<Item = HierarchyItem>,
+    mut in_scope: impl FnMut(&HierarchyItem) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<TypeItem>> {
+    let mut sorted = std::collections::BTreeMap::new();
+    for item in items {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&item) {
+            continue;
+        }
+        let Range { start, end } = item.selection_range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("type position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&item.path.0, item.uri.as_ref(), &display);
+        sorted.entry((shown, item.selection_range, item.name)).or_insert((file, item.kind, item.detail));
+    }
+    Ok(sorted
+        .into_iter()
+        .map(|((shown, range, name), (file, kind, detail))| TypeItem {
+            name,
+            kind,
+            detail,
+            at: place((file, shown), range),
+        })
+        .collect())
+}
+
 pub fn get_call_hierarchy() -> Tool {
     Tool::new(
         "get_call_hierarchy",
@@ -670,6 +758,36 @@ mod tests {
 
     fn shown(path: &Path) -> String {
         path.strip_prefix("/p").unwrap_or(path).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn type_hierarchy_checks_cancellation_before_filtering_each_item() {
+        let cancel = CancellationToken::new();
+        let mut visited = 0;
+        let items = (0..3).map(|line| item("Rate", "/p/rates.rs", line, vec![]));
+        let result = type_items(
+            items,
+            |_| {
+                visited += 1;
+                cancel.cancel();
+                false
+            },
+            shown,
+            &cancel,
+        );
+        assert_eq!(visited, 1);
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn type_hierarchy_rejects_unrepresentable_name_positions() {
+        let max = u32::MAX;
+        for selection_range in [range(max, 0, 0, 0), range(0, max, 0, 0), range(0, 0, max, 0), range(0, 0, 0, max)] {
+            let mut ty = item("Rate", "/p/rates.rs", 0, vec![]);
+            ty.selection_range = selection_range;
+            let result = type_items([ty], |_| true, shown, &CancellationToken::new());
+            assert_eq!(result.unwrap_err().message, "type position exceeds the 1-based range");
+        }
     }
 
     #[test]

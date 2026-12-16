@@ -64,8 +64,9 @@ export function ObservabilitySettingsPage() {
           size="small"
           icon="toolwindow-profiler"
           onClick={() => {
-            closeSettings();
-            openWorkspaceObservability();
+            void openWorkspaceObservability()
+              .catch(() => {})
+              .finally(closeSettings);
           }}
         >
           <T>Open Agent Observability</T>

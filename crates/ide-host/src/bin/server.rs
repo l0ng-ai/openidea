@@ -13,7 +13,7 @@ use ide_host::rpc::{self, Dispatcher};
 use ide_host::web_server::{self, WebServerConfig};
 use ide_host::{Host, HostConfig};
 use ide_language::LanguageRegistry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 enum Mode {
@@ -60,13 +60,13 @@ fn env_truthy(name: &str) -> bool {
     std::env::var(name).ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
-    let mut host = std::env::var("OPENIDEA_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let mut port: u16 = match std::env::var("OPENIDEA_PORT") {
+fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs, String> {
+    let mut host = std::env::var("OPENIDEA_HOST").ok().filter(|s| !s.trim().is_empty());
+    let mut port: Option<u16> = match std::env::var("OPENIDEA_PORT") {
         Ok(raw) if !raw.trim().is_empty() => {
-            raw.trim().parse::<u16>().map_err(|_| format!("invalid OPENIDEA_PORT value: {raw}"))?
+            Some(raw.trim().parse::<u16>().map_err(|_| format!("invalid OPENIDEA_PORT value: {raw}"))?)
         }
-        _ => 8080,
+        _ => None,
     };
     let mut base_path = std::env::var("OPENIDEA_BASE_PATH").ok().filter(|s| !s.trim().is_empty());
     let mut web_dir = web_server::default_web_dir();
@@ -76,7 +76,11 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         .map(PathBuf::from);
     let mut trust_project = true;
     let mut no_auth = env_truthy("OPENIDEA_WEB_NO_AUTH");
-    let mut auth_token = std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty());
+    // `--no-auth` (or `OPENIDEA_WEB_NO_AUTH`) turns token auth off entirely: a token supplied
+    // through the environment must not silently turn it back on, so it is only read when
+    // auth is on. A later `--token` still re-enables it.
+    let mut auth_token =
+        if no_auth { None } else { std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty()) };
     let mut home_override: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -90,14 +94,14 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
             i += 1;
             continue;
         } else if arg == "--host" {
-            host = next_val(&mut i, "--host")?;
+            host = Some(next_val(&mut i, "--host")?);
         } else if let Some(v) = arg.strip_prefix("--host=") {
-            host = v.to_owned();
+            host = Some(v.to_owned());
         } else if arg == "--port" || arg == "-p" {
             let v = next_val(&mut i, arg)?;
-            port = v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?;
+            port = Some(v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?);
         } else if let Some(v) = arg.strip_prefix("--port=") {
-            port = v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?;
+            port = Some(v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?);
         } else if arg == "--base-path" {
             base_path = Some(next_val(&mut i, "--base-path")?);
         } else if let Some(v) = arg.strip_prefix("--base-path=") {
@@ -115,9 +119,16 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         } else if let Some(v) = arg.strip_prefix("--home=") {
             home_override = Some(PathBuf::from(v));
         } else if arg == "--token" {
-            auth_token = Some(next_val(&mut i, "--token")?);
+            let token = next_val(&mut i, "--token")?;
+            if token.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
+            auth_token = Some(token);
             no_auth = false;
         } else if let Some(v) = arg.strip_prefix("--token=") {
+            if v.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
             auth_token = Some(v.to_owned());
             no_auth = false;
         } else if arg == "--no-auth" {
@@ -135,19 +146,37 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         i += 1;
     }
 
-    if no_auth {
-        auth_token = None;
-    } else if auth_token.is_none() || auth_token.as_deref() == Some("auto") {
-        auth_token = Some(web_server::generate_token());
+    let config_dir = home_override.as_deref().unwrap_or(default_home).join("config");
+    let web_settings = ide_workspace::SettingsStore::load(&config_dir, project.as_deref()).effective().web_server;
+    let port = port.unwrap_or_else(|| web_settings.port_or_default());
+    let host = host.unwrap_or_else(|| web_settings.host_or_default().to_owned());
+
+    // Settings only apply when nothing stronger supplied a token; `auto` remains the fallback.
+    if !no_auth {
+        if auth_token.as_deref() == Some("auto") {
+            auth_token = None;
+        }
+        if auth_token.is_none() && !web_settings.token.is_empty() {
+            auth_token = Some(web_settings.token.clone());
+        }
+        if auth_token.is_none() {
+            auth_token = Some(web_server::generate_token());
+        }
     }
+    let credentials =
+        web_settings.credentials().map(|(username, password)| web_server::WebCredentials { username, password });
 
     Ok(ParsedWebArgs {
-        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token },
+        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token, credentials },
         home_override,
     })
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = ide_run::run_interrupt_helper() {
+        std::process::exit(code);
+    }
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some(ide_mcp::SWARM_STDIO_FLAG) {
         std::process::exit(ide_mcp::stdio::run_swarm());
@@ -214,7 +243,7 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--web") {
-        let parsed = match parse_web_args(&args) {
+        let parsed = match parse_web_args(&args, &base) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -505,6 +534,37 @@ fn add_daemon_commands(
                 return Err(denied());
             }
             phones.revoke(&device)
+        }
+    });
+    let mobile = phones.clone();
+    dispatcher.add("pair_mobile_start", TrustClass::OutsideRestricted, move |c| {
+        let phones = mobile.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let listener = phones.listener().await?;
+            let (ticket, left, request_id) = listener.mobile_ticket(std::time::Duration::from_secs(300)).await;
+            let text = ticket.encode();
+            let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+            let svg = qr.render::<qrcode::render::svg::Color>().quiet_zone(true).min_dimensions(240, 240).build();
+            Ok(serde_json::json!({
+                "requestId": request_id, "ticket": text, "qrSvg": svg,
+                "expiresInSecs": left.as_secs(), "desktop": ticket.desktop,
+            }))
+        }
+    });
+    let cancelling = phones.clone();
+    dispatcher.add("pair_mobile_cancel", TrustClass::Always, move |c| {
+        let phones = cancelling.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let request_id = c.arg("requestId")?;
+            phones.listener().await?.cancel_mobile_ticket(request_id);
+            Ok(())
         }
     });
     let pairing = phones.clone();
@@ -866,4 +926,50 @@ async fn shutdown_all(host: &Host, plugins: Option<&Arc<RemotePlugins>>) {
         plugins.host().shutdown();
     }
     host.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn web_port_host_precedence_cli_env_settings_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let default_home = tmp.path().join("home");
+
+        // No CLI, no env, no settings: built-in defaults.
+        std::fs::create_dir_all(default_home.join("config")).unwrap();
+        let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
+        assert_eq!(parsed.config.port, 8080);
+        assert_eq!(parsed.config.host, "127.0.0.1");
+
+        // Settings apply when CLI and env are absent.
+        std::fs::write(
+            default_home.join("config").join("settings.toml"),
+            "[webServer]\nport = 9091\nhost = \"0.0.0.0\"\n",
+        )
+        .unwrap();
+        let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
+        assert_eq!(parsed.config.port, 9091);
+        assert_eq!(parsed.config.host, "0.0.0.0");
+
+        // The CLI flag beats settings.
+        let parsed = parse_web_args(&args(&["--web", "--port", "9099"]), &default_home).unwrap();
+        assert_eq!(parsed.config.port, 9099);
+    }
+
+    #[test]
+    fn web_settings_token_applies_on_default_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let default_home = tmp.path().join("home");
+        std::fs::create_dir_all(default_home.join("config")).unwrap();
+        std::fs::write(default_home.join("config").join("settings.toml"), "[webServer]\ntoken = \"fixed-token\"\n")
+            .unwrap();
+        let parsed = parse_web_args(&args(&["--web"]), &default_home).unwrap();
+        assert_eq!(parsed.config.auth_token.as_deref(), Some("fixed-token"));
+    }
 }

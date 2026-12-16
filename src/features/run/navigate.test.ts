@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { jvmFrameTarget } from "./links";
+import { findOutputLinks, jvmFrameTarget } from "./links";
 import { useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
 import type { MavenModel, MavenProject } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 
@@ -53,6 +54,31 @@ vi.mock("@/platform/ipc", () => ({
 }));
 
 const { declarationLine, nameCandidates, resolveTarget } = await import("./navigate");
+
+describe("ambiguous paths in console output", () => {
+  it("keeps the local name search when neither candidate exists", async () => {
+    const [link] = findOutputLinks("at fn (/proj/lib in missing/main.py:10:2)");
+    if (link?.kind !== "file") throw new Error("missing link");
+    expect(await resolveTarget(link.target, "/p")).toBe("/p/aaa/main.py");
+  });
+
+  it.each([
+    ["Compiling /proj/lib in src/foo.rs:10", "/p/src/foo.rs"],
+    ["Compiling /proj/lib in src/foo.rs:10:2", "/p/src/foo.rs"],
+    ["/p/My Project/src/foo.rs:10:2", "/p/My Project/src/foo.rs"],
+    ["at tests/My Project/src/foo.rs:10", "/p/tests/My Project/src/foo.rs"],
+  ])("opens the existing path in %s before looking up the file name", async (text, expected) => {
+    const paths = ["/p/other/foo.rs", "/p/src/foo.rs", "/p/Project/src/foo.rs", expected];
+    for (const path of paths) files[path] = "";
+    try {
+      const [link] = findOutputLinks(text);
+      if (link?.kind !== "file") throw new Error(text);
+      expect(await resolveTarget(link.target, "/p")).toBe(expected);
+    } finally {
+      for (const path of paths) delete files[path];
+    }
+  });
+});
 
 describe("JVM frame candidates", () => {
   it("lists every project file a frame can be, for a chooser", async () => {
@@ -143,6 +169,29 @@ describe("Django test modules without a reported file", () => {
 
 describe("paths printed in a container", () => {
   const at = (path: string) => ({ path, line: 3, resolve: "path" as const });
+
+  it("tries only an exact project path when the spaced container path cannot be mapped", async () => {
+    const previous = useProject.getState().project;
+    useProject.setState({ project: { root: "/p" } as NonNullable<typeof previous> });
+    files["/p/src/foo.rs"] = files["/outside/foo.rs"] = "";
+    try {
+      const [link] = findOutputLinks("Compiling /proj/lib in src/foo.rs:10");
+      if (link?.kind !== "file") throw new Error("missing link");
+      expect(await resolveTarget(link.target, "/p/module", null, "web")).toBe("/p/src/foo.rs");
+      expect(await resolveTarget({ ...at("/app/pkg/main.py"), fallbackPath: "src/foo.rs" }, "/p", null, "web")).toBe(
+        "/p/pkg/main.py",
+      );
+      const missing = ["missing/foo.rs", "dir/../../outside/foo.rs", "/outside/foo.rs"];
+      const resolved = await Promise.all(
+        missing.map((fallbackPath) => resolveTarget({ ...link.target, fallbackPath }, "/p", null, "web")),
+      );
+      expect(resolved).toEqual([null, null, null]);
+    } finally {
+      useProject.setState({ project: previous });
+      delete files["/p/src/foo.rs"];
+      delete files["/outside/foo.rs"];
+    }
+  });
 
   it("open the mounted project file or the copied library, not any file of that name", async () => {
     expect(await resolveTarget(at("/app/pkg/main.py"), "/p", null, "web")).toBe("/p/pkg/main.py");

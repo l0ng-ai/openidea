@@ -48,7 +48,7 @@ export function WhatsNewPage({ input }: { input: EditorInput }) {
   }, [version, locale, manifestNotes, data?.notes, data?.texts]);
   // The manifest carries every language it has; a missing translation shows the English notes.
   const notes = manifestNotes?.[locale] ?? manifestNotes?.[DEFAULT_LOCALE] ?? recorded;
-  const html = useMarkupHtml({ kind: "markdown", value: notes ?? "" });
+  const html = useMarkupHtml({ kind: "markdown", value: notes ?? "" }, false);
   return (
     <div className={styles.page}>
       <header className={styles.header}>

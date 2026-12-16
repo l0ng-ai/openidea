@@ -2,11 +2,19 @@
  * Commit inclusion for a local-changes diff. The gutter controls whole blocks;
  * the pane's selection can include or exclude individual changed lines.
  */
-import { RangeSet, StateEffect, StateField, Transaction, type EditorState, type Extension } from "@codemirror/state";
+import {
+  RangeSet,
+  StateEffect,
+  StateField,
+  Transaction,
+  type EditorState,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
 import { getChunks, type Chunk } from "@codemirror/merge";
 import { chunkLines } from "./diffOptions";
-import { diffDocument, unifiedRevertGutter } from "./diffControls";
+import { unifiedRevertGutter } from "./diffControls";
 import { iconMarkup } from "@/ui";
 import type { LineHunk } from "@/bindings";
 import { tx } from "@/platform/i18n";
@@ -30,6 +38,8 @@ const setBlocks = StateEffect.define<Block[]>();
 const dropShown = StateEffect.define<null>();
 /** Inclusion changed elsewhere (the commit tree, another diff): redraw. */
 const refresh = StateEffect.define<null>();
+/** The gutter's base text changed (HEAD moved): its blocks are checked again. */
+export const inclusionBaseChanged = StateEffect.define<null>();
 
 const blocksField = StateField.define<Block[]>({
   create: () => [],
@@ -291,21 +301,22 @@ const theme = EditorView.baseTheme({
 
 /**
  * Inclusion checkboxes for the changed blocks of `path` (right side of a HEAD ↔ working
- * file diff, `base` being the HEAD text). Blocks follow the backend's hunks, which are
+ * file diff, `base` giving the HEAD text the view is compared with now; dispatch
+ * `inclusionBaseChanged` when it changes). Blocks follow the backend's hunks, which are
  * what a partial commit applies.
  */
 export function inclusionGutter(
   path: string,
-  base: string,
+  base: (view: EditorView) => Text,
   report: (state: FileInclusion | null) => void,
   revert?: (chunk: Chunk) => void,
 ): Extension {
-  const original = diffDocument(base);
   let keys: string[] = [];
   function reportInclusion(view: EditorView) {
     const cur = inclusionOf(path);
     const blocks = view.state.field(blocksField);
     if (!cur || !blocks.length) return report(null);
+    const original = base(view);
     const chunks = getChunks(view.state)?.chunks ?? [];
     let total = chunks.length;
     let included: number | null = null;
@@ -374,6 +385,7 @@ export function inclusionGutter(
           this.editRevision++;
           this.schedule(250);
         }
+        if (u.transactions.some((tr) => tr.effects.some((e) => e.is(inclusionBaseChanged)))) this.schedule(0);
         if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setBlocks) || e.is(refresh)))) {
           reportInclusion(this.view);
         }
@@ -388,7 +400,7 @@ export function inclusionGutter(
         const text = this.view.state.doc.toString();
         let hunks: LineHunk[];
         try {
-          hunks = await commands.vcsDiffHunks(base, text);
+          hunks = await commands.vcsDiffHunks(base(this.view).toString(), text);
         } catch {
           if (seq !== this.seq || editRevision !== this.editRevision || !this.live) return;
           const { state } = this.view;

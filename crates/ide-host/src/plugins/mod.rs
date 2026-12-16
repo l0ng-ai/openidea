@@ -55,6 +55,8 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_generators;
+mod project_structure;
 mod project_view;
 mod providers;
 pub mod remote;
@@ -446,12 +448,13 @@ pub struct PluginHost {
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
     endpoints: Mutex<endpoints::Endpoints>,
+    review_windows: Mutex<BTreeMap<String, ide_core::CancellationToken>>,
     web_ptys: Mutex<BTreeMap<String, Vec<web::WebPtySession>>>,
     diagnostic_projects: Mutex<Vec<diagnostics::ProjectState>>,
     /// Validated UI declarations of installed packages (start-up reuses them).
     index: Arc<ContributionIndex>,
     ledger: Arc<Mutex<Ledger>>,
-    plugins: RwLock<BTreeMap<String, Arc<LoadedPlugin>>>,
+    plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
     state: Mutex<PersistedState>,
     /// What every plugin's [`api::PluginApi`] shares: sink, registry,
     /// workspace, status items, tasks, subscriptions.
@@ -568,12 +571,43 @@ impl PluginHost {
             policy_pins.read().get(&(plugin.to_owned(), cap.to_string())).cloned()
         }));
         let ledger = Arc::new(Mutex::new(Ledger::load(&plugins_dir)));
+        let plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>> = Arc::default();
+        struct ScaffoldPolicy {
+            pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
+            plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
+            ledger: Arc<Mutex<Ledger>>,
+        }
+        impl ide_scaffold::PluginPolicy for ScaffoldPolicy {
+            fn resolve_program(&self, plugin_id: &str, program: &str) -> Result<PathBuf, String> {
+                let cap = Capability::Process(program.to_owned()).to_string();
+                let pin = self.pins.read().get(&(plugin_id.to_owned(), cap.clone())).cloned().ok_or_else(|| {
+                    format!("`{cap}` is not granted for plugin `{plugin_id}`; approve it in Settings › Plugins")
+                })?;
+                pin.verify().map(Path::to_path_buf)
+            }
+            fn allow_net(&self, plugin_id: &str, host: &str) -> bool {
+                let Some(plugin) = self.plugins.read().get(plugin_id).cloned() else {
+                    return false;
+                };
+                let subject = plugin.subject();
+                let Ok(cap) = format!("net:{host}").parse::<Capability>() else {
+                    return false;
+                };
+                self.ledger.lock().get(&subject).is_some_and(|grant| grant.has(&cap))
+            }
+        }
+        ide_scaffold::set_plugin_policy(Arc::new(ScaffoldPolicy {
+            pins: pins.clone(),
+            plugins: plugins.clone(),
+            ledger: ledger.clone(),
+        }));
         let shared = api::Shared::new(
             sink.clone(),
             plugins_dir.join(".data"),
             pins.clone(),
             ui.clone(),
             ledger.clone(),
+            providers.clone(),
             registry.clone(),
         );
         let official_keys = market::built_in_official_keys();
@@ -605,10 +639,11 @@ impl PluginHost {
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
+            review_windows: Mutex::default(),
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
-            plugins: RwLock::default(),
+            plugins,
             state: Mutex::new(state),
             shared,
             queues: Mutex::default(),
@@ -969,8 +1004,22 @@ impl PluginHost {
         let mut plugins: Vec<PluginInfo> =
             visible.iter().map(|p| self.info_for_scope(p, project_key, Some(&project_plan))).collect();
         let live_ids: BTreeSet<&str> = plugins.iter().filter(|p| p.status.is_live()).map(|p| p.id.as_str()).collect();
-        let ui: Vec<UiContribution> =
-            self.ui.snapshot().into_iter().filter(|c| live_ids.contains(c.plugin_id.as_str())).collect();
+        let activations: BTreeMap<_, _> = plugins.iter().map(|p| (p.id.as_str(), p.stats.activations)).collect();
+        let ui: Vec<UiContribution> = self
+            .ui
+            .snapshot_with_ids()
+            .into_iter()
+            .filter(|(_, c)| live_ids.contains(c.plugin_id.as_str()))
+            .filter_map(|(seq, mut c)| {
+                let generation = activations.get(c.plugin_id.as_str())?;
+                // The first Open may activate the plugin itself. Keep that mount,
+                // but replace it on either re-registration or a runtime restart.
+                if c.point == ui_points::VIEWS && c.decl["review"] == true {
+                    c.decl["reviewGeneration"] = format!("{seq}:{}", (*generation).max(1)).into();
+                }
+                Some(c)
+            })
+            .collect();
         let active_theme = self.active_theme().filter(|t| live_ids.contains(t.plugin_id.as_str()));
         plugins.sort_by_key(|p| p.name.to_lowercase());
         PluginsSnapshot { plugins, active_theme, ui }
@@ -1285,6 +1334,7 @@ impl PluginHost {
         } else {
             self.stop(plugin);
             plugin.meta.lock().status = PluginStatus::Disabled;
+            self.clear_project_structure(id);
         }
         // Plugins that need this one stop or start with it.
         self.reconcile();
@@ -2223,6 +2273,22 @@ impl PluginHost {
         let pending = plugin.meta.lock().pending.clone();
         if !pending.is_empty() {
             // Migrated from 0.1: ask for what was not granted automatically, on first use.
+            // Include declared optional capabilities with their current grant status so
+            // confirming required capabilities preserves the user's optional choices.
+            let subject = plugin.subject();
+            let optional_caps: Vec<CapabilityInfo> = {
+                let ledger = self.ledger.lock();
+                plugin
+                    .manifest()
+                    .capabilities
+                    .optional
+                    .iter()
+                    .map(|c| {
+                        let granted = ledger.get(&subject).is_some_and(|g| g.has(c));
+                        CapabilityInfo::new(c, true, granted)
+                    })
+                    .collect()
+            };
             self.emit(
                 client.as_deref(),
                 PluginEvent::ConsentRequested {
@@ -2230,6 +2296,7 @@ impl PluginHost {
                     capabilities: {
                         let mut caps: Vec<CapabilityInfo> =
                             pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect();
+                        caps.extend(optional_caps);
                         explain_capabilities(&mut caps, &plugin.pkg);
                         caps
                     },
@@ -2479,6 +2546,7 @@ impl PluginHost {
         self.queues.lock().retain(|(_, client), _| client.as_deref() != Some(label));
         self.shared.external_watches.remove_client(label);
         self.shared.forget_client(label);
+        self.close_reviews(label);
         self.forget_web_ptys(label);
     }
 
@@ -2487,6 +2555,7 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.close_reviews(window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -3560,6 +3629,11 @@ impl PluginHost {
                 return (id, None);
             }
             plugins.insert(id.clone(), plugin.clone());
+            if let Some(ref dev_root) = plugin.dev_root {
+                self.shared.dev_roots.write().insert(id.clone(), dev_root.clone());
+            } else {
+                self.shared.dev_roots.write().remove(&id);
+            }
         }
         if source == PluginSource::Installed
             && install::awaiting_start(dir).unwrap_or(false)
@@ -3581,7 +3655,17 @@ impl PluginHost {
 
     fn unload(&self, id: &str) {
         let Some(plugin) = self.plugins.write().remove(id) else { return };
+        self.shared.dev_roots.write().remove(id);
         self.stop(&plugin);
+        self.clear_project_structure(id);
+    }
+
+    /// The Project Structure a plugin contributed (`project-structure.set`) leaves the open
+    /// projects with it.
+    fn clear_project_structure(&self, id: &str) {
+        if let Some(workspace) = self.shared.workspace() {
+            workspace.clear_project_structure(id);
+        }
     }
 
     fn check_not_uninstalling(&self, plugin: &LoadedPlugin) -> IdeResult<()> {
@@ -3895,12 +3979,11 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() {
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || !actor.try_stop_idle() {
                 return false;
             }
             *runtime = None;
         }
-        actor.stop(false);
         // Its handles go with its instance; an idle reclaim is one.
         self.shared.kill_processes(plugin.id());
         let mut meta = plugin.meta.lock();
@@ -4501,6 +4584,48 @@ impl ide_language::ExternalSyntax for PluginSyntax {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_mount_survives_idle_sweeps_and_changes_generation_on_restart() {
+        use ide_plugin::review::{ReviewReply, ReviewRequest};
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/change-review");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let plugin = host.get("change-review").unwrap();
+        let generation = || {
+            host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl
+                ["reviewGeneration"]
+                .clone()
+        };
+        let before = generation();
+        let (actor, _) = host.ensure_active(&plugin, None).unwrap();
+        let open = actor
+            .submit(None, |rt| {
+                rt.review(
+                    "changes",
+                    "",
+                    ReviewRequest::Open,
+                    Invocation { client: Some("main".into()), ..Default::default() },
+                )
+            })
+            .unwrap();
+        // Open can be queued, running, or already finished at the time of the sweep.
+        assert!(!host.reclaim(&plugin, &actor));
+        assert!(matches!(open.wait().unwrap(), ReviewReply::Mounted(_)));
+        assert!(!host.reclaim(&plugin, &actor));
+        assert_eq!(generation(), before);
+        let crash = actor.call(None, |_| Err::<(), _>(CallError::Trap(format!("{CANCELLED} interrupted"))));
+        assert!(matches!(crash, Err(ActorError::Call(CallError::Trap(_)))));
+        host.reap(&plugin, &actor, None);
+        let (fresh, _) = host.ensure_active(&plugin, None).unwrap();
+        let after = generation();
+        assert_ne!(after, before);
+        assert_eq!(generation(), after);
+        assert!(host.reclaim(&plugin, &fresh));
+        assert!(matches!(fresh.submit(None, |_| Ok(())), Err(ActorError::Stopped)));
+    }
 
     #[test]
     fn host_panics_stop_actor_and_reply_on_every_call_path() {

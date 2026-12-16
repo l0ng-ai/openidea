@@ -741,6 +741,7 @@ describe("clicking a marker", () => {
         kind: "list",
         anchor: { x: 1, y: 2 },
         title: "Choose Implementation of Shape (2 found)",
+        targetKind: "implementation",
       }),
     );
     expect(nav.openPopup.mock.calls[0]![0].items).toHaveLength(2);

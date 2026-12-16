@@ -44,7 +44,7 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
-const { startPluginNavigation } = await import("./navigation");
+const { fileNameMatches, startPluginNavigation } = await import("./navigation");
 let off: () => void;
 let view: EditorView | null = null;
 beforeEach(() => {
@@ -375,4 +375,37 @@ describe("a plugin that crashes on a batch", () => {
     await vi.advanceTimersByTimeAsync(15_250);
     expect(mocks.index).toHaveBeenCalledTimes(4);
   });
+});
+
+it("matches file names exactly or with * and ?", () => {
+  expect(fileNameMatches("BUILD", "BUILD")).toBe(true);
+  expect(fileNameMatches("BUILD", "BUILD.bazel")).toBe(false);
+  expect(fileNameMatches(".bazelrc", ".bazelrc")).toBe(true);
+  expect(fileNameMatches("*.bzl.template", "x.bzl.template")).toBe(true);
+  expect(fileNameMatches("*.bzl.template", "x.template")).toBe(false);
+  expect(fileNameMatches("Dockerfile.?", "Dockerfile.1")).toBe(true);
+  expect(fileNameMatches("Dockerfile.?", "Dockerfile.10")).toBe(false);
+});
+
+it("indexes extensionless files the indexer names, after edits and file events", async () => {
+  mocks.files.mockResolvedValue({
+    status: "ok",
+    data: {
+      paths: ["/project/pkg/BUILD"],
+      indexing: false,
+      extensions: ["bzl"],
+      filenames: ["BUILD", "*.bzl.template"],
+    },
+  });
+  off = startPluginNavigation();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(mocks.index.mock.calls[0]?.[0]).toEqual(["/project/pkg/BUILD"]);
+  mocks.index.mockClear();
+  mocks.events.get("fsChanged")?.({
+    created: ["/project/new/BUILD", "/project/x.bzl.template", "/project/x.template", "/project/BUILD.txt"],
+    modified: [],
+    removed: [],
+  });
+  await vi.advanceTimersByTimeAsync(250);
+  expect(mocks.index.mock.calls[0]?.[0]).toEqual(["/project/new/BUILD", "/project/x.bzl.template"]);
 });

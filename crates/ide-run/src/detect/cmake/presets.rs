@@ -53,12 +53,123 @@ pub fn profiles(root: &Path, settings: &CMakeSettings, toolchains: &[Toolchain])
         let active = enabled.remove(at);
         enabled.insert(0, active);
     }
+    // `cmake --preset` fails when the `cmake` on PATH is older than the presets file
+    // (`version` 10 needs 3.31; 3.28 reports "Unrecognized version field"). A build
+    // directory records the CMake that wrote it. Presets that are not configured yet
+    // share that CMake; otherwise the newest `cmake` on PATH that can read the file.
+    let recorded = enabled.iter().find_map(|profile| cmake_from_cache(root, profile));
+    let fallback = recorded.clone().or_else(|| cmake_new_enough(root));
     for profile in &mut enabled {
         if let Some(toolchain) = toolchain::find(toolchains, &profile.toolchain) {
             toolchain::apply(profile, toolchain);
         }
+        if profile.preset.is_some()
+            && profile.cmake_program.is_none()
+            && let Some(cmake) = cmake_from_cache(root, profile).or_else(|| fallback.clone())
+        {
+            profile.cmake_program = Some(cmake);
+        }
     }
     Some(enabled)
+}
+
+/// `CMAKE_COMMAND` from `profile`'s build directory, when that executable is still there.
+fn cmake_from_cache(root: &Path, profile: &CMakeProfile) -> Option<PathBuf> {
+    let dir = if profile.build_dir.trim().is_empty() {
+        super::default_build_dir(&profile.build_type)
+    } else {
+        profile.build_dir.clone()
+    };
+    let path = PathBuf::from(&dir);
+    let build = if path.is_absolute() { path } else { root.join(path) };
+    let cache = fs::read_to_string(build.join("CMakeCache.txt")).ok()?;
+    let command = cache.lines().find_map(|line| line.strip_prefix("CMAKE_COMMAND:INTERNAL="))?.trim();
+    let cmake = PathBuf::from(command);
+    cmake.is_file().then_some(cmake)
+}
+
+/// The schema version of the presets file CMake reads (`CMakeUserPresets.json` wins).
+fn presets_schema_version(root: &Path) -> Option<u64> {
+    for name in ["CMakeUserPresets.json", "CMakePresets.json"] {
+        let Ok(text) = fs::read_to_string(root.join(name)) else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        if let Some(version) = value.get("version").and_then(|v| v.as_u64()) {
+            return Some(version);
+        }
+    }
+    None
+}
+
+/// CMake release that introduced each presets schema version. See `cmake-presets(7)`.
+fn cmake_required(schema: u64) -> (u32, u32, u32) {
+    match schema {
+        0 | 1 => (3, 19, 0),
+        2 => (3, 20, 0),
+        3 => (3, 21, 0),
+        4 => (3, 23, 0),
+        5 => (3, 24, 0),
+        6 => (3, 25, 0),
+        7 => (3, 27, 0),
+        8 => (3, 28, 0),
+        9 => (3, 30, 0),
+        10 => (3, 31, 0),
+        11 => (4, 3, 0),
+        _ => (4, 4, 0),
+    }
+}
+
+/// Newest `cmake` on `PATH` that can read a presets file of this schema. Older files keep
+/// whichever `cmake` is first on `PATH`; probing would change projects that already build.
+fn cmake_new_enough(root: &Path) -> Option<PathBuf> {
+    let required = cmake_required(presets_schema_version(root)?);
+    if required <= (3, 28, 0) {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    let mut best: Option<(PathBuf, (u32, u32, u32))> = None;
+    for dir in std::env::split_paths(&path) {
+        for name in ["cmake.exe", "cmake"] {
+            let candidate = dir.join(name);
+            if !candidate.is_file() {
+                continue;
+            }
+            let Some(version) = cmake_version(&candidate) else { continue };
+            if version < required {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(_, have)| version > *have) {
+                best = Some((candidate, version));
+            }
+        }
+    }
+    best.map(|(cmake, _)| cmake)
+}
+
+type CmakeVersion = (u32, u32, u32);
+
+fn cmake_version(cmake: &Path) -> Option<CmakeVersion> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<BTreeMap<PathBuf, Option<CmakeVersion>>> = Mutex::new(BTreeMap::new());
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(version) = cache.get(cmake) {
+        return *version;
+    }
+    let mut command = std::process::Command::new(cmake);
+    let version = ide_core::process::prepare(&mut command)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| parse_cmake_version(&String::from_utf8_lossy(&out.stdout)));
+    cache.insert(cmake.to_path_buf(), version);
+    version
+}
+
+fn parse_cmake_version(text: &str) -> Option<(u32, u32, u32)> {
+    let line = text.lines().find(|line| line.starts_with("cmake version "))?;
+    let mut numbers = line["cmake version ".len()..].split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?, numbers.next().unwrap_or("0").parse().ok()?))
 }
 
 /// Detection runs often; a broken presets file is logged when its problem first shows up.
@@ -157,8 +268,8 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
             build_dir,
             build_args,
             env: context.environment(),
-            // Listed but disabled until enabled in the settings, as CLion imports presets.
-            enabled: false,
+            // Enabled until the user saves a selection. `listed` applies that selection.
+            enabled: true,
             // CLion's vendor field picks the toolchain of a preset.
             toolchain: preset.value["vendor"]["jetbrains.com/clion"]["toolchain"].as_str().unwrap_or_default().into(),
             cmake_program: None,
@@ -637,6 +748,46 @@ mod tests {
         assert_eq!(profiles(root.path(), &settings, &[]), Some(vec![]));
         settings.profiles = None;
         assert_eq!(profiles(root.path(), &settings, &[]), None);
+    }
+
+    #[test]
+    fn an_existing_build_uses_the_cmake_that_configured_it() {
+        let root = tempfile::tempdir().unwrap();
+        let cmake = root.path().join("cmake-4").join(if cfg!(windows) { "cmake.exe" } else { "cmake" });
+        fs::create_dir_all(cmake.parent().unwrap()).unwrap();
+        fs::write(&cmake, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&cmake).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&cmake, permissions).unwrap();
+        }
+        let build = root.path().join("out");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("CMakeCache.txt"), format!("CMAKE_COMMAND:INTERNAL={}\n", slash(&cmake))).unwrap();
+        write(root.path(), PROJECT, json!({"version": 10, "configurePresets": [{"name": "dev", "binaryDir": "out"}]}));
+        let dev = CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
+        let used = profiles(root.path(), &dev, &[]).unwrap();
+        assert_eq!(used[0].cmake_program.as_deref(), Some(cmake.as_path()));
+        // A preset that has not been configured yet still uses that CMake: the one on PATH
+        // may be too old to read the same presets file.
+        write(
+            root.path(),
+            PROJECT,
+            json!({"version": 10, "configurePresets": [
+                {"name": "one", "binaryDir": "out"},
+                {"name": "two", "binaryDir": "fresh"}
+            ]}),
+        );
+        let both = CMakeSettings { enabled_presets: vec!["one".into(), "two".into()], ..Default::default() };
+        let used = profiles(root.path(), &both, &[]).unwrap();
+        assert!(used.iter().all(|p| p.cmake_program.as_deref() == Some(cmake.as_path())));
+        assert_eq!(
+            parse_cmake_version("cmake version 4.1.2 (CMake; JetBrains IDE bundle; build 36)\n"),
+            Some((4, 1, 2))
+        );
+        assert!(cmake_required(10) > (3, 28, 0));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 id = "timers"
 name = "Timers test"
 version = "0.1.0"
-engines.openidea = "^1.21"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
@@ -28,3 +28,11 @@ title = "Read the ids of the timers that fired"
 [[contributes.commands]]
 id = "fired-contexts"
 title = "Read `[id, project]` pairs for timers that fired"
+
+[[contributes.commands]]
+id = "refresh-markers"
+title = "Clear the cached line marker and refresh"
+
+[[contributes.providers]]
+kinds = ["line-markers"]
+languages = ["plaintext"]

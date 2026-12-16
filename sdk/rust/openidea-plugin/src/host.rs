@@ -355,6 +355,10 @@ mod imp {
         wit::editor::document_at(p, path).map(|d| Document { version: d.version, text: d.text }).map_err(error)
     }
 
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_line_markers(p, path).map_err(error)
+    }
+
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -1284,6 +1288,47 @@ mod imp {
             })
             .map_err(error)
     }
+    pub fn set_project_structure(project: &ProjectRes, structure: &ProjectStructure) -> Result<(), Error> {
+        use wit::project_structure as ps;
+        let structure = ps::Structure {
+            source_roots: structure.source_roots.clone(),
+            test_roots: structure.test_roots.clone(),
+            resource_roots: structure.resource_roots.clone(),
+            test_resource_roots: structure.test_resource_roots.clone(),
+            excluded: structure.excluded.clone(),
+            libraries: structure
+                .libraries
+                .iter()
+                .map(|l| ps::Library {
+                    name: l.name.clone(),
+                    classes: l.classes.clone(),
+                    sources: l.sources.clone(),
+                    javadocs: l.javadocs.clone(),
+                    scope: l.scope.clone(),
+                })
+                .collect(),
+            modules: structure
+                .modules
+                .iter()
+                .map(|m| ps::ModuleSettings {
+                    path: m.path.clone(),
+                    jdk: m.jdk.clone(),
+                    language_level: m.language_level.clone(),
+                    dependencies: m
+                        .dependencies
+                        .iter()
+                        .map(|d| ps::ModuleDependency {
+                            kind: d.kind.clone(),
+                            target: d.target.clone(),
+                            scope: d.scope.clone(),
+                            exported: d.exported,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        wit::project_structure::set(project, &structure).map_err(error)
+    }
     pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
         wit::build::artifacts(project)
@@ -1470,6 +1515,9 @@ mod imp {
     }
     pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
         wit::run::open_edit_configurations(config_id).map_err(error)
+    }
+    pub fn refresh_run_configurations(project: Option<&ProjectRes>) -> Result<(), Error> {
+        wit::run::refresh_configurations(project).map_err(error)
     }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &super::Command) -> Result<String, Error> {
         wit::views::open_terminal_session(
@@ -1918,6 +1966,16 @@ impl Project {
         imp::build_sdks(&self.inner, kind)
     }
 
+    /// Replaces the Project Structure this plugin contributes to this project and applies it
+    /// without a reopen (API 1.24): roots, excluded folders, libraries and module JDKs, merged
+    /// under the user's own and never written to `.openidea/settings.toml`. An empty
+    /// [`ProjectStructure`] clears it; it also goes when the plugin is disabled or uninstalled.
+    /// A folder outside the project, a duplicate library, an unknown scope or JDK is
+    /// [`Error::Invalid`]. Requires `project.structure` and a trusted project.
+    pub fn set_structure(&self, structure: &ProjectStructure) -> Result<(), Error> {
+        imp::set_project_structure(&self.inner, structure)
+    }
+
     /// Project Structure › Artifacts definitions of this project (API 1.21).
     /// Requires `build.read` and a trusted project.
     pub fn artifacts(&self) -> Result<Vec<ArtifactInfo>, Error> {
@@ -1993,6 +2051,12 @@ impl Project {
     /// background events and requires `project.read` plus `editor.read`.
     pub fn document(&self, path: &str) -> Result<Document, Error> {
         imp::project_document(&self.inner, path)
+    }
+
+    /// Refresh line markers for one project-relative path or every file of a
+    /// declared language in this trusted project. Works from timers too (API 1.24).
+    pub fn refresh_line_markers(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_line_markers(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
@@ -3085,6 +3149,15 @@ pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String,
 /// Opens the Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
 pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
     imp::open_edit_configurations(config_id)
+}
+/// Asks the IDE to asynchronously re-list this plugin's dynamic run configurations (API 1.24).
+///
+/// Pass `Some(&project)` to target a specific project, or `None` to refresh the invoking
+/// window's trusted project (or all matching open trusted projects when called without a window).
+/// Because refreshes are asynchronous, newly added configurations are not immediately visible to
+/// `start_run` within the same plugin invocation.
+pub fn refresh_run_configurations(project: Option<&Project>) -> Result<(), Error> {
+    imp::refresh_run_configurations(project.map(|p| &p.inner))
 }
 /// Opens/reuses a keyed, approved terminal with append-only environment variables.
 pub fn open_terminal_session(key: &str, title: &str, cmd: &Command) -> Result<String, Error> {

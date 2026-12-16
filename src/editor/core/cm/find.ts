@@ -32,7 +32,6 @@ import {
   findNext as cmFindNext,
   getSearchQuery,
   replaceAll as cmReplaceAll,
-  replaceNext as cmReplaceNext,
   search,
   setSearchQuery,
 } from "@codemirror/search";
@@ -531,13 +530,12 @@ export function replaceNext(view: EditorView, preserve = false): boolean {
   const { state } = view;
   const query = replaceQuery(state);
   if (!query) return false;
-  if (!state.field(findScope, false) && !preserve) return cmReplaceNext(view);
   if (state.readOnly) return false;
   const ms = matchesIn(state);
   const { from, to } = state.selection.main;
   const cur = ms.find((m) => m.from === from && m.to === to);
   if (!cur) return step(view, true);
-  const insert = insertFor(state, query, cur, preserve);
+  const insert = state.toText(insertFor(state, query, cur, preserve));
   const end = cur.from + insert.length;
   view.dispatch({
     changes: { from: cur.from, to: cur.to, insert },

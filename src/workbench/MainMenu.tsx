@@ -15,6 +15,7 @@ import { useChromeIconSize } from "@/ui/density";
 import menuStyles from "@/ui/Menu.module.css";
 import { javaFileNameOf, menuLabelParams } from "./menuLabels";
 import styles from "./TitleBar.module.css";
+import { toolbarMenuWidth } from "./toolbarLabelWidth";
 
 function label(id: string, fallback: string): string {
   const key = `menu.${id}`;
@@ -219,16 +220,20 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     return () => onExpandedChange?.(false);
   }, [merged, expanded, onExpandedChange]);
 
-  // Only the space above each drag spacer's minimum is available to the menu.
   useLayoutEffect(() => {
     const container = slot.current;
     const copy = measure.current;
     if (!merged || !container || !copy || !menus.length) return;
-    const spacers = () => container.parentElement?.querySelectorAll<HTMLElement>("[data-toolbar-spacer]") ?? [];
+    const toolbar = container.parentElement;
+    const spacers = () => toolbar?.querySelectorAll<HTMLElement>("[data-toolbar-spacer]") ?? [];
     const update = () => {
       let available = container.getBoundingClientRect().width;
-      for (const spacer of spacers()) {
-        available += spacer.getBoundingClientRect().width - (parseFloat(getComputedStyle(spacer).minWidth) || 0);
+      if (toolbar?.querySelector("[data-toolbar-label]")) {
+        available = toolbarMenuWidth(toolbar);
+      } else {
+        for (const spacer of spacers()) {
+          available += spacer.getBoundingClientRect().width - (parseFloat(getComputedStyle(spacer).minWidth) || 0);
+        }
       }
       const boxes = Array.from(copy.children, (child) => child.getBoundingClientRect());
       const chevron = boxes.pop()!;
@@ -246,7 +251,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     observer.observe(container);
     observer.observe(copy);
     for (const spacer of spacers()) observer.observe(spacer);
-    if (container.parentElement) observer.observe(container.parentElement);
+    if (toolbar) observer.observe(toolbar);
     update();
     return () => observer.disconnect();
   }, [merged, menus, visible]);
@@ -468,7 +473,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   );
   if (!merged) return row || expanded ? titles : button;
   return (
-    <div ref={slot} className={clsx(styles.mainMenuSlot, count === 1 && styles.menuMinimum)}>
+    <div ref={slot} data-toolbar-menu="" className={clsx(styles.mainMenuSlot, count === 1 && styles.menuMinimum)}>
       <div ref={measure} className={clsx(styles.menuBar, styles.menuMeasure)} aria-hidden="true" inert>
         {menus.map((m) => (
           <span key={m.id} className={styles.menuTitle}>

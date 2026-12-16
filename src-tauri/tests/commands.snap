@@ -81,6 +81,7 @@ agent_prompt                                 trusted            project_host bin
 agent_providers                              trusted            project_host bindings async
 agent_reconcile_interrupted                  trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
+agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
 agent_registry_remove                        always             project_host bindings async
@@ -408,7 +409,7 @@ fs_canonicalize                              always             project_host bin
 fs_compare_directories                       always             project_host bindings async
 fs_copy                                      always             project_host bindings async
 fs_create_dir                                always             project_host bindings sync
-fs_create_file                               always             project_host bindings sync
+fs_create_file                               always             project_host bindings async
 fs_create_file_bytes                         always             project_host bindings async
 fs_delete                                    always             project_host bindings async
 fs_delete_many                               always             project_host bindings async
@@ -532,6 +533,7 @@ lsp_gotos                                    trusted            project_host bin
 lsp_hierarchy_members                        trusted            project_host bindings async
 lsp_hierarchy_refactor                       trusted            project_host bindings async
 lsp_hover                                    trusted            project_host bindings async
+lsp_hover_append                             trusted            project_host bindings async
 lsp_implementation_locations                 trusted            project_host bindings async
 lsp_implementations                          trusted            project_host bindings async
 lsp_inlay_hints                              trusted            project_host bindings async
@@ -542,6 +544,7 @@ lsp_java_source_types                        trusted            project_host bin
 lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
+lsp_mouse_hover                              trusted            project_host bindings async
 lsp_move_edit                                trusted            project_host bindings async
 lsp_move_info                                trusted            project_host bindings async
 lsp_move_to_file_targets                     trusted            project_host bindings async
@@ -703,6 +706,7 @@ plugin_project_view_modify                   trusted            project_host bin
 plugin_read_intellij_theme                   always             desktop      bindings async
 plugin_release_package_preview               always             desktop      bindings async
 plugin_reload                                outside_restricted desktop      bindings async
+plugin_review                                trusted            project_host bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
 plugin_roll_back                             outside_restricted desktop      bindings async
 plugin_run_anything_run                      trusted            project_host bindings async
@@ -897,6 +901,7 @@ settings_set                                 always             project_host bin
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
 settings_sync_test_connection                always             desktop      bindings async
+settings_take_warnings                       always             project_host bindings sync
 show_system_notification                     trusted            desktop      bindings sync
 spell_check                                  always             project_host bindings async
 spell_save_to_dictionary                     always             project_host bindings async
@@ -971,7 +976,9 @@ term_store_image                             always             project_host bin
 term_write                                   always             project_host bindings sync
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
+tools_download_update                        outside_restricted project_host bindings async
 tools_install                                outside_restricted project_host bindings async
+tools_install_downloaded_updates             outside_restricted project_host bindings async
 tools_list                                   outside_restricted project_host bindings async
 tools_uninstall                              outside_restricted project_host bindings async
 tools_updates                                outside_restricted project_host bindings async
@@ -979,6 +986,9 @@ undo_workspace_edit                          always             project_host bin
 unity_add_package                            trusted            project_host bindings async
 unity_editor_command                         trusted            project_host bindings async
 unity_editor_state                           trusted            project_host bindings async
+unity_pipeline_state                         trusted            project_host bindings async
+unity_project_model                          always             project_host bindings async
+unity_recompile_scripts                      trusted            project_host bindings async
 user_font_data                               always             desktop      -        async
 vcs_accept_conflict_side                     trusted            project_host bindings async
 vcs_add_to_ignore                            trusted            project_host bindings async
@@ -1082,6 +1092,8 @@ vcs_rebase                                   trusted            project_host bin
 vcs_rebase_editor_reply                      trusted            project_host bindings sync
 vcs_rebase_with                              trusted            project_host bindings async
 vcs_rebase_with_editor                       trusted            project_host bindings async
+vcs_refresh_revision_documents               always             project_host bindings async
+vcs_refresh_roots                            always             project_host bindings async
 vcs_remote                                   trusted            project_host bindings async
 vcs_remotes                                  always             project_host bindings async
 vcs_remove_worktree                          trusted            project_host bindings async
@@ -1137,6 +1149,10 @@ web_css_variables                            always             project_host bin
 web_file_api_confirm                         always             desktop      bindings sync
 web_goto                                     always             project_host bindings async
 web_open                                     always             desktop      bindings async
+web_server_open                              outside_restricted desktop      bindings async
+web_server_start                             outside_restricted desktop      bindings async
+web_server_status                            always             desktop      bindings sync
+web_server_stop                              outside_restricted desktop      bindings async
 web_serves_page                              trusted            desktop      bindings async
 web_unresolved_references                    always             project_host bindings async
 web_url                                      always             project_host bindings async

@@ -159,6 +159,48 @@ const LIST_CHROME_HEIGHT = 34;
 /** `Popup`'s distance from its anchor and from the window's edges. */
 const ANCHOR_OFFSET = 4;
 const WINDOW_EDGE = 6;
+const TARGET_POPUP_SIZE_KEY = "openidea.lsp.targetPopupSize";
+const TARGET_MIN_WIDTH = 280;
+const TARGET_MIN_HEIGHT = 76;
+
+function loadTargetPopupSize(key: string): { w: number; h: number } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "null") as {
+      w?: unknown;
+      h?: unknown;
+    } | null;
+    if (
+      typeof v?.w === "number" &&
+      typeof v.h === "number" &&
+      Number.isFinite(v.w) &&
+      Number.isFinite(v.h) &&
+      v.w > 0 &&
+      v.h > 0
+    ) {
+      if (typeof window === "undefined") {
+        return { w: Math.max(TARGET_MIN_WIDTH, v.w), h: Math.max(TARGET_MIN_HEIGHT, v.h) };
+      }
+      const win = usableWindow();
+      const maxW = Math.max(0, win.right - win.left);
+      const maxH = Math.max(0, win.bottom - win.top);
+      return {
+        w: maxW > 0 ? Math.min(Math.max(TARGET_MIN_WIDTH, v.w), maxW) : Math.max(TARGET_MIN_WIDTH, v.w),
+        h: maxH > 0 ? Math.min(Math.max(TARGET_MIN_HEIGHT, v.h), maxH) : Math.max(TARGET_MIN_HEIGHT, v.h),
+      };
+    }
+  } catch {
+    // Storage unavailable: the chooser opens at its default size.
+  }
+  return null;
+}
+
+function saveTargetPopupSize(key: string, size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(key, JSON.stringify(size));
+  } catch {
+    // Storage unavailable: the next chooser opens at its default size.
+  }
+}
 
 function usableWindow() {
   const insets = screenInsets();
@@ -242,6 +284,9 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   const activeItem = activeRow?.kind === "action" ? activeRow.item : undefined;
   const showIcons = !popup.compact || popup.items.some((item) => item.icon || item.symbol);
   const hasTargets = popup.items.some((item) => item.target);
+  const targetChooser = hasTargets && !popup.preview && !copyPath;
+  const sizeKey = `${TARGET_POPUP_SIZE_KEY}.${popup.targetKind ?? "declaration"}`;
+  const [initialSize] = useState(() => (targetChooser ? loadTargetPopupSize(sizeKey) : null));
   const fileColors = useFileColors("navigation");
 
   // Choosers highlight what the selected row would act on.
@@ -366,7 +411,8 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     });
   const leadingDetailChars = Math.max(0, ...popup.items.map((item) => item.leadingDetail?.length ?? 0));
   const popupSize = {
-    ...(!copyPath && { width }),
+    ...(!copyPath && !targetChooser && { width }),
+    ...(targetChooser && { "--list-width": `${width}px` }),
     ...(layout && { maxHeight: layout.listMaxHeight }),
     "--list-leading-detail-width": `${leadingDetailChars + 1}ch`,
   } as CSSProperties;
@@ -378,7 +424,11 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
       placement={layout?.above ? "top-start" : undefined}
       onClose={closePopup}
       aria-label={popup.title}
-      resizable={copyPath ? "both" : undefined}
+      resizable={copyPath || targetChooser ? "both" : undefined}
+      minWidth={targetChooser ? TARGET_MIN_WIDTH : undefined}
+      minHeight={targetChooser ? TARGET_MIN_HEIGHT : undefined}
+      initialSize={targetChooser ? initialSize : undefined}
+      onResized={targetChooser ? (size) => saveTargetPopupSize(sizeKey, size) : undefined}
       className={clsx(
         styles.listPopup,
         hasTargets && styles.targetPopup,

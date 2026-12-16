@@ -61,6 +61,7 @@ export async function openBeanTargets(
   // Pinned to Find, candidates must not read as certain usages.
   const note = candidates.length ? tx`Candidates, not certain: ${candidates.join(", ")}` : undefined;
   await openTargets(targets, anchor, title, names(markers), {
+    targetKind: "springBean",
     items: async (locs) => {
       const items = await locationItems(locs);
       return items.map((item, i) => {

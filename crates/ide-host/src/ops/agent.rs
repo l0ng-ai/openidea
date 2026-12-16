@@ -1053,6 +1053,13 @@ pub async fn agent_probe(host: &Host, window: &str, provider: String, refresh: b
     host.project(window)?.agents.probe(&provider, refresh).await
 }
 
+/// Refresh the subscription windows of a connected agent session.
+#[command(trust = trusted)]
+pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.refresh_usage_limits(&task).await
+}
+
 /// Reads the running session's context categories without sending a prompt.
 #[command(trust = trusted)]
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
@@ -3868,6 +3875,7 @@ ide_command::domain!(
     agent_archive,
     agent_base_text,
     agent_cancel,
+    agent_refresh_usage_limits,
     agent_context_usage,
     agent_changes,
     agent_cli_install,

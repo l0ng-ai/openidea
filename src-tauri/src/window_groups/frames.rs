@@ -14,14 +14,16 @@ const FRAME_SETTLE_AFTER_MOVE: Duration = Duration::from_millis(100);
 /// Coalesces the move/resize events a drag emits.
 static FRAME_SYNC_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Outer frame in physical pixels. A maximized window is represented by the rectangle it
-/// occupies, not by the maximized flag: that flag can match while the rectangles do not.
+/// Outer frame in physical pixels. Two maximized windows can occupy different rectangles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OuterFrame {
     x: i32,
     y: i32,
     width: u32,
     height: u32,
+    // Hidden Windows tabs can keep a different mode even at the same outer rectangle.
+    #[cfg(windows)]
+    fullscreen: bool,
 }
 
 /// Where a group member can be placed.
@@ -45,8 +47,7 @@ enum FrameWrite {
     Assign(OuterFrame),
 }
 
-/// Two windows are aligned only when their outer rectangles match. Maximized or fullscreen
-/// flags are not a substitute: `show` presents the current rectangle, and a later move is visible.
+/// `show` presents the current rectangle, so a later move is visible.
 fn frame_write(host: FrameHost, from: OuterFrame, to: OuterFrame) -> FrameWrite {
     match host {
         FrameHost::Wayland => FrameWrite::Leave,
@@ -61,7 +62,14 @@ fn outer_frame(window: &WebviewWindow) -> IdeResult<OuterFrame> {
     let err = |error: tauri::Error| IdeError::internal(error.to_string());
     let position = window.outer_position().map_err(err)?;
     let size = window.outer_size().map_err(err)?;
-    Ok(OuterFrame { x: position.x, y: position.y, width: size.width, height: size.height })
+    Ok(OuterFrame {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        #[cfg(windows)]
+        fullscreen: window.is_fullscreen().map_err(err)?,
+    })
 }
 
 fn frame_host(from: &WebviewWindow) -> IdeResult<FrameHost> {
@@ -91,6 +99,18 @@ fn place_on_monitor(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     Ok(())
 }
 
+/// Background sync skips hidden full-screen tabs on Windows. Detach and Merge All reveal a
+/// remaining tab without going through `select`, so align it with `from` before it is shown.
+#[cfg(windows)]
+pub(super) fn align_hidden_fullscreen(from: &WebviewWindow, to: &WebviewWindow) {
+    if to.is_visible().unwrap_or(true) || !to.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    if let Err(error) = copy_frame(from, to) {
+        tracing::warn!("cannot align window {} with {}: {}", to.label(), from.label(), error.message);
+    }
+}
+
 /// Gives `to` the source window's outer frame before `to` is shown.
 fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     let host = frame_host(from)?;
@@ -107,10 +127,34 @@ fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
 fn transfer_native_fullscreen(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     let err = |error: tauri::Error| IdeError::internal(error.to_string());
     to.set_fullscreen(false).map_err(err)?;
-    place_on_monitor(from, to)?;
-    from.set_fullscreen(false).map_err(err)?;
-    to.set_fullscreen(true).map_err(err)?;
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        place_on_monitor(from, to)?;
+        from.set_fullscreen(false).map_err(err)?;
+    }
+    // Windows can hide `from` in full screen without flashing its restored frame and taskbar.
+    #[cfg(windows)]
+    if let Some(monitor) = from.current_monitor().map_err(err)? {
+        return enter_fullscreen_on_monitor(
+            *monitor.position(),
+            |point| to.set_fullscreen_on_monitor(point),
+            |position| to.set_position(position),
+        )
+        .map_err(err);
+    }
+    to.set_fullscreen(true).map_err(err)
+}
+
+#[cfg(windows)]
+fn enter_fullscreen_on_monitor(
+    origin: tauri::PhysicalPosition<i32>,
+    enter: impl FnOnce(tauri::PhysicalPosition<f64>) -> tauri::Result<()>,
+    position: impl FnOnce(tauri::PhysicalPosition<i32>) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    // Enter directly on the requested display so tao saves the maximized placement first.
+    // Moving afterwards clears the live flag that would maximize over the full-screen frame on show.
+    enter(origin.cast())?;
+    position(origin)
 }
 
 fn assign_outer_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
@@ -163,6 +207,11 @@ fn sync_member_frames(app: &AppHandle, selected: &str) {
         if to.is_visible().unwrap_or(false) {
             continue;
         }
+        // Leaving full screen restores the saved placement and would reveal the hidden tab.
+        #[cfg(windows)]
+        if to.is_fullscreen().unwrap_or(false) {
+            continue;
+        }
         if let Err(error) = copy_frame(&from, &to) {
             tracing::warn!("cannot align window {member} with {selected}: {}", error.message);
         }
@@ -209,6 +258,15 @@ pub(super) fn present(app: &AppHandle, previous: &Group, target: &str, to: &Webv
             window.hide().map_err(err)?;
         }
     }
+    // tao ignores focus requests until its queued `show` has made the window visible.
+    #[cfg(windows)]
+    {
+        let to = to.clone();
+        app.run_on_main_thread(move || {
+            let _ = to.set_focus();
+        })
+        .map_err(err)?;
+    }
     Ok(())
 }
 
@@ -245,13 +303,53 @@ mod tests {
     use super::{FrameHost, FrameWrite, OuterFrame, frame_write};
 
     fn frame(x: i32, y: i32, width: u32, height: u32) -> OuterFrame {
-        OuterFrame { x, y, width, height }
+        OuterFrame {
+            x,
+            y,
+            width,
+            height,
+            #[cfg(windows)]
+            fullscreen: false,
+        }
     }
 
     #[test]
     fn matching_outer_rects_are_left_alone() {
         let frame = frame(100, 80, 1200, 800);
         assert_eq!(frame_write(FrameHost::Desktop, frame, frame), FrameWrite::Leave);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn switching_monitors_saves_maximized_placement_before_moving_the_tab() {
+        let maximized = std::cell::Cell::new(true);
+        let mut saved_maximized = None;
+        let second = tauri::PhysicalPosition::new(-2560, -120);
+        super::enter_fullscreen_on_monitor(
+            second,
+            |point| {
+                assert_eq!(point, tauri::PhysicalPosition::new(-2560.0, -120.0));
+                saved_maximized = Some(maximized.get());
+                Ok(())
+            },
+            |position| {
+                assert_eq!(position, second);
+                maximized.set(false);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(saved_maximized, Some(true));
+        assert!(!maximized.get());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_fullscreen_tab_needs_the_desktop_frame_even_when_the_rects_match() {
+        let desktop = frame(0, 0, 1920, 1080);
+        let hidden = OuterFrame { fullscreen: true, ..desktop };
+        assert_eq!(frame_write(FrameHost::Desktop, desktop, hidden), FrameWrite::Assign(desktop));
+        assert_eq!(frame_write(FrameHost::NativeFullscreen, hidden, desktop), FrameWrite::TransferFullscreen);
     }
 
     #[test]

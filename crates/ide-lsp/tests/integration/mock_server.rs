@@ -3393,6 +3393,29 @@ async fn configuration_answer_resyncs_open_documents_of_opted_in_servers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn shared_eslint_probes_only_html_for_a_matching_parser() {
+    let servers = [("eslint", incremental_caps())];
+    let h = harness_languages(&[("javascript", "js", &servers), ("html", "html", &servers)], |cfg| {
+        cfg.settings = Some(json!({ "validate": "on" }));
+    });
+    let (_, script) = h.open("app.js", "alert(1)");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+    let template = h.root.join("demo.component.html");
+    h.mgr.did_open(DocId::next(), &template, &LanguageId::new("html"), 1, "<div/>");
+    let items = json!({ "items": [
+        { "scopeUri": uri_of(&template), "section": "" },
+        { "scopeUri": uri_of(&script), "section": "" },
+    ] });
+    let response: Value =
+        h.launcher.state("eslint").peer().request("workspace/configuration", items, None).await.unwrap();
+    assert_eq!(response[0]["validate"], "probe");
+    assert_eq!(response[1]["validate"], "on");
+    let params = json!({ "textDocument": { "uri": uri_of(&template) } });
+    h.launcher.state("eslint").peer().request::<_, Value>("eslint/probeFailed", params, None).await.unwrap();
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn eslint_configuration_includes_workspace_folder() {
     let h = harness_configured("mock", "mk", &[("eslint", incremental_caps()), ("mock", incremental_caps())], |cfg| {
         if cfg.name == "eslint" {
@@ -7716,6 +7739,99 @@ async fn indexed_sources_are_not_widened_but_outside_callers_are() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn vtsls_project_info_skips_covered_files_during_widening() {
+    for outside in [false, true] {
+        let mut caps = incremental_caps();
+        caps["executeCommandProvider"]["commands"] = json!(["typescript.tsserverRequest"]);
+        let h = harness_configured("typescript", "ts", &[("vtsls", caps)], |cfg| cfg.tsserver_project = true);
+        let s = h.launcher.state("vtsls");
+        std::fs::write(h.root.join("tsconfig.json"), "{}").unwrap();
+        let caller = h.root.join("caller.ts");
+        let decoy = h.root.join("decoy.ts");
+        let extra = h.root.join("outside.ts");
+        std::fs::write(&caller, "target();").unwrap();
+        std::fs::write(&decoy, "// target comment").unwrap();
+        if outside {
+            std::fs::write(&extra, "target();").unwrap();
+        }
+        let target_file = h.root.join("target.ts");
+        let file_names = vec![
+            target_file.to_string_lossy().into_owned(),
+            caller.to_string_lossy().into_owned(),
+            decoy.to_string_lossy().into_owned(),
+        ];
+        let indexed = uri_of(&caller);
+        *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+            if method == "workspace/executeCommand"
+                && params["command"] == "typescript.tsserverRequest"
+                && params["arguments"][0] == "projectInfo"
+            {
+                return Some(json!({ "success": true, "body": { "fileNames": file_names } }));
+            }
+            let model = MockState::default();
+            *model.docs.lock() = s.docs.lock().clone();
+            model.docs.lock().insert(indexed.clone(), "target();".into());
+            open_files_only(vec![])(&model, method, params)
+        }));
+        grep_candidates(&h);
+        let (doc, _) = h.open("target.ts", "function target() {}\n");
+        h.wait_status("vtsls", ServerStatus::Ready).await;
+        let refs = h
+            .mgr
+            .references_streaming(doc, Pos::new(0, 10), true, true, false, Default::default(), None)
+            .await
+            .unwrap();
+        assert!(refs.locations.iter().any(|l| l.path == caller));
+        assert_eq!(refs.locations.iter().any(|l| l.path == extra), outside);
+        assert_eq!(refs.incomplete, None);
+        assert_eq!(s.requested("textDocument/references").len(), if outside { 2 } else { 1 });
+        eventually(|| s.docs.lock().len() == 1).await;
+        let opened = uris(&s.notified("textDocument/didOpen"));
+        assert!(!opened.contains(&uri_of(&caller)));
+        assert!(!opened.contains(&uri_of(&decoy)));
+        assert_eq!(opened.contains(&uri_of(&extra)), outside);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vue_server_reuses_companion_vtsls_project_info_during_widening() {
+    let vue_caps = incremental_caps();
+    let mut vtsls_caps = incremental_caps();
+    vtsls_caps["executeCommandProvider"]["commands"] = json!(["typescript.tsserverRequest"]);
+    let h = harness_configured("vue", "vue", &[("vue-language-server", vue_caps), ("vtsls", vtsls_caps)], |cfg| {
+        cfg.tsserver_project = cfg.name == "vtsls"
+    });
+    let vue = h.launcher.state("vue-language-server");
+    let vtsls = h.launcher.state("vtsls");
+    std::fs::write(h.root.join("tsconfig.json"), "{}").unwrap();
+    let decoy = h.root.join("Other.vue");
+    std::fs::write(&decoy, "<template>target</template>").unwrap();
+    let app = h.root.join("App.vue");
+    let file_names = vec![app.to_string_lossy().into_owned(), decoy.to_string_lossy().into_owned()];
+    *vue.responder.lock() = Some(open_files_only(vec![]));
+    *vtsls.responder.lock() = Some(Arc::new(move |s, method, params| {
+        if method == "workspace/executeCommand"
+            && params["command"] == "typescript.tsserverRequest"
+            && params["arguments"][0] == "projectInfo"
+        {
+            return Some(json!({ "success": true, "body": { "fileNames": file_names } }));
+        }
+        open_files_only(vec![])(s, method, params)
+    }));
+    grep_candidates(&h);
+    let (doc, _) = h.open("App.vue", "<script>const target = 1;</script>\n");
+    h.wait_status("vue-language-server", ServerStatus::Ready).await;
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let refs =
+        h.mgr.references_streaming(doc, Pos::new(0, 15), true, true, false, Default::default(), None).await.unwrap();
+    assert_eq!(refs.incomplete, None);
+    assert_eq!(vue.requested("textDocument/references").len(), 1);
+    assert_eq!(vtsls.requested("textDocument/references").len(), 1);
+    assert!(!uris(&vue.notified("textDocument/didOpen")).contains(&uri_of(&decoy)));
+    assert!(!uris(&vtsls.notified("textDocument/didOpen")).contains(&uri_of(&decoy)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unavailable_scope_capability_keeps_widening_and_incomplete_signals() {
     for response in [json!(null), json!([false]), json!([])] {
         let mut caps = incremental_caps();
@@ -8154,6 +8270,51 @@ async fn references_report_a_capped_candidate_search() {
         h.mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await.unwrap();
     assert_eq!(refs.locations.len(), 2);
     assert_eq!(refs.incomplete, Some(ReferencesIncomplete::TooManyFiles));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_library_scope_requires_server_support_and_an_explicit_request() {
+    const METHOD: &str = "java-analyzer/findUsages";
+    for supported in [false, true] {
+        let mut caps = incremental_caps();
+        if supported {
+            caps["experimental"] = json!({"java-analyzer/findUsagesInLibraries": true});
+        }
+        let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+        let s = h.launcher.state("java-analyzer");
+        let (doc, path) = h.open("App.java", "target();");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":6}});
+        let project = json!({"uri":uri_of(&path), "range":range});
+        let library = json!({"uri":uri_of(&h.root.join("Lib.java")), "range":range});
+        s.respond("textDocument/references", json!([project]));
+        s.respond(METHOD, json!({"usages":[{"location":project},{"location":library}],"complete":false}));
+
+        let search = |libraries| {
+            h.mgr.references_streaming(doc, Pos::new(0, 1), false, true, libraries, Default::default(), None)
+        };
+        let first = search(false).await.unwrap();
+        assert_eq!(first.libraries_skipped, supported);
+        assert_eq!(first.locations.len(), 1);
+        assert!(s.requested(METHOD).is_empty());
+
+        let all = search(true).await.unwrap();
+        assert!(!all.libraries_skipped);
+        if !supported {
+            assert_eq!(all.locations, first.locations);
+            assert!(s.requested(METHOD).is_empty());
+            continue;
+        }
+        assert_eq!(all.locations.len(), 2);
+        assert_eq!(all.incomplete, Some(ReferencesIncomplete::TooManyFiles));
+        assert_eq!(s.requested(METHOD)[0]["scope"], "all");
+        assert_eq!(s.requested(METHOD)[0]["includeDeclaration"], false);
+
+        s.respond(METHOD, json!({"usages": [], "complete": "invalid"}));
+        let malformed = search(true).await.unwrap();
+        assert_eq!(malformed.locations, first.locations);
+        assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
+    }
 }
 
 /// The Java command must participate in the same widening contract as standard LSP.
@@ -11141,6 +11302,49 @@ async fn c_family_files_use_sourcekit_lsp_only_with_an_xcode_bsp_config() {
     }
 }
 
+/// kotlin-lsp imports the project model of a `workspace.json` (its JSON importer, written
+/// e.g. by a Bazel sync). It is a root marker, so that file — the outermost one — roots the
+/// server even when a nested module carries its own Gradle/Maven build file. Repositories
+/// without a `workspace.json` are rooted as before. Uses the shipped Kotlin definition.
+#[tokio::test(flavor = "multi_thread")]
+async fn kotlin_lsp_roots_at_a_workspace_json() {
+    let registry = LanguageRegistry::load(None).unwrap();
+    let shipped = registry.get(&LanguageId::new("kotlin")).unwrap().language_servers;
+    let kotlin_lsp = shipped.iter().find(|c| c.name == "kotlin-lsp").unwrap();
+    assert_eq!(kotlin_lsp.root_markers[0], "workspace.json");
+    let servers = [("kotlin-lsp", incremental_caps())];
+    let as_shipped = |cfg: &mut LanguageServerConfig| {
+        cfg.root_markers = kotlin_lsp.root_markers.clone();
+        cfg.require_root_marker = kotlin_lsp.require_root_marker;
+    };
+    let open_nested_kotlin_file = |h: &Harness| {
+        let file = h.root.join("plugins/a/src/main/kotlin/A.kt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "class A {}").unwrap();
+        std::fs::write(h.root.join("plugins/a/pom.xml"), "").unwrap();
+        h.mgr.did_open(DocId::next(), &file, &h.lang, 1, "class A {}");
+    };
+
+    // <root>/workspace.json wins over the nested pom.xml: one server at the root.
+    let h = harness_configured("kotlin", "kt", &servers, as_shipped);
+    std::fs::write(h.root.join("workspace.json"), "{}").unwrap();
+    open_nested_kotlin_file(&h);
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let inits = h.launcher.state("kotlin-lsp").requested("initialize");
+    assert_eq!(inits.len(), 1, "{inits:?}");
+    assert_eq!(inits[0]["rootUri"], uri_of(&h.root));
+    assert_eq!(h.mgr.servers().iter().map(|s| s.root.clone()).collect::<Vec<_>>(), std::slice::from_ref(&h.root));
+    h.mgr.shutdown_all().await;
+
+    // Without a workspace.json, the nested pom.xml roots its own server, as before.
+    let h = harness_configured("kotlin", "kt", &servers, as_shipped);
+    open_nested_kotlin_file(&h);
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let inits = h.launcher.state("kotlin-lsp").requested("initialize");
+    assert_eq!(inits.len(), 1, "{inits:?}");
+    assert_eq!(inits[0]["rootUri"], uri_of(&h.root.join("plugins/a")));
+    h.mgr.shutdown_all().await;
+}
 /// A `dynamic-documents` server registers for documents of another language by selector:
 /// it is sent those, opened before or after, and keeps the capabilities it started with
 /// when it takes the registrations back.
@@ -13285,6 +13489,53 @@ fn folder_uris(init: &Value) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_imports_independent_builds_below_a_maven_root() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "settings.gradle.kts".into()];
+    });
+    let write = |name: &str, text: &str| {
+        let path = h.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "pom.xml",
+        r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modules><module>./app</module></modules></project>"#,
+    );
+    write("app/pom.xml", "<project><modules><module>core</module></modules></project>");
+    write("app/core/pom.xml", "<project/>");
+    write("tools/pom.xml", "<project><subprojects><subproject>cli</subproject></subprojects></project>");
+    write("tools/cli/pom.xml", "<project/>");
+    write("unlinked/settings.gradle", "");
+    write("sub-project/settings.gradle.kts", "");
+    write("sub-project/lib/build.gradle.kts", "");
+    write("scratch/settings.gradle", "");
+    write("target/pom.xml", "<project/>");
+    write("checkout/.git", "gitdir: ../.git/worktrees/checkout");
+    write("checkout/pom.xml", "<project/>");
+    write(".gitignore", "ignored/\n");
+    write("ignored/pom.xml", "<project/>");
+    h.mgr.set_java_build_exclusions(&["/scratch".into()]);
+    h.mgr.set_linked_build_roots(vec![h.root.join("sub-project")]);
+    for file in ["app/src/Main.java", "sub-project/src/Main.java"] {
+        write(file, "class Main {}");
+        h.mgr.did_open(DocId::next(), &h.root.join(file), &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| !state.requested("initialize").is_empty()).await;
+    let init = &state.requested("initialize")[0];
+    assert_eq!(h.mgr.servers().len(), 1);
+    assert_eq!(init["rootUri"], json!(uri_of(&h.root)));
+    assert_eq!(
+        folder_uris(init),
+        [json!(uri_of(&h.root)), json!(uri_of(&h.root.join("sub-project"))), json!(uri_of(&h.root.join("tools")))]
+    );
+    let folders: Value = state.peer().request("workspace/workspaceFolders", Value::Null, None).await.unwrap();
+    assert_eq!(folders, init["workspaceFolders"]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
     // #8224: a workspace window whose members are Maven projects, here outside the window's
     // folder. Each member would otherwise get its own server, and classes from another member
@@ -13515,5 +13766,153 @@ async fn roslyn_reloads_a_startup_project_when_its_reference_appears() {
         s.notified("workspace/didChangeWatchedFiles"),
         [json!({ "changes": [{ "uri": uri_of(&game), "type": 2 }] })]
     );
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_gradle_builds_side_by_side_share_one_java_analyzer() {
+    // #10564: independent Gradle builds side by side (no aggregator above them) share one
+    // java-analyzer rooted at the opened folder, so navigation between them lands on workspace
+    // sources instead of decompiled jar classes.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["settings.gradle".into()];
+    });
+    let mut files = vec![];
+    for name in ["framework", "product", "app"] {
+        let dir = h.root.join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("settings.gradle"), "").unwrap();
+        let file = dir.join("src/Main.java");
+        std::fs::write(&file, "class Main {}").unwrap();
+        files.push(file);
+    }
+    h.mgr.set_linked_build_roots(["framework", "product", "app"].map(|n| h.root.join(n)).to_vec());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    let roots: Vec<_> = state.requested("initialize").iter().map(|init| init["rootUri"].clone()).collect();
+    assert_eq!(roots, vec![json!(uri_of(&h.root))]);
+    assert_eq!(h.mgr.servers().len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+/// What a revision pane's document relies on when it is read again while a revision request on it
+/// runs: restoring with `check_busy` leaves that request its text, and the next request with the
+/// pane's new text swaps that text in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_revision_request_keeps_its_text_and_the_next_one_swaps_a_new_text_in() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "let working = 1;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+    s.respond("textDocument/definition", Value::Null);
+    let sent = || {
+        let changes = s.notified("textDocument/didChange");
+        changes.last().unwrap()["contentChanges"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            held.hold();
+        }
+        None
+    }));
+
+    let mgr = h.mgr.clone();
+    let click = tokio::spawn(async move { mgr.revision_definition(doc, "let old = 1;\n", Pos::new(0, 5)).await });
+    eventually(|| gate.entered()).await;
+    assert!(!h.mgr.restore_revision_path(&path, true, None));
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(sent(), "let old = 1;\n");
+    gate.open();
+    click.await.unwrap().unwrap();
+
+    h.mgr.revision_definition(doc, "let new = 1;\n", Pos::new(0, 5)).await.unwrap();
+    assert_eq!(sent(), "let new = 1;\n");
+    assert!(h.mgr.restore_revision_path(&path, true, None));
+    eventually(|| sent() == "let working = 1;\n").await;
+}
+
+/// java-analyzer ignores `referencedLibraries`: Project Structure libraries reach it through
+/// `replaceLibraries`, at startup, after a change, when withdrawn and again after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_receives_project_structure_libraries() {
+    use ide_core::settings::{DependencyScope, ProjectLibrary};
+    const REPLACE: &str = "java-analyzer/replaceLibraries";
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let jar = |name: &str| {
+        let path = h.root.join(name);
+        std::fs::write(&path, b"").unwrap();
+        path
+    };
+    let (app, junit, servlet) = (jar("app.jar"), jar("junit.jar"), jar("servlet.jar"));
+    let library = |name: &str, scope| ProjectLibrary {
+        name: name.into(),
+        classes: vec![name.into()],
+        scope,
+        ..Default::default()
+    };
+    let libraries = Arc::new(std::sync::Mutex::new(vec![
+        library("app.jar", DependencyScope::Compile),
+        library("app.jar", DependencyScope::Compile),
+        library("junit.jar", DependencyScope::Test),
+        library("servlet.jar", DependencyScope::Provided),
+    ]));
+    let (configured, root) = (libraries.clone(), h.root.clone());
+    h.mgr.set_config_hook(Box::new(move |cfg, _| {
+        ide_sdk::apply::configure_java_analyzer_libraries(cfg, &root, &configured.lock().unwrap());
+    }));
+    let module = h.root.join("app");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let server = h.launcher.state("java-analyzer");
+    eventually(|| server.requested(REPLACE).len() == 1).await;
+    let libraries_json = json!([
+        { "path": app, "test": false },
+        { "path": junit, "test": true },
+        { "path": servlet, "test": false },
+    ]);
+    // The opened folder and every module below it.
+    assert_eq!(
+        server.requested(REPLACE)[0],
+        json!({ "projects": [
+            { "uri": uri_of(&h.root), "libraries": libraries_json },
+            { "uri": uri_of(&module), "libraries": libraries_json },
+        ] })
+    );
+
+    let settings: Value = server.peer().request("workspace/configuration", json!({"items":[{}]}), None).await.unwrap();
+    assert!(settings[0].pointer("/openidea/libraries").is_none());
+    assert!(settings[0].pointer("/openidea/modules").is_none());
+
+    // An unchanged list is not sent again.
+    h.mgr.reconfigure().await;
+    libraries.lock().unwrap().truncate(1);
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 2).await;
+    assert_eq!(server.requested(REPLACE)[1]["projects"][0]["libraries"], json!([{ "path": app, "test": false }]));
+
+    libraries.lock().unwrap().clear();
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 3).await;
+    assert_eq!(server.requested(REPLACE)[2], json!({ "projects": [] }));
+
+    libraries.lock().unwrap().push(library("app.jar", DependencyScope::Compile));
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 4).await;
+    // Pre-0.3.26 analyzers reject the request but still serve the project.
+    server.errors.lock().insert(REPLACE.into(), (-32601, "Method not found".into()));
+    let id = h.mgr.servers()[0].id;
+    h.mgr.restart(id).await.unwrap();
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    eventually(|| server.requested(REPLACE).len() == 5).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
     h.mgr.shutdown_all().await;
 }

@@ -20,6 +20,7 @@ import { MessagesHost } from "@/workbench/messages";
 import {
   searchCategories,
   onEndpointsChanged,
+  onRunConfigurationsChanged,
   provideNotificationService,
   registerSettingsPage,
   searchEndpoints,
@@ -1925,6 +1926,7 @@ describe("marketplace", () => {
     it("lets the install consent dialog select and clear all optional permissions at once", async () => {
       const consents = updatesBackend({
         b: preview("b", "2.0.0", {
+          replaces: null,
           needsConsent: true,
           capabilities: [
             { id: "editor.read", description: "Read", risk: "low", optional: false, granted: false },
@@ -1942,7 +1944,7 @@ describe("marketplace", () => {
       const selectAll = (await screen.findByRole("checkbox", {
         name: "Allow all optional permissions",
       })) as HTMLInputElement;
-      // Low-risk optional permission starts checked while medium/high stay unchecked -> indeterminate.
+      // On a fresh install, low-risk optional permission starts checked while medium/high stay unchecked -> indeterminate.
       expect(selectAll.checked).toBe(false);
       expect(selectAll.indeterminate).toBe(true);
       expect(screen.getByText("1/3")).toBeInTheDocument();
@@ -1967,6 +1969,47 @@ describe("marketplace", () => {
       await user.click(screen.getByRole("button", { name: "Install" }));
       await done;
       expect(consents[0]![1].optional.sort()).toEqual(["net:api.example", "process:git", "storage"]);
+      stop();
+    });
+
+    it("keeps previously declined low-risk optional permissions unchecked on updates and isolates queued dialogs", async () => {
+      const consents = updatesBackend({
+        b: preview("b", "2.0.0", {
+          replaces: "1.0.0",
+          needsConsent: true,
+          capabilities: [
+            { id: "editor.read", description: "Read", risk: "low", optional: false, granted: true },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+            { id: "process:git", description: "Run git", risk: "high", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      const user = userEvent.setup();
+      render(<ConsentDialogHost />);
+
+      // Queue two dialogs for the same plugin + kind back to back.
+      const first = installFromDisk("b");
+      const second = installFromDisk("b");
+
+      // Declined low-risk optional permission must start unchecked on an update.
+      const storageBox = (await screen.findByRole("checkbox", { name: "Allow storage" })) as HTMLInputElement;
+      const processBox = screen.getByRole("checkbox", { name: "Allow process:git" }) as HTMLInputElement;
+      expect(storageBox.checked).toBe(false);
+      expect(processBox.checked).toBe(false);
+
+      // Check high-risk option in the first dialog, then cancel.
+      await user.click(processBox);
+      expect(processBox.checked).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await first;
+
+      // Second queued dialog must start with clean unchecked state (no leaked state from the cancelled dialog).
+      const secondProcessBox = (await screen.findByRole("checkbox", { name: "Allow process:git" })) as HTMLInputElement;
+      expect(secondProcessBox.checked).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Install" }));
+      await second;
+      expect(consents[0]![1].optional).toEqual([]);
       stop();
     });
 
@@ -2641,6 +2684,14 @@ it("asks the plugin for its routes once per plugin and again when they change", 
   handlePluginEvent({ type: "endpointsChanged", pluginId: "routes", root: "/p" });
   expect(changed).toHaveBeenCalledTimes(1);
   stop();
+
+  const runChanged = vi.fn();
+  const stopRun = onRunConfigurationsChanged(runChanged);
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/other" });
+  expect(runChanged).not.toHaveBeenCalled();
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/p" });
+  expect(runChanged).toHaveBeenCalledTimes(1);
+  stopRun();
 
   syncUiContributions([], plugins);
   expect(await searchEndpoints("/p")).toEqual([]);

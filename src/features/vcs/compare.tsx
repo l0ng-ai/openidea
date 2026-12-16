@@ -51,7 +51,7 @@ export function clipboardDiffData(path: string, clipboard: string, selection: st
     path,
     swappable: true,
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
-    left: { type: "text", text: clipboard, label: tx("From Clipboard") },
+    left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
       selection !== null
         ? { type: "text", text: selection, label, labelDetail }
@@ -168,8 +168,11 @@ export function registerCompareActions(): () => void {
       when: "projectOpen",
       hidden: true,
       run: ({ arg }) => {
-        const data = arg as DiffData | undefined;
-        if (data && typeof data.path === "string" && data.left && data.right) return openDiff(data);
+        const data = arg as (DiffData & { preview?: boolean }) | undefined;
+        if (!data || typeof data.path !== "string" || !data.left || !data.right) return;
+        if (data.preview !== true) return openDiff(data);
+        const { preview, ...diff } = data;
+        return openDiff(diff, { preview });
       },
     },
     {

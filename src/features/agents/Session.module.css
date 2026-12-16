@@ -17,26 +17,8 @@
   font-size: var(--agent-fs-ui);
 }
 
-.sessionGrid {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.sessionGridWithInspector {
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 46%);
-}
-
-@container agent-session (max-width: 820px) {
-  .sessionGridWithInspector {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(260px, 48%);
-  }
-}
-
 .conversation {
+  flex: 1;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -46,8 +28,8 @@
 .docked {
   overflow: hidden;
 }
-.fitWidth .stream > * {
-  width: 100%;
+.fitWidth .stream {
+  --session-content-width: 100%;
 }
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
@@ -201,6 +183,7 @@
 
 /* The conversation with its find bar. */
 .streamArea {
+  --nav-size: var(--toolbar-icon-button-size, var(--h-control));
   min-width: 0;
   position: relative;
   flex: 1;
@@ -217,9 +200,13 @@
   overflow-x: hidden;
   overscroll-behavior-y: none;
   overflow-anchor: none;
+  /* Keep the navigation gutter stable when Jump to Latest appears. */
   padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
+  padding-right: calc(var(--space-3) + var(--nav-size));
+  /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
+     scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
+     selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
+  display: block;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 /* Room below the end that keeps the reader's place when the content above it gets shorter
@@ -227,16 +214,16 @@
    the view would make the stream taller than its area. */
 .stream::after {
   content: "";
-  flex: none;
+  display: block;
   height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
-  flex: none;
   min-width: 0;
   width: min(100%, var(--session-content-width));
-  max-width: 100%;
-  margin-inline: auto;
+  /* Centre capped rows across the whole pane, including the navigation gutter. */
+  margin-left: auto;
+  margin-right: max(0px, (100% - var(--session-content-width) - var(--nav-size)) / 2);
   box-sizing: border-box;
   /* Each row paints into its own layer, leaving the stream's scrolled contents empty. WebKit
      never frees that layer's surfaces when its height keeps crossing 2048px (turns fold and
@@ -244,7 +231,11 @@
      40 crossings. */
   will-change: transform;
 }
+.stream > svg {
+  display: block;
+}
 .conversationRow {
+  display: flow-root;
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
@@ -268,36 +259,19 @@
 .stream:focus {
   outline: none;
 }
-/* Scrolled up: one click back to the latest message, centred over the stream's end like the conversation. */
 .jumpToLatest {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  right: var(--space-3);
   bottom: var(--space-2);
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--h-control-small);
-  height: var(--h-control-small);
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-toolbar-button);
-  background: var(--bg-app);
-  color: var(--fg-muted);
-}
-/* Over the stream's text: keep it opaque against the icon button's translucent hover fill. */
-.streamArea .jumpToLatest:not(:disabled):hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
 }
 
 /* Quiet right-edge position rail that expands into a scrollable outline popover on hover. */
 .turnNav {
   position: absolute;
   top: var(--space-3);
-  bottom: var(--space-3);
-  right: var(--space-1-5);
+  bottom: calc(var(--space-3) + var(--nav-size));
+  right: var(--space-3);
   z-index: 4;
   display: flex;
   align-items: center;
@@ -590,6 +564,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: var(--space-1);
 }
 .swarmReplyLink {
   margin-top: var(--space-1);
@@ -1198,6 +1173,43 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.processStat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 26%;
+  white-space: nowrap;
+}
+
+.processStat > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+  font: inherit;
+}
+
+.processStat button:is(:hover, :focus-visible) {
+  border-radius: var(--radius-row);
+  background: var(--bg-toolbar-hover);
+  box-shadow: 0 0 0 var(--space-0-5) var(--bg-toolbar-hover);
+}
+
+.processFailed {
+  flex: none;
+}
+
+.processFailed > :last-child {
+  color: color-mix(in srgb, var(--danger) 75%, var(--fg-muted));
+}
+
+@container (max-width: 580px) {
+  .processStat:not(.processFailed) {
+    display: none;
+  }
+}
+
 /* What the run is doing now, after its counts. */
 .processCurrent {
   flex: 1 1 0;
@@ -1317,7 +1329,8 @@
   background: var(--bg-feedback-warning);
   color: var(--fg-secondary);
 }
-.permissionLine > svg {
+.permissionLine > svg,
+.error > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1367,7 +1380,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.permissionAnswers {
+.permissionAnswers,
+.errorActions {
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -1667,29 +1681,10 @@
   align-items: center;
   gap: 5px;
 }
-.meterInlineDivider {
-  flex: none;
-  width: 1px;
-  height: 11px;
-  margin: 0 2px;
-  background: var(--border-strong);
-  opacity: 0.5;
-}
-.meterLimitAlerts {
-  display: inline-flex;
-  align-items: baseline;
-}
-.meterLimitAlert {
-  display: inline-flex;
-  align-items: baseline;
-  font-weight: 500;
-  line-height: 1;
-}
-.meterAlertDot {
-  flex: none;
-  margin: 0 4px;
-  color: var(--fg-faint);
-  opacity: 0.65;
+@container agent-composer (max-width: 420px) {
+  .meterValue {
+    display: none;
+  }
 }
 .meterValue {
   line-height: 1;
@@ -2552,10 +2547,13 @@
   gap: var(--space-2);
 }
 .limitsRowName {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-size: var(--fs-small);
 }
 .limitsRowPercent {
+  flex-shrink: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -2591,6 +2589,7 @@
 }
 .contextPopover {
   max-width: calc(100vw - 24px);
+  max-height: min(65vh, 560px);
 }
 .contextPopover[data-positioned],
 .contextClosing[data-positioned] {
@@ -2616,6 +2615,7 @@
 }
 .contextDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2-5, 10px);
   width: min(296px, 82vw);
   padding: var(--space-3);
@@ -2669,7 +2669,20 @@
   padding-top: var(--space-2-5, 10px);
   border-top: 1px solid var(--border);
 }
+.limitPlan {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
 .sessionInfoSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-small);
@@ -2999,7 +3012,7 @@
   background: var(--bg-app);
   overflow: hidden;
 }
-.conversationRow > .toolCard + .toolCard {
+.conversationRow > .process + .toolCard {
   margin-top: var(--space-2);
 }
 .toolCardFailed {

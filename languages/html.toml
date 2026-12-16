@@ -41,6 +41,34 @@ args = ["--stdio"]
 initialization-options = { provideFormatter = true, embeddedLanguages = { css = true, javascript = true } }
 install-hint = "npm i -g vscode-langservers-extracted"
 
+# ESLint: only below a project's ESLint configuration; the server runs the project's own eslint.
+# With a template parser (`@angular-eslint/template-parser`) it lints Angular component
+# templates too (#10594).
+[[language-servers]]
+name = "eslint"
+command = "vscode-eslint-language-server"
+args = ["--stdio"]
+root-markers = ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts", ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml", "package.json#eslintConfig"]
+require-root-marker = true
+install-hint = "npm i -g vscode-langservers-extracted"
+
+[language-servers.settings]
+# Read by every request (`experimental.useFlatConfig`); ESLint picks flat or legacy config itself.
+experimental = {}
+# The shared server probes for HTML support per document in handler.rs.
+validate = "on"
+run = "onType"
+quiet = false
+onIgnoredFiles = "off"
+rulesCustomizations = []
+nodePath = ""
+problems = { shortenToSingleLine = false }
+workingDirectory = { mode = "auto" }
+codeAction = { disableRuleComment = { enable = true, location = "separateLine" }, showDocumentation = { enable = true } }
+# vscode-eslint reads it for every source.fixAll request (Actions on Save, Code Cleanup).
+# No `rules`: an empty list there means no rule gets fixed.
+codeActionOnSave = { mode = "all" }
+
 # Tailwind CSS: class completion, hover and diagnostics, only in a project that uses Tailwind
 # (`tailwind.config.*` or `tailwindcss` in package.json). After the language's own servers,
 # which answer hover first.

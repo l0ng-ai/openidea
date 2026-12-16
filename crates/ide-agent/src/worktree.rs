@@ -2375,6 +2375,66 @@ pub(crate) fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
         .fold((0, 0), |(added, removed), h| (added + h.lines, removed + h.old_lines))
 }
 
+/// Only text files small enough to preview. A generator can write thousands of files.
+pub(crate) fn turn_previews(
+    cwd: &Path,
+    wc: Option<&dyn ide_vcs::Backend>,
+    start: &TurnStart,
+    dir: &Path,
+    changed: &BTreeSet<String>,
+    reported: &BTreeSet<PathBuf>,
+    previous: &[PathBuf],
+) -> IdeResult<Vec<crate::AgentToolDiff>> {
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let collect = |base: &Path, then: &dyn Fn(&str) -> IdeResult<Option<Entry>>| {
+        const LIMIT: u64 = 512 * 1024;
+        let mut budget = crate::tool_diff::PreviewBudget::default();
+        let mut out = Vec::new();
+        // Spend the bounded preview budget on existing cards first, even when new files sort earlier.
+        let kept: Vec<_> = previous.iter().filter_map(|path| changed.get(&rel_in(base, path).ok()?)).collect();
+        let new = changed.iter().filter(|rel| !kept.contains(rel));
+        for rel in kept.iter().copied().chain(new).take(64) {
+            let path = base.join(rel);
+            if reported.contains(&normalize_path_key(path.clone())) || under_link(&path, Path::new(rel)) {
+                continue;
+            }
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && meta.len() <= LIMIT => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => continue,
+            }
+            let Some(now) = on_disk(&path, rel) else { continue };
+            let Ok(before) = then(rel) else { continue };
+            if now == before
+                || [before.as_ref(), now.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|e| e.link || e.bytes.len() as u64 > LIMIT || e.bytes.contains(&0))
+            {
+                continue;
+            }
+            let text = |e: Option<Entry>| String::from_utf8(e.unwrap_or_default().bytes);
+            let (Ok(old), Ok(new)) = (text(before), text(now)) else { continue };
+            let diff = budget.preview(IpcPath(path), &old, &new, "", true);
+            let Some(preview) = &diff.preview else { continue };
+            let full = preview.truncated;
+            out.push(diff);
+            if full || out.len() == 4 {
+                break;
+            }
+        }
+        out
+    };
+    if let Some(wc) = wc {
+        let then = crate::backend_changes::turn_reader(wc, start, dir)?;
+        return Ok(collect(wc.root(), &then));
+    }
+    let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
+    Ok(collect(&at.base, &|rel| at_turn_start(&at, rel, start, dir)))
+}
+
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
     cwd: &Path,

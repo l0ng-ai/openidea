@@ -47,6 +47,17 @@
   font-family: var(--font-mono);
   color: var(--fg-subtle);
 }
+.syncLog {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 40%;
+  min-height: 96px;
+  border-bottom: 1px solid var(--border);
+}
+.syncLog > .banner {
+  border-bottom: none;
+}
 .body {
   flex: 1;
   min-height: 0;

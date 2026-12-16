@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask, SessionObservabilityReport, WorkspaceObservabilityReport } from "@/bindings";
+import { closeSettings, openSettings, useSettingsDialog } from "@/features/settings/model/staging";
+import { maybeEditorService, provideEditorService, type EditorService } from "@/workbench/contributions";
+import { OBSERVABILITY_KEY, OBSERVABILITY_KIND } from "./model";
 import {
   deriveLocalSessionReport,
   summarizeEntriesUsage,
@@ -8,6 +11,7 @@ import {
   useObservabilityUi,
   type ObservabilityBackend,
 } from "./observabilityModel";
+import { ObservabilitySettingsPage } from "./ObservabilitySettingsPage";
 import { SessionUsageInspector } from "./SessionUsageInspector";
 import { WorkspaceObservabilityEditor } from "./WorkspaceObservabilityEditor";
 
@@ -187,12 +191,13 @@ describe("observabilityModel", () => {
     expect(summary.mcpByServer.get("github")).toEqual({ calls: 1, failures: 1 });
     expect(summary.skillsByName.get("verify")).toBe(1);
 
-    const proc = summarizeProcessEntries(sampleEntries.slice(1), 1);
-    expect(proc.mcpCalls).toBe(2);
-    expect(proc.mcpServers).toEqual(["openidea", "github"]);
-    expect(proc.skills).toEqual(["verify"]);
-    expect(proc.memoryOps).toBe(1);
-    expect(proc.failures).toBe(1);
+    const proc = summarizeProcessEntries(sampleEntries.slice(1));
+    expect(proc.mcp).toHaveLength(2);
+    expect(proc.servers).toEqual(["openidea", "github"]);
+    expect(proc.skillNames).toEqual(["verify"]);
+    expect(proc.memory).toHaveLength(1);
+    expect(proc.failed).toHaveLength(1);
+    expect(proc.failed[0]).toBe(proc.mcp[1]);
   });
 
   it("derives three-state local session reports separating Observed vs LoadedOnly vs Unused", () => {
@@ -281,6 +286,7 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     render(<SessionUsageInspector task={sampleTask} entries={sampleEntries} entriesRevision={1} backend={backend} />);
 
     await waitFor(() => expect(screen.getByTestId("usage-mcp-table")).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: /^Trace$/i }));
     expect(screen.getByTestId("usage-waterfall")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: /Skills/i }));
@@ -365,5 +371,29 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     expect(screen.getByText("linear")).toBeTruthy();
     expect(screen.getByText("github: get_pr_diff")).toBeTruthy();
     expect(screen.getByText("Kubernetes")).toBeTruthy();
+  });
+
+  it("opens Agent Observability before closing Settings from ObservabilitySettingsPage", async () => {
+    let resolveOpen!: () => void;
+    const openInput = vi.fn(() => new Promise<void>((resolve) => (resolveOpen = resolve)));
+    const previous = maybeEditorService();
+    provideEditorService({ openInput } as unknown as EditorService);
+    openSettings("agents.observability");
+    try {
+      render(<ObservabilitySettingsPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Open Agent Observability" }));
+
+      expect(openInput).toHaveBeenCalledWith({
+        kind: OBSERVABILITY_KIND,
+        key: OBSERVABILITY_KEY,
+        data: {},
+      });
+      expect(useSettingsDialog.getState().open).toBe(true);
+      resolveOpen();
+      await waitFor(() => expect(useSettingsDialog.getState().open).toBe(false));
+    } finally {
+      closeSettings();
+      provideEditorService(previous);
+    }
   });
 });

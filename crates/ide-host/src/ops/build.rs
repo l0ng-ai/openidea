@@ -281,36 +281,57 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
     }
 }
 
-/// Applies a CMake configuration's Visual Studio toolchain, when the toolchain it names
-/// (empty = the default) is one. vcvarsall runs here, at launch time, not during detection.
-pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
-    let Some(name) = config.extras.params.get("cmakeToolchain") else { return Ok(()) };
-    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name) else { return Ok(()) };
-    if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
-        ide_sdk::msvc::apply_toolchain(&mut config.env, toolchain)?;
+/// Adds a CMake toolchain's environment under `env`: its environment file's variables, and
+/// vcvarsall's when it is a Visual Studio toolchain. `Some(name)` is the toolchain of a profile
+/// (empty = the default); `None` is a configuration of a build directory the IDE found itself
+/// (no profiles), which gets only the default toolchain's environment file.
+pub(super) fn apply_cmake_toolchain_env(
+    env: &mut std::collections::BTreeMap<String, String>,
+    settings: &Settings,
+    name: Option<&str>,
+) -> IdeResult<()> {
+    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name.unwrap_or_default()) else {
+        return Ok(());
+    };
+    // The environment file first: what it sets wins over vcvarsall's.
+    ide_sdk::env_script::apply_toolchain(env, toolchain)?;
+    if name.is_some() && toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+        ide_sdk::msvc::apply_toolchain(env, toolchain)?;
     }
     Ok(())
 }
 
+/// The toolchain a CMake configuration names, for [`apply_cmake_toolchain_env`]: `None` inside
+/// for one of a build directory found without profiles; `None` for a configuration of no CMake build.
+pub(super) fn cmake_toolchain_of(config: &ide_run::RunConfig) -> Option<Option<&str>> {
+    match config.extras.params.get("cmakeToolchain") {
+        Some(name) => Some(Some(name.as_str())),
+        None if config.id.starts_with("cmake:") => Some(None),
+        None => None,
+    }
+}
+
+/// Applies a CMake configuration's toolchain environment. It runs here, at launch time, not
+/// during detection.
+pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &Settings) -> IdeResult<()> {
+    let Some(name) = cmake_toolchain_of(config).map(|n| n.map(str::to_owned)) else { return Ok(()) };
+    apply_cmake_toolchain_env(&mut config.env, settings, name.as_deref())
+}
+
 /// Build Project of a CMake project builds with its active profile, so with that profile's
-/// Visual Studio environment when its toolchain is one.
+/// toolchain environment; without profiles, with the default toolchain's environment file.
 fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<()> {
     if plan.system != compile::BuildSystem::CMake {
         return Ok(());
     }
-    let Some(profile) =
-        ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next())
-    else {
-        return Ok(());
+    let profile = ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).map(|p| p.into_iter().next());
+    let name = match &profile {
+        Some(Some(profile)) => Some(profile.toolchain.as_str()),
+        Some(None) => return Ok(()),
+        None => None,
     };
-    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, &profile.toolchain) else {
-        return Ok(());
-    };
-    if toolchain.kind != ide_core::settings::ToolchainKind::VisualStudio {
-        return Ok(());
-    }
     for step in &mut plan.steps {
-        ide_sdk::msvc::apply_toolchain(&mut step.env, toolchain)?;
+        apply_cmake_toolchain_env(&mut step.env, settings, name)?;
     }
     Ok(())
 }
@@ -634,19 +655,23 @@ pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeRes
         }
     };
     let system_path = ide_core::tool_path::search_path();
-    let visual_studio_path = if toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio {
+    // The tools are looked up on the PATH the toolchain's environment file and vcvarsall set up.
+    let visual_studio = toolchain.kind == ide_core::settings::ToolchainKind::VisualStudio;
+    let toolchain_path = if visual_studio || !toolchain.environment_file.trim().is_empty() {
         let tc = toolchain.clone();
         blocking(move || {
             let mut env = std::collections::BTreeMap::new();
-            Ok(ide_sdk::msvc::apply_toolchain(&mut env, &tc)
-                .ok()
-                .and_then(|()| env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v)))
+            let _ = ide_sdk::env_script::apply_toolchain(&mut env, &tc);
+            if visual_studio {
+                let _ = ide_sdk::msvc::apply_toolchain(&mut env, &tc);
+            }
+            Ok(env.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("path")).map(|(_, v)| v))
         })
         .await?
     } else {
         None
     };
-    let search = match (&tools.path, visual_studio_path) {
+    let search = match (&tools.path, toolchain_path) {
         (Some(bin), _) => std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&system_path)))
             .unwrap_or_else(|_| system_path.clone()),
         (None, Some(path)) => std::ffi::OsString::from(path),
@@ -2015,9 +2040,8 @@ fn service_build_result(
 }
 
 fn plan_compile_file(
-    root: &Path,
-    cache: &Path,
-    settings: &Settings,
+    scope: &workspace::Scope,
+    documents: &ide_workspace::Documents,
     detected: &[ide_workspace::roots::SourceFolder],
     file: &Path,
     cancel: &CancellationToken,
@@ -2030,17 +2054,27 @@ fn plan_compile_file(
         return Err(IdeError::not_found("no Java source found for single-file compilation"));
     }
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let workspace::Scope { root, cache, settings } = scope;
+    let encoding = super::java::source_encoding(documents, file);
     let model = with_profiles(load(root, cache, settings), cache);
     if compile::single_file_target(root, &model, file).is_ok() {
         on_progress(format!("Resolving classpath for {name}…"));
-        return compile::compile_file_plan_cancellable(root, &model, file, cancel);
+        return compile::compile_file_plan_cancellable(root, &model, file, &encoding, cancel);
     }
     if compile::has_gradle_file_target(root, &model, file) {
         on_progress(format!("Resolving classpath for {name}…"));
-        return compile::gradle_compile_file_plan(root, &model, file, cache, cancel);
+        return compile::gradle_compile_file_plan(root, &model, file, &encoding, cache, cancel);
     }
     let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    compile::structure_compile_file_plan(root, &ps, &roots, jdk.as_ref(), &settings.languages.java.language_level, file)
+    compile::structure_compile_file_plan(
+        root,
+        &ps,
+        &roots,
+        jdk.as_ref(),
+        &settings.languages.java.language_level,
+        file,
+        &encoding,
+    )
 }
 
 /// Build › Recompile: compiles one Java source file with `javac`, streaming the
@@ -2073,6 +2107,7 @@ pub async fn build_compile_file(
     let sink = project.sink.clone();
     let token = host.begin_project_request(window, request);
     let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+    let documents = project.documents.clone();
     let result = blocking(move || {
         {
             let model = with_profiles(load(&scope.root, &scope.cache, &scope.settings), &scope.cache);
@@ -2099,10 +2134,9 @@ pub async fn build_compile_file(
                 items: Vec::new(),
             });
         }
-        let plan =
-            plan_compile_file(&scope.root, &scope.cache, &scope.settings, &detected, &file, &token, &|message| {
-                let _ = on_event.send(BuildEvent::Progress { message, fraction: None });
-            })?;
+        let plan = plan_compile_file(&scope, &documents, &detected, &file, &token, &|message| {
+            let _ = on_event.send(BuildEvent::Progress { message, fraction: None });
+        })?;
         let result = compile::run(&scope.root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         })?;
@@ -2503,6 +2537,51 @@ mod junit_report_module_tests {
 mod build_tool_settings_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn cmake_configurations_get_their_toolchains_environment_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("env.sh");
+        std::fs::write(&script, "export OPENIDEA_CMAKE_ENV=cross\nexport PROFILE=toolchain\n").unwrap();
+        let mut settings = Settings::default();
+        settings.toolchains = vec![
+            ide_core::settings::Toolchain { name: "Default".into(), ..Default::default() },
+            ide_core::settings::Toolchain {
+                name: "Cross".into(),
+                environment_file: script.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        ];
+        let config = |toolchain: &str| -> ide_run::RunConfig {
+            serde_json::from_value(serde_json::json!({
+                "id":"app","name":"app","kind":"cmake-application","command":"build/app","args":[],
+                "env":{"PROFILE":"release"},"detected":true,"isTest":false,"debugAdapter":null,
+                "params":{"cmakeToolchain":toolchain}
+            }))
+            .unwrap()
+        };
+        let mut cross = config("Cross");
+        apply_cmake_toolchain(&mut cross, &settings).unwrap();
+        assert_eq!(cross.env["OPENIDEA_CMAKE_ENV"], "cross");
+        assert_eq!(cross.env["PROFILE"], "release");
+        let mut default = config("");
+        apply_cmake_toolchain(&mut default, &settings).unwrap();
+        assert!(!default.env.contains_key("OPENIDEA_CMAKE_ENV"));
+        // Without profiles, a found build directory's configurations get the default
+        // toolchain's environment file.
+        settings.toolchains.swap(0, 1);
+        let mut found = config("");
+        found.extras.params.remove("cmakeToolchain");
+        found.id = "cmake:build:Debug:app".into();
+        apply_cmake_toolchain(&mut found, &settings).unwrap();
+        assert_eq!(found.env["OPENIDEA_CMAKE_ENV"], "cross");
+        let mut other = config("");
+        other.extras.params.remove("cmakeToolchain");
+        other.id = "make:app".into();
+        apply_cmake_toolchain(&mut other, &settings).unwrap();
+        assert!(!other.env.contains_key("OPENIDEA_CMAKE_ENV"));
+    }
+
     #[test]
     fn cmake_builds_keep_target_configuration_environment_and_directory() {
         let root = tempfile::tempdir().unwrap();
@@ -2842,6 +2921,33 @@ mod build_tool_settings_tests {
         assert_eq!(model.env["GRADLE_USER_HOME"], root.join("user-home").to_string_lossy());
     }
 
+    #[test]
+    fn recompile_uses_the_encoding_the_editor_reads_for_each_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let mut settings = Settings::default();
+        settings.editor.encodings.project = "gbk".into();
+        let documents = ide_workspace::Documents::new(
+            Arc::new(ide_core::NullSink),
+            Box::new(|_, _| ide_core::LanguageId::plain_text()),
+        );
+        documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&root)));
+        let scope = workspace::Scope { cache: root.join("cache"), root, settings };
+        let file = scope.root.join("Main.java");
+        let encoding = || {
+            let plan = plan_compile_file(&scope, &documents, &[], &file, &CancellationToken::new(), &|_| {}).unwrap();
+            let args = &plan.steps[0].args;
+            args[args.iter().position(|arg| arg == "-encoding").unwrap() + 1].clone()
+        };
+        std::fs::write(&file, b"// \xd6\xd0\xce\xc4\nclass Main {}").unwrap();
+        assert_eq!(encoding(), "GBK");
+        std::fs::write(&file, "// 中文\nclass Main {}").unwrap();
+        assert_eq!(encoding(), "UTF-8");
+        let id = documents.open(&file).unwrap().id;
+        documents.set_encoding(id, "windows-1252", true).unwrap();
+        assert_eq!(encoding(), "windows-1252");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn single_file_plan_falls_back_to_project_structure_and_resolves_workspace_scope() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2851,32 +2957,23 @@ mod build_tool_settings_tests {
         std::fs::create_dir_all(java_file.parent().unwrap()).unwrap();
         std::fs::write(&java_file, "class Main {}").unwrap();
         let detected = ide_workspace::roots::detect(&plain);
-        let plan = plan_compile_file(
-            &plain,
-            &base.join("cache"),
-            &Settings::default(),
-            &detected,
-            &java_file,
-            &ide_core::CancellationToken::new(),
-            &|_| {},
-        )
-        .unwrap();
+        let scope = workspace::Scope { root: plain.clone(), cache: base.join("cache"), settings: Settings::default() };
+        let documents = ide_workspace::Documents::new(
+            Arc::new(ide_core::NullSink),
+            Box::new(|_, _| ide_core::LanguageId::plain_text()),
+        );
+        let plan =
+            plan_compile_file(&scope, &documents, &detected, &java_file, &ide_core::CancellationToken::new(), &|_| {})
+                .unwrap();
         assert_eq!(plan.system, compile::BuildSystem::Javac);
         assert_eq!(plan.title, "Compile Main.java");
+        assert!(plan.steps[0].args.windows(2).any(|w| w == ["-encoding", "UTF-8"]));
 
         let txt = plain.join("notes.txt");
         std::fs::write(&txt, "hi").unwrap();
         assert!(
-            plan_compile_file(
-                &plain,
-                &base.join("cache"),
-                &Settings::default(),
-                &detected,
-                &txt,
-                &ide_core::CancellationToken::new(),
-                &|_| {},
-            )
-            .is_err()
+            plan_compile_file(&scope, &documents, &detected, &txt, &ide_core::CancellationToken::new(), &|_| {},)
+                .is_err()
         );
 
         let host =

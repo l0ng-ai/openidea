@@ -24,6 +24,13 @@ const DEFAULT_WINDOW_BUTTONS: WindowButtonLayout = { left: [], right: ["minimize
 
 export { guessOs } from "./osInfo";
 
+/** Whether WebKitGTK `version` (`major.minor[.micro]`) is `major.minor` or newer. */
+export function webkitGtkAtLeast(version: string | null, major: number, minor: number): boolean {
+  if (!version) return false;
+  const [maj, min] = version.split(".").map(Number);
+  return Number.isFinite(maj) && Number.isFinite(min) && (maj! > major || (maj === major && min! >= minor));
+}
+
 export const usePlatform = create<PlatformInfo>(() => {
   const os = guessOs();
   const desktop = isTauri() && !isWebMode();

@@ -564,7 +564,7 @@ fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
 }
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub fn wildcard_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
@@ -765,6 +765,7 @@ mod tests {
         "Razor",
         "FreeMarker",
         "Astro",
+        "Svelte",
         "GoMod",
     ];
 
@@ -811,9 +812,22 @@ mod tests {
         let reg = reg();
         let language = reg.get(&LanguageId::new("unity-yaml")).unwrap();
         assert_eq!(language.ui_mode.as_deref(), Some("YAML"));
+        assert!(language.tree_sitter.is_none());
         assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
-        assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
-        assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
+        for path in [
+            "Assets/Scenes/Main.unity",
+            "Assets/Scenes/Main.scene",
+            "Assets/Data/Hero.asset",
+            "Assets/Prefabs/Player.prefab",
+            "Assets/UI/Theme.mat",
+            "Assets/Anim/Idle.anim",
+            "Assets/Anim/Idle.controller",
+            "Assets/Anim/Idle.overrideController",
+            "Assets/Config/lighting.lighting",
+            "Assets/Config/Default.shadervariants",
+        ] {
+            assert_eq!(detect(&reg, path), "unity-yaml", "{path}");
+        }
     }
 
     #[test]
@@ -1002,7 +1016,7 @@ mod tests {
         );
         assert_eq!(
             names("html"),
-            ["angular-language-server", "vscode-html-language-server", "tailwindcss-language-server"]
+            ["angular-language-server", "vscode-html-language-server", "eslint", "tailwindcss-language-server"]
         );
         for lang in ["typescript", "html"] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1090,7 +1104,9 @@ mod tests {
         std::fs::write(root.join("apps/web/eslint.config.mjs"), "export default [];").unwrap();
         std::fs::write(root.join("apps/admin/package.json"), r#"{"eslintConfig": {"root": true}}"#).unwrap();
         std::fs::write(root.join("apps/api/package.json"), r#"{"name": "api"}"#).unwrap();
-        for lang in ["javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte", "astro"] {
+        // HTML too: ESLint with a template parser lints Angular component templates (#10594).
+        for lang in ["html", "javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte", "astro"]
+        {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
             let eslint = cfg.language_servers.iter().find(|s| s.name == "eslint").unwrap();
             assert_eq!(eslint.command, "vscode-eslint-language-server", "{lang}");
@@ -1829,6 +1845,39 @@ mod tests {
         assert!(dbg.args.iter().any(|a| a == "--dap-port"));
         let res = reg.get(&LanguageId::new("godot-resource")).unwrap();
         assert_eq!(res.line_comment.as_deref(), Some(";"));
+    }
+
+    #[test]
+    fn powershell_starts_from_bundle_or_module_directory() {
+        let reg = reg();
+        let server = &reg.get(&LanguageId::new("powershell")).unwrap().language_servers[0];
+        assert_eq!(server.requires_env, ["PSES_BUNDLE_PATH"]);
+        let (script, flags) = server.args.split_last().unwrap();
+        assert_eq!(flags, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        // Keep the script a single argument without embedded Windows command-line quotes.
+        assert!(!script.contains('"'));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("PSES [test] & tools");
+        let module = bundle.join("PowerShellEditorServices");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            module.join("Start-EditorServices.ps1"),
+            "param($BundledModulesPath, [switch]$Stdio)\nif ($Stdio) { $BundledModulesPath }",
+        )
+        .unwrap();
+        for path in [&bundle, &module] {
+            let result =
+                std::process::Command::new(&server.command).args(&server.args).env("PSES_BUNDLE_PATH", path).output();
+            let output = match result {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return, // PowerShell is optional.
+                other => other.unwrap(),
+            };
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            // PowerShell may expand a short Windows temp path (e.g. RUNNER~1).
+            let reported = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(std::fs::canonicalize(reported.trim()).unwrap(), bundle.canonicalize().unwrap());
+        }
     }
 
     #[test]

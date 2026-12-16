@@ -1,7 +1,9 @@
 /** Opens file locations printed in run output (resolving relative and bare names). */
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
+import { isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { hostSupports } from "@/platform/hostCommands";
 import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
@@ -148,6 +150,17 @@ export function runDirectory(cwd: string | null | undefined): string {
   return cwd ? joinPath(root, cwd) : root;
 }
 
+/** Try the run directory first, then the project root (e.g. Cargo in a workspace member). */
+async function exactPath(path: string, cwd: string, within?: string): Promise<string | null> {
+  const present = (file: string) => (!within || isSameOrInside(file, within)) && exists(file);
+  const candidate = joinPath(cwd, path);
+  if (await present(candidate)) return candidate;
+  const root = within ?? useProject.getState().project?.root;
+  if (!root || isAbsolutePath(path)) return null;
+  const fromRoot = joinPath(root, path);
+  return fromRoot !== candidate && (await present(fromRoot)) ? fromRoot : null;
+}
+
 /**
  * `cwd` resolves relative paths; `module` is the run configuration's owning module (RunConfig
  * `module`), which picks between same-named files of a multi-module build.
@@ -162,16 +175,20 @@ export async function resolveTarget(
   // An absolute path a container printed: the project folder it mounts or the copy of its
   // libraries. A file of this machine or of the same name elsewhere would be another file.
   if (container && target.resolve === "path" && target.path.startsWith("/")) {
-    return call(commands.runContainerPath(target.path, container)).catch(() => null);
+    const mapped = await call(commands.runContainerPath(target.path, container)).catch(() => null);
+    if (mapped || !target.fallbackPath) return mapped;
+    // The absolute prefix may be prose. Only accept an exact relative path inside the project.
+    const root = useProject.getState().project?.root;
+    if (!root || isAbsolutePath(target.fallbackPath)) return null;
+    return exactPath(target.fallbackPath, cwd, root);
   }
   if (target.resolve === "path") {
-    const candidate = joinPath(cwd, target.path);
-    if (await exists(candidate)) return candidate;
-    // Paths printed relative to the project root (cargo in a workspace member, etc.).
-    const root = useProject.getState().project?.root;
-    if (root && !target.path.startsWith("/")) {
-      const fromRoot = joinPath(root, target.path);
-      if (fromRoot !== candidate && (await exists(fromRoot))) return fromRoot;
+    const found = await exactPath(target.path, cwd);
+    if (found) return found;
+    // A message can look like a directory with spaces. Try the original token before a name search.
+    if (target.fallbackPath) {
+      const path = target.fallbackPath;
+      return (await exactPath(path, cwd)) ?? findByName({ ...target, path }, module);
     }
   }
   return (await findByName(target, module)) ?? (target.className ? findLibraryClass(target.className) : null);
@@ -277,12 +294,7 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
 
 export async function openUrl(url: string): Promise<void> {
   try {
-    if (isTauri()) {
-      const opener = await import("@tauri-apps/plugin-opener");
-      await opener.openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openExternalUrl(url);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

@@ -78,8 +78,11 @@ Every call into a plugin is bounded:
 | Commands, events, activation, deactivation                                    | 5 s wall clock                                                               |
 | A call that opened a task (`tasks.begin`)                                     | 60 s, renewed each time the task reports progress or checks for cancellation |
 | Editor providers (syntax, completion, code actions, navigation, line markers) | Results later than 50 ms are dropped; the call is interrupted at 500 ms      |
-| Memory                                                                        | 256 MiB of linear memory                                                     |
+| Memory                                                                        | 256 MiB total across all of the plugin's linear memories                     |
+| Table elements                                                                | 1,048,576 total across all of the plugin's tables                            |
 | Idle instance                                                                 | Reclaimed after 5 minutes without calls                                      |
+
+Typical Rust components are unaffected. If growing a table would exceed the total element limit, the plugin traps.
 
 Waiting for the user (a picker, an input box, a confirmation) does not count against the time limit. Individual host functions have their own caps (file sizes, number of handles, response sizes), listed in [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md).
 

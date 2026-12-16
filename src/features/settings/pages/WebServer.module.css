@@ -1,0 +1,32 @@
+.status {
+  color: var(--fg-subtle);
+}
+.error {
+  margin: 0;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.buttons {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.url {
+  flex: 1;
+  min-width: 0;
+}
+/* As wide as the page's plain text options. */
+.field {
+  width: 240px;
+  max-width: 100%;
+}
+.port {
+  width: 96px;
+}
+.note {
+  margin: 0;
+  color: var(--fg-subtle);
+  overflow-wrap: anywhere;
+}

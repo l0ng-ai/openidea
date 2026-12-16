@@ -1,7 +1,9 @@
 //! Project generation services: their metadata becomes form fields, and the
 //! project is the zip they build from the field values.
 
-use crate::model::{ChoiceOption, Dependency, DependencyGroup, Field, FieldKind, Provider, Values};
+use crate::model::{
+    ChoiceOption, Dependency, DependencyGroup, Field, FieldKind, OptionDef, Provider, RemoteFieldDef, Values,
+};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_tools::Http;
 use serde_json::Value;
@@ -15,8 +17,14 @@ fn http() -> IdeResult<Http> {
     Http::new(&ide_core::process::host_var_os("PATH").unwrap_or_default())
 }
 
+/// `http` for a generator server the user entered: plain HTTP only when they named an
+/// `http://` one (an Initializr on the intranet); otherwise HTTPS, redirects included.
+pub(crate) fn for_server(http: Http, url: &str) -> Http {
+    if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) { http.allow_insecure() } else { http }
+}
+
 fn get_json(url: &str, accept: &'static str, cancel: &CancellationToken) -> IdeResult<Value> {
-    let text = http()?.accept(accept).get_text(url, cancel)?;
+    let text = for_server(http()?, url).accept(accept).get_text(url, cancel)?;
     serde_json::from_str(&text).map_err(|e| IdeError::new(ide_core::error::ErrorKind::Protocol, format!("{url}: {e}")))
 }
 
@@ -396,6 +404,125 @@ fn starter_groups(meta: &Value, resolved: &Value, version: &str) -> IdeResult<Ve
     Ok(groups)
 }
 
+const MAX_REMOTE_FIELD_BYTES: u64 = 4 << 20;
+
+fn is_truthy(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// Parses a JSON array into `ChoiceOption`s for a `[[remote-fields]]` declaration,
+/// placing promoted items first when `promoted_key` is set.
+pub(crate) fn parse_remote_choices(meta: &Value, def: &RemoteFieldDef) -> Vec<ChoiceOption> {
+    let Some(arr) = meta.as_array() else {
+        return Vec::new();
+    };
+    let mut promoted = Vec::new();
+    let mut others = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+
+    for item in arr {
+        let value = str_of(item, &def.value_key).trim();
+        if value.is_empty() || !seen.insert(value.to_owned()) {
+            continue;
+        }
+        let raw_label =
+            def.label_key.as_deref().map(|k| str_of(item, k).trim()).filter(|s| !s.is_empty()).unwrap_or(value);
+        let is_promoted = def.promoted_key.as_deref().is_some_and(|k| is_truthy(item.get(k)));
+        let label = if raw_label == value { value.to_owned() } else { format!("{raw_label} ({value})") };
+        let opt = ChoiceOption { value: value.to_owned(), label };
+        if is_promoted {
+            promoted.push(opt);
+        } else {
+            others.push(opt);
+        }
+    }
+
+    promoted.extend(others);
+    promoted
+}
+
+fn fallback_choices(defs: &[OptionDef]) -> Vec<ChoiceOption> {
+    defs.iter()
+        .map(|o| match o {
+            OptionDef::Value(v) => ChoiceOption { value: v.clone(), label: v.clone() },
+            OptionDef::Labeled { value, label } => ChoiceOption { value: value.clone(), label: label.clone() },
+        })
+        .collect()
+}
+
+fn net_allowed(owner: Option<&str>, url: &str) -> bool {
+    let Some(plugin_id) = owner else {
+        return true;
+    };
+    let Some(policy) = crate::catalog::plugin_policy() else {
+        return false;
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    parsed.host_str().is_some_and(|host| policy.allow_net(plugin_id, host))
+}
+
+/// Fetches dynamic choice fields declared via `[[remote-fields]]`, enforcing `net:<host>`
+/// grants for plugin generators, capping response size, propagating cancellation, and
+/// falling back to static `fallback` options when denied or offline.
+pub(crate) fn remote_fields(
+    defs: &[RemoteFieldDef],
+    owner: Option<&str>,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<Field>> {
+    let mut out = Vec::with_capacity(defs.len());
+    for def in defs {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let options = if !net_allowed(owner, &def.url) {
+            fallback_choices(&def.fallback)
+        } else {
+            let fetched = http()
+                .and_then(|h| {
+                    h.https_only().no_redirects().accept("application/json").get_text_limited(
+                        &def.url,
+                        Some(MAX_REMOTE_FIELD_BYTES),
+                        cancel,
+                    )
+                })
+                .and_then(|text| {
+                    serde_json::from_str::<Value>(&text)
+                        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::Protocol, format!("{}: {e}", def.url)))
+                });
+            match fetched {
+                Ok(meta) => {
+                    let parsed = parse_remote_choices(&meta, def);
+                    if parsed.is_empty() { fallback_choices(&def.fallback) } else { parsed }
+                }
+                Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                    return Err(IdeError::cancelled());
+                }
+                Err(_) => fallback_choices(&def.fallback),
+            }
+        };
+        let default = options.first().map(|o| o.value.clone()).unwrap_or_default();
+        out.push(Field {
+            id: def.id.clone(),
+            label: def.label.clone(),
+            kind: FieldKind::Choice { options, segmented: false },
+            default,
+            visible: BTreeMap::new(),
+            hint: def.hint.clone(),
+            remember: def.remember,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +647,35 @@ mod tests {
         assert_eq!(groups[0].items[0].name, "Spring Web");
         assert!(starter_groups(&meta, &deps, "3.5.0").is_err());
         assert!(starter_groups(&meta, &serde_json::json!({"bootVersion":"4.0.0"}), "4.0.0").is_err());
+    }
+
+    #[test]
+    fn remote_choices_sort_promoted_first_and_deduplicate() {
+        let def = RemoteFieldDef {
+            id: "product".into(),
+            label: "Product:".into(),
+            url: "https://example.com/releases.json".into(),
+            value_key: "releaseKey".into(),
+            label_key: Some("productVersion".into()),
+            promoted_key: Some("promoted".into()),
+            hint: String::new(),
+            remember: false,
+            fallback: Vec::new(),
+        };
+        let payload = json!([
+            { "releaseKey": "v1", "productVersion": "Version 1", "promoted": "false" },
+            { "releaseKey": "v2", "productVersion": "Version 2", "promoted": "true" },
+            { "releaseKey": "v2", "productVersion": "Version 2 dup", "promoted": true },
+            { "releaseKey": "v3", "productVersion": "Version 3", "promoted": true }
+        ]);
+        let choices = parse_remote_choices(&payload, &def);
+        let values: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["v2", "v3", "v1"]);
+
+        // Cancelled token propagates cancellation instead of returning fallback success.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = remote_fields(&[def], None, &cancel).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
     }
 }

@@ -1760,15 +1760,88 @@ impl Documents {
             if !replace() {
                 return Err(IdeError::cancelled());
             }
-            ide_vfs::encode("", encoding, false)?;
-            st.doc.set_line_ending(LineEnding::detect(text));
-            self.replace_locked_from(doc, st, text, provider)?;
-            st.encoding = encoding.to_owned();
-            st.has_bom = has_bom;
-            // Reloading is not an edit: the buffer matches its source again.
-            self.set_dirty(doc, st, false);
-            Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
+            self.replace_virtual_locked(doc, st, text, encoding, has_bom, provider)
         })
+    }
+
+    /// "Reload with Encoding" of a virtual document: [`Self::replace_virtual_from`], and the
+    /// encoding stays the user's choice when the document is read from its origin again.
+    pub fn reload_virtual_with_encoding(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        provider: Option<ServerId>,
+    ) -> IdeResult<DocumentEncoding> {
+        self.with_doc(doc, |st| {
+            if st.uri.is_none() {
+                return Err(IdeError::invalid("not a virtual document"));
+            }
+            let reloaded = self.replace_virtual_locked(doc, st, text, encoding, has_bom, provider)?;
+            st.encoding_chosen = true;
+            Ok(reloaded)
+        })
+    }
+
+    /// The encoding the user chose for `doc` ("Reload with Encoding"), `None` when it was detected.
+    pub fn chosen_encoding(&self, doc: DocId) -> IdeResult<Option<String>> {
+        self.with_doc(doc, |st| Ok(st.encoding_chosen.then(|| st.encoding.clone())))
+    }
+
+    /// A virtual document's origin read again (a Git revision that moved): takes `text`,
+    /// `encoding`, the BOM and the line ending found in `text` when any of them differs, and
+    /// tells the editor about a changed encoding, BOM or line ending (`DocEncoding`). `chosen`
+    /// is the encoding the text was read in as the user's choice ([`Self::chosen_encoding`]);
+    /// refused when that is no longer the document's choice, or when `proceed` says no.
+    /// Returns whether anything changed.
+    pub fn replace_virtual_if_changed(
+        &self,
+        doc: DocId,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        chosen: Option<&str>,
+        proceed: impl FnOnce() -> bool,
+    ) -> IdeResult<bool> {
+        self.with_doc(doc, |st| {
+            if st.uri.is_none() {
+                return Err(IdeError::invalid("not a virtual document"));
+            }
+            if !proceed() || (st.encoding_chosen && chosen != Some(st.encoding.as_str())) {
+                return Err(IdeError::cancelled());
+            }
+            if st.encoding == encoding
+                && st.has_bom == has_bom
+                && st.doc.line_ending() == LineEnding::detect(text)
+                && st.doc.text() == ide_text::normalize_line_endings(text)
+            {
+                return Ok(false);
+            }
+            let before = Self::encoding_state(st);
+            self.replace_virtual_locked(doc, st, text, encoding, has_bom, None)?;
+            self.announce_encoding(doc, st, before);
+            Ok(true)
+        })
+    }
+
+    fn replace_virtual_locked(
+        &self,
+        doc: DocId,
+        st: &mut DocState,
+        text: &str,
+        encoding: &str,
+        has_bom: bool,
+        provider: Option<ServerId>,
+    ) -> IdeResult<DocumentEncoding> {
+        ide_vfs::encode("", encoding, false)?;
+        st.doc.set_line_ending(LineEnding::detect(text));
+        self.replace_locked_from(doc, st, text, provider)?;
+        st.encoding = encoding.to_owned();
+        st.has_bom = has_bom;
+        // Reloading is not an edit: the buffer matches its source again.
+        self.set_dirty(doc, st, false);
+        Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
     }
 
     /// Adds or removes the BOM on a UTF-8 document; the change is written on save.

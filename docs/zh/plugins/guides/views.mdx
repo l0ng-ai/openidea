@@ -262,6 +262,68 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。
 
+### 在移动后保留临时视图状态
+
+网页视图移动到另一个窗口或文档（例如分离或重新停靠）时页面会重新加载，`HTML` 主体在视图重新渲染时
+也会重新加载。IDE 不会为 frame 保存快照，分离、重新停靠、隐藏、全部隐藏和原生关闭也不会等待页面或
+插件回应。如果页面有需要在移动后保留的临时界面状态，请在用户正常操作期间缓存到插件实例内存，并在
+页面启动时恢复。
+
+快照应保持小巧、非敏感，并以项目和视图为键（例如插件拥有 `project.read` 时使用
+`ctx.project()?.root()?`，再加上视图 id）。只保留最新一份，恢复时校验结构和版本；缺失、格式错误或
+已不适用时应回退到默认状态。不要为此调用 `host::storage`、文件或网络，也不要保存密钥、凭据或未保存的
+草稿文本。实例内存在空闲回收、重载、崩溃和重启后会丢失，因此恢复始终只能是尽力而为。
+
+在正常交互过程中发送更新，不要在 `pagehide` 或移动回调中发送；页面先绘制默认状态，收到 `ready` 后再
+请求快照：
+
+```js
+openidea.onMessage((text) => {
+  try {
+    const message = JSON.parse(text);
+    if (message.op === "restore" && message.state?.version === 1) applyState(message.state);
+  } catch {
+    // Keep the defaults.
+  }
+});
+
+openidea.postMessage(JSON.stringify({ op: "ready" }));
+
+function remember(state) {
+  openidea.postMessage(JSON.stringify({ op: "state", state }));
+}
+```
+
+插件在 `Views::handle` 中处理 `ViewEvent::Message`，并用 `host::post_view_message(view, …)` 回复：
+
+```rust
+// snapshots: HashMap<(String, String), serde_json::Value>, kept in instance memory only.
+fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+    let ViewEvent::Message(text) = event else { return Ok(()) };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
+    let Some(project) = ctx.project() else { return Ok(()) };
+    let key = (project.root()?, view.to_owned()); // needs project.read
+    match message["op"].as_str() {
+        Some("ready") => {
+            if let Some(state) = self.snapshots.get(&key) {
+                let reply = serde_json::json!({ "op": "restore", "state": state });
+                host::post_view_message(view, &reply.to_string())?;
+            }
+        }
+        Some("state") => {
+            if let Some(state) = message.get("state").filter(|state| state.is_object()) {
+                self.snapshots.insert(key, state.clone());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+`host::post_view_message` 同样是尽力而为：视图隐藏或尚未挂载时，消息只会短暂缓存。页面从默认状态
+启动，并且必须能接受没有回复；页面始终不回应或插件失败时，绝不能阻塞移动。
+
 **自定义顶栏**（API 1.3）。不分组的工具窗口网页视图可以声明 `header = "none"`：页面就绪后，IDE 用右上角的
 **选项**、**隐藏** 按钮取代标准的工具窗口标题栏，并设置 `--openidea-corner-inset-width`（`64px`）和
 `--openidea-corner-inset-height`（`34px`），页面可据此为自己的顶栏留出位置：

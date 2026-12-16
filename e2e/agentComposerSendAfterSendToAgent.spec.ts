@@ -65,7 +65,7 @@ for (const [preset, send] of [
   ["intellij-macos", "Meta+Enter"],
 ] as const) {
   for (const placement of ["toolWindow", "editor"] as const) {
-    test(`${preset} (${placement}): ${send} in the composer after Send to Agent sends, the editor keeps its text`, async ({
+    test(`${preset} (${placement}): typing and ${send} right after Send to Agent send, the editor keeps its text`, async ({
       workbench: page,
     }) => {
       const editor = await openFromTree(page, "README.md");
@@ -80,8 +80,7 @@ for (const [preset, send] of [
       await page.getByRole("menuitem", { name: "Send to Agent" }).click();
 
       const box = messageBox(page);
-      // The reference chip is clickable and can occupy the middle of the field.
-      await box.focus();
+      // Send to Agent leaves the caret in the composer, ready to type (#10656).
       await expect(box).toBeFocused();
       await page.keyboard.insertText(" explain this");
       await page.keyboard.press(send);
@@ -92,3 +91,17 @@ for (const [preset, send] of [
     });
   }
 }
+
+test("switching editor tabs leaves the agent composer free of automatic attachments", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  await seed(page, "toolWindow", "intellij-windows");
+  const box = messageBox(page);
+  await expect(box).toBeVisible();
+  const remove = page.getByRole("button", { name: "Remove Open File" });
+  await expect(remove).toHaveCount(0);
+  await box.focus();
+  await page.keyboard.insertText("explain");
+  await openFromTree(page, "App.tsx");
+  await expect(box).toHaveText("explain");
+  await expect(remove).toHaveCount(0);
+});

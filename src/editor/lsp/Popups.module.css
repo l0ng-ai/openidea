@@ -151,6 +151,18 @@
 .targetPopup {
   min-width: min(360px, 90vw);
 }
+.targetPopup:not([data-resized]) {
+  width: var(--list-width);
+}
+.listPopup[data-resized] {
+  min-width: 0;
+  max-width: calc(100vw - 12px);
+}
+.listPopup[data-resized] .listMain,
+.listPopup[data-resized] .listBody {
+  flex: 1 1 0;
+  min-height: 0;
+}
 .centeredList .listMain,
 .centeredList .listBody,
 .targetPopup .listMain,
@@ -252,6 +264,10 @@
 .targetPath {
   max-width: 44%;
   direction: rtl;
+}
+/* Beyond the 720 px default cap, give extra width to the path while keeping ~390 px for the symbol. */
+.targetPopup[data-resized] .targetPath {
+  max-width: max(44%, calc(100% - 390px));
 }
 .shortcut {
   flex: none;
