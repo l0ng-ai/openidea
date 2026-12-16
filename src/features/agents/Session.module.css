@@ -3308,7 +3308,7 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :is(.fileLink, .entityLink, .commitChip) {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink) {
   border-radius: var(--radius-small);
   background: transparent;
   box-shadow: none;
@@ -3317,9 +3317,13 @@
   text-decoration: none;
   transition: background var(--dur-fast) var(--ease);
 }
-.markdown :is(.fileLink, .entityLink, .commitChip):hover {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink):hover {
   background: var(--bg-toolbar-hover);
   text-decoration: underline;
+}
+.markdown .urlLink > :global(code) {
+  background: transparent;
+  box-shadow: none;
 }
 .entityLink {
   padding-inline-end: var(--space-0-5);
