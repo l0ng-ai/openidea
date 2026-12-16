@@ -7387,6 +7387,11 @@ export type BuildSettings = {
 	 *  yet, so cross-file code insight works before the first Run.
 	 */
 	xcodeIndexBuild?: boolean,
+	/**
+	 *  Compiler › Java Compiler › Additional command line parameters: extra `javac` arguments
+	 *  for projects built from their Project Structure.
+	 */
+	javacOptions?: string,
 };
 
 export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 

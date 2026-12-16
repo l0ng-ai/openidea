@@ -2019,6 +2019,7 @@ pub(crate) fn structure_inputs(
         excluded: of(RootKind::Excluded),
         // One `-encoding` for the whole build: the project's, as Settings › File Encodings sets it.
         encoding: Some(project_javac_encoding(root, settings)),
+        javac_options: ide_run::import::split_args(&settings.build.javac_options),
     };
     (ps, roots, jdk)
 }
