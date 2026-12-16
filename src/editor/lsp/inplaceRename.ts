@@ -56,6 +56,8 @@ export interface InplaceSession {
   suggestions?: readonly string[];
   /** Runs when the session ends, however it ends (after `commit`). */
   onEnd?: () => void;
+  /** Postfix `.var`: after committing, leave the caret past the statement's semicolon. */
+  caretAfterCommit?: boolean;
 }
 
 const startSession = StateEffect.define<InplaceSession>();
@@ -256,6 +258,27 @@ export function cycleSuggestion(view: EditorView, delta: 1 | -1): boolean {
   return putSuggestion(view, next);
 }
 
+/** Puts the caret past the semicolon (or the line end) after `pos`, as IDEA does after a postfix `.var`. */
+function caretToStatementEnd(view: EditorView): void {
+  const head = view.state.selection.main.head;
+  const line = view.state.doc.lineAt(head);
+  const rest = view.state.doc.sliceString(head, line.to);
+  let quote = "";
+  let to = line.to;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === ";") {
+      to = head + i + 1;
+      break;
+    }
+  }
+  view.dispatch({ selection: EditorSelection.cursor(to), scrollIntoView: true });
+}
+
 /**
  * Ends the session, putting the old name back everywhere. Returns the name
  * that was typed (null without a session). `commit` then runs the rename.
@@ -278,6 +301,8 @@ export function endInplaceRename(view: EditorView, how: "commit" | "cancel" | "r
     annotations: [inplaceEdit.of(true), Transaction.addToHistory.of(false)],
   });
   if (how === "commit") s.commit(typed);
+  // Before onEnd: the history group then records this as the final caret position.
+  if (how === "commit" && s.caretAfterCommit) caretToStatementEnd(view);
   s.onEnd?.();
   return typed;
 }

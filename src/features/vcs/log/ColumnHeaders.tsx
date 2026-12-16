@@ -8,7 +8,7 @@ import { updateLogOptions } from "../logStore";
 import { useVcs } from "../store";
 import { ColumnResizeHandle } from "./ColumnResizeHandle";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
-import { REPOSITORY_WIDTH, columnPrev, resetColumnWidth, type ResizeTarget } from "./useColumnResize";
+import { columnPrev, resetColumnWidth, useRepositoryWidth, type ResizeTarget } from "./useColumnResize";
 
 interface ColumnDrag {
   id: string;
@@ -39,12 +39,16 @@ export function ColumnHeaders({ columns, options }: { columns: LogColumn[]; opti
   };
   const visibleIds = ids.filter((id) => id === SUBJECT_COLUMN.id || columns.some((column) => column.id === id));
   const repository = options.showRepository && useVcs.getState().roots.length > 1;
+  const repositoryWidth = useRepositoryWidth(options);
+  // The stripe alone has IDEA's fixed width; only the column with names resizes.
+  const repositoryNames = repository && options.showRootNames;
   return (
     <div className={clsx(styles.row, styles.columnHeader, options.showColumnDividers && styles.showDividers)}>
-      {repository && (
+      {repository && !repositoryNames && <span className={styles.colRepositoryStripe} aria-hidden="true" />}
+      {repositoryNames && (
         <span
           className={styles.colRepository}
-          style={{ width: options.columnWidths.repository ?? REPOSITORY_WIDTH }}
+          style={{ width: repositoryWidth }}
           onContextMenu={(e) => {
             e.preventDefault();
             showContextMenu(e, [{ label: "Reset Width", run: () => resetColumnWidth("repository") }]);
@@ -62,7 +66,7 @@ export function ColumnHeaders({ columns, options }: { columns: LogColumn[]; opti
             column={column}
             subject={cid === SUBJECT_COLUMN.id}
             ids={visibleIds}
-            repository={repository}
+            repository={repositoryNames}
             options={options}
             columns={columns}
             drag={drag}

@@ -463,6 +463,32 @@ describe("intention preview", () => {
     );
   });
 
+  it("tells which rows have a preview without asking for one", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(1);",
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          asyncIntentionProviders.of(async () => [{ id: "local", label: "Local", run: () => {} }]),
+        ],
+      }),
+    });
+    views.push(view);
+    lspCodeActions.mockResolvedValue({ status: "ok", data: [{ ...resolved, edit: null }] });
+    await showIntentions(view);
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "list") throw new Error("no popup");
+    expect(popup.items.map((item) => [item.label, popup.hasPreview?.(item)])).toEqual([
+      ["Local", false],
+      ["Introduce local variable", true],
+    ]);
+    const source = popup.previewSource?.();
+    expect(popup.previewSource?.()).toBe(source);
+    view.dispatch({ changes: { from: 0, insert: "g();" } });
+    expect(popup.previewSource?.()).not.toBe(source);
+    expect(lspResolveCodeAction).not.toHaveBeenCalled();
+  });
+
   it("resolves the action once and shows its diff for this file", async () => {
     const view = new EditorView({
       state: EditorState.create({

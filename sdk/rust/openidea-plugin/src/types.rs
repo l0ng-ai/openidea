@@ -443,6 +443,14 @@ pub enum EventKind {
     /// Project tree folders newly expanded, or already expanded when the plugin subscribes
     /// (`Event::Other` `"project-tree-expanded"`, a JSON array of absolute paths; API 1.21).
     ProjectTreeExpanded,
+    /// A Maven or Gradle build sync finished (`Event::Other` `"build-synced"`, JSON `{tool, ok}`; API 1.23).
+    BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (`Event::Other`
+    /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
+    JavaClassesRedefined,
+    /// An agent provider's cached usage limits changed or were cleared (`Event::Other`
+    /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.24).
+    AgentLimitsChanged,
 }
 
 impl EventKind {
@@ -471,6 +479,9 @@ impl EventKind {
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
+            Self::BuildSynced => "build-synced",
+            Self::JavaClassesRedefined => "java-classes-redefined",
+            Self::AgentLimitsChanged => "agent-limits-changed",
             Self::Scheduled => "scheduled",
         }
     }
@@ -778,6 +789,8 @@ pub struct HttpRequest {
     pub url: String,
     /// `{{secret:<name>}}` in a value is filled in by the IDE.
     pub headers: Vec<(String, String)>,
+    /// API 1.23 fills `{{secret:<name>}}` in UTF-8 bodies before sending.
+    /// For form-urlencoded requests, each substituted value is percent-encoded.
     pub body: Option<Vec<u8>>,
     pub timeout_ms: Option<u32>,
 }
@@ -1028,6 +1041,20 @@ pub struct NewTask {
     pub prompt: String,
     pub fork: Option<RecordedSession>,
 }
+/// One usage-limit window reported by an agent (API 1.24).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageLimit {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_ms: Option<f64>,
+}
+/// Payload delivered by `agent-limits-changed` events (API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimitsChangedEvent {
+    pub provider: String,
+}
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDecoration {
@@ -1102,6 +1129,56 @@ pub struct SdkInfo {
     pub active: bool,
 }
 
+/// Project Structure a plugin contributes with [`crate::Project::set_structure`] (API 1.24):
+/// project-relative, `/`-separated folders, libraries and module JDKs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectStructure {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// A library of a [`ProjectStructure`]: jars or class folders with their sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    /// Unique within the contribution.
+    pub name: String,
+    /// Absolute or project-relative jars or class folders.
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`ProjectStructure`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    /// The module folder relative to the project root; `.` for the root.
+    pub path: String,
+    /// A JDK path [`crate::Project::sdks`] lists for `jdk`.
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    /// What the module depends on, in classpath order.
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A dependency of a [`StructureModule`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` (`target` is another module's path) or `library` (`target` is a library name).
+    pub kind: String,
+    pub target: String,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+    /// Whether modules depending on this one see it too.
+    pub exported: bool,
+}
+
 /// Origin of an artifact returned by [`crate::Project::artifacts`] (API 1.21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtifactOrigin {
@@ -1130,6 +1207,61 @@ pub struct ArtifactInfo {
     pub output_directory: String,
     pub main_class: String,
     pub include_libraries: Vec<String>,
+}
+
+/// A Maven plugin declared or inherited by a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenPluginInfo {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: Option<String>,
+    pub prefix: String,
+    pub goals: Vec<String>,
+}
+
+/// A Maven module in a project's build model ([`crate::Project::maven_projects`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenProjectInfo {
+    pub pom: String,
+    pub dir: String,
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    pub packaging: String,
+    pub display_name: String,
+    pub parent: Option<String>,
+    pub modules: Vec<String>,
+    pub aggregated: bool,
+    pub plugins: Vec<MavenPluginInfo>,
+    pub profiles: Vec<String>,
+    pub synced: bool,
+    pub stale: bool,
+}
+
+/// One occurrence in a Maven module's dependency tree ([`crate::Project::maven_dependencies`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenDependencyNode {
+    pub group: String,
+    pub artifact: String,
+    pub version: String,
+    pub kind: String,
+    pub classifier: Option<String>,
+    pub scope: String,
+    pub optional: bool,
+    pub status: DependencyStatus,
+    pub requested_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub parent: Option<u32>,
+}
+
+/// Options for running, debugging, or saving a Maven goal ([`crate::host::run_maven`], API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenRunRequest {
+    pub pom: String,
+    pub goals: Vec<String>,
+    pub debug: bool,
+    pub name: Option<String>,
+    pub save_configuration: bool,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

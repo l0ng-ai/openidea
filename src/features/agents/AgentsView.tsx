@@ -1,6 +1,7 @@
 /** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import {
   registerDropTarget,
   showContextMenu,
   startPointerDrag,
+  tooltipAttrs,
   type TreeHandle,
 } from "@/ui";
 import {
@@ -33,7 +35,9 @@ import {
   SESSION_KIND,
   TASK_DRAG,
   age,
+  backgroundTaskIcon,
   branchLabel,
+  hasBackgroundTasks,
   interruptionBannerText,
   isInterrupted,
   isWaitingForNetwork,
@@ -50,12 +54,9 @@ import {
   PINNED_SECTION,
   canReorderTask,
   customSection,
-  groupMembers,
-  pinnedMembers,
   projectGroups,
   projectSection,
   sectionOfTask,
-  statusGroups,
   statusSection,
   type OrganizeGroup,
 } from "./organize";
@@ -68,6 +69,7 @@ import {
   importExternalSession,
   moveTasksToGroup,
   moveTasksToStatusGroup,
+  openComparison,
   openHome,
   pinTasks,
   refreshExternalSessions,
@@ -76,23 +78,20 @@ import {
   showImportSessions,
   useAgents,
 } from "./store";
+import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summarizeBatchCounts } from "./compareModel";
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
-import { setFocusedTaskList } from "./taskListFocus";
-import { matchTask } from "./taskSearch";
+import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
+import { useTaskList } from "./useTaskList";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
-import {
-  automatedTaskVisible,
-  formatShortTimestamp,
-  latestAutomatedTaskIds,
-  openAutomations,
-  useAutomations,
-  useAutomationsSync,
-} from "./automationsModel";
+import { AgentsPhone } from "./AgentsPhone";
+import { useFormFactor } from "@/platform/formFactor";
+import { formatShortTimestamp, openAutomations, useAutomations, useAutomationsSync } from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerAction } from "@/platform/actions";
+import { sessionTooltip } from "./sessionTooltip";
 
 /** The window's projects when it holds several (a workspace), else none. */
 function useWorkspaceProjects(): readonly string[] {
@@ -120,12 +119,15 @@ export function AgentsHeaderActions() {
   );
 }
 
+type ListedTask = AgentTask & TaskListState;
+
 type Node =
-  | { kind: "pinned"; tasks: AgentTask[] }
-  | { kind: "custom"; group: OrganizeGroup; tasks: AgentTask[] }
+  | { kind: "pinned"; tasks: ListedTask[] }
+  | { kind: "custom"; group: OrganizeGroup; tasks: ListedTask[] }
   | { kind: "group"; group: TaskGroup }
-  | { kind: "project"; root: string; tasks: AgentTask[] }
-  | { kind: "task"; task: AgentTask & TaskListState };
+  | { kind: "project"; root: string; tasks: ListedTask[] }
+  | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
+  | { kind: "task"; task: ListedTask; inComparison?: boolean };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -137,9 +139,52 @@ function nodeKey(n: Node): string {
       return statusSection(n.group.status);
     case "project":
       return projectSection(n.root);
+    case "comparison":
+      return n.key;
     case "task":
       return n.task.id;
   }
+}
+
+function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[] {
+  const byBatch = new Map<string, ListedTask[]>();
+  for (const t of list) {
+    if (t.batch?.id) {
+      const bucket = byBatch.get(t.batch.id) ?? [];
+      bucket.push(t);
+      byBatch.set(t.batch.id, bucket);
+    }
+  }
+  const emittedBatches = new Set<string>();
+  const out: Node[] = [];
+  for (const t of list) {
+    const batchId = t.batch?.id;
+    const members = batchId ? byBatch.get(batchId) : undefined;
+    if (batchId && members && members.length >= 2) {
+      if (emittedBatches.has(batchId)) continue;
+      emittedBatches.add(batchId);
+      const sorted = [...members].sort((a, b) => {
+        const ra = a.batch?.role === "judge" ? Number.MAX_SAFE_INTEGER : (a.batch?.index ?? 0);
+        const rb = b.batch?.role === "judge" ? Number.MAX_SAFE_INTEGER : (b.batch?.index ?? 0);
+        return ra - rb;
+      });
+      const attemptFirst = sorted.find((m) => m.batch?.role !== "judge") ?? sorted[0]!;
+      const comparisonTitle =
+        attemptFirst.batch?.role === "judge"
+          ? taskDisplayTitle(attemptFirst).replace(/^Judge:\s*/, "")
+          : taskDisplayTitle(attemptFirst);
+      out.push({
+        kind: "comparison",
+        key: comparisonRowKey(sectionKey, batchId),
+        batchId,
+        title: comparisonTitle,
+        members: sorted,
+      });
+    } else {
+      out.push({ kind: "task", task: t });
+    }
+  }
+  return out;
 }
 
 /** Where a task shows: the pinned section first, else its group, else its status group (or its project's). */
@@ -181,25 +226,12 @@ function GroupRow({
   );
 }
 
-/** Swarm members by their coordinator's task, and the ids that list under one. */
-function membersByCoordinator(tasks: Iterable<AgentTask>) {
-  const all = [...tasks];
-  const coordinators = new Map<string, string>();
-  for (const t of all) if (t.swarm?.member === "coordinator") coordinators.set(t.swarm.swarmId, t.id);
-  const byCoordinator = new Map<string, AgentTask[]>();
-  const nested = new Set<string>();
-  for (const t of all) {
-    const coordinator = t.swarm && t.swarm.member !== "coordinator" ? coordinators.get(t.swarm.swarmId) : undefined;
-    if (!coordinator) continue;
-    nested.add(t.id);
-    byCoordinator.set(coordinator, [...(byCoordinator.get(coordinator) ?? []), t]);
-  }
-  for (const list of byCoordinator.values()) list.sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0));
-  return { byCoordinator, nested };
-}
-
 const sessionTask = (input: EditorInput | null | undefined) =>
   input?.kind === SESSION_KIND ? (input.data as { task?: string } | undefined)?.task : undefined;
+
+/** External sessions render one page at a time in the history popup. */
+const EXTERNAL_PAGE = 50;
+const SHOW_MORE_SESSIONS = "agents.history.showMore";
 
 /** The task of an editor tab drag payload (session tabs only), null for anything else. */
 const sessionPayloadTask = (payload: string): string | null => {
@@ -214,6 +246,7 @@ const sessionPayloadTask = (payload: string): string | null => {
 };
 
 function TaskStatusIcon({ task }: { task: AgentTask }) {
+  const tx = useTx();
   if (isWaitingForNetwork(task)) {
     return <Icon name="clock" size={13} className={styles.interrupted} label="Waiting for network" />;
   }
@@ -231,34 +264,63 @@ function TaskStatusIcon({ task }: { task: AgentTask }) {
     case "limited":
       return <Icon name="clock" size={13} className={styles.failed} label="Usage limit" />;
     case "ready":
+      return hasBackgroundTasks(task) ? (
+        <Icon
+          name={backgroundTaskIcon(task)}
+          size={13}
+          className={styles.autoCue}
+          label={tx("Running in the background")}
+        />
+      ) : null;
     case "archived":
       return null;
   }
 }
 
+/** The tool window's content: on a phone a page layout of its own (`AgentsPhone`). */
 export function AgentsView() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  return phone ? <AgentsPhone /> : <AgentsDesktopView />;
+}
+
+function AgentsDesktopView() {
   useAutomationsSync();
   const project = useProject((s) => s.project);
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
   const error = useAgents((s) => s.error);
-  const taskRecords = useAgents((s) => s.tasks);
-  const swarms = useSwarms((s) => s.swarms);
-  const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
-  const unread = useAgents((s) => s.unread);
+  const [query, setQuery] = useState("");
+  const { tasks, unread, organize, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
-  const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
   const automationsLoaded = useAutomations((s) => s.loaded);
   const automationsList = useAutomations((s) => s.snapshot.automations);
   const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
+  const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
   const external = useAgents((s) => s.external);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
+  const firstNewRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!inline || !historyOpen || externalError || external.length <= externalShown) return;
+    return registerAction({
+      id: SHOW_MORE_SESSIONS,
+      title: "Show More Agent Sessions",
+      category: "Agents",
+      run: () => setExternalShown(externalShown + EXTERNAL_PAGE),
+    });
+  }, [inline, historyOpen, externalError, external.length, externalShown]);
+  useLayoutEffect(() => {
+    if (externalShown === EXTERNAL_PAGE) return;
+    const row = firstNewRow.current;
+    const target = row?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? row;
+    target?.focus();
+  }, [externalShown]);
   // Sessions started elsewhere (a terminal, another editor) list on demand (#312).
   useEffect(() => {
     if (historyOpen) void refreshExternalSessions();
@@ -272,8 +334,6 @@ export function AgentsView() {
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
-  const organize = useAgents((s) => s.organize);
-  const pinned = useMemo(() => new Set(organize.pinned), [organize.pinned]);
   const workspaceProjects = useWorkspaceProjects();
   const groupByProject = useTaskListOptions((s) => s.groupByProject);
   // Tasks list under their project only while the window holds several.
@@ -288,7 +348,6 @@ export function AgentsView() {
   useEffect(() => {
     rootOfRef.current = rootOf;
   }, [rootOf]);
-  const [query, setQuery] = useState("");
   const treeRef = useRef<TreeHandle>(null);
   // Follow the active session tab.
   useEffect(
@@ -304,16 +363,6 @@ export function AgentsView() {
       }),
     [],
   );
-  // While searching: the matching tasks of every section, collapsed ones included; empty sections go.
-  const matches = useMemo(() => {
-    if (!query.trim()) return null;
-    const found = new Map<string, number[]>();
-    for (const task of tasks.values()) {
-      const hit = matchTask(task, query);
-      if (hit) found.set(task.id, hit);
-    }
-    return found;
-  }, [tasks, query]);
   const ageColumnWidth = useMemo(() => {
     let oldest = Infinity;
     for (const task of tasks.values()) {
@@ -321,40 +370,30 @@ export function AgentsView() {
     }
     return `${Math.max(3, age(oldest).length) + 0.5}ch`;
   }, [tasks]);
-  const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
-  // Swarm members list under their coordinator, not on their own.
-  const swarmMembers = useMemo(() => membersByCoordinator(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
-    const all = [...tasks.values()].filter(
-      (t) =>
-        (matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated)) &&
-        (matches !== null || !swarmMembers.nested.has(t.id)),
-    );
-    const pinned = pinnedMembers(all, organize);
-    return [
-      ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as Node] : []),
-      ...organize.groups.flatMap((group): Node[] => {
-        const members = groupMembers(all, organize, group.id);
-        return matches && !members.length ? [] : [{ kind: "custom", group, tasks: members }];
-      }),
-      ...(() => {
-        const groups = statusGroups(all, organize);
-        if (!rootOf) return groups.map((group): Node => ({ kind: "group", group }));
-        const split = projectGroups(groups, workspaceProjects, rootOf);
-        return [
-          ...split.projects.map((p): Node => ({ kind: "project", ...p })),
-          ...split.rest.map((group): Node => ({ kind: "group", group })),
-        ];
-      })(),
+    const top: Node[] = [
+      ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as const] : []),
+      ...custom.map(({ group, tasks }) => ({ kind: "custom", group, tasks }) as const),
     ];
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects, swarmMembers]);
-  const expanded = useMemo(
-    () =>
-      new Set(
-        [...roots.map(nodeKey), ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)),
-      ),
-    [roots, collapsed, matches, swarmMembers],
-  );
+    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const)];
+    const split = projectGroups(groups, workspaceProjects, rootOf);
+    return [
+      ...top,
+      ...split.projects.map((p) => ({ kind: "project", ...p }) as const),
+      ...split.rest.map((group) => ({ kind: "group", group }) as const),
+    ];
+  }, [pinned, custom, groups, rootOf, workspaceProjects]);
+  const expanded = useMemo(() => {
+    const keys = roots.flatMap((r) => {
+      const rk = nodeKey(r);
+      const children =
+        r.kind === "task" || r.kind === "comparison"
+          ? []
+          : sectionChildren(rk, r.kind === "group" ? r.group.tasks : r.tasks);
+      return [rk, ...children.filter((c) => c.kind === "comparison").map(nodeKey)];
+    });
+    return new Set([...keys, ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)));
+  }, [roots, collapsed, matches, swarmMembers]);
   const searchingRef = useRef(false);
   useEffect(() => {
     searchingRef.current = matches !== null;
@@ -554,7 +593,15 @@ export function AgentsView() {
     draggedIdsRef.current =
       current.size > 1 && current.has(task)
         ? roots
-            .flatMap((n) => (n.kind === "group" ? n.group.tasks : n.kind === "task" ? [n.task] : n.tasks))
+            .flatMap((n) =>
+              n.kind === "group"
+                ? n.group.tasks
+                : n.kind === "task"
+                  ? [n.task]
+                  : n.kind === "comparison"
+                    ? n.members
+                    : n.tasks,
+            )
             .map((t) => t.id)
             .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
         : [task];
@@ -588,13 +635,20 @@ export function AgentsView() {
   // The tasks under `task` in its section, for Archive All Below.
   const tasksBelow = (task: string): AgentTask[] => {
     for (const root of roots) {
-      const members = root.kind === "group" ? root.group.tasks : root.kind === "task" ? [] : root.tasks;
+      const members =
+        root.kind === "group"
+          ? root.group.tasks
+          : root.kind === "task"
+            ? []
+            : root.kind === "comparison"
+              ? root.members
+              : root.tasks;
       const at = members.findIndex((t) => t.id === task);
       if (at >= 0) return members.slice(at + 1);
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume" | "external-link", run: () => void) => (
+  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link" | "scale", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -650,6 +704,10 @@ export function AgentsView() {
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
         if (key && tasks.has(key)) previewTask(key);
+        else if (key) {
+          const cmpBatch = comparisonBatchIdFromKey(key);
+          if (cmpBatch) openComparison(cmpBatch, { focus: false });
+        }
       }}
       onFocus={() => setFocusedTaskList(() => [...selectedRef.current])}
       onBlur={(e) => {
@@ -691,21 +749,31 @@ export function AgentsView() {
         getKey={nodeKey}
         getLabel={(n) =>
           n.kind === "task"
-            ? taskDisplayTitle(n.task)
-            : n.kind === "pinned"
-              ? "Pinned"
-              : n.kind === "custom"
-                ? n.group.name
-                : n.kind === "project"
-                  ? basename(n.root)
-                  : n.group.label
+            ? n.inComparison
+              ? n.task.batch?.role === "judge"
+                ? n.task.batch.label
+                  ? `${tx("Judge")} · ${n.task.batch.label}`
+                  : tx("Judge")
+                : attemptDisplayLabel(n.task)
+              : taskDisplayTitle(n.task)
+            : n.kind === "comparison"
+              ? n.title
+              : n.kind === "pinned"
+                ? "Pinned"
+                : n.kind === "custom"
+                  ? n.group.name
+                  : n.kind === "project"
+                    ? basename(n.root)
+                    : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
             ? matches
               ? undefined
               : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
-            : (n.kind === "group" ? n.group.tasks : n.tasks).map((task) => ({ kind: "task", task }) as Node)
+            : n.kind === "comparison"
+              ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
+              : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
         }
         isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
         expanded={expanded}
@@ -720,6 +788,8 @@ export function AgentsView() {
         selected={selected}
         onSelectionChange={(sel, lead, reason) => {
           setSelected(sel);
+          selectedRef.current = sel;
+          notifyTaskListSelectionChanged();
           // Mouse clicks open on release (`onClick`) so starting a drag never opens the task.
           if (
             reason !== "contextMenu" &&
@@ -731,7 +801,10 @@ export function AgentsView() {
           )
             previewTask(lead.task.id);
         }}
-        onActivate={(n) => n.kind === "task" && showTask(n.task.id)}
+        onActivate={(n) => {
+          if (n.kind === "task") showTask(n.task.id);
+          else if (n.kind === "comparison") openComparison(n.batchId);
+        }}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
           if (n.kind === "custom") {
@@ -740,6 +813,10 @@ export function AgentsView() {
           }
           if (n.kind === "group" && n.group.status === "automated") {
             showContextMenu(e, automationsGroupMenu());
+            return;
+          }
+          if (n.kind === "comparison") {
+            showContextMenu(e, taskMenu(n.members));
             return;
           }
           if (n.kind !== "task") return;
@@ -775,6 +852,31 @@ export function AgentsView() {
                   }
                 />
               );
+            case "comparison": {
+              const attemptsOnly = n.members.filter((m) => m.batch?.role !== "judge");
+              const judgeMember = n.members.find((m) => m.batch?.role === "judge") ?? null;
+              const summary = summarizeBatchCounts(attemptsOnly, judgeMember);
+              const detailText =
+                summary.needsInput > 0
+                  ? tx`${summary.needsInput} needs input`
+                  : summary.working > 0
+                    ? tx`${summary.working} running`
+                    : summary.judgeBusy
+                      ? tx("Judging attempts…")
+                      : tx("Review ready");
+              return (
+                <span className={styles.row} title={`${n.title} · ${detailText}`}>
+                  <Icon name="scale" size={15} label={tx("Model Comparison")} />
+                  <span className={styles.title}>{n.title}</span>
+                  <span className={styles.detail}>{detailText}</span>
+                  <span className={styles.rowTail}>
+                    <span className={styles.rowActions}>
+                      {rowButton("Open Model Comparison", "external-link", () => openComparison(n.batchId))}
+                    </span>
+                  </span>
+                </span>
+              );
+            }
             case "task": {
               const interrupted = isInterrupted(n.task);
               const { swarmStatus } = n.task;
@@ -787,9 +889,15 @@ export function AgentsView() {
               const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
               const seat = n.task.swarm;
               const coordinator = seat?.member === "coordinator";
-              const displayTitle =
-                seat && seat.member !== "coordinator" && !matches ? seat.member : taskDisplayTitle(n.task);
-
+              const displayTitle = n.inComparison
+                ? n.task.batch?.role === "judge"
+                  ? n.task.batch.label
+                    ? `${tx("Judge")} · ${n.task.batch.label}`
+                    : tx("Judge")
+                  : attemptDisplayLabel(n.task)
+                : seat && seat.member !== "coordinator" && !matches
+                  ? seat.member
+                  : taskDisplayTitle(n.task);
               const tooltipParts: string[] = [];
               if (interrupted) {
                 tooltipParts.push(
@@ -853,19 +961,23 @@ export function AgentsView() {
                       {basename(n.task.projectRoot ?? project.root)}
                     </span>
                   )}
+                  {!n.inComparison && n.task.batch?.label && (
+                    <span className={styles.detail}>{n.task.batch.label}</span>
+                  )}
                   {n.task.isolation === "worktree" && (
                     <span className={styles.detail}>{branchLabel(n.task.branch)}</span>
                   )}
                   <span className={styles.rowTail}>
                     <span className={styles.rowActions}>
+                      {!n.inComparison &&
+                        n.task.batch &&
+                        rowButton("Open Model Comparison", "scale", () => openComparison(n.task.batch!.id))}
                       {(interrupted || isWaitingForNetwork(n.task)) &&
                         rowButton(
                           "Resume",
                           "agent-resume",
                           () => void executeAction("agents.resumeTasks", [n.task.id]),
                         )}
-                      {canArchive(n.task) &&
-                        rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
                     </span>
                     <span className={styles.status}>
                       {swarmStatus === "stopped" ? (
@@ -875,12 +987,16 @@ export function AgentsView() {
                       )}
                     </span>
                     <span className={styles.rowEnd}>
+                      {canArchive(n.task) && (
+                        <span className={styles.rowActions}>
+                          {rowButton(
+                            "Archive",
+                            "archive",
+                            () => void executeAction("agents.archiveTasks", [n.task.id]),
+                          )}
+                        </span>
+                      )}
                       <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
-                      <span className={styles.rowActions}>
-                        {pinned.has(n.task.id)
-                          ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
-                          : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
-                      </span>
                     </span>
                   </span>
                 </span>
@@ -926,6 +1042,7 @@ export function AgentsView() {
                 aria-expanded={historyOpen}
                 onClick={() => {
                   setSelected(new Set(docked ? [docked] : []));
+                  if (!historyOpen) setExternalShown(EXTERNAL_PAGE);
                   setHistoryOpen((open) => !open);
                 }}
               />
@@ -977,10 +1094,16 @@ export function AgentsView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.slice(0, 50).map((s) => {
+                    {external.slice(0, externalShown).map((s, index) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
-                        <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
+                        <div
+                          key={key}
+                          ref={index === externalShown - EXTERNAL_PAGE ? firstNewRow : undefined}
+                          tabIndex={-1}
+                          className={styles.row}
+                          {...tooltipAttrs(sessionTooltip(s, tx), undefined, true)}
+                        >
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
                           {s.inUse && (
@@ -997,24 +1120,35 @@ export function AgentsView() {
                           >
                             <T>Import</T>
                           </button>
-                          <button
-                            type="button"
-                            className={styles.link}
-                            disabled={importing.has(key)}
-                            title={tx("Fork into a new task")}
-                            onClick={() =>
-                              void forkExternalSession(
-                                s.provider,
-                                s.sessionId,
-                                s.cwd ?? useProject.getState().project?.root ?? "",
-                              ).catch(() => {})
-                            }
-                          >
-                            <T>Fork</T>
-                          </button>
+                          {s.forkable && (
+                            <button
+                              type="button"
+                              className={styles.link}
+                              disabled={importing.has(key)}
+                              title={tx("Fork into a new task")}
+                              onClick={() =>
+                                void forkExternalSession(
+                                  s.provider,
+                                  s.sessionId,
+                                  s.cwd ?? useProject.getState().project?.root ?? "",
+                                ).catch(() => {})
+                              }
+                            >
+                              <T>Fork</T>
+                            </button>
+                          )}
                         </div>
                       );
                     })}
+                    {external.length > externalShown && (
+                      <button
+                        type="button"
+                        className={styles.link}
+                        onClick={() => void executeAction(SHOW_MORE_SESSIONS)}
+                      >
+                        <T>Show more</T>
+                      </button>
+                    )}
                   </div>
                 )}
               </>

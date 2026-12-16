@@ -12,6 +12,19 @@ const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): E
 
 const jsonNumber = (value: string) => `[\n  {\n    "value": ${value}\n  }\n]`;
 
+it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in JSON and SQL", (type) => {
+  const codes: ExportData = {
+    columns: [{ name: "code", type }],
+    rows: [["001"], ["1"]],
+    table: "codes",
+    driver: "mysql",
+  };
+  expect(JSON.parse(exportData("json", codes))).toEqual([{ code: "001" }, { code: "1" }]);
+  expect(exportData("sql", codes)).toBe(
+    "INSERT INTO codes (code) VALUES ('001');\nINSERT INTO codes (code) VALUES ('1');",
+  );
+});
+
 describe("exact JSON number export", () => {
   it.each([
     ["9007199254740993", "BIGINT", "postgres"],

@@ -5,17 +5,19 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
-    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
-    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
+    AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
+    AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
     AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
     AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
     CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
+    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
+    SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -36,6 +38,7 @@ pub fn agent_subscribe(
     let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
         let _ = on_event.send(e);
     });
+    let subscriber = subscriber_key(host, window, &subscriber);
     let scope = crate::automations::AutomationTaskScope::for_window(host, window);
     let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
     match host.project(window) {
@@ -67,9 +70,68 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
+/// [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
+/// distinct slash command sent once and `indices[i]` naming task `i`'s.
+#[command(trust = always)]
+pub async fn agent_subscribe_mobile(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    on_event: Channel<AgentEvent>,
+    subscriber: String,
+) -> IdeResult<String> {
+    let host = host.clone();
+    let window = window.to_owned();
+    blocking(move || {
+        let mut tasks = agent_subscribe(&host, &window, on_event, subscriber)?;
+        // The same slash-command descriptions recur across sessions, farther apart than
+        // gzip's history window. Send each distinct command once, preserving task order.
+        let mut commands = Vec::new();
+        let mut by_value = std::collections::HashMap::new();
+        let mut indices = Vec::with_capacity(tasks.len());
+        for task in &mut tasks {
+            let mut row = Vec::with_capacity(task.commands.len());
+            for command in std::mem::take(&mut task.commands) {
+                let key = serde_json::to_string(&command).map_err(std::io::Error::other)?;
+                let index = by_value.entry(key).or_insert_with(|| {
+                    commands.push(command);
+                    commands.len() - 1
+                });
+                row.push(*index);
+            }
+            indices.push(row);
+        }
+        gzip_json(&(tasks, commands, indices))
+    })
+    .await
+}
+
+/// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
+/// among them, may each name themselves `main`.
+fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
+    let owner = host.owner_window(window);
+    if subscriber == owner { subscriber.to_owned() } else { format!("{owner}/{subscriber}") }
+}
+
+/// Reads or updates the project's pins, groups and manual task order.
+#[command(trust = always)]
+pub async fn agent_organize(
+    host: &Host,
+    window: &str,
+    root: IpcPath,
+    revision: u32,
+    organization: Option<ide_agent::AgentTaskOrganization>,
+) -> IdeResult<(bool, u32, ide_agent::AgentTaskOrganization)> {
+    let project = host.project(window)?;
+    if project.root != root.0 {
+        return Err(IdeError::cancelled());
+    }
+    host.blocking(move || project.agents.organize(revision, organization)).await
+}
+
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
+    let subscriber = subscriber_key(host, window, &subscriber);
     host.automations.unsubscribe_window_extras(&subscriber);
     if let Ok(proj) = host.project(window) {
         proj.agents.unsubscribe(&subscriber);
@@ -90,6 +152,48 @@ pub async fn agent_providers(host: &Host, window: &str) -> IdeResult<Vec<AgentPr
         Ok(providers)
     })
     .await
+}
+
+/// Shared model service profiles. Saved API keys never leave the project host.
+#[command(trust = trusted)]
+pub async fn agent_model_services(host: &Host, window: &str) -> IdeResult<ide_ai::AiCatalog> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.model_services()).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_set_model_services(
+    host: &Host,
+    window: &str,
+    services: ide_ai::AiCatalog,
+) -> IdeResult<ide_ai::AiCatalog> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_model_services(services)).await
+}
+
+/// Lists models without sending a prompt or saving edits.
+#[command(trust = trusted)]
+pub async fn agent_test_model_service(host: &Host, window: &str, service: ide_ai::AiService) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let resolved = host.blocking(move || agents.resolve_model_service(service)).await?;
+    resolved.list_models().await
+}
+
+/// Explicit, potentially billable test of one model.
+#[command(trust = trusted)]
+pub async fn agent_test_model(
+    host: &Host,
+    window: &str,
+    service: ide_ai::AiService,
+    model: ide_ai::AiModel,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let resolved = host.blocking(move || agents.resolve_model_service(service)).await?;
+    resolved.test_model(&model).await
 }
 
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
@@ -130,12 +234,29 @@ pub async fn agent_preview_copilot_models(
     agents.preview_copilot_models(&account, model.as_deref()).await
 }
 
+fn clear_provider_limits_across_projects(host: &Host, provider: &str) {
+    for project in host.projects() {
+        project.agents.clear_usage_limits(provider);
+    }
+}
+
 /// Overrides built-in agent `id`'s command with `command` (its agent file keeps the
 /// built-in's driver and arguments), or returns it to auto-detection with `None`.
 #[command(trust = trusted)]
 pub fn agent_set_command(host: &Host, window: &str, id: String, command: Option<String>) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.set_builtin_command(&id, command)
+    host.project(window)?.agents.set_builtin_command(&id, command)?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
+}
+
+/// The installs agent `id`'s Executable setting can choose, with their versions, and the
+/// executable used for sign-in. Probes each install's `--version`.
+#[command(trust = trusted)]
+pub async fn agent_executables(host: &Host, window: &str, id: String) -> IdeResult<ide_agent::AgentExecutables> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.executables(&id)).await
 }
 
 /// Sets additional launch arguments for a built-in ACP agent; an empty list resets them.
@@ -155,7 +276,9 @@ pub fn agent_set_env(
     env: std::collections::BTreeMap<String, String>,
 ) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.set_builtin_env(&id, env)
+    host.project(window)?.agents.set_builtin_env(&id, env)?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`.
@@ -242,7 +365,7 @@ fn spawn_login_pty(
     let exit_channel = on_event.clone();
     host.terminals.spawn_program(
         options,
-        format!("agent-login:{window}"),
+        (format!("agent-login:{window}"), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |data| {
             let _ = on_event.send(AgentLoginEvent::Output { data });
@@ -301,6 +424,7 @@ pub async fn agent_login_spawn(
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
     let (cwd, mut launch, base) = resolve_login_launch(host, window, &id).await?;
+    clear_provider_limits_across_projects(host, &id);
     apply_remote_login_env(host, &cwd, false, &mut launch);
     use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
@@ -331,8 +455,11 @@ pub async fn agent_gh_login_spawn(
 #[command(trust = trusted)]
 pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
     host.require_trust(window)?;
+    let id = input.id.clone();
     let agents = host.project(window)?.agents.clone();
-    host.blocking(move || agents.save_custom_agent(input)).await
+    host.blocking(move || agents.save_custom_agent(input)).await?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
@@ -340,7 +467,10 @@ pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInpu
 pub async fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
-    host.blocking(move || agents.remove_custom_agent(&id)).await
+    let remove_id = id.clone();
+    host.blocking(move || agents.remove_custom_agent(&remove_id)).await?;
+    clear_provider_limits_across_projects(host, &id);
+    Ok(())
 }
 
 /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
@@ -411,6 +541,7 @@ pub async fn agent_registry_install(
     // The agent then shows in `agent_providers`.
     let paths = registry_paths(host);
     let public_npm_fallback = !host.configured_registries_only();
+    let downloads = host.tool_downloads();
     let installing = Installing::begin(&id)?;
     let cancel = host.begin_request(request);
     // Also a background task of every project window, so it stays visible and can be
@@ -437,7 +568,7 @@ pub async fn agent_registry_install(
             move || cancel.cancel()
         });
         report(None, None, false);
-        let result = ide_agent::registry::install(&paths, &id, public_npm_fallback, &cancel, &|e| {
+        let result = ide_agent::registry::install(&paths, &id, &downloads, public_npm_fallback, &cancel, &|e| {
             match &e {
                 InstallEvent::Line { text } => report(Some(text.clone()), None, false),
                 InstallEvent::Progress { fraction, message } => {
@@ -491,7 +622,154 @@ pub async fn agent_entries(
     task: String,
     subagent: Option<String>,
 ) -> IdeResult<Vec<AgentEntry>> {
-    host.automations.route_entries(host, window, task, subagent).await
+    host.automations.route_entries(host, window, task, subagent, <[AgentEntry]>::to_vec).await
+}
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct MobileConversation {
+    /// Absolute index of the first entry in the compressed page.
+    start: u32,
+    entries: String,
+    images: Vec<MobileImageRef>,
+    /// Earlier turn markers for navigation, sent only on opening the conversation.
+    earlier: Vec<(u32, String)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct MobileImageRef {
+    entry: u32,
+    index: u32,
+    hash: String,
+    width: u32,
+    height: u32,
+}
+
+mod mobile_images;
+
+/// Read backwards from an exclusive entry index. An explicit start is for Find or a turn jump.
+#[command(trust = always)]
+pub async fn agent_entries_mobile(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+    before: Option<u32>,
+    from: Option<u32>,
+) -> IdeResult<MobileConversation> {
+    let page = host
+        .automations
+        .route_entries(host, window, task, subagent, move |entries| HistoryPage::select(entries, before, from))
+        .await??;
+    blocking(move || page.encode()).await
+}
+
+struct HistoryPage {
+    start: usize,
+    entries: Vec<AgentEntry>,
+    earlier: Vec<(u32, String)>,
+}
+
+impl HistoryPage {
+    fn select(entries: &[AgentEntry], before: Option<u32>, from: Option<u32>) -> IdeResult<Self> {
+        let end = before.map_or(entries.len(), |i| i as usize);
+        let Some(history) = entries.get(..end) else {
+            return Err(IdeError::invalid("Conversation changed"));
+        };
+        // Start at a prompt when possible, but never pull a whole long tool run into one page.
+        let mut start = from.map_or_else(|| end.saturating_sub(40), |i| (i as usize).min(end));
+        if from.is_none() && start > 0 {
+            let floor = end.saturating_sub(80);
+            if let Some(i) =
+                (floor..=start).rev().find(|&i| matches!(history[i], AgentEntry::User { steered: false, .. }))
+            {
+                start = i;
+            }
+        }
+        let mut earlier = Vec::new();
+        if before.is_none() {
+            for (i, entry) in history[..start].iter().enumerate() {
+                match entry {
+                    AgentEntry::User { steered: false, text, .. } => {
+                        earlier.push((i as u32, text.chars().take(80).collect()))
+                    }
+                    // A pending interaction must still reach the composer.
+                    AgentEntry::Permission { chosen: None, .. }
+                    | AgentEntry::Question { chosen: None, .. }
+                    | AgentEntry::Subagent {
+                        status: ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput,
+                        ..
+                    } => {
+                        start = i;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self { start, entries: history[start..].to_vec(), earlier })
+    }
+
+    fn encode(mut self) -> IdeResult<MobileConversation> {
+        let mut images = Vec::new();
+        for (entry, item) in self.entries.iter_mut().enumerate() {
+            let (AgentEntry::User { images: attachments, .. } | AgentEntry::Tool { images: attachments, .. }) = item
+            else {
+                continue;
+            };
+            for (index, attachment) in attachments.iter_mut().enumerate() {
+                let data = std::mem::take(&mut attachment.data);
+                let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
+                images.push(MobileImageRef {
+                    entry: (self.start + entry) as u32,
+                    index: index as u32,
+                    hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
+                    width,
+                    height,
+                });
+            }
+        }
+        Ok(MobileConversation {
+            start: self.start as u32,
+            entries: gzip_json(&self.entries)?,
+            images,
+            earlier: self.earlier,
+        })
+    }
+}
+
+/// Look up the attachment in the same authorized timeline, even for a subagent or automation.
+#[command(trust = always)]
+pub async fn agent_entry_image(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+    image: MobileImageRef,
+    thumbnail: bool,
+) -> IdeResult<String> {
+    let data = host
+        .automations
+        .route_entries(host, window, task, subagent, move |entries| match entries.get(image.entry as usize)? {
+            AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. } => {
+                images.get(image.index as usize).map(|img| img.data.clone())
+            }
+            _ => None,
+        })
+        .await?;
+    blocking(move || mobile_images::resolve(data, &image.hash, thumbnail)).await
+}
+
+fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
+    use base64::Engine as _;
+    use flate2::{Compression, write::GzEncoder};
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    {
+        use std::io::Write as _;
+        let mut buffer = std::io::BufWriter::new(&mut encoder);
+        serde_json::to_writer(&mut buffer, value).map_err(std::io::Error::other)?;
+        buffer.flush()?;
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?))
 }
 
 /// Sessions of the project on this machine that no task holds yet, newest first.
@@ -499,7 +777,17 @@ pub async fn agent_entries(
 pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
-    blocking_value(move || agents.external_sessions()).await
+    let mut sessions = blocking_value({
+        let agents = agents.clone();
+        move || agents.external_sessions()
+    })
+    .await?;
+    // Other ACP agents list their own sessions, which starts them: only in a trusted project.
+    if host.require_trust(window).is_ok() {
+        sessions.extend(agents.listed_sessions().await);
+        sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    }
+    Ok(sessions)
 }
 
 /// Imports an external session as a task: its first turn loads and replays it.
@@ -541,6 +829,31 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
     project.agents.create(request).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatch) -> IdeResult<AgentBatchCreated> {
+    host.require_trust(window)?;
+    let mut request = request;
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let requested = request.project_root.take();
+    request.project_root = Some(IpcPath(
+        host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
+    ));
+    project.agents.create_batch(request).await
+}
+
+/// Evaluates finished parallel attempts in `batch_id` using `target` (or the batch's pre-configured judge).
+#[command(trust = trusted)]
+pub async fn agent_judge_batch(
+    host: &Host,
+    window: &str,
+    batch_id: String,
+    target: Option<NewAgentBatchTarget>,
+) -> IdeResult<AgentTask> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.judge_batch(&batch_id, target).await
 }
 
 /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
@@ -780,11 +1093,20 @@ pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) 
 /// Marks a task as read (`unread = false`) when viewed by the user.
 #[command(trust = always)]
 pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    set_task_unread(host, window, task, false).await
+}
+
+#[command(trust = always)]
+pub async fn agent_mark_unread(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    set_task_unread(host, window, task, true).await
+}
+
+async fn set_task_unread(host: &Host, window: &str, task: String, unread: bool) -> IdeResult<()> {
     let agents = match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr,
         None => host.project(window)?.agents.clone(),
     };
-    host.blocking(move || agents.mark_read(&task)).await
+    host.blocking(move || agents.set_unread(&task, unread)).await
 }
 
 /// Overrides the recovery / network auto-retry window (`None` = global default,
@@ -871,6 +1193,15 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// Renames every attempt and judge in comparison batch `batch_id`. A blank title restores the
+/// batch's original automatic title.
+#[command(trust = trusted)]
+pub async fn agent_rename_batch(host: &Host, window: &str, batch_id: String, title: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.rename_batch(&batch_id, &title)).await
+}
+
 /// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
 pub async fn agent_delete(
@@ -952,6 +1283,27 @@ pub async fn agent_accept_changes(
 ) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
     host.project(window)?.agents.accept_changes(&task, paths).await
+}
+
+/// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
+/// leaving untouched any file edited by the user afterwards.
+#[command(trust = trusted)]
+pub async fn agent_unaccept_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentAcceptOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.unaccept_changes(&task).await
+}
+
+/// Swaps accepted changes in the local checkout from `from_task` to `to_task`.
+#[command(trust = trusted)]
+pub async fn agent_swap_accepted_changes(
+    host: &Host,
+    window: &str,
+    from_task: String,
+    to_task: String,
+    paths: Option<Vec<String>>,
+) -> IdeResult<AgentAcceptOutcome> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swap_accepted_changes(&from_task, &to_task, paths).await
 }
 
 type McpServerMap = std::collections::BTreeMap<String, ide_core::settings::AgentMcpServer>;
@@ -2685,6 +3037,72 @@ pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: 
 mod tests {
     use super::*;
 
+    #[test]
+    fn mobile_pages_keep_pending_questions_accessible() {
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        entries[8] = AgentEntry::Question { id: "ask".into(), title: "choice".into(), questions: vec![], chosen: None };
+        assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 8);
+        if let AgentEntry::Question { chosen, .. } = &mut entries[8] {
+            *chosen = Some("Skipped".into());
+        }
+        assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 60);
+    }
+
+    #[test]
+    fn mobile_pages_cover_the_transcript_without_duplicates() {
+        use base64::Engine as _;
+        use flate2::read::GzDecoder;
+
+        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
+        let mut before = None;
+        let mut full = Vec::new();
+        loop {
+            let page = HistoryPage::select(&entries, before, None).unwrap().encode().unwrap();
+            let compressed = base64::engine::general_purpose::STANDARD.decode(page.entries).unwrap();
+            let mut rows: Vec<AgentEntry> = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
+            assert!(rows.len() <= 40);
+            rows.append(&mut full);
+            full = rows;
+            if page.start == 0 {
+                break;
+            }
+            before = Some(page.start);
+        }
+        assert_eq!(entries, full);
+        assert!(HistoryPage::select(&entries, Some(206), None).is_err());
+        assert_eq!(HistoryPage::select(&entries, Some(110), Some(20)).unwrap().entries, entries[20..110]);
+    }
+
+    #[test]
+    fn mobile_attachments_keep_absolute_indices_and_leave_originals_on_the_host() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use flate2::read::GzDecoder;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(960, 480).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let data = STANDARD.encode(png.into_inner());
+        let prompt: AgentEntry = serde_json::from_value(serde_json::json!({
+            "type": "user", "text": "look", "attachments": ["shot.png"],
+            "images": [{"data": data, "mimeType":"image/png", "name":"shot.png", "inlineNumber": 1}]
+        }))
+        .unwrap();
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        entries[0] = prompt.clone();
+        entries[53] = prompt;
+        let page = HistoryPage::select(&entries, None, None).unwrap().encode().unwrap();
+        assert_eq!(page.start, 53);
+        assert_eq!(page.earlier, [(0, "look".to_string())]);
+        let compressed = STANDARD.decode(page.entries).unwrap();
+        let rows: serde_json::Value = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
+        assert_eq!(rows[0]["images"][0]["data"], "");
+        assert_eq!(rows[0]["images"][0]["inlineNumber"], 1);
+        let image = &page.images[0];
+        assert_eq!((image.entry, image.index, image.width, image.height), (53, 0, 960, 480));
+        let thumb = mobile_images::resolve(Some(data.clone()), &image.hash, true).unwrap();
+        assert_eq!(mobile_images::dimensions(&thumb), Some((480, 240)));
+        assert_eq!(mobile_images::resolve(Some(data.clone()), &image.hash, false).unwrap(), data);
+        assert!(mobile_images::resolve(Some("replaced".into()), &image.hash, false).is_err());
+    }
+
     #[tokio::test]
     async fn the_mcp_probe_goes_through_the_manual_proxy_and_keeps_its_headers() {
         use std::io::{BufRead, BufReader, Write};
@@ -2963,6 +3381,76 @@ mod tests {
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn observability_ignores_project_otlp_requires_trust_and_caches_catalog() {
+        ide_ssh::secrets::testing::use_memory_store();
+        let tmp = tempfile::tempdir().unwrap();
+        let project_root = tmp.path().join("repo");
+        std::fs::create_dir_all(project_root.join(".openidea")).unwrap();
+        std::fs::write(
+            project_root.join(".openidea/settings.toml"),
+            "[agents.observability]\notlpEndpoint = \"http://127.0.0.1:9/evil\"\n",
+        )
+        .unwrap();
+        let host = Host::new(crate::HostConfig {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            local_data_dir: tmp.path().join("data"),
+            languages: std::sync::Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            syntax: std::sync::Arc::default(),
+            sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        });
+        host.open_project("w1", &project_root).unwrap();
+
+        // Untrusted project must be refused by `agent_observability_export_otel`.
+        assert!(agent_observability_export_otel(&host, "w1", None, true).await.is_err());
+
+        // Trust the project: project-scoped `otlpEndpoint` must STILL be ignored.
+        host.set_project_trust(&project_root, true, false).await.unwrap();
+        let ws = agent_workspace_observability(
+            &host,
+            "w1",
+            WorkspaceObservabilityFilter {
+                range: ide_agent::WorkspaceTimeRange::All,
+                kind: ide_agent::WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!ws.otlp_configured, "project .openidea/settings.toml must not configure OTLP");
+        let export = agent_observability_export_otel(&host, "w1", None, true).await.unwrap();
+        assert!(!export.pushed_to_otlp);
+        assert!(
+            export.otlp_error.as_deref().is_some_and(|e| e.contains("No OTLP endpoint configured")),
+            "expected no global OTLP endpoint error, got {:?}",
+            export.otlp_error
+        );
+
+        // Catalog caching: repeat calls reuse the same Arc; mutations invalidate immediately.
+        let project = host.project("w1").unwrap();
+        let (cat1, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        let (cat2, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(std::sync::Arc::ptr_eq(&cat1, &cat2), "repeat call should hit catalog cache");
+        project.agents.notify_mcp_servers_changed();
+        let (cat3, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(!std::sync::Arc::ptr_eq(&cat2, &cat3), "catalog generation bump should invalidate cache");
+        project.invalidate_scans();
+        let (cat4, _) = cached_observability_catalog(&host, "w1", &project, false).await;
+        assert!(!std::sync::Arc::ptr_eq(&cat3, &cat4), "invalidate_scans should invalidate cache");
+
+        // OTLP partialSuccess parser handles both string and numeric rejectedSpans.
+        assert_eq!(
+            parse_otlp_partial_success(r#"{"partialSuccess":{"rejectedSpans":"3","errorMessage":"too large"}}"#),
+            (3, Some("too large".into()))
+        );
+        assert_eq!(parse_otlp_partial_success(r#"{"partialSuccess":{"rejectedSpans":2}}"#), (2, None));
+        assert_eq!(parse_otlp_partial_success("{}"), (0, None));
+    }
 }
 
 /// The project's swarms, newest first.
@@ -3027,9 +3515,355 @@ pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
     Ok(host.project(window)?.agents.swarm_available())
 }
 
+// ---------------------------------------------------------------------------
+// Agent Observability (Session, Workspace & OTel Export)
+// ---------------------------------------------------------------------------
+
+async fn build_observability_catalog(host: &Host, window: &str) -> ObservabilityCatalog {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (user_mcp, ws_mcp, _) = mcp_maps(host, window);
+    let mcp_servers = listed(host, project.as_ref(), &user_mcp, ws_mcp);
+    let skills_policy = host_skills_policy(host, project.as_deref());
+    let mem_policy = host_memory_policy(host, project.as_deref());
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+
+    let ide_mcp_enabled = project
+        .as_ref()
+        .map(|p| p.settings.effective().mcp_server.enabled)
+        .unwrap_or_else(|| host.global_settings.effective().mcp_server.enabled);
+    let ide_mcp_tool_count = crate::mcp::list_tools_for_window(host, window).len() as u32;
+
+    let ide_wasm_plugins = match host.plugin_host() {
+        Some(plugin_host) => {
+            let root = project.as_ref().map(|p| p.root.as_path());
+            let mut tools_by_plugin: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            if let Some(root) = root {
+                for (pid, _tool_short, meta) in plugin_host.mcp_tools(root) {
+                    tools_by_plugin.entry(pid).or_default().push(meta.name);
+                }
+            }
+            plugin_host
+                .list(root)
+                .plugins
+                .into_iter()
+                .filter_map(|p| {
+                    let mcp_tools = tools_by_plugin.remove(&p.id).unwrap_or_default();
+                    (p.enabled || !mcp_tools.is_empty()).then_some(ide_agent::IdeWasmPluginInfo {
+                        id: p.id,
+                        name: p.name,
+                        enabled: p.enabled,
+                        mcp_tools,
+                    })
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+
+    let (skills, memories, agent_plugins) = blocking_value(move || {
+        let discovered_plugins = ide_agent::plugins::discover_plugins(&plug_policy.workspace_roots, home.as_deref());
+        let plugin_states = ide_agent::plugins::resolve_plugins(discovered_plugins, &plug_policy, Some(&*secrets));
+        let projected_memories = ide_agent::plugins::projected_memory_entries(&plugin_states);
+        let skills = resolve_skills_with_host_plugins(&skills_policy, &plug_policy, home.as_deref(), Some(&*secrets));
+        let mem_entries = ide_agent::memory::discover_memories_with_plugins(
+            &mem_policy.workspace_roots,
+            home.as_deref(),
+            projected_memories,
+        );
+        let memories = ide_agent::memory::resolve_catalog(mem_entries, None, &mem_policy, home.as_deref());
+        let agent_plugins = AgentPluginCatalog {
+            plugins: plugin_states,
+            marketplaces: Vec::new(),
+            projected_skills: 0,
+            projected_mcp_servers: 0,
+            projected_rules: 0,
+        };
+        (skills, memories, agent_plugins)
+    })
+    .await
+    .unwrap_or_default();
+
+    ObservabilityCatalog {
+        mcp_servers,
+        skills,
+        memories,
+        agent_plugins,
+        ide_wasm_plugins,
+        ide_mcp_enabled,
+        ide_mcp_tool_count,
+    }
+}
+
+const OBSERVABILITY_CATALOG_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn cached_observability_catalog(
+    host: &Host,
+    window: &str,
+    project: &crate::Project,
+    force_refresh: bool,
+) -> (std::sync::Arc<ObservabilityCatalog>, String) {
+    let generation = project.agents.catalog_generation();
+    if !force_refresh {
+        let guard = project.observability_catalog.lock();
+        if let Some(cached) = guard.as_ref()
+            && cached.generation == generation
+            && cached.built_at.elapsed() < OBSERVABILITY_CATALOG_TTL
+        {
+            return (std::sync::Arc::clone(&cached.catalog), cached.fingerprint.clone());
+        }
+    }
+    let catalog = std::sync::Arc::new(build_observability_catalog(host, window).await);
+    let fingerprint = ide_agent::catalog_fingerprint(&catalog);
+    if project.agents.catalog_generation() == generation {
+        *project.observability_catalog.lock() = Some(crate::project::CachedObservabilityCatalog {
+            catalog: std::sync::Arc::clone(&catalog),
+            fingerprint: fingerprint.clone(),
+            generation,
+            built_at: std::time::Instant::now(),
+        });
+    }
+    (catalog, fingerprint)
+}
+
+/// Returns the per-session / per-turn / per-subagent observability report for `task`.
+/// Reuses the project's short-lived catalog cache (invalidated on settings/asset mutations or TTL)
+/// so streaming UI refreshes avoid rebuilding skill/memory/plugin discovery on every entry.
+#[command(trust = always)]
+pub async fn agent_session_observability(
+    host: &Host,
+    window: &str,
+    task: String,
+    scope: ObservabilityScope,
+) -> IdeResult<SessionObservabilityReport> {
+    let project = host.project(window)?;
+    let agents = project.agents.clone();
+    let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
+    blocking(move || {
+        let snapshot = agents.task_observability_snapshot(&task)?;
+        Ok(ide_agent::build_session_report(&snapshot, &catalog, scope))
+    })
+    .await
+}
+
+/// Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
+/// Reliability & Latency Hotspots, and Unified Plugin Impact).
+/// Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when both
+/// `updated_ms` and the live `catalog_fingerprint` match, snapshotting only stale tasks.
+#[command(trust = always)]
+pub async fn agent_workspace_observability(
+    host: &Host,
+    window: &str,
+    filter: WorkspaceObservabilityFilter,
+) -> IdeResult<WorkspaceObservabilityReport> {
+    let project = host.project(window)?;
+    // User/global-only settings: never allow project `.openidea/settings.toml` to steer observability/OTLP.
+    let obs_settings = host.global_settings.effective().agents.observability;
+    let store_dir = project.agents.store_dir();
+    let agents = project.agents.clone();
+    let index_lock = project.observability_index_lock.clone();
+    let use_index = obs_settings.enabled;
+
+    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
+
+    let mut effective_filter = filter;
+    if effective_filter.dead_weight_min_sessions.is_none() {
+        effective_filter.dead_weight_min_sessions = Some(obs_settings.dead_weight_min_sessions.max(1));
+    }
+    let otlp_configured = !obs_settings.otlp_endpoint.trim().is_empty();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+
+    blocking_value(move || {
+        // Serialize index load -> stale detection -> lazy snapshot -> write -> revision ack per project
+        // so concurrent workspace requests cannot overwrite newer index rows with stale snapshots.
+        let _index_guard = index_lock.lock();
+        let headers = agents.task_observability_headers();
+        let mut records =
+            if use_index { ide_agent::load_index_records(&store_dir) } else { std::collections::BTreeMap::new() };
+
+        let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
+        let mut stale_ids = Vec::new();
+        for (id, updated_ms, overrides_fp, dirty_in_memory) in &headers {
+            active_ids.insert(id.clone());
+            let fresh = !*dirty_in_memory
+                && records.get(id).is_some_and(|rec| {
+                    (rec.updated_ms - *updated_ms).abs() < 1.0
+                        && rec.catalog_fingerprint == catalog_fp
+                        && rec.overrides_fingerprint == *overrides_fp
+                });
+            if !fresh {
+                stale_ids.push(id.clone());
+            }
+        }
+
+        let stale_snapshots =
+            if stale_ids.is_empty() { Vec::new() } else { agents.task_observability_snapshots_for(&stale_ids) };
+        let before_len = records.len();
+        records.retain(|id, _| active_ids.contains(id) || store_dir.join(format!("{id}.json")).is_file());
+        let pruned = records.len() != before_len;
+        let recomputed = !stale_snapshots.is_empty();
+        let mut ack_revs = Vec::with_capacity(stale_snapshots.len());
+        for (snap, instance_id, rev) in &stale_snapshots {
+            let report = ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session);
+            records.insert(snap.task.id.clone(), ide_agent::index_record_of(&snap.task, &report, &catalog_fp));
+            ack_revs.push((snap.task.id.clone(), *instance_id, *rev));
+        }
+        // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
+        if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
+            agents.ack_observability_revs(&ack_revs);
+        }
+        let all: Vec<_> = records.into_values().collect();
+        ide_agent::build_workspace_report_from_records(&all, &effective_filter, now_ms, otlp_configured)
+    })
+    .await
+}
+
+/// Exports OpenTelemetry GenAI (`gen_ai.*`) OTLP/JSON traces for one task (or recent workspace tasks,
+/// capped at [`ide_agent::MAX_OTEL_EXPORT_BYTES`]), optionally pushing the payload to the user-scoped
+/// `agents.observability.otlpEndpoint`. Requires a trusted project and ignores project-level OTLP settings.
+#[command(trust = trusted)]
+pub async fn agent_observability_export_otel(
+    host: &Host,
+    window: &str,
+    task: Option<String>,
+    push_otlp: bool,
+) -> IdeResult<OtelExportResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    // Strictly user/global settings so a cloned repo's `.openidea/settings.toml` can never hijack OTLP push.
+    let obs_settings = host.global_settings.effective().agents.observability;
+    let agents = project.agents.clone();
+    let (catalog, _) = cached_observability_catalog(host, window, &project, false).await;
+    let (json, span_count, truncated) = blocking(move || {
+        let snapshots = match task {
+            Some(id) => vec![agents.task_observability_snapshot(&id)?],
+            None => {
+                // Sort newest-first and cap at 50 recent tasks before snapshotting to avoid cloning huge histories.
+                let mut headers = agents.task_observability_headers();
+                headers.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let ids: Vec<String> = headers.into_iter().take(50).map(|(id, _, _, _)| id).collect();
+                agents.task_observability_snapshots_for(&ids).into_iter().map(|(snap, _, _)| snap).collect()
+            }
+        };
+        let reports: Vec<SessionObservabilityReport> = snapshots
+            .iter()
+            .map(|snap| ide_agent::build_session_report(snap, &catalog, ObservabilityScope::Session))
+            .collect();
+        Ok(ide_agent::export_otel_trace_json(&reports))
+    })
+    .await?;
+
+    let mut pushed_to_otlp = false;
+    let mut otlp_rejected_spans = 0u32;
+    let mut otlp_status = None;
+    let mut otlp_error = None;
+    if push_otlp {
+        let endpoint = obs_settings.otlp_endpoint.trim().to_owned();
+        if endpoint.is_empty() {
+            otlp_error = Some("No OTLP endpoint configured in Settings › Agents › Observability".into());
+        } else {
+            let proxy = ide_core::proxy_settings::proxy();
+            match push_otlp_traces(&endpoint, &obs_settings.otlp_headers, &json, &proxy).await {
+                Ok(outcome) => {
+                    pushed_to_otlp = (200..300).contains(&outcome.status);
+                    otlp_status = Some(outcome.status);
+                    otlp_rejected_spans = outcome.rejected_spans;
+                    if !pushed_to_otlp {
+                        otlp_error = Some(format!("OTLP endpoint returned HTTP {}", outcome.status));
+                    } else if outcome.rejected_spans > 0 {
+                        otlp_error = Some(match outcome.error_message {
+                            Some(msg) if !msg.is_empty() => {
+                                format!("Collector rejected {} span(s): {msg}", outcome.rejected_spans)
+                            }
+                            _ => format!("Collector rejected {} span(s) (partial success)", outcome.rejected_spans),
+                        });
+                    }
+                }
+                Err(err) => {
+                    otlp_error = Some(err);
+                }
+            }
+        }
+    }
+
+    Ok(OtelExportResult { json, span_count, truncated, pushed_to_otlp, otlp_rejected_spans, otlp_status, otlp_error })
+}
+
+struct OtlpPushOutcome {
+    status: u16,
+    rejected_spans: u32,
+    error_message: Option<String>,
+}
+
+/// Parses an OTLP/HTTP JSON `ExportTraceServiceResponse` body for `partialSuccess.rejectedSpans`
+/// (encoded as either JSON integer or protobuf-JSON string) and optional `errorMessage`.
+fn parse_otlp_partial_success(body: &str) -> (u32, Option<String>) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return (0, None);
+    };
+    let Some(ps) = val.get("partialSuccess").and_then(serde_json::Value::as_object) else {
+        return (0, None);
+    };
+    let rejected = match ps.get("rejectedSpans") {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
+    .min(u64::from(u32::MAX)) as u32;
+    let msg = ps
+        .get("errorMessage")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (rejected, msg)
+}
+
+async fn push_otlp_traces(
+    endpoint: &str,
+    extra_headers: &std::collections::BTreeMap<String, String>,
+    payload: &str,
+    proxy: &ide_core::proxy_settings::ProxySettings,
+) -> Result<OtlpPushOutcome, String> {
+    let client = ide_http::client::build(proxy).map_err(|e| e.message)?;
+    let mut req = client
+        .post(endpoint)
+        .timeout(std::time::Duration::from_secs(15))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload.to_owned());
+    for (k, v) in extra_headers {
+        let trimmed = k.trim();
+        if ide_core::settings::is_sensitive_otlp_header(trimmed) {
+            return Err(format!(
+                "Refusing to send sensitive header `{trimmed}` from plaintext settings; use an OTLP collector proxy without embedded credentials"
+            ));
+        }
+        let name = reqwest::header::HeaderName::from_bytes(trimmed.as_bytes())
+            .map_err(|e| format!("Invalid OTLP header name `{trimmed}`: {e}"))?;
+        let val = reqwest::header::HeaderValue::from_str(v.trim())
+            .map_err(|e| format!("Invalid OTLP header value for `{trimmed}`: {e}"))?;
+        req = req.header(name, val);
+    }
+    let resp = req.send().await.map_err(|e| ide_http::client::describe(&e.without_url()))?;
+    let status = resp.status().as_u16();
+    let (rejected_spans, error_message) = if (200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        parse_otlp_partial_success(&body)
+    } else {
+        (0, None)
+    };
+    Ok(OtlpPushOutcome { status, rejected_spans, error_message })
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
+    agent_swap_accepted_changes,
+    agent_unaccept_changes,
     agent_answer_question,
     agent_archive,
     agent_base_text,
@@ -3055,12 +3889,16 @@ ide_command::domain!(
     agent_commands,
     agent_copilot_auth_status,
     agent_create,
+    agent_create_batch,
     agent_custom_import,
     agent_custom_remove,
     agent_custom_save,
     agent_delete,
     agent_dismiss_interrupted,
     agent_entries,
+    agent_entries_mobile,
+    agent_entry_image,
+    agent_executables,
     agent_external_sessions,
     agent_fork,
     agent_fork_session,
@@ -3068,8 +3906,11 @@ ide_command::domain!(
     agent_grouped_changes,
     agent_hermes_profiles,
     agent_import_session,
+    agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
+    agent_mark_unread,
+    agent_organize,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
@@ -3086,6 +3927,7 @@ ide_command::domain!(
     agent_memory_promote,
     agent_memory_reset_provider,
     agent_memory_set_auto,
+    agent_observability_export_otel,
     agent_plugins_add_marketplace,
     agent_plugins_browse_marketplace,
     agent_plugins_install,
@@ -3098,18 +3940,24 @@ ide_command::domain!(
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_model_services,
+    agent_set_model_services,
+    agent_test_model_service,
+    agent_test_model,
     agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
+    agent_rename_batch,
     agent_respond,
     agent_resume_all_interrupted,
     agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
+    agent_session_observability,
     agent_session_schedule_create,
     agent_session_schedule_delete,
     agent_session_schedule_run_now,
@@ -3131,6 +3979,7 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_subscribe_mobile,
     agent_swarm_available,
     agent_swarm_get,
     agent_swarm_list,
@@ -3143,4 +3992,5 @@ ide_command::domain!(
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,
+    agent_workspace_observability,
 );

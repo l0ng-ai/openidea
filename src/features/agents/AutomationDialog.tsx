@@ -17,25 +17,42 @@ import type {
   Branch,
   Isolation,
 } from "@/bindings";
+import { useMarkupHtml } from "@/editor/lsp/markdown";
+import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
-import { Button, Checkbox, Dialog, Icon, Input, Select, T, type SelectOption } from "@/ui";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  Icon,
+  Input,
+  SegmentedControl,
+  Select,
+  selectableText,
+  T,
+  type SelectOption,
+} from "@/ui";
+import { useWorkbenchSlots } from "@/workbench/contributions";
+import { ErrorBoundary, Slot } from "@/workbench/ErrorBoundary";
 import { ConfigPickers } from "./ConfigPickers";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
-import { isPerModelOption, isPerModelOptionId } from "./composerModel";
+import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL } from "./composerModel";
 import {
   closeAutomationDialog,
+  confirmDiscardAutomationPrompt,
   defaultAutomationsBackend,
   formatShortTimestamp,
   refreshAutomations,
+  setAutomationPrompt,
   triggersEqual,
   useAutomations,
   type AutomationsBackend,
 } from "./automationsModel";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
 import { draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
@@ -102,6 +119,7 @@ const EXCLUDED_AUTOMATION_OPTION_IDS = new Set([
   "approval",
   "approval_policy",
   "openidea.cursor.approval",
+  TASK_ONLY_APPROVAL,
 ]);
 
 function isExcludedAutomationOption(opt: Pick<AgentConfigOption, "id" | "category">): boolean {
@@ -195,6 +213,76 @@ export function AutomationDialog({ backend = defaultAutomationsBackend }: { back
   return <AutomationDialogBody key={formKey} backend={backend} />;
 }
 
+function PromptPreview({ text }: { text: string }) {
+  const tx = useTx();
+  const html = useMarkupHtml({ kind: "markdown", value: text }, true);
+  return (
+    <div
+      className={clsx(styles.promptPreview, selectableText)}
+      role="document"
+      aria-label={tx("Prompt preview")}
+      tabIndex={0}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+function PromptContent({ preview }: { preview: boolean }) {
+  const tx = useTx();
+  const text = useAutomations((s) => s.draftPrompt);
+  return (
+    <div className={styles.promptContent}>
+      <textarea
+        id="automation-prompt-input"
+        hidden={preview}
+        className={styles.promptTextarea}
+        value={text}
+        onChange={(e) => setAutomationPrompt(e.target.value)}
+        placeholder={tx("Describe what the agent should inspect, verify, or report on each run…")}
+      />
+      {preview && <PromptPreview text={text || tx("Enter instructions for the agent.")} />}
+    </div>
+  );
+}
+
+export function AutomationPromptEditor() {
+  const tx = useTx();
+  const Editor = useWorkbenchSlots((s) => s.markdownDraftEditor);
+  const [initialValue] = useState(() => useAutomations.getState().draftPrompt);
+  const back = (
+    <Button
+      icon="arrow-left"
+      variant="ghost"
+      size="small"
+      onClick={() => void executeAction("agents.backToAutomation")}
+    >
+      <T>Back to Automation</T>
+    </Button>
+  );
+  const unavailable = (
+    <>
+      {back}
+      <div role="alert">{tx("Could not open the prompt editor.")}</div>
+    </>
+  );
+  if (!Editor) return unavailable;
+  return (
+    <ErrorBoundary name="automation prompt" fallback={unavailable}>
+      <Slot
+        component={Editor}
+        initialValue={initialValue}
+        onChange={setAutomationPrompt}
+        ariaLabel={tx("Prompt Instructions")}
+      >
+        {back}
+        <span className={styles.fieldHint}>
+          <T>Draft only. Save in the automation dialog.</T>
+        </span>
+      </Slot>
+    </ErrorBoundary>
+  );
+}
+
 function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const tx = useTx();
   const agentSettings = useAgentSettings();
@@ -208,9 +296,11 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const defaultRoot = project?.root ?? "";
   const fallbackProvider = providers[0]?.id ?? draftProvider ?? "claude";
 
-  const [name, setName] = useState(() => editing?.name ?? (dialog.prefillName || ""));
+  const name = useAutomations((s) => s.draftName);
   const [enabled, setEnabled] = useState(() => editing?.enabled ?? true);
-  const [promptText, setPromptText] = useState(() => editing?.prompt.text ?? (dialog.prefillPrompt || ""));
+  const promptEditor = useAutomations((s) => s.promptEditor);
+  const canOpenEditor = useWorkbenchSlots((s) => !!s.markdownDraftEditor);
+  const [promptMode, setPromptMode] = useState<"edit" | "preview">("edit");
   const [workspaceMode, setWorkspaceMode] = useState<"project" | "chatOnly">(() => {
     if (editing) return editing.workspace.kind === "chatOnly" ? "chatOnly" : "project";
     return defaultRoot ? "project" : "chatOnly";
@@ -571,11 +661,13 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   };
 
   const handleSave = async () => {
+    const promptText = useAutomations.getState().draftPrompt;
     if (!name.trim()) {
       setSaveError(tx("Enter a name for the automation."));
       return;
     }
     if (!promptText.trim()) {
+      setPromptMode("edit");
       setSaveError(tx("Enter instructions for the agent."));
       return;
     }
@@ -623,7 +715,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         id: editing?.id ?? null,
         name: name.trim(),
         enabled,
-        prompt: { text: promptText.trim(), files: [], images: [] },
+        prompt: { text: promptText, files: [], images: [] },
         workspace:
           workspaceMode === "chatOnly" || !projectRoot
             ? { kind: "chatOnly" }
@@ -659,8 +751,11 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
 
   return (
     <Dialog
-      open={dialog.open}
-      onClose={closeAutomationDialog}
+      open={dialog.open && promptEditor !== "tab"}
+      restoreFocus={() => useAutomations.getState().promptEditor !== "tab"}
+      onClose={async () => {
+        if (promptEditor === "inline" || (await confirmDiscardAutomationPrompt())) closeAutomationDialog();
+      }}
       title={editing ? tx("Edit Automation") : tx("New Automation")}
       width={560}
       maxHeight={760}
@@ -692,7 +787,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             <Input
               id="automation-name-input"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => useAutomations.setState({ draftName: e.target.value })}
               placeholder="Morning PR & CI Triage"
             />
           </div>
@@ -711,17 +806,36 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         </div>
 
         <div className={styles.fieldGroup}>
-          <label className={styles.fieldLabel} htmlFor="automation-prompt-input">
-            <T>Prompt Instructions</T>
-          </label>
+          <div className={styles.promptHeader}>
+            <label className={styles.fieldLabel} htmlFor="automation-prompt-input">
+              <T>Prompt Instructions</T>
+            </label>
+            <div className={styles.promptActions}>
+              <SegmentedControl
+                aria-label="Prompt view"
+                options={[
+                  { value: "edit", label: "Edit" },
+                  { value: "preview", label: "Preview" },
+                ]}
+                value={promptMode}
+                onChange={setPromptMode}
+              />
+              {canOpenEditor && (
+                <Button
+                  variant="ghost"
+                  size="small"
+                  icon="edit-source"
+                  disabled={saving}
+                  data-autofocus={promptEditor === "returned" ? "" : undefined}
+                  onClick={() => void executeAction("agents.openAutomationPrompt")}
+                >
+                  <T>Open in Editor</T>
+                </Button>
+              )}
+            </div>
+          </div>
           <div className={styles.promptBox}>
-            <textarea
-              id="automation-prompt-input"
-              className={styles.promptTextarea}
-              value={promptText}
-              onChange={(e) => setPromptText(e.target.value)}
-              placeholder={tx("Describe what the agent should inspect, verify, or report on each run…")}
-            />
+            <PromptContent preview={promptMode === "preview"} />
             <div className={styles.promptBar}>
               <ConfigPickers
                 key={providerId}

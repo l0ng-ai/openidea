@@ -118,6 +118,8 @@ export type LspPopup =
       items: ListPopupItem[];
       /** The resizable Copy Path/Reference chooser with trailing path previews. */
       layout?: "copyPath";
+      /** Stable size key for navigation targets, independent of the localized title and symbol. Defaults to declaration. */
+      targetKind?: string;
       /** Rows 1-9 get a number; typing it runs the row (IDEA's numbered popups). */
       numbered?: boolean;
       /** Compact action list, with room for icons only when a row has one. */
@@ -128,6 +130,10 @@ export type LspPopup =
       pin?: { label: string; run: () => void };
       /** Side panel for the selected row, fetched lazily; `signal` aborts when the selection moves. */
       preview?: (item: ListPopupItem, signal: AbortSignal) => Promise<ListPreview | null>;
+      /** Whether `preview` has anything for the row (default: yes); other rows never open the side panel. */
+      hasPreview?: (item: ListPopupItem) => boolean;
+      /** What previews are computed from, e.g. the document: shown ones are reused until it changes. */
+      previewSource?: () => unknown;
       themeClasses?: string;
       /** Runs when the popup goes away (closed, replaced or a row ran). */
       onClose?: () => void;

@@ -197,7 +197,7 @@ formatter = { tool = "prettier", parser = "typescript", range = true }
 path = "languages/solidity.toml"
 ```
 
-定义里启动的每个程序（`language-servers.command`、`debugger.command`）都需要 `process:<program>` 权限；未获授权的服务器会被忽略，但语言本身仍然可用。内置定义和用户定义优先：插件不能占用它们的 id、扩展名或文件名。插件侧的写法见 [语言功能](/zh/plugins/guides/language-features)，完整示例见 [`plugins/official/solidity`](https://github.com/l0ng-ai/openidea/blob/main/plugins/official/solidity)。
+定义里启动的每个程序（`language-servers.command`、`debugger.command`）都需要 `process:<program>` 权限；未获授权的服务器会被忽略，但语言本身仍然可用。内置定义和用户定义优先：插件不能占用它们的 id、扩展名或文件名。插件侧的写法见 [语言功能](/zh/plugins/guides/language-features)。
 
 ## 添加内置语言
 

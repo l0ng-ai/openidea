@@ -137,3 +137,24 @@
 :global(:root[data-menu-icons="off"]) .icon[data-menu-icon] > * {
   display: none;
 }
+
+/* No keyboard, no shortcuts to show. */
+:global(:root[data-touch]) .shortcut {
+  display: none;
+}
+
+:global(:root[data-form-factor="phone"]) .item {
+  min-height: var(--h-button);
+  height: auto;
+  padding-block: var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:global(:root[data-form-factor="phone"]) .subArrow[data-menu-submenu-arrow] {
+  width: var(--h-list-row);
+  align-self: stretch;
+  justify-content: center;
+  align-items: center;
+}

@@ -28,6 +28,22 @@ const query = (value: string) => fireEvent.change(screen.getByRole("textbox"), {
 const key = (key: string, target = list()) => fireEvent.keyDown(target, { key });
 
 describe("Select", () => {
+  it("lists names containing the query before loose subsequence matches, then picks the first with Enter (#10304)", () => {
+    const branches = [
+      "origin/feature-a-20240830-15615",
+      "origin/feature-b-25916-20830",
+      "origin/feature-c-20260814-25030",
+    ].map((name) => ({ value: name, label: name }));
+    const changed = setup(true, branches);
+    query("20830");
+    expect(labels()).toEqual([
+      "origin/feature-b-25916-20830",
+      "origin/feature-a-20240830-15615",
+      "origin/feature-c-20260814-25030",
+    ]);
+    key("Enter", screen.getByRole("textbox"));
+    expect(changed).toHaveBeenCalledExactlyOnceWith("origin/feature-b-25916-20830");
+  });
   it("focuses the search input when opened", async () => {
     setup();
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());
@@ -91,6 +107,17 @@ describe("Select", () => {
     ]);
     query("beam");
     expect(labels()).toEqual(["Beam", "Beta amber"]);
+  });
+  // #9327: a loose subsequence ran over the detail and provider text too, so "neon" also matched
+  // models whose description merely contains n…e…o…n in order.
+  it("fuzzily matches the model name only, not its description or provider", () => {
+    setup(true, [
+      { value: "acme", label: "Acme", section: true },
+      { value: "acme/nano", label: "Nano Editor", detail: "open-beta", keywords: "acme" },
+      { value: "acme/neon", label: "Gemini 4 Neon", detail: "gemini-4-neon", keywords: "acme" },
+    ]);
+    query("neon");
+    expect(labels()).toEqual(["Gemini 4 Neongemini-4-neon"]);
   });
   it("keeps non-searchable type-ahead prefix-only and shows every option", () => {
     const changed = setup(false);

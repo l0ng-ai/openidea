@@ -3,7 +3,7 @@ use super::translate::{
     self, EventTranslator, UsageSnapshot, context_usage_from_attribution, context_usage_from_context_info,
     context_usage_from_snapshot,
 };
-use super::{acp_args, acp_fallback_spec, attach, headless_args};
+use super::{acp_args, acp_fallback_spec, attach, build_prompt_payload, headless_args};
 use crate::config;
 use crate::model::{AgentContextCategory, AgentContextUsage};
 use crate::provider::Driver;
@@ -116,6 +116,15 @@ fn sample_price_units() -> Value {
 }
 
 #[test]
+fn main_loop_state_tracks_starts_and_terminal_events() {
+    assert_eq!(super::main_loop_state("assistant.turn_start"), Some("running"));
+    for event in ["assistant.idle", "session.idle", "session.error", "session.autopilot_stopped"] {
+        assert_eq!(super::main_loop_state(event), Some("idle"));
+    }
+    assert_eq!(super::main_loop_state("assistant.message_delta"), None);
+}
+
+#[test]
 fn resolves_copilot_home_from_agent_env_or_user_home() {
     // Absolute on every platform: `/home/test` has no drive on Windows.
     let home_dir = std::env::temp_dir().join("copilot-home-test");
@@ -217,7 +226,7 @@ fn parses_tiered_context_windows_pricing_and_uses_copilots_own_defaults() {
     assert_eq!(gemini.default_effort(None), Some("medium"));
     assert_eq!(gemini.default_context_tier(None), Some("default"));
     assert_eq!(
-        gemini.context_tiers.iter().map(|t| (t.id, t.label.as_str(), t.tokens)).collect::<Vec<_>>(),
+        gemini.context_tiers.iter().map(|t| (t.id.as_str(), t.label.as_str(), t.tokens)).collect::<Vec<_>>(),
         [("default", "200K", 200_000), ("long_context", "1M", 1_000_000)]
     );
     let pricing = gemini.pricing.as_ref().unwrap();
@@ -392,7 +401,7 @@ fn parses_headless_sdk_models_list_flat_token_prices_and_single_tier_models() {
     let catalog = models::parse_catalog(&sdk_list, Some(&units));
     let carbon = catalog.iter().find(|m| m.id == "gemini-4-carbon").unwrap();
     assert_eq!(
-        carbon.context_tiers.iter().map(|t| (t.id, t.label.as_str())).collect::<Vec<_>>(),
+        carbon.context_tiers.iter().map(|t| (t.id.as_str(), t.label.as_str())).collect::<Vec<_>>(),
         [("default", "200K"), ("long_context", "1M")]
     );
     let cp = carbon.pricing.as_ref().unwrap();
@@ -401,7 +410,7 @@ fn parses_headless_sdk_models_list_flat_token_prices_and_single_tier_models() {
 
     let sol = catalog.iter().find(|m| m.id == "gpt-6-sol").unwrap();
     assert_eq!(
-        sol.context_tiers.iter().map(|t| (t.id, t.label.as_str())).collect::<Vec<_>>(),
+        sol.context_tiers.iter().map(|t| (t.id.as_str(), t.label.as_str())).collect::<Vec<_>>(),
         [("default", "272K"), ("long_context", "1M")]
     );
 
@@ -858,7 +867,7 @@ async fn shim_forwards_disabled_mcp_servers_on_create_and_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_ends_a_turn_left_running_only_by_background_shells() {
+async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     let server =
         Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: true });
     let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
@@ -919,6 +928,38 @@ async fn stop_ends_a_turn_left_running_only_by_background_shells() {
     let res = tokio::time::timeout(Duration::from_secs(5), turn).await.unwrap().unwrap().unwrap();
     assert_eq!(res["stopReason"], "cancelled");
     assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
+
+    // When the shell wakes the main loop, there is no prompt left to cancel.
+    let peer = server.peer.get().unwrap();
+    let event = |kind: &str| {
+        peer.notify("session.event", copilot_event("cop-sess-1", json!({"type": kind, "data": {}}))).unwrap();
+    };
+    let wait = async |state: &str| {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !updates
+                .0
+                .lock()
+                .iter()
+                .any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == state)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    event("assistant.turn_start");
+    wait("running").await;
+    client.notify("session/cancel", json!({ "sessionId": "cop-sess-1" })).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server.calls.lock().iter().any(|(m, p)| m == "session.abort" && p["sessionId"] == "cop-sess-1") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Stop must abort the autonomous turn");
+    event("session.idle");
+    wait("idle").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1235,4 +1276,906 @@ fn available_commands_preserves_input_choices() {
         parsed[1].choices,
         vec![crate::AgentCommandChoice { name: "run".into(), description: "Consolidate now".into() }]
     );
+}
+
+#[test]
+fn catalog_data_roundtrips_models_efforts_context_tiers_and_pricing() {
+    let entries = models::parse_catalog(&sample_models_list(), Some(&sample_price_units()));
+    let defaults = UserDefaults::default();
+    let settings = Settings::new(&entries, &defaults);
+    let saved = crate::catalogs::CatalogData {
+        config: config::options_of(&json!({ "configOptions": models::config_options(&entries, &settings) })),
+        thought_levels: models::per_model_options(&entries, &defaults)
+            .into_iter()
+            .map(|(id, opts)| {
+                let parsed =
+                    if opts.is_empty() { Vec::new() } else { config::options_of(&json!({ "configOptions": opts })) };
+                (id, parsed)
+            })
+            .collect(),
+        refreshed_at_ms: None,
+    };
+
+    let restored = models::entries_from_catalog_data(&saved);
+    assert_eq!(
+        restored.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        entries.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()
+    );
+    let restored_sol = restored.iter().find(|m| m.id == "gpt-5.6-sol").unwrap();
+    let orig_sol = entries.iter().find(|m| m.id == "gpt-5.6-sol").unwrap();
+    assert_eq!(restored_sol.name, orig_sol.name);
+    assert_eq!(restored_sol.description, orig_sol.description);
+    assert_eq!(restored_sol.efforts, orig_sol.efforts);
+    assert_eq!(restored_sol.default_effort, orig_sol.default_effort);
+    assert_eq!(restored_sol.context_tiers, orig_sol.context_tiers);
+    assert_eq!(restored_sol.default_context_tokens, orig_sol.default_context_tokens);
+    assert_eq!(restored_sol.max_context_tokens, orig_sol.max_context_tokens);
+    assert_eq!(restored_sol.pricing, orig_sol.pricing);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_session_uses_cached_catalog_without_calling_models_list() {
+    struct NoModelsServer {
+        models_calls: Mutex<usize>,
+    }
+
+    impl Handler for NoModelsServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            match method {
+                "connect" => Ok(json!({ "version": "1.0.124" })),
+                "models.list" | "models.listTokenPriceUnits" => {
+                    *self.models_calls.lock() += 1;
+                    Err((codes::INTERNAL_ERROR, "network error: ETIMEDOUT".into()))
+                }
+                "user.settings.get" => Ok(json!({ "settings": {} })),
+                "commands.list" => Ok(json!({ "commands": [] })),
+                "skills.discover" => Ok(json!({ "skills": [] })),
+                "session.resume" => Ok(json!({ "sessionId": params["sessionId"] })),
+                "session.model.getCurrent" => Ok(json!({
+                    "modelId": "gpt-5.6-sol",
+                    "reasoningEffort": "high",
+                    "contextTier": "long_context",
+                })),
+                "session.getMessages" => Ok(json!({ "events": [] })),
+                "session.usage.getMetrics" => Ok(json!({})),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    let cache = Arc::new(super::CatalogCache::default());
+    let key = "test-cache-fresh-resume-key".to_owned();
+    let entries = Arc::new(models::parse_catalog(&sample_models_list(), Some(&sample_price_units())));
+    cache.store(&key, entries);
+    let fetched_before = cache.get(&key).unwrap().fetched_at;
+
+    let server = Arc::new(NoModelsServer { models_calls: Mutex::new(0) });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let srv_peer_slot = Arc::new(Mutex::new(None));
+    let srv_peer_slot_c = srv_peer_slot.clone();
+    let srv_clone = server.clone();
+    let client = super::attach_with_context(updates, Vec::new(), Some(key.clone()), cache.clone(), move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        *srv_peer_slot_c.lock() = Some(Peer::connect_framed(br, bw, srv_clone, Framing::ContentLength));
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let loaded: Value = client
+        .request("session/load", json!({ "sessionId": "cop-cached-1", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    assert_eq!(loaded["sessionId"], "cop-cached-1");
+    assert_eq!(*server.models_calls.lock(), 0, "resume_session must not call models.list on a fresh cache hit");
+
+    let opts = config::options_of(&loaded);
+    assert_eq!(opts.iter().find(|o| o.id == "model").unwrap().current.as_deref(), Some("gpt-5.6-sol"));
+    assert_eq!(opts.iter().find(|o| o.id == "reasoning_effort").unwrap().current.as_deref(), Some("high"));
+    assert_eq!(opts.iter().find(|o| o.id == "context_tier").unwrap().current.as_deref(), Some("long_context"));
+    assert_eq!(cache.get(&key).unwrap().fetched_at, fetched_before, "reading a cached catalog must not extend its TTL");
+}
+
+#[test]
+fn fallback_for_rpc_error_treats_rate_limits_and_data_timeouts_as_transient() {
+    let rate_limit = ide_jsonrpc::RpcError::Server {
+        code: codes::INTERNAL_ERROR,
+        message: "HTTP 429 Too Many Requests".into(),
+        data: None,
+    };
+    assert_eq!(super::fallback_for_rpc_error(&rate_limit, true), super::AcpFallback::None);
+
+    let data_rate_limit = ide_jsonrpc::RpcError::Server {
+        code: codes::INTERNAL_ERROR,
+        message: "Internal error".into(),
+        data: Some(json!({ "details": "upstream rate limit exceeded (429)" })),
+    };
+    assert_eq!(super::fallback_for_rpc_error(&data_rate_limit, true), super::AcpFallback::None);
+
+    let data_timeout = ide_jsonrpc::RpcError::Server {
+        code: codes::INTERNAL_ERROR,
+        message: "Internal error".into(),
+        data: Some(json!({ "details": "upstream request timed out" })),
+    };
+    assert_eq!(super::fallback_for_rpc_error(&data_timeout, true), super::AcpFallback::None);
+
+    let proto =
+        ide_jsonrpc::RpcError::Server { code: codes::METHOD_NOT_FOUND, message: "Method not found".into(), data: None };
+    assert_eq!(super::fallback_for_rpc_error(&proto, true), super::AcpFallback::Sticky);
+}
+
+#[test]
+fn parse_token_label_and_custom_context_tiers_roundtrip() {
+    assert_eq!(models::parse_token_label("200K"), Some(200_000));
+    assert_eq!(models::parse_token_label("1M"), Some(1_000_000));
+    assert_eq!(models::parse_token_label("1.5M tokens"), Some(1_500_000));
+    assert_eq!(models::parse_token_label("128k ctx"), Some(128_000));
+    assert_eq!(models::parse_token_label("GPT-4 128K"), Some(128_000));
+    assert_eq!(models::parse_token_label("1,000,000"), Some(1_000_000));
+    assert_eq!(models::parse_token_label("custom"), None);
+
+    let saved = crate::catalogs::CatalogData {
+        config: config::options_of(&json!({
+            "configOptions": [{
+                "id": MODEL,
+                "name": "Model",
+                "category": MODEL,
+                "currentValue": "custom-m",
+                "options": [{ "value": "custom-m", "name": "Custom Model" }]
+            }]
+        })),
+        thought_levels: [(
+            "custom-m".into(),
+            config::options_of(&json!({
+                "configOptions": [{
+                    "id": CONTEXT_TIER,
+                    "name": "Context Size",
+                    "category": CONTEXT_TIER,
+                    "currentValue": "default",
+                    "options": [
+                        { "value": "default", "name": "200K", "description": "Standard tier" },
+                        { "value": "extended", "name": "Extended", "description": "Future custom tier" }
+                    ]
+                }]
+            })),
+        )]
+        .into_iter()
+        .collect(),
+        refreshed_at_ms: None,
+    };
+    let restored = models::entries_from_catalog_data(&saved);
+    let m = restored.iter().find(|e| e.id == "custom-m").unwrap();
+    assert_eq!(m.context_tiers.len(), 2);
+    assert_eq!(m.context_tiers[0].description, "Standard tier");
+    assert_eq!(m.context_tiers[1].id, "extended");
+    assert_eq!(m.context_tiers[1].tokens, 0);
+    assert_eq!(m.context_tiers[1].description, "Future custom tier");
+    assert_eq!(m.context_tokens(Some("extended")), Some(200_000));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_session_background_refresh_updates_all_concurrently_resumed_sessions() {
+    struct CollectSessionUpdates(Mutex<Vec<(String, Value)>>);
+
+    impl Handler for CollectSessionUpdates {
+        fn on_notification(&self, method: &str, params: Value) {
+            if method == "session/update"
+                && let Some(sid) = params["sessionId"].as_str()
+            {
+                self.0.lock().push((sid.to_owned(), params["update"].clone()));
+            }
+        }
+
+        fn on_request(&self, method: &str, _params: Value) -> Result<Value, (i64, String)> {
+            Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}")))
+        }
+    }
+
+    struct DelayedServer {
+        models_calls: Mutex<usize>,
+    }
+
+    impl Handler for DelayedServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            match method {
+                "connect" => Ok(json!({ "version": "1.0.124" })),
+                "models.list" => {
+                    *self.models_calls.lock() += 1;
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(sample_models_list())
+                }
+                "models.listTokenPriceUnits" => Ok(sample_price_units()),
+                "user.settings.get" => Ok(json!({ "settings": {} })),
+                "commands.list" => Ok(json!({ "commands": [] })),
+                "skills.discover" => Ok(json!({ "skills": [] })),
+                "session.resume" => Ok(json!({ "sessionId": params["sessionId"] })),
+                "session.model.getCurrent" => Ok(json!({
+                    "modelId": "gpt-5.6-sol",
+                    "reasoningEffort": "high",
+                    "contextTier": "long_context",
+                })),
+                "session.getMessages" => Ok(json!({ "events": [] })),
+                "session.usage.getMetrics" => Ok(json!({})),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    let cache = Arc::new(super::CatalogCache::default());
+    let key = "test-cache-multi-session-refresh-key".to_owned();
+    let stale_only = models::parse_catalog(
+        &json!({
+            "models": [{
+                "id": "gemini-4-carbon",
+                "name": "Gemini 4 Carbon",
+                "supportedReasoningEfforts": ["low", "medium", "high"],
+                "defaultReasoningEffort": "medium"
+            }]
+        }),
+        None,
+    );
+    cache.insert_stale(key.clone(), Arc::new(stale_only));
+
+    let server = Arc::new(DelayedServer { models_calls: Mutex::new(0) });
+    let updates = Arc::new(CollectSessionUpdates(Mutex::new(Vec::new())));
+    let srv_peer_slot = Arc::new(Mutex::new(None));
+    let srv_peer_slot_c = srv_peer_slot.clone();
+    let srv_clone = server.clone();
+    let client =
+        super::attach_with_context(updates.clone(), Vec::new(), Some(key.clone()), cache.clone(), move |events| {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            *srv_peer_slot_c.lock() = Some(Peer::connect_framed(br, bw, srv_clone, Framing::ContentLength));
+            Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+        })
+        .unwrap();
+
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let _: Value = client
+        .request("session/load", json!({ "sessionId": "cop-stale-a", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let _: Value = client
+        .request("session/load", json!({ "sessionId": "cop-stale-b", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+
+    let mut seen_a = false;
+    let mut seen_b = false;
+    for _ in 0..100 {
+        {
+            let list = updates.0.lock();
+            seen_a = list.iter().any(|(sid, u)| sid == "cop-stale-a" && u["sessionUpdate"] == "config_option_update");
+            seen_b = list.iter().any(|(sid, u)| sid == "cop-stale-b" && u["sessionUpdate"] == "config_option_update");
+        }
+        if seen_a && seen_b {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(seen_a, "first resumed session must receive config_option_update");
+    assert!(seen_b, "second resumed session queued during refresh must also receive config_option_update");
+    assert_eq!(*server.models_calls.lock(), 1, "both sessions must share a single background models.list call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_session_with_stale_cache_returns_immediately_and_refreshes_in_background() {
+    struct DelayedRefreshServer {
+        models_calls: Mutex<usize>,
+    }
+
+    impl Handler for DelayedRefreshServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            match method {
+                "connect" => Ok(json!({ "version": "1.0.124" })),
+                "models.list" => {
+                    *self.models_calls.lock() += 1;
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(sample_models_list())
+                }
+                "models.listTokenPriceUnits" => Ok(sample_price_units()),
+                "user.settings.get" => Ok(json!({ "settings": {} })),
+                "commands.list" => Ok(json!({ "commands": [] })),
+                "skills.discover" => Ok(json!({ "skills": [] })),
+                "session.resume" => Ok(json!({ "sessionId": params["sessionId"] })),
+                "session.model.getCurrent" => Ok(json!({
+                    "modelId": "gpt-5.6-sol",
+                    "reasoningEffort": "max",
+                    "contextTier": "long_context",
+                })),
+                "session.getMessages" => Ok(json!({ "events": [] })),
+                "session.usage.getMetrics" => Ok(json!({})),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    // Seed a stale catalog missing `gpt-5.6-sol` (simulating a cold-start `models.json` entry).
+    let cache = Arc::new(super::CatalogCache::default());
+    let key = "test-cache-stale-resume-key".to_owned();
+    let stale_only = models::parse_catalog(
+        &json!({
+            "models": [{
+                "id": "gemini-4-carbon",
+                "name": "Gemini 4 Carbon",
+                "supportedReasoningEfforts": ["low", "medium", "high"],
+                "defaultReasoningEffort": "medium"
+            }]
+        }),
+        None,
+    );
+    cache.insert_stale(key.clone(), Arc::new(stale_only));
+
+    let server = Arc::new(DelayedRefreshServer { models_calls: Mutex::new(0) });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let srv_peer_slot = Arc::new(Mutex::new(None));
+    let srv_peer_slot_c = srv_peer_slot.clone();
+    let srv_clone = server.clone();
+    let client =
+        super::attach_with_context(updates.clone(), Vec::new(), Some(key.clone()), cache.clone(), move |events| {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            *srv_peer_slot_c.lock() = Some(Peer::connect_framed(br, bw, srv_clone, Framing::ContentLength));
+            Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+        })
+        .unwrap();
+
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let started = std::time::Instant::now();
+    let loaded: Value = client
+        .request("session/load", json!({ "sessionId": "cop-stale-1", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(75),
+        "session/load should not wait for delayed models.list refresh (took {elapsed:?})"
+    );
+    let initial_opts = config::options_of(&loaded);
+    assert_eq!(initial_opts.iter().find(|o| o.id == "model").unwrap().current.as_deref(), Some("gpt-5.6-sol"));
+
+    // Wait for the background refresh to publish `config_option_update` with the full catalog.
+    let mut refreshed = None;
+    for _ in 0..100 {
+        refreshed = updates.0.lock().iter().find(|u| u["sessionUpdate"] == "config_option_update").cloned();
+        if refreshed.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let refreshed = refreshed.expect("expected background config_option_update");
+    let opts = config::options_of(&refreshed);
+    assert_eq!(opts.iter().find(|o| o.id == "model").unwrap().current.as_deref(), Some("gpt-5.6-sol"));
+    assert_eq!(opts.iter().find(|o| o.id == "reasoning_effort").unwrap().current.as_deref(), Some("max"));
+    assert_eq!(opts.iter().find(|o| o.id == "context_tier").unwrap().current.as_deref(), Some("long_context"));
+    assert_eq!(*server.models_calls.lock(), 1);
+    assert!(cache.get(&key).is_some_and(|c| c.is_fresh()));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discover_timeout_and_transient_network_errors_never_request_sticky_acp_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let make_script = |name: &str, body: &str| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::provider::ProviderSpec {
+            id: "copilot".into(),
+            name: "GitHub Copilot".into(),
+            driver: Driver::Copilot,
+            command: path.to_string_lossy().into_owned(),
+            managed_cli: None,
+            args: vec!["--headless".into(), "--no-auto-update".into(), "--stdio".into()],
+            additional_args_len: 0,
+            service: None,
+            env: Vec::new(),
+            login_hint: String::new(),
+            source: crate::AgentSource::Builtin,
+            base: None,
+        }
+    };
+
+    // 1. Handshake (`connect`) succeeds, then `models.list` stalls past timeout -> `AcpFallback::None`.
+    let stalled_models = make_script(
+        "copilot-stalled-models",
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+def send(obj):
+    data = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data)
+    sys.stdout.buffer.flush()
+
+while True:
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1].strip())
+    if length is None:
+        continue
+    msg = json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+    if msg.get("method") == "connect":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"version": "1.0.124"}})
+    elif msg.get("method") == "models.list":
+        time.sleep(10)
+"#,
+    );
+    let cache = Arc::new(super::CatalogCache::default());
+    let err = super::discover_with_timeout(
+        stalled_models,
+        tmp.path().to_path_buf(),
+        cache.clone(),
+        Duration::from_millis(500),
+    )
+    .await
+    .err()
+    .expect("expected timeout");
+    assert_eq!(err.acp_fallback, super::AcpFallback::None);
+
+    // 2. Binary stalls before `connect` responds -> `AcpFallback::Once` (never `Sticky`).
+    let stalled_handshake =
+        make_script("copilot-stalled-handshake", "#!/usr/bin/env python3\nimport time\ntime.sleep(10)\n");
+    let err = super::discover_with_timeout(
+        stalled_handshake,
+        tmp.path().to_path_buf(),
+        cache.clone(),
+        Duration::from_millis(500),
+    )
+    .await
+    .err()
+    .expect("expected timeout");
+    assert_eq!(err.acp_fallback, super::AcpFallback::Once);
+
+    // 3. Handshake succeeds, then `models.list` fails with ETIMEDOUT -> `AcpFallback::None`.
+    let transient_net = make_script(
+        "copilot-transient-net",
+        r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    data = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data)
+    sys.stdout.buffer.flush()
+
+while True:
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1].strip())
+    if length is None:
+        continue
+    msg = json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+    if msg.get("method") == "connect":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"version": "1.0.124"}})
+    elif msg.get("method") == "models.list":
+        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": "network error: ETIMEDOUT"}})
+"#,
+    );
+    let err = super::discover_with_timeout(transient_net, tmp.path().to_path_buf(), cache, Duration::from_secs(3))
+        .await
+        .err()
+        .expect("expected transient network error");
+    assert_eq!(err.acp_fallback, super::AcpFallback::None);
+}
+
+#[test]
+fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut apply = |tr: &mut EventTranslator, event: Value, now: f64| {
+        for (session, update) in tr.translate("s1", &event, None).updates {
+            conversation.apply(Some(session.as_str()), &update, now);
+        }
+    };
+    let start = |call: &str, name: &str| {
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": call,
+            "arguments": { "name": name, "description": "Find the parser", "prompt": "Look for it" } } })
+    };
+    apply(&mut tr, start("c1", "explore"), 1.0);
+    apply(
+        &mut tr,
+        json!({ "type": "subagent.started", "data": { "toolCallId": "c1", "agentDisplayName": "Explore" } }),
+        2.0,
+    );
+    apply(&mut tr, start("c2", "build"), 3.0);
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": true,
+            "result": { "content": "In parser.rs" } } }),
+        4.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "subagent.failed", "data": { "toolCallId": "c2", "error": "model unavailable" } }),
+        5.0,
+    );
+
+    let cards: Vec<_> = conversation
+        .main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Subagent { title, status, error, prompt, reply, .. } => {
+                Some((title.clone(), *status, error.clone(), prompt.clone(), reply.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        vec![
+            (
+                Some("Explore".into()),
+                AgentSubagentStatus::Done,
+                None,
+                Some("Look for it".into()),
+                Some("In parser.rs".into())
+            ),
+            (
+                Some("build".into()),
+                AgentSubagentStatus::Failed,
+                Some("model unavailable".into()),
+                Some("Look for it".into()),
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
+fn native_copilot_passes_the_editor_context_block_as_text() {
+    let (text, attachments, _) = build_prompt_payload(
+        "s",
+        &[
+            json!({"type": "text", "text": "fix it"}),
+            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+                   "_meta": {"openidea": {"editorContext": true}}}),
+        ],
+    );
+    assert_eq!(text, "fix it\n\n<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>");
+    assert!(attachments.is_empty());
+}
+
+#[test]
+fn autopilot_task_complete_emits_agent_message_instead_of_tool_call() {
+    use crate::conversation::Conversation;
+    use crate::model::AgentEntry;
+
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut apply = |tr: &mut EventTranslator, event: Value, now: f64| {
+        let translated = tr.translate("s1", &event, None);
+        for (session, update) in translated.updates {
+            conversation.apply(Some(session.as_str()), &update, now);
+        }
+        translated.terminal
+    };
+
+    // Initial progress note followed by a normal read tool call, then autopilot finishes via `task_complete`.
+    apply(
+        &mut tr,
+        json!({ "type": "assistant.message", "data": { "messageId": "m1", "content": "Checking the dialog." } }),
+        1.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_start", "data": { "toolCallId": "read-1", "toolName": "view", "arguments": { "path": "/tmp/a.rs" } } }),
+        2.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_complete", "data": { "toolCallId": "read-1", "success": true, "result": { "content": "fn main() {}" } } }),
+        3.0,
+    );
+    apply(&mut tr, json!({ "type": "assistant.reasoning_delta", "data": { "deltaContent": "Ready to answer." } }), 4.0);
+    apply(
+        &mut tr,
+        json!({ "type": "assistant.message", "data": { "messageId": "m2", "content": "", "toolRequests": [{ "name": "task_complete" }] } }),
+        5.0,
+    );
+    apply(
+        &mut tr,
+        json!({
+            "type": "tool.execution_start",
+            "data": { "toolCallId": "tc-1", "toolName": "task_complete", "arguments": { "summary": "### Recommendation\nUse a Markdown editor tab." } }
+        }),
+        6.0,
+    );
+    apply(
+        &mut tr,
+        json!({
+            "type": "tool.execution_complete",
+            "data": { "toolCallId": "tc-1", "success": true, "result": { "content": "### Recommendation\nUse a Markdown editor tab." } }
+        }),
+        7.0,
+    );
+    apply(
+        &mut tr,
+        json!({
+            "type": "session.task_complete",
+            "data": { "summary": "### Recommendation\nUse a Markdown editor tab.", "success": true }
+        }),
+        8.0,
+    );
+    let terminal =
+        apply(&mut tr, json!({ "type": "session.autopilot_stopped", "data": { "reason": "task_complete" } }), 9.0);
+    assert_eq!(terminal, Some(translate::TurnTerminal::Idle { aborted: false }));
+
+    // No `task_complete` tool entry should be created; only the real `view` tool exists.
+    let tool_titles: Vec<&str> = conversation
+        .main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Tool { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_titles, vec!["Read a.rs"]);
+
+    // The final entry must be the assistant's completion summary.
+    assert_eq!(
+        conversation.main.entries.last(),
+        Some(&AgentEntry::Agent { text: "### Recommendation\nUse a Markdown editor tab.".into() })
+    );
+}
+
+#[test]
+fn autopilot_task_complete_handles_outcomes_fallbacks_non_autopilot_and_dedup() {
+    // 1. Reviewer rejects (`outcome: "continue"`) -> nothing emitted.
+    let mut tr = EventTranslator::default();
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "tool.execution_start", "data": { "toolCallId": "tc-1", "toolName": "task_complete", "arguments": { "summary": "Premature" } } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "tool.execution_complete", "data": { "toolCallId": "tc-1", "success": true, "result": { "content": "Premature" } } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "session.task_complete", "data": { "summary": "Premature", "success": false, "outcome": "continue" } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+
+    // 2. Legacy rejected event (`success: false`, no `outcome`) -> nothing emitted.
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "session.task_complete", "data": { "summary": "Rejected", "success": false } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+
+    // 3. `outcome: "blocked"` emits summary (or falls back to `reason` when summary is empty).
+    let blocked = tr.translate(
+        "s1",
+        &json!({ "type": "session.task_complete", "data": { "summary": "Waiting for approval.", "success": false, "outcome": "blocked" } }),
+        None,
+    );
+    assert_eq!(blocked.updates.len(), 1);
+    assert_eq!(blocked.updates[0].1["sessionUpdate"], "agent_message_chunk");
+    assert_eq!(blocked.updates[0].1["content"]["text"], "Waiting for approval.");
+
+    tr.reset_turn();
+    let blocked_reason = tr.translate(
+        "s1",
+        &json!({ "type": "session.task_complete", "data": { "reason": "Blocked on shell permission.", "success": false, "outcome": "blocked" } }),
+        None,
+    );
+    assert_eq!(blocked_reason.updates.len(), 1);
+    assert_eq!(blocked_reason.updates[0].1["content"]["text"], "Blocked on shell permission.");
+
+    // 4. `session.task_complete` without inline `summary` falls back to the preceding tool call's `arguments.summary`.
+    tr.reset_turn();
+    tr.translate(
+        "s1",
+        &json!({ "type": "tool.execution_start", "data": { "toolCallId": "tc-2", "toolName": "task_complete", "arguments": { "summary": "Full fallback summary." } } }),
+        None,
+    );
+    tr.translate(
+        "s1",
+        &json!({ "type": "tool.execution_complete", "data": { "toolCallId": "tc-2", "success": true, "result": { "content": "Output too large" } } }),
+        None,
+    );
+    let fallback = tr.translate(
+        "s1",
+        &json!({ "type": "session.task_complete", "data": { "success": true, "outcome": "completed" } }),
+        None,
+    );
+    assert_eq!(fallback.updates.len(), 1);
+    assert_eq!(fallback.updates[0].1["content"]["text"], "Full fallback summary.");
+
+    // 5. Non-autopilot spurious `task_complete` (no `session.task_complete`) emits nothing.
+    tr.reset_turn();
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "tool.execution_start", "data": { "toolCallId": "tc-3", "toolName": "task_complete", "arguments": { "summary": "Wrong mode" } } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "tool.execution_complete", "data": { "toolCallId": "tc-3", "success": true, "result": { "content": "This tool is not applicable in the current mode. Continue working." } } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+
+    // 6. Deduplicates verbatim tail text and separates distinct tail text with a blank line.
+    tr.reset_turn();
+    tr.translate(
+        "s1",
+        &json!({ "type": "assistant.message_delta", "data": { "messageId": "m-dup", "deltaContent": "All done." } }),
+        None,
+    );
+    assert!(
+        tr.translate(
+            "s1",
+            &json!({ "type": "session.task_complete", "data": { "summary": "All done.", "success": true } }),
+            None,
+        )
+        .updates
+        .is_empty()
+    );
+
+    tr.reset_turn();
+    tr.translate(
+        "s1",
+        &json!({ "type": "assistant.message_delta", "data": { "messageId": "m-sep", "deltaContent": "Wrapping up." } }),
+        None,
+    );
+    let separated = tr.translate(
+        "s1",
+        &json!({ "type": "session.task_complete", "data": { "summary": "Final summary.", "success": true } }),
+        None,
+    );
+    assert_eq!(separated.updates.len(), 1);
+    assert_eq!(separated.updates[0].1["content"]["text"], "\n\nFinal summary.");
+}
+
+#[test]
+fn autopilot_task_complete_replays_cleanly_in_session_history() {
+    use crate::conversation::Conversation;
+    use crate::model::AgentEntry;
+
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let history = [
+        json!({ "type": "user.message", "data": { "content": "Recommend a UX" } }),
+        json!({
+            "type": "assistant.message",
+            "data": {
+                "messageId": "m1",
+                "reasoningText": "Weighing options.",
+                "content": "",
+                "toolRequests": [{ "toolCallId": "tc-h1", "name": "task_complete" }]
+            }
+        }),
+        json!({
+            "type": "tool.execution_start",
+            "data": { "toolCallId": "tc-h1", "toolName": "task_complete", "arguments": { "summary": "Use a hybrid editor." } }
+        }),
+        json!({
+            "type": "tool.execution_complete",
+            "data": { "toolCallId": "tc-h1", "success": true, "result": { "content": "Use a hybrid editor." } }
+        }),
+        json!({
+            "type": "session.task_complete",
+            "data": { "summary": "Use a hybrid editor.", "success": true }
+        }),
+    ];
+    for (idx, event) in history.iter().enumerate() {
+        for (session, update) in tr.translate_history("s1", event, None).updates {
+            conversation.apply(Some(session.as_str()), &update, idx as f64);
+        }
+    }
+
+    assert!(!conversation.main.entries.iter().any(|e| matches!(e, AgentEntry::Tool { .. })));
+    assert!(
+        conversation
+            .main
+            .entries
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Thought { text, .. } if text == "Weighing options."))
+    );
+    assert_eq!(conversation.main.entries.last(), Some(&AgentEntry::Agent { text: "Use a hybrid editor.".into() }));
+}
+
+#[test]
+fn autopilot_task_complete_deduplicates_the_last_message_after_progress() {
+    for streamed in [false, true] {
+        let mut tr = EventTranslator::default();
+        tr.translate(
+            "s",
+            &json!({"type":"assistant.message","data":{"messageId":"p","content":"Checking.\n\n"}}),
+            None,
+        );
+        tr.translate("s", &json!({"type":"assistant.turn_start","data":{}}), None);
+        if streamed {
+            for delta in ["All ", "done."] {
+                tr.translate(
+                    "s",
+                    &json!({"type":"assistant.message_delta","data":{"messageId":"final","deltaContent":delta}}),
+                    None,
+                );
+            }
+        }
+        tr.translate(
+            "s",
+            &json!({"type":"assistant.message","data":{"messageId":"final","content":"All done."}}),
+            None,
+        );
+        let done = tr.translate(
+            "s",
+            &json!({"type":"session.task_complete","data":{"outcome":"completed","summary":"All done."}}),
+            None,
+        );
+        assert!(done.updates.is_empty(), "{:?}", done.updates);
+    }
+}
+
+#[test]
+fn task_complete_named_mcp_tool_keeps_its_timeline_entry() {
+    let mut tr = EventTranslator::default();
+    let start = tr.translate(
+        "s",
+        &json!({"type":"tool.execution_start","data":{
+            "toolCallId":"ext","toolName":"task_complete","mcpServerName":"tracker","mcpToolName":"task_complete"
+        }}),
+        None,
+    );
+    assert_eq!(start.updates.len(), 1);
+    assert_eq!(start.updates[0].1["sessionUpdate"], "tool_call");
+    let end =
+        tr.translate("s", &json!({"type":"tool.execution_complete","data":{"toolCallId":"ext","success":true}}), None);
+    assert_eq!(end.updates[0].1["sessionUpdate"], "tool_call_update");
 }

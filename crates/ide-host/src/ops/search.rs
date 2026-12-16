@@ -44,16 +44,14 @@ pub async fn search_start(
     on_event: Channel<SearchEvent>,
 ) -> IdeResult<()> {
     let project = host.project(window)?;
-    // Excluded roots (Project Structure marks and detected `target`, `node_modules`, …) and
-    // ignored names are not searched, unless the query asks for them.
-    if !query.include_excluded {
-        query.exclude.extend(project.search_excludes());
-    }
     let cancel = host.begin_request(request);
     let events = on_event.clone();
     let syntax = host.syntax();
     let summary = host
         .blocking(move || {
+            if !query.include_excluded {
+                query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
+            }
             search_project(&project, &syntax, &query, &cancel, &|file| {
                 let _ = events.send(SearchEvent::File { file });
             })
@@ -125,7 +123,7 @@ pub(crate) fn search_project(
             remaining.exclude = rebase_masks(&query.exclude, prefix);
             // An attached project's own excluded folders: the project's were rebased away.
             if !query.include_excluded && project.member_excludes.read().contains_key(dir) {
-                remaining.exclude.extend(project.search_excludes_in(dir));
+                remaining.exclude.extend(project.search_excludes_for(dir, &query.scope));
             }
             // Only paths elsewhere were asked for.
             if remaining.include.is_empty() && !query.include.is_empty() {
@@ -174,11 +172,15 @@ pub(crate) fn rebase_masks(masks: &[String], prefix: &str) -> Vec<String> {
                 .filter(|m| !m.is_empty())
                 .filter_map(|mask| {
                     let (negated, body) = mask.strip_prefix('!').map_or(("", mask), |b| ("!", b.trim()));
-                    let body = body.trim_start_matches("./").trim_start_matches('/');
-                    if !body.contains('/') || body.starts_with("**/") {
+                    let body = body.trim_start_matches("./");
+                    // `/name` is a path from the root (an excluded file there), not a name anywhere.
+                    let anchored = body.starts_with('/');
+                    let body = body.trim_start_matches('/');
+                    if !anchored && (!body.contains('/') || body.starts_with("**/")) {
                         return Some(mask.to_owned());
                     }
-                    body.strip_prefix(&prefix).map(|rest| format!("{negated}{rest}"))
+                    let anchor = if anchored { "/" } else { "" };
+                    body.strip_prefix(&prefix).map(|rest| format!("{negated}{anchor}{rest}"))
                 })
                 .collect();
             (!kept.is_empty()).then(|| kept.join(","))
@@ -198,6 +200,9 @@ mod tests {
         let masks = vec![".wt/a/src/**, src/**".into(), "*.rs".into(), "!.wt/a/out/**".into(), "**/build/**".into()];
         assert_eq!(super::rebase_masks(&masks, ".wt/a"), ["src/**", "*.rs", "!out/**", "**/build/**"]);
         assert_eq!(super::rebase_masks(&["src/**".into()], ".wt/a"), Vec::<String>::new());
+        // An excluded file is a path from the root: it follows the root, never a name anywhere.
+        let files = vec!["/package-lock.json".into(), "/.wt/a/package-lock.json".into(), "/.wt/a/gen/x.json".into()];
+        assert_eq!(super::rebase_masks(&files, ".wt/a"), ["/package-lock.json", "/gen/x.json"]);
     }
 }
 

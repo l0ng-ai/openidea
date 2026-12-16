@@ -1,0 +1,647 @@
+//! The pipeline client against a mock loopback HTTP server and the compiler error parser.
+use super::*;
+use ide_core::EventSink;
+use std::collections::VecDeque;
+use std::net::{Shutdown, TcpListener};
+
+struct MockState {
+    token: String,
+    status: Value,
+    recompile_trigger: Value,
+    recompile_statuses: VecDeque<Value>,
+    last_recompile_status: Value,
+    requests: Vec<Value>,
+    authorizations: Vec<String>,
+    drop_trigger: bool,
+    drop_status_responses: usize,
+    chunked: bool,
+}
+
+struct MockServer {
+    port: u16,
+    token: String,
+    state: Arc<Mutex<MockState>>,
+    stop: CancellationToken,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockServer {
+    fn start(root: &Path) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let token = "secret-token".to_owned();
+        let state = Arc::new(Mutex::new(MockState {
+            token: token.clone(),
+            status: json!({
+                "status": "ready",
+                "compiling": false,
+                "domainReloadInProgress": false,
+                "playMode": "stopped",
+                "projectPath": root.to_string_lossy(),
+            }),
+            recompile_trigger: json!({"success": true, "result": {"status": "compiling"}}),
+            recompile_statuses: VecDeque::from([json!({
+                "status": "completed", "failed": false, "errors": [], "compilationFailed": false
+            })]),
+            last_recompile_status: json!({
+                "status": "completed", "failed": false, "errors": [], "compilationFailed": false
+            }),
+            requests: Vec::new(),
+            authorizations: Vec::new(),
+            drop_trigger: false,
+            drop_status_responses: 0,
+            chunked: false,
+        }));
+        let stop = CancellationToken::new();
+        let thread = {
+            let (state, stop) = (state.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.is_cancelled() {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = handle_connection(&mut stream, &state);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        Self { port, token, state, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn handle_connection(stream: &mut TcpStream, state: &Arc<Mutex<MockState>>) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(position) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+            break position;
+        }
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let mut authorization = None;
+    let mut content_length = 0usize;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "authorization" => authorization = Some(value.trim().to_owned()),
+            "content-length" => content_length = value.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let mut body = buffer[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+
+    let authorized = {
+        let mut state = state.lock();
+        state.authorizations.push(authorization.clone().unwrap_or_default());
+        authorization.as_deref() == Some(&format!("Bearer {}", state.token))
+    };
+    if !authorized {
+        return respond(stream, 401, json!({"error": "Unauthorized"}).to_string().as_bytes(), false);
+    }
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/api/editor_status") => {
+            let (body, chunked) = {
+                let state = state.lock();
+                (state.status.to_string(), state.chunked)
+            };
+            respond(stream, 200, body.as_bytes(), chunked)
+        }
+        ("POST", "/api/exec") => {
+            let request: Value = match serde_json::from_slice(&body) {
+                Ok(value) => value,
+                Err(_) => return respond(stream, 400, b"{\"error\":\"Invalid JSON\"}", false),
+            };
+            let command = request.get("command").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let (response, drop) = {
+                let mut state = state.lock();
+                state.requests.push(request);
+                match command.as_str() {
+                    "script recompile" => {
+                        if state.drop_trigger {
+                            state.drop_trigger = false;
+                            (None, true)
+                        } else {
+                            (Some(state.recompile_trigger.clone()), false)
+                        }
+                    }
+                    "script recompile_status" => {
+                        if state.drop_status_responses > 0 {
+                            state.drop_status_responses -= 1;
+                            (None, true)
+                        } else {
+                            let value = state
+                                .recompile_statuses
+                                .pop_front()
+                                .unwrap_or_else(|| state.last_recompile_status.clone());
+                            if state.recompile_statuses.is_empty() {
+                                state.last_recompile_status = value.clone();
+                            }
+                            (Some(json!({"success": true, "result": value})), false)
+                        }
+                    }
+                    _ => (Some(json!({"success": false, "error": "Command not found"})), false),
+                }
+            };
+            if drop {
+                let _ = stream.shutdown(Shutdown::Both);
+                return Ok(());
+            }
+            respond(stream, 200, response.unwrap().to_string().as_bytes(), false)
+        }
+        _ => respond(stream, 404, b"{\"error\":\"Not Found\"}", false),
+    }
+}
+
+fn respond(stream: &mut TcpStream, status: u16, body: &[u8], chunked: bool) -> io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let head = if chunked {
+        format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+    } else {
+        format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+    };
+    stream.write_all(head.as_bytes())?;
+    if chunked {
+        if !body.is_empty() {
+            stream.write_all(format!("{:x}\r\n", body.len()).as_bytes())?;
+            stream.write_all(body)?;
+            stream.write_all(b"\r\n")?;
+        }
+        stream.write_all(b"0\r\n\r\n")?;
+    } else {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}
+
+fn project() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    for dir in ["Assets/Scripts", "ProjectSettings", "Library/Pipeline"] {
+        std::fs::create_dir_all(temp.path().join(dir)).unwrap();
+    }
+    std::fs::write(temp.path().join(super::super::VERSION_FILE), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    temp
+}
+
+fn write_descriptor(root: &Path, port: u16, token: &str, project_path: &str) {
+    let descriptor = json!({
+        "pid": std::process::id(),
+        "port": port,
+        "projectPath": project_path,
+        "evalToken": token,
+        "mode": "editor",
+    });
+    std::fs::write(root.join(DESCRIPTOR), descriptor.to_string()).unwrap();
+}
+
+#[test]
+fn reads_and_validates_the_descriptor() {
+    let temp = project();
+    let root = temp.path();
+    assert!(PipelineClient::for_project(root).is_none());
+    write_descriptor(root, 7800, "token", &root.to_string_lossy());
+    assert!(PipelineClient::for_project(root).is_some());
+    // A canonical path still names the same project.
+    let canonical = dunce::canonicalize(root).unwrap();
+    write_descriptor(root, 7800, "token", &canonical.to_string_lossy());
+    assert!(PipelineClient::for_project(root).is_some());
+
+    write_descriptor(root, 7800, "token", "/somewhere/else");
+    assert!(PipelineClient::for_project(root).is_none());
+    write_descriptor(root, 7800, "", &root.to_string_lossy());
+    assert!(PipelineClient::for_project(root).is_none());
+    write_descriptor(root, 0, "token", &root.to_string_lossy());
+    assert!(PipelineClient::for_project(root).is_none());
+    std::fs::write(root.join(DESCRIPTOR), "{ not json").unwrap();
+    assert!(PipelineClient::for_project(root).is_none());
+
+    // Newer descriptors may carry the endpoint list instead of a top-level port.
+    let descriptor = json!({
+        "port": 0,
+        "projectPath": root.to_string_lossy(),
+        "evalToken": "token",
+        "endpoints": [{"type": "http", "port": "7801"}],
+    });
+    std::fs::write(root.join(DESCRIPTOR), descriptor.to_string()).unwrap();
+    let client = PipelineClient::for_project(root).unwrap();
+    assert_eq!(client.port, 7801);
+}
+
+#[test]
+fn calls_the_authenticated_status_and_exec_endpoints() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.status = json!({
+            "status": "playing",
+            "compiling": true,
+            "domainReloadInProgress": true,
+            "playMode": "paused",
+            "projectPath": root.to_string_lossy(),
+        });
+        state.chunked = true;
+    }
+    let client = PipelineClient::for_project(root).unwrap();
+    let status = client.status().unwrap();
+    assert_eq!(
+        status,
+        EditorStatus {
+            play_mode: UnityPlayMode::Paused,
+            compiling: true,
+            domain_reload: true,
+            project_path: Some(root.to_string_lossy().into_owned()),
+        }
+    );
+
+    let response = client.exec("script recompile_status", json!({})).unwrap();
+    assert!(response.success);
+    assert_eq!(response.result["status"], "completed");
+    {
+        let state = server.state.lock();
+        assert_eq!(state.authorizations.len(), 2);
+        assert!(state.authorizations.iter().all(|value| value == "Bearer secret-token"));
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0]["command"], "script recompile_status");
+        assert_eq!(state.requests[0]["parameters"], json!({}));
+    }
+
+    // A rotated or wrong token is reported as Unauthorized.
+    write_descriptor(root, server.port, "wrong", &root.to_string_lossy());
+    let client = PipelineClient::for_project(root).unwrap();
+    assert!(matches!(client.status(), Err(PipelineError::Unauthorized)));
+}
+
+#[test]
+fn reads_string_results_and_command_errors() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.recompile_statuses = VecDeque::from([json!(
+            "{\"status\":\"completed\",\"failed\":true,\"errors\":[\"Assets/Scripts/Player.cs(1,1): error CS0001: broken\"]}"
+        )]);
+    }
+    let client = PipelineClient::for_project(root).unwrap();
+    let status = client.recompile_status().unwrap();
+    assert_eq!(status.status, "completed");
+    assert!(status.failed);
+    assert_eq!(status.errors.len(), 1);
+
+    let response = client.exec("unknown", json!({})).unwrap();
+    assert!(!response.success);
+    assert_eq!(response.message(), "Command not found");
+}
+
+#[test]
+fn parses_compiler_messages_into_problems_diagnostics() {
+    let temp = project();
+    let root = temp.path();
+    let messages = vec![
+        "Assets/Scripts/Player.cs(12,5): error CS1002: ; expected".to_owned(),
+        "Assets/Scripts/Player.cs(14,1): warning CS0168: The variable 'x' is declared but never used".to_owned(),
+        format!("{}/Assets/Scripts/Absolute.cs(3, 9): error CS0103: Missing name", root.display()),
+        "Assets/Scripts/NoCode.cs(2,2): error: Something broke: badly".to_owned(),
+        "C:\\Game\\Assets\\Win.cs(7,2): error CS0246: Type not found".to_owned(),
+        "not a compiler message".to_owned(),
+        "Assets/Scripts/Empty.cs(1,1): error CS0001: ".to_owned(),
+    ];
+    let files = compiler_diagnostics(root, &messages);
+    let player = root.join("Assets/Scripts/Player.cs");
+    let player_items = &files[&player];
+    assert_eq!(player_items.len(), 2);
+    assert_eq!(player_items[0].range, Range::new(Pos::new(11, 4), Pos::new(11, 5)));
+    assert_eq!(player_items[0].severity, Severity::Error);
+    assert_eq!(player_items[0].code.as_deref(), Some("CS1002"));
+    assert_eq!(player_items[0].message, "; expected");
+    assert_eq!(player_items[0].source.as_deref(), Some(DIAGNOSTICS_SOURCE));
+    assert_eq!(player_items[1].severity, Severity::Warning);
+    assert_eq!(player_items[1].code.as_deref(), Some("CS0168"));
+
+    let absolute = root.join("Assets/Scripts/Absolute.cs");
+    assert_eq!(
+        files[&absolute][0].range,
+        Range::new(Pos::new(2, 8), Pos::new(2, 9)),
+        "absolute Unity paths resolve to the same file"
+    );
+    let no_code = &files[&root.join("Assets/Scripts/NoCode.cs")][0];
+    assert_eq!(no_code.code, None);
+    assert_eq!(no_code.message, "Something broke: badly");
+    assert_eq!(files[&PathBuf::from("C:\\Game\\Assets\\Win.cs")][0].code.as_deref(), Some("CS0246"));
+    assert!(!files.contains_key(&root.join("Assets/Scripts/Empty.cs")));
+}
+
+#[derive(Default)]
+struct Events {
+    states: Mutex<Vec<UnityPipelineState>>,
+    diagnostics: Mutex<Vec<(PathBuf, String, Vec<Diagnostic>)>>,
+}
+
+impl EventSink for Events {
+    fn emit(&self, event: IdeEvent) {
+        match event {
+            IdeEvent::UnityPipeline { state } => self.states.lock().push(state),
+            IdeEvent::Diagnostics { path, source, items } => {
+                self.diagnostics.lock().push((path.to_path_buf(), source, items));
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Opened {
+    pipeline: Arc<UnityPipeline>,
+    events: Arc<Events>,
+    trusted: Arc<AtomicBool>,
+    closed: CancellationToken,
+}
+
+impl Opened {
+    fn new(root: &Path) -> Self {
+        let events = Arc::new(Events::default());
+        let trusted = Arc::new(AtomicBool::new(true));
+        let closed = CancellationToken::new();
+        let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted.clone(), closed.clone());
+        pipeline.follow();
+        Self { pipeline, events, trusted, closed }
+    }
+
+    #[track_caller]
+    fn wait_for(&self, expected: UnityPipelineState) {
+        eventually(|| self.pipeline.follow() == expected, || format!("{expected:?}, got {:?}", self.pipeline.follow()));
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
+}
+
+#[track_caller]
+fn eventually(mut done: impl FnMut() -> bool, what: impl Fn() -> String) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "expected {}", what());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn connected(play_mode: UnityPlayMode, compiling: bool, domain_reload: bool) -> UnityPipelineState {
+    UnityPipelineState::Connected { play_mode, compiling, domain_reload }
+}
+
+#[test]
+fn reconnects_after_a_domain_reload() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.status["playMode"] = json!("playing");
+    }
+    let opened = Opened::new(root);
+    opened.wait_for(connected(UnityPlayMode::Playing, false, false));
+    eventually(|| !opened.events.states.lock().is_empty(), || "a state event".into());
+
+    // Unity removes the descriptor and stops the server before reloading the domain.
+    drop(server);
+    std::fs::remove_file(root.join(DESCRIPTOR)).unwrap();
+    opened.wait_for(UnityPipelineState::Reconnecting);
+
+    // The reloaded Editor starts a new server, possibly on another port or token.
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.status["playMode"] = json!("paused");
+        state.status["domainReloadInProgress"] = json!(true);
+    }
+    opened.wait_for(connected(UnityPlayMode::Paused, false, true));
+    // And back to edit mode, not stuck in reloading.
+    {
+        let mut state = server.state.lock();
+        state.status["playMode"] = json!("stopped");
+        state.status["compiling"] = json!(true);
+        state.status["domainReloadInProgress"] = json!(false);
+    }
+    opened.wait_for(connected(UnityPlayMode::Stopped, true, false));
+}
+
+#[test]
+fn ignores_another_projects_descriptor_and_stops_when_untrusted() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, "/another/project");
+    let opened = Opened::new(root);
+    assert_eq!(opened.pipeline.follow(), UnityPipelineState::NotConnected);
+    std::thread::sleep(POLL_FAST * 2);
+    assert_eq!(opened.pipeline.follow(), UnityPipelineState::NotConnected);
+    assert!(server.state.lock().authorizations.is_empty());
+
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    opened.wait_for(connected(UnityPlayMode::Stopped, false, false));
+    opened.trusted.store(false, Ordering::Release);
+    opened.wait_for(UnityPipelineState::NotConnected);
+}
+
+#[test]
+fn recompile_survives_disconnects_and_publishes_compiler_errors() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.drop_trigger = true;
+        state.drop_status_responses = 1;
+        state.recompile_statuses = VecDeque::from([
+            json!({"status": "compiling", "failed": false, "errors": [], "compilationFailed": false}),
+            json!({
+                "status": "completed",
+                "failed": true,
+                "errors": ["Assets/Scripts/Player.cs(12,5): error CS1002: ; expected"],
+                "compilationFailed": true,
+            }),
+        ]);
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let result = pipeline.recompile_scripts(&CancellationToken::new()).unwrap();
+    assert_eq!(result, UnityRecompileResult::Failed { errors: 1 });
+
+    let diagnostics = events.diagnostics.lock();
+    assert_eq!(diagnostics.len(), 1);
+    let (path, source, items) = &diagnostics[0];
+    assert_eq!(path, &root.join("Assets/Scripts/Player.cs"));
+    assert_eq!(source, DIAGNOSTICS_SOURCE);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].code.as_deref(), Some("CS1002"));
+    assert_eq!(items[0].message, "; expected");
+    drop(diagnostics);
+
+    // The next successful compile clears the stale problems.
+    {
+        let mut state = server.state.lock();
+        state.requests.clear();
+        state.recompile_trigger = json!({"success": true, "result": {"status": "compiling"}});
+        state.recompile_statuses = VecDeque::from([json!({
+            "status": "completed", "failed": false, "errors": [], "compilationFailed": false
+        })]);
+    }
+    assert_eq!(pipeline.recompile_scripts(&CancellationToken::new()).unwrap(), UnityRecompileResult::Completed);
+    let diagnostics = events.diagnostics.lock();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[1].0, root.join("Assets/Scripts/Player.cs"));
+    assert!(diagnostics[1].2.is_empty());
+    let requests = server.state.lock().requests.clone();
+    assert_eq!(requests[0]["command"], "script recompile");
+    assert_eq!(requests[0]["parameters"], json!({}));
+}
+
+#[test]
+fn reads_chunked_once_and_rejects_oversized_or_truncated_responses() {
+    let chunked = |body: &str| {
+        let response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body}");
+        read_http_response(response.as_bytes())
+    };
+    assert_eq!(chunked("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap().body, b"Wikipedia");
+    assert!(chunked("4\r\nWi").is_err());
+    assert!(chunked("ffffffffffffffff\r\n").is_err());
+    assert!(read_http_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}"[..]).is_err());
+}
+
+#[test]
+fn retries_back_off_to_a_limit() {
+    let mut retry = POLL_FAST;
+    assert_eq!(backoff(&mut retry), POLL_FAST);
+    assert_eq!(backoff(&mut retry), POLL_FAST * 2);
+    for _ in 0..10 {
+        backoff(&mut retry);
+    }
+    assert_eq!(retry, MAX_BACKOFF);
+}
+
+#[test]
+fn cancelling_while_waiting_does_not_publish_results() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().recompile_statuses = VecDeque::from([json!({"status":"compiling"})]);
+    let opened = Opened::new(root);
+    let cancel = CancellationToken::new();
+    let worker = {
+        let pipeline = opened.pipeline.clone();
+        let token = cancel.clone();
+        std::thread::spawn(move || pipeline.recompile_scripts(&token))
+    };
+    eventually(|| server.state.lock().requests.len() >= 2, || "recompile status request".into());
+    cancel.cancel();
+    assert_eq!(worker.join().unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(opened.events.diagnostics.lock().is_empty());
+}
+
+#[test]
+fn stops_sending_after_close() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events, trusted, closed.clone());
+    closed.cancel();
+    let error = pipeline.recompile_scripts(&CancellationToken::new()).unwrap_err();
+    assert_eq!(error.message, "Open this project in the Unity Editor");
+    assert!(server.state.lock().requests.is_empty());
+}
+
+#[test]
+fn rejects_malformed_bearer_values() {
+    let temp = project();
+    let root = temp.path();
+    for token in ["bad\r\nvalue", "two words", "bad\0value"] {
+        write_descriptor(root, 7800, token, &root.to_string_lossy());
+        assert!(PipelineClient::for_project(root).is_none());
+    }
+}
+
+#[test]
+fn does_not_recompile_when_editor_reports_a_different_project() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().status["projectPath"] = json!("/another/project");
+    let opened = Opened::new(root);
+    assert!(opened.pipeline.recompile_scripts(&CancellationToken::new()).is_err());
+    assert!(server.state.lock().requests.is_empty());
+}
+
+#[test]
+fn completed_compile_with_compilation_failed_is_a_failure() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    server.state.lock().recompile_statuses = VecDeque::from([json!({
+        "status": "completed", "compilationFailed": true, "errors": ["Assets/Foo.cs(1,1): error CS1002: broken"]
+    })]);
+    let opened = Opened::new(root);
+    assert_eq!(
+        opened.pipeline.recompile_scripts(&CancellationToken::new()).unwrap(),
+        UnityRecompileResult::Failed { errors: 1 }
+    );
+}

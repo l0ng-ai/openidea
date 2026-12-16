@@ -17,9 +17,8 @@ my-theme/
    └─ my-theme.scheme.json        # editor colours, optional (IntelliJ: .icls)
 ```
 
-The quickest way to start is `openidea-plugin new --template theme`, or a copy of
-[`plugins/official/harbor-night`](official/harbor-night).
-It contains *Harbor Night*, a complete example dark theme that sets every
+The quickest way to start is `openidea-plugin new --template theme`.
+It writes *Harbor Night*, a complete dark theme that sets every
 themeable token. The rest of this page covers the file format, the token
 reference, porting themes from IntelliJ IDEA and VS Code, and testing.
 
@@ -76,6 +75,44 @@ manifest fields are described in [`plugins/README.md`](README.md).
   `--font-mono`) can be overridden too, but a theme normally leaves them alone
   so that compact mode and the user's font settings keep working.
 
+### Background image and glass surfaces
+
+A theme can bring a background image and glass surfaces: the workbench, the editor, tool
+windows, menus and dialogs turn translucent and blur the image behind them.
+
+```jsonc
+{
+  "id": "harbor-glass",
+  "name": "Harbor Glass",
+  "kind": "dark",
+  "tokens": { "--bg-island": "#14171c" },
+  "backgroundImage": {
+    "path": "images/harbor.jpg", // in the package; png, jpg, gif, webp, svg, bmp or avif, at most 8 MiB
+    "opacity": 40, // percent (default 15)
+    "fill": "scale", // "scale" | "plain" | "tile" (default "scale")
+    "anchor": "center", // "center", "top-left", "top", … "bottom-right" (default "center")
+  },
+  "glass": {
+    "uiSolidity": 20, // workbench surfaces, percent; 100 is opaque (default 30)
+    "popupSolidity": 40, // menus, popups and dialogs, percent (default 50)
+    "blur": 28, // pixels, 0–40 (default 24)
+    "saturation": 160, // percent, 100–300 (default 180)
+  },
+}
+```
+
+- `backgroundImage.path` is relative to the package directory and may not leave it. The image
+  shows while the theme is selected and the user has no background image of their own; one
+  chosen in _Settings › Appearance › Background Image_ replaces it.
+- Declaring `glass` turns it on; `"enabled": false` declares the values without turning it on.
+  Every value other than the image path is optional, and invalid values are rejected.
+- The glass is tinted with the theme's `--bg-island`, `--bg-popup` and `--bg-frame`.
+- Glass values are defaults too. They apply while the user has not set their own glass in
+  _Settings › Appearance › Background Image_; _Use theme defaults_ there returns to the theme's.
+- Glass needs an image: with neither the theme's nor the user's, surfaces stay opaque.
+- High contrast and _Reduce motion_ keep surfaces opaque.
+- New in plugin API 1.24; older versions of OpenIDEA ignore both fields.
+
 ### The editor colour scheme file
 
 ```jsonc
@@ -116,8 +153,7 @@ these tokens inherits its corresponding base tooltip tokens, including in light 
 
 There is no build step. The package *is* the folder.
 
-1. Run `openidea-plugin new --template theme` (or copy
-   `plugins/official/harbor-night`) and rename `id`, `name` and the theme files.
+1. Run `openidea-plugin new --template theme` and rename `id`, `name` and the theme files.
 2. Edit the colours. Keep `kind` truthful (`light` for light backgrounds).
 3. **Install:** *Settings › Plugins › ⚙ › Install Plugin from Disk…* (or the
    *Install Plugin from Disk…* action) and pick the package folder, or
@@ -339,7 +375,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-281 themeable tokens: 130 in the UI theme file, 151 in the editor colour scheme file.
+300 themeable tokens: 147 in the UI theme file, 153 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -423,12 +459,32 @@ a token.
 | `--diff-modified` | `#385570` | `#c2d8f2` |
 | `--diff-inserted` | `#294436` | `#bee6be` |
 | `--diff-deleted` | `#484a4a` | `#d6d6d6` |
+| `--diff-conflict` | `#45302b` | `#ffd5cc` |
 | `--diff-modified-stripe` | `#43698d` | `#b6d2f2` |
 | `--diff-inserted-stripe` | `#447152` | `#aadeaa` |
 | `--diff-deleted-stripe` | `#656e76` | `#c8c8c8` |
 | `--diff-conflict-stripe` | `#8f5247` | `#ffc8bd` |
 | `--diff-separator-wave` | `var(--fg-subtle)` | `var(--fg-subtle)` |
 | `--bg-log-current-branch` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` |
+
+### Repository colours (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--repo-color-1` | `#865762` | `#ff6285` |
+| `--repo-color-2` | `#436946` | `#89c398` |
+| `--repo-color-3` | `#5b53af` | `#6d5ff3` |
+| `--repo-color-4` | `#825845` | `#f2b181` |
+| `--repo-color-5` | `#389895` | `#32e0d9` |
+| `--repo-color-6` | `#826a41` | `#fed277` |
+| `--repo-color-7` | `#88458a` | `#f95cff` |
+| `--repo-color-8` | `#947259` | `#be906d` |
+| `--repo-color-9` | `#178e63` | `#4ff2b7` |
+| `--repo-color-10` | `#583d7a` | `#a177f4` |
+| `--repo-color-11` | `#227985` | `#3fb3b8` |
+| `--repo-color-12` | `#875887` | `#b979b9` |
+| `--repo-color-13` | `#8c7b58` | `#ecca88` |
+| `--repo-color-14` | `#5a5d6b` | `#c9ccd6` |
 
 ### Syntax (editor scheme)
 
@@ -543,6 +599,8 @@ a token.
 | `--fg-deprecated` | `#8c8f95` | `#6c707e` |
 | `--bg-identifier-under-caret` | `#373b39` | `#edebfc` |
 | `--bg-identifier-under-caret-write` | `#402f33` | `#fce8f4` |
+| `--identifier-under-caret-stripe` | `#5b786a` | `#d0a1ff` |
+| `--identifier-under-caret-write-stripe` | `#ba6387` | `#f0a8d2` |
 | `--fg-identifier-under-caret` | `inherit` | `inherit` |
 | `--fg-identifier-under-caret-write` | `inherit` | `inherit` |
 | `--fg-inlay` | `#868a91` | `#73767c` |
@@ -678,6 +736,8 @@ a token.
 | `--bg-list-match` | `#ba9752` | `#fee6b1` |
 | `--fg-list-match` | `#191a1c` | `#000000` |
 | `--bg-dialog` | `#191a1c` | `#f7f8f9` |
+| `--bg-message-dialog` | `var(--bg-popup)` | `var(--bg-dialog)` |
+| `--bg-message-dialog-primary` | `#3871e1` | `#3871e1` |
 | `--bg-popup-inline` | `#26282c` | `#f7f8f9` |
 | `--bg-popup-advertiser` | `#26282c` | `#f7f8f9` |
 | `--bg-feedback-info` | `#233558` | `#f7f8ff` |

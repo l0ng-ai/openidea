@@ -6,6 +6,7 @@
  */
 import { diff } from "@codemirror/merge";
 import { changesBetween, optimizeLineChunks, unchangedBetween } from "./chunkOptimizer";
+import { myersDiff } from "./myersDiff";
 
 /** A change between the base (A) and a side (B), in tokens. */
 interface Delta {
@@ -72,7 +73,9 @@ export function diff3(
   const config = timeout === undefined ? undefined : { timeout };
   const weights = (tokens: readonly string[]) => tokens.map((t) => t.replace(/\s/g, "").length);
   const against = (side: string, sideTokens: readonly string[]): readonly Delta[] => {
-    const found = diff(b, side, config);
+    // The shortest diff lines up text the sides share the same way for both; past its cost
+    // limit, the diff of @codemirror/merge is quicker and good enough.
+    const found = myersDiff(b, side) ?? diff(b, side, config);
     if (!optimizeLines) return found;
     const moved = optimizeLineChunks(
       b,

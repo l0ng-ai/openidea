@@ -43,12 +43,13 @@ export function groupLenses(
     }));
 }
 
-/** Attribute / annotation / decorator / doc comment lines that belong to the declaration below. */
-const PREFIX_LINE = /^\s*(#!?\[|@[\w.]|\/\/\/|\/\/!|\/\*\*|\*(?!\w)|\*\/)/;
+/** Attribute / annotation / decorator lines that belong to the declaration below. */
+const PREFIX_LINE = /^\s*(#!?\[|@[\w.])/;
 
 /**
- * Line start where a declaration's lens goes: above its attributes,
- * annotations and doc comments (`#[test]`, `@Test`, `/// docs`), like IDEA.
+ * Line start where a declaration's lens goes: above its attributes and
+ * annotations (`#[test]`, `@Test`), like IDEA — but below the declaration's
+ * documentation comments, which stay right above the code they describe.
  */
 export function declarationStart(state: EditorState, lineNumber: number): number {
   let n = lineNumber;
@@ -92,7 +93,9 @@ class LensWidget extends WidgetType {
       (this.inline ? "inline\u0000" : "") +
       this.indent +
       "\u0000" +
-      this.lenses.map((l) => `${l.icon ?? ""}|${l.title}|${l.tooltip ?? ""}|${l.run ? 1 : 0}`).join("\u0001")
+      this.lenses
+        .map((l) => `${l.icon ?? ""}|${l.title}|${l.tooltip ?? ""}|${l.run ? 1 : 0}|${l.placeholder ? 1 : 0}`)
+        .join("\u0001")
     );
   }
 
@@ -165,9 +168,14 @@ class LensWidget extends WidgetType {
       dom.style.paddingLeft = `calc(${LINE_INSET}px + ${this.indent} * var(--openidea-space, ${view.defaultCharacterWidth}px))`;
     dom.setAttribute("role", "group");
     dom.setAttribute("aria-label", "Code lens");
+    // A row only held for lenses still on their way has nothing to read.
+    if (this.lenses.every((l) => l.placeholder)) dom.setAttribute("aria-hidden", "true");
+    else dom.removeAttribute("aria-hidden");
     for (const lens of this.lenses) {
       const el = document.createElement(lens.run ? "button" : "span");
       el.className = lens.run ? "cm-openidea-lensItem cm-openidea-lensAction" : "cm-openidea-lensItem";
+      // Laid out with its text, so the held row is as tall as the one that replaces it.
+      if (lens.placeholder) el.classList.add("cm-openidea-lensPlaceholder");
       if (lens.tooltip) el.title = lens.tooltip;
       if (lens.kind) el.dataset.kind = lens.kind;
       if (lens.icon && ICONS[lens.icon]) {
@@ -222,8 +230,11 @@ function buildDecorations(state: EditorState): DecorationSet {
   for (const group of groupLenses(state, lenses)) {
     const line = state.doc.lineAt(group.lineFrom);
     const indent = indentColumns(line.text, state.tabSize);
-    const above = group.lenses.filter((l) => !right(l));
-    const after = group.lenses.filter(right);
+    let above = group.lenses.filter((l) => !right(l));
+    // Placeholders only hold a row: a line with a lens of its own draws that, and a lens at the
+    // line end takes no row to hold.
+    if (above.some((l) => !l.placeholder)) above = above.filter((l) => !l.placeholder);
+    const after = group.lenses.filter((l) => right(l) && !l.placeholder);
     if (above.length)
       builder.add(
         line.from,
@@ -262,7 +273,8 @@ const lensTheme = EditorView.theme({
     display: "inline-block",
     width: "0",
     position: "relative",
-    lineHeight: "1",
+    height: "var(--openidea-editor-line-height, var(--lh-code))",
+    verticalAlign: "top",
     color: "var(--fg-inlay, var(--fg-muted))",
     WebkitUserSelect: "none",
     userSelect: "none",
@@ -270,7 +282,7 @@ const lensTheme = EditorView.theme({
   ".cm-openidea-lensInlineInner": {
     position: "absolute",
     left: "var(--openidea-hint-offset)",
-    bottom: "-2px",
+    top: "0",
     display: "flex",
     alignItems: "center",
     gap: "12px",
@@ -278,8 +290,7 @@ const lensTheme = EditorView.theme({
     // Pinned to the line, the hint may run past the editor's edge (IDEA clips it there); cap it so a
     // long one cannot stretch across the whole window first.
     maxWidth: "min(60ch, 50vw)",
-    // The box is 1em tall (the anchor's `lineHeight: 1`): clip only past the side, so a glyph that
-    // inks above or below its em box (CJK fallback fonts) still shows whole.
+    // Clip only past the side so tall fallback glyphs still show whole.
     overflowX: "clip",
     overflowY: "visible",
     pointerEvents: "auto",
@@ -301,6 +312,7 @@ const lensTheme = EditorView.theme({
   // The row's items size to the fonts their text is drawn with (fallback fonts included), not to the
   // editor's line height, which `font: inherit` brings along.
   ".cm-openidea-lens > .cm-openidea-lensItem": { lineHeight: "normal" },
+  ".cm-openidea-lensPlaceholder": { visibility: "hidden" },
   ".cm-openidea-lensAction": { cursor: "pointer" },
   ".cm-openidea-lensAction:hover": { color: "var(--accent)", textDecoration: "underline" },
   ".cm-openidea-lensIcon-run": { color: "var(--success)" },

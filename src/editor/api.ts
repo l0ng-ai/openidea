@@ -37,6 +37,7 @@ import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
+import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { rootOfPath } from "@/platform/projectRoots";
@@ -44,6 +45,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
+export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -63,6 +65,8 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 
 /** Documents above this size (UTF-16 units) skip per-line decorations. */
 export const HEAVY_LIMIT = 8_000_000;
+
+export { sqlEditorLanguage } from "./sqlEditorLanguage";
 
 export interface EditorDocContext {
   doc: number;
@@ -98,12 +102,20 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for the source editor in the Find in Files dialog. */
+  findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).
    */
   diffExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
+  revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
 }
+
+/** Where a revision pane's `offset` continues in the working copy: its file and position, or why not. */
+export type WorkingCopyTarget = { path: string; line: number; col: number } | { hint: string };
+export type WorkingCopyResolver = (view: EditorView, offset: number) => Promise<WorkingCopyTarget>;
 
 /**
  * Editor extensions whose code loads with the first editor that wants them: `wants`
@@ -151,6 +163,8 @@ export interface TextEditorHandle {
   ctx: EditorDocContext;
   /** The editor tab it shows, for the editors of tabs (not diff sides, previews…). */
   tabId?: string;
+  /** Path shown by this tab when it differs from the shared document's path. */
+  tabPath?: string;
 }
 
 interface EditorRegistry {
@@ -234,6 +248,11 @@ export function diffSideExtensions(ctx: EditorDocContext): Extension[] {
   return out;
 }
 
+/** The `revisionExtensions` of every contribution, for a diff pane showing a past revision of a file. */
+export function revisionSideExtensions(target: WorkingCopyResolver): Extension[] {
+  return editorContributions().flatMap((c) => c.revisionExtensions?.(target) ?? []);
+}
+
 /** The `cellExtensions` of every contribution, for the editor of a notebook code cell. */
 export function cellEditorExtensions(ctx: EditorDocContext): Extension[] {
   const out: Extension[] = [];
@@ -298,12 +317,20 @@ export function focusedDiffPane(editable: boolean): EditorView | null {
  */
 export const embeddedEditorFocus: Extension = ViewPlugin.fromClass(
   class {
-    constructor(readonly view: EditorView) {}
+    private focused: boolean;
+    constructor(readonly view: EditorView) {
+      this.focused = view.hasFocus;
+    }
     update(update: ViewUpdate) {
-      if (update.focusChanged) setContext("embeddedEditorFocus", update.view.hasFocus);
+      if (!update.focusChanged) return;
+      this.focused = update.view.hasFocus;
+      setContext("embeddedEditorFocus", this.focused);
     }
     destroy() {
-      if (this.view.hasFocus) setContext("embeddedEditorFocus", false);
+      // A preview torn down with focus (Escape in Find in Files) leaves no blur update, and by then
+      // its DOM may be gone so `view.hasFocus` already reads false: clear the key it published, or
+      // every editor action gated on `!embeddedEditorFocus` (Find, Replace…) stays off.
+      if (this.focused) setContext("embeddedEditorFocus", false);
     }
   },
 );
@@ -546,7 +573,7 @@ export function editorCorner(view: EditorView): HTMLElement {
   Object.assign(el.style, {
     position: "absolute",
     top: "4px",
-    right: "16px",
+    right: "calc(var(--cm-overview-width, 12px) + 4px)",
     zIndex: "5",
     display: "flex",
     alignItems: "center",
@@ -875,6 +902,12 @@ export interface CodeLens {
   order?: number;
   /** The Code Vision setting that places it ("usages", "author"); a lens without one goes above the line. */
   kind?: string;
+  /**
+   * Holds the row for a lens still on its way, drawn invisibly at its height (IDEA's Code Vision
+   * placeholders), so the code below does not move down when the lens arrives. A line with any
+   * other lens above it draws that one instead.
+   */
+  placeholder?: boolean;
 }
 
 export const codeLenses = Facet.define<readonly CodeLens[], readonly CodeLens[]>({
@@ -923,6 +956,12 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 // --- library sources -----------------------------------------------------------------
 
 const libraryRoots = new Map<string, readonly string[]>();
+const libraryRootListeners = new Set<() => void>();
+
+export function onLibraryRootsChanged(listener: () => void): () => void {
+  libraryRootListeners.add(listener);
+  return () => libraryRootListeners.delete(listener);
+}
 
 /**
  * Folders of library / SDK sources ("External Libraries") contributed by `owner`;
@@ -931,8 +970,11 @@ const libraryRoots = new Map<string, readonly string[]>();
  */
 export function setLibraryRoots(owner: string, roots: readonly string[]): () => void {
   libraryRoots.set(owner, roots);
+  notifyEach(libraryRootListeners, (l) => l(), "library roots");
   return () => {
-    if (libraryRoots.get(owner) === roots) libraryRoots.delete(owner);
+    if (libraryRoots.get(owner) !== roots) return;
+    libraryRoots.delete(owner);
+    notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
 }
 
@@ -1029,8 +1071,10 @@ export interface DocumentAttachment {
   /** Add to the view (one view at a time). */
   extension: Extension;
   save(options?: { exact?: boolean }): Promise<void>;
-  /** Resolves once local edits have reached the backend. */
+  /** Wait for the current sync attempt to settle, including recoverable failures. */
   synced(): Promise<void>;
+  /** Confirm the backend has the local text without saving the document to disk. */
+  flushDraft(): Promise<boolean>;
   /** Unsaved changes. */
   dirty(): boolean;
   /**

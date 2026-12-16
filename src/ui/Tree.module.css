@@ -11,12 +11,14 @@
   min-height: 0;
   overflow: auto;
   outline: none;
-  padding: 0 var(--tree-inset, 12px);
+  /* The right padding narrows while the vertical scrollbar shows; tint bands end at it. */
+  --tree-inset-end: var(--tree-inset, 12px);
+  padding: 0 var(--tree-inset-end) 0 var(--tree-inset, 12px);
 }
 /* The thumb is translucent, so rows, including rows wider than the tree, must end where it is
    painted: the 10px track minus the thumb's 2px border (Scrollbar.module.css). */
 .tree[data-scrollbar-shown] {
-  padding-right: 8px;
+  --tree-inset-end: 8px;
   clip-path: inset(0 8px 0 0);
 }
 .tree::-webkit-scrollbar {
@@ -83,9 +85,55 @@
 .tinted::before {
   content: "";
   position: absolute;
-  inset: 0 calc(-1 * var(--tree-inset, 12px));
+  inset: 0 calc(-1 * var(--tree-inset-end, var(--tree-inset, 12px))) 0 calc(-1 * var(--tree-inset, 12px));
   z-index: -1;
   background: color-mix(in srgb, var(--row-tint) var(--row-tint-strength, var(--file-tint-strength, 14%)), transparent);
+  pointer-events: none;
+}
+/* Sticky scroll: a zero-height host stuck to the scroller's top, so the stack scrolls horizontally with the rows. */
+.stickyHost {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 0;
+}
+/* Opaque like the surface the tree sits on (hover is translucent), across the tree's insets like the tint bands;
+   border and shadow follow the editor's sticky lines. */
+.stickyStack {
+  composes: surface from "../styles/BackgroundImage.module.css";
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: content-box;
+  width: calc(
+    var(--tree-sticky-width, 100%) + var(--tree-inset, 12px) + var(--tree-inset-end, var(--tree-inset, 12px))
+  );
+  margin-inline: calc(-1 * var(--tree-inset, 12px)) calc(-1 * var(--tree-inset-end, var(--tree-inset, 12px)));
+  overflow: hidden;
+  /* Keeps the tint bands of sticky rows above the fill. */
+  isolation: isolate;
+  background-color: var(--background-image-surface, var(--bg-island));
+  border-bottom: 1px solid var(--border-gutter, var(--border));
+  box-shadow: 0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent);
+}
+.stickyStack:empty {
+  display: none;
+}
+/* One pinned row, indented by the tree's insets again so it lines up with its real row. */
+.stickySlot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  padding-inline: var(--tree-inset, 12px) var(--tree-inset-end, var(--tree-inset, 12px));
+}
+.stickySlot > .row {
+  position: relative;
+}
+/* Tree owns the sticky row's interaction: its content stays inert. */
+.stickyContent {
+  display: contents;
   pointer-events: none;
 }
 /* Tree.selectionInactiveBackground when unfocused, selectionBackground when focused. */
@@ -231,4 +279,11 @@
 }
 .noMatch .speedQuery {
   color: var(--danger);
+}
+
+.row > .rowMenu {
+  flex: none;
+  margin-inline-start: auto;
+  width: var(--h-list-row);
+  height: var(--h-list-row);
 }

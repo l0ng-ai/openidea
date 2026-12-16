@@ -125,7 +125,7 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 vi.mock("../windows", async (original) => ({
   ...(await original<typeof import("../windows")>()),
-  openProjectInWindow: mocks.open,
+  openProjectWithPolicy: mocks.open,
 }));
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -147,6 +147,35 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it("creates a module inside the current project without opening another project or initializing Git", async () => {
+    mocks.create.mockImplementation(() => ok("/work/project/api"));
+    const created = vi.fn(async () => {});
+    render(
+      <NewProjectDialog moduleRoot="/work/project" location="/work/project" onClose={() => {}} onCreated={created} />,
+    );
+    expect(screen.getByRole("dialog", { name: "New Module" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Create Git repository")).not.toBeInTheDocument();
+    fireEvent.change(nameInput(), { target: { value: "api" } });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(created).toHaveBeenCalledWith("/work/project/api", {}));
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "/work/project", name: "api", git: false }),
+      expect.any(Number),
+      expect.any(Object),
+    );
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(localStorage.getItem("openidea.newProject.location")).toBe("/work/projects");
+  });
+
+  it("blocks creating a module outside the current project", async () => {
+    render(<NewProjectDialog moduleRoot="/work/project" location="/work/project" onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/work/project/../other" } });
+    expect(await screen.findByText("Create the module inside the opened project")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it("drops the previous generator's missing-tool warning as soon as another generator is chosen", async () => {
@@ -193,7 +222,7 @@ describe("File › New Project… name and location", () => {
     fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/elsewhere" } });
     await waitFor(() => expect(createButton()).toBeEnabled());
     fireEvent.click(createButton());
-    await waitFor(() => expect(mocks.open).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledWith("/work/projects/untitled2"));
     expect(localStorage.getItem("openidea.newProject.location")).toBe("/elsewhere");
   });
 

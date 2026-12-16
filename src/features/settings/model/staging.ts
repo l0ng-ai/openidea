@@ -4,12 +4,14 @@
  * IDEA's Configurable `isModified` / `apply` / `reset` cycle.
  */
 import { create } from "zustand";
-import { overrideActions } from "@/platform/actions";
+import { executeAction, overrideActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { call, commands, isTauri, type Settings } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
+import { createWebDescriptors } from "@/platform/projectFacets";
+import { validateProjectStructure } from "@/platform/languageSettings";
 
 export type Scope = "global" | "project";
 
@@ -551,10 +553,28 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;
   useSettingsDialog.setState({ saving: true, error: null });
+  const root = useProject.getState().project?.root;
+  if (
+    deps.backend &&
+    root &&
+    changes.some(
+      (c) => c.scope === "project" && (c.key === "projectStructure" || c.key.startsWith("projectStructure.facets")),
+    )
+  ) {
+    try {
+      const ps = validateProjectStructure(stagedValue(initial, "project", "projectStructure"));
+      await createWebDescriptors(root, ps.facets);
+    } catch (e) {
+      useSettingsDialog.setState({ saving: false, error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  }
   const result = await persistChanges(changes, deps);
   const { written } = result;
   let { error } = result;
   const done = new Set(written);
+  // 切换渠道后立即按新渠道检查更新，省去手动点「立即检查」
+  if (done.has(stageKey("global", "general.updateChannel"))) void executeAction("app.checkForUpdates");
   const base = validateSettings(useProject.getState().settings);
   useSettingsDialog.setState((st) => ({
     base,

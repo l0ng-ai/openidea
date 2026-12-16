@@ -37,8 +37,11 @@ export type TerminalKeyResult =
 
 type KeyLike = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
-/** Maps a key event in a terminal to what the terminal should do with it. */
-export function terminalKeyAction(e: KeyLike, hasSelection: boolean): TerminalKeyResult {
+/**
+ * Maps a key event in a terminal to what the terminal should do with it. `mouseTracking`: the
+ * program running reports mouse events (Claude Code, vim, htop), so a selection may be its own.
+ */
+export function terminalKeyAction(e: KeyLike, hasSelection: boolean, mouseTracking = false): TerminalKeyResult {
   const { metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = e;
   if (meta && !ctrl && !alt) {
     const k = e.key.toLowerCase();
@@ -65,7 +68,12 @@ export function terminalKeyAction(e: KeyLike, hasSelection: boolean): TerminalKe
     return { kind: "paste" };
   }
   if (ctrl && shift && !meta && !alt) {
-    if (letter === "C") return hasSelection ? { kind: "copy" } : { kind: "pass" };
+    if (letter === "C") {
+      if (hasSelection) return { kind: "copy" };
+      // A program tracking the mouse keeps its own selection and copies it on ^C (Claude Code's
+      // "ctrl+c to copy"); Konsole likewise hands Ctrl+Shift+C over as ^C when it has none.
+      return mouseTracking ? { kind: "send", data: "\x03" } : { kind: "pass" };
+    }
     if (letter === "V") return { kind: "paste" };
     // New Tab on Windows / Linux (IDEA keymap); plain Ctrl+T still reaches the shell.
     if (letter === "T") return { kind: "pass" };
@@ -189,7 +197,7 @@ export function installTerminalKeys(target: Window = window): () => void {
     const stroke = strokeOf(e);
     if (stroke && effectiveBindings().some(([b, id]) => id === RUN_COMMAND && b === stroke))
       setContext("terminalCommandRecognised", session.hasRecognisedCommand);
-    const action = terminalKeyAction(e, session.hasSelection);
+    const action = terminalKeyAction(e, session.hasSelection, session.tracksMouse);
     // "Override IDE shortcuts" off: Ctrl+key and Escape reach the IDE keymap first;
     // keys it doesn't bind still get to xterm through its own key handling.
     const t = workflowSettings().terminal;

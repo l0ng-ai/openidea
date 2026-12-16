@@ -18,23 +18,16 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
-import {
-  Decoration,
-  EditorView,
-  ViewPlugin,
-  WidgetType,
-  showPanel,
-  showTooltip,
-  type Panel,
-  type Tooltip,
-} from "@codemirror/view";
+import { PLSQL, PostgreSQL } from "@codemirror/lang-sql";
+import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import type { EditorDocContext } from "@/editor/api";
+import { sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
 import { call, commands, type DbSessionContext, type DbStatementOutcome } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, IconButton, Select, Toolbar, lazyComponent } from "@/ui";
 import { useProject } from "@/platform/project";
+import { useProjectViewRoots } from "@/workbench/contributions";
 import {
   activeSchema,
   parseSchemaTreeValue,
@@ -48,7 +41,8 @@ import {
   targetOf,
 } from "./model";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
-import { analyze, templateContexts, valuesSlot } from "./sql/analyze";
+import { analyze, templateContexts } from "./sql/analyze";
+import { valuesInfo } from "./valuesHints";
 import {
   shouldAutoCompleteSql,
   sqlCandidates,
@@ -99,7 +93,7 @@ import type { ResultTab } from "./store";
 const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
 import { confirmUnsafe, executionMarks, runField, setPreview, trackExecution } from "./executionMarks";
-import { SQL_LANGUAGE } from "./sqlLanguage";
+import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
 export { SQL_LANGUAGE };
 const ROW_LIMITS = ["100", "500", "1000", "5000", "50000"];
@@ -1005,28 +999,45 @@ function editorDriverOf(path: string): SqlDriver {
   return sqlDriverOf(sourceById(consoleSource(path)));
 }
 
-/**
- * Syntax colours of the bound data source's dialect, over the editor's standard SQL mode.
- * Follows the binding: a console moved to another data source is coloured for that one.
- */
+const oracleEditorLanguage = sqlEditorLanguage(PLSQL);
+const postgresEditorLanguage = sqlEditorLanguage(PostgreSQL);
+
+/** Standalone files can override the parser without changing their bound data source. */
 function dialectColours(path: string): Extension {
   const slot = new Compartment();
-  const colours = (driver: SqlDriver): Extension => {
+  const dialect = () => {
+    const driver = editorDriverOf(path);
+    return configuredSqlFileDialect(path) ?? (driver === "duckdb" || driver === "snowflake" ? driver : "generic");
+  };
+  const colours = (driver: ReturnType<typeof dialect>): Extension => {
+    if (driver === "oracle") return Prec.high(oracleEditorLanguage.extension);
+    if (driver === "postgres") return Prec.high(postgresEditorLanguage.extension);
     if (driver === "duckdb") return Prec.high(duckdbLanguage().extension);
     return driver === "snowflake" ? Prec.high(snowflakeLanguage().extension) : [];
   };
-  const initial = editorDriverOf(path);
+  const initial = dialect();
   return [
     slot.of(colours(initial)),
     ViewPlugin.define((view) => {
       let shown = initial;
-      const stop = useDatabase.subscribe(() => {
-        const driver = editorDriverOf(path);
+      const update = () => {
+        const driver = dialect();
         if (driver === shown) return;
         shown = driver;
         view.dispatch({ effects: slot.reconfigure(colours(driver)) });
+      };
+      const stopDatabase = useDatabase.subscribe(update);
+      const stopSettings = useProject.subscribe(update);
+      const stopRoots = useProjectViewRoots.subscribe((state, previous) => {
+        if (state.roots.get(DB_CONSOLES_ROOT)?.path !== previous.roots.get(DB_CONSOLES_ROOT)?.path) update();
       });
-      return { destroy: stop };
+      return {
+        destroy: () => {
+          stopDatabase();
+          stopSettings();
+          stopRoots();
+        },
+      };
     }),
   ];
 }
@@ -1052,49 +1063,9 @@ const completeAfterTemplate = EditorView.updateListener.of((u) => {
   }, 0);
 });
 
-/** IDEA's parameter info inside `VALUES (…)`: the target columns, the current one in bold. */
-function valuesInfo(path: string) {
-  const compute = (state: EditorState): Tooltip | null => {
-    const sel = state.selection.main;
-    if (!sel.empty) return null;
-    const id = consoleSource(path);
-    const slot = valuesSlot(state.doc.toString(), sel.head, editorDriverOf(path));
-    if (!slot) return null;
-    const table = id
-      ? useDatabase
-          .getState()
-          .completion[id]?.tables.find((t) => t.name.toLowerCase() === slot.target.name.toLowerCase())
-      : undefined;
-    const names = slot.columns ?? table?.columns.map((c) => c.name) ?? [];
-    if (!names.length) return null;
-    const typeOf = (n: string) => table?.columns.find((c) => c.name.toLowerCase() === n.toLowerCase())?.dataType;
-    return {
-      pos: sel.head,
-      above: true,
-      create: () => {
-        const dom = document.createElement("div");
-        dom.className = "cm-openidea-db-params";
-        names.forEach((n, i) => {
-          if (i) dom.append(", ");
-          const span = document.createElement("span");
-          if (i === slot.index) span.className = "cm-openidea-db-param-current";
-          const type = typeOf(n);
-          span.textContent = type ? `${n}:${type}` : n;
-          dom.append(span);
-        });
-        return { dom };
-      },
-    };
-  };
-  return StateField.define<Tooltip | null>({
-    create: compute,
-    update: (value, tr) => (tr.docChanged || tr.selection ? compute(tr.state) : value),
-    provide: (f) => showTooltip.from(f),
-  });
-}
-
 export function consoleExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== SQL_LANGUAGE || ctx.virtual || ctx.readOnly) return [];
+  if (ctx.language !== SQL_LANGUAGE || ctx.virtual) return [];
+  if (ctx.readOnly) return dialectColours(ctx.path);
   return [
     consolePath.of(ctx.path),
     executionMarks,

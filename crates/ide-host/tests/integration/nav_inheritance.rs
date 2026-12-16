@@ -134,4 +134,13 @@ async fn returns_all_python_classes_and_bases() {
     assert_eq!(find(&again, "Stub").bases, vec!["Child".to_string()]);
     assert_eq!(find(&again, "Added").bases, vec!["Base".to_string()]);
     assert_eq!(find(&again, "Child").bases, child.bases);
+
+    // One file's classes alone, as a save patches them into a cached graph: nothing of other
+    // files, and a path that isn't Python is ignored.
+    let of =
+        ops::nav::nav_inheritance_of(&p.host, WINDOW, vec![extra.clone(), p.root.join("README.md")]).await.unwrap();
+    let mut names: Vec<&str> = of.iter().map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Added", "Stub"]);
+    assert!(of.iter().all(|c| c.path.0 == extra), "only extra.pyi: {of:#?}");
 }

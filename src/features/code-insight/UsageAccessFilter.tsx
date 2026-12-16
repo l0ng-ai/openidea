@@ -1,8 +1,11 @@
 import { create } from "zustand";
 import clsx from "clsx";
 import { useTx } from "@/platform/i18n";
-import { IconButton } from "@/ui";
-import type { Usage } from "./usages";
+import { useProject } from "@/platform/project";
+import type { RootFolder } from "@/platform/languageSettings";
+import { currentRoots, inFileSet, type ProjectFileSet } from "@/platform/projectRoots";
+import { IconButton, Select } from "@/ui";
+import type { Usage, UsageScope } from "./usages";
 import styles from "./UsageAccessFilter.module.css";
 
 export interface UsageAccessOptions {
@@ -38,12 +41,62 @@ export function toggleUsageAccess(which: keyof UsageAccessOptions) {
   }
 }
 
+const FILE_SET_KEY = "openidea.usages.fileSet.v1";
+const FILE_SETS: readonly ProjectFileSet[] = ["all", "production", "test"];
+const isFileSet = (v: unknown): v is ProjectFileSet => FILE_SETS.some((s) => s === v);
+
+export function loadFileSets(): Record<string, ProjectFileSet> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILE_SET_KEY) ?? "null") as Record<string, unknown> | null;
+    if (saved && typeof saved === "object") {
+      const sets: Record<string, ProjectFileSet> = {};
+      for (const [root, v] of Object.entries(saved)) if (isFileSet(v)) sets[root] = v;
+      return sets;
+    }
+  } catch {
+    /* unavailable or invalid storage: show everything */
+  }
+  return {};
+}
+
+/** The file set the usages are limited to, per project root. */
+export const useUsageFileSets = create<Record<string, ProjectFileSet>>(() => loadFileSets());
+
+export function setUsageFileSet(root: string, set: ProjectFileSet) {
+  const next = { ...useUsageFileSets.getState(), [root]: set };
+  useUsageFileSets.setState(next, true);
+  try {
+    localStorage.setItem(FILE_SET_KEY, JSON.stringify(next));
+  } catch {
+    /* session-only */
+  }
+}
+
+/** The open project's file set right now (non-reactive); a search in Project and Libraries is not limited. */
+export function currentUsageFileSet(scope?: UsageScope | null): ProjectFileSet {
+  if (scope === "libraries") return "all";
+  return useUsageFileSets.getState()[useProject.getState().project?.root ?? ""] ?? "all";
+}
+
+/** The open project's file set; a search in Project and Libraries is not limited. */
+export function useUsageFileSet(scope?: UsageScope | null): ProjectFileSet {
+  const root = useProject((s) => s.project?.root ?? "");
+  const set = useUsageFileSets((s) => s[root] ?? "all");
+  return scope === "libraries" ? "all" : set;
+}
+
 /** A usage on a line that begins an import statement (`import a.b.C;`, `from a import C`). */
 const IMPORT_LINE = /^\s*(?:import(?![\w$])|from\b.*\bimport\b)/;
 export const isImportStatement = (u: Usage) => IMPORT_LINE.test(u.text);
 
-export function filterUsageAccess(items: readonly Usage[], options: UsageAccessOptions): Usage[] {
+export function filterUsageAccess(
+  items: readonly Usage[],
+  options: UsageAccessOptions,
+  fileSet: ProjectFileSet = "all",
+  roots: readonly RootFolder[] = fileSet === "all" ? [] : currentRoots(),
+): Usage[] {
   return items.filter((u) => {
+    if (fileSet !== "all" && !inFileSet(fileSet, u.path, roots)) return false;
     if (isImportStatement(u) && !options.imports) return false;
     // Old categories and ordinary LSP locations are unclassified. Never infer
     // access from an accessor name/category or silently hide unknown entries.
@@ -98,5 +151,43 @@ export function UsageAccessFilter({ items, vertical }: { items: readonly Usage[]
         />
       )}
     </div>
+  );
+}
+
+/** IDEA's scope chooser of the usages views: the file set, and Project and Libraries when the search has that choice. */
+export function UsageScopeSelect({
+  scope,
+  onScope,
+  className,
+  id,
+}: {
+  scope: UsageScope | null | undefined;
+  onScope: (scope: UsageScope) => void;
+  className?: string;
+  id?: string;
+}) {
+  const tx = useTx();
+  const root = useProject((s) => s.project?.root ?? "");
+  const set = useUsageFileSet(scope);
+  const options: { value: ProjectFileSet | "libraries"; label: string }[] = [
+    { value: "all", label: tx("Project Files") },
+    { value: "production", label: tx("Project Production Files") },
+    { value: "test", label: tx("Project Test Files") },
+  ];
+  if (scope) options.push({ value: "libraries", label: tx("Project and Libraries") });
+  return (
+    <Select<ProjectFileSet | "libraries">
+      id={id}
+      variant="ghost"
+      aria-label={tx("Scope")}
+      className={className}
+      value={scope === "libraries" ? "libraries" : set}
+      options={options}
+      onChange={(v) => {
+        setUsageFileSet(root, v === "libraries" ? "all" : v);
+        if (scope && (v === "libraries") !== (scope === "libraries"))
+          onScope(v === "libraries" ? "libraries" : "project");
+      }}
+    />
   );
 }

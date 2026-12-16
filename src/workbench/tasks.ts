@@ -1,8 +1,10 @@
 /** Background task progress (from `task` / `indexState` backend events). */
+import type { IndexScan } from "@/bindings";
 import { create } from "zustand";
 import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
+import { progressFraction, type ProgressSnapshot } from "./contributions/tasks";
 
 export interface BackgroundTask {
   id: number | string;
@@ -12,6 +14,7 @@ export interface BackgroundTask {
   fraction: number | null;
   done: boolean;
   startedAt: number;
+  scan?: IndexScan;
   /** Stops the task (shown as a cancel button in the Background Tasks popup). Call it through `cancelTask`. */
   cancel?: () => void;
   /** Why the task can't be stopped (a disabled cancel button with this tooltip), when it has no `cancel`. */
@@ -37,8 +40,12 @@ export const INDEX_TASK_ID = "indexing";
 /** Active backend indexing progress task (`title === "Indexing"`), merged into {@link INDEX_TASK_ID}. */
 let indexBackendTask: { id: number; message: string | null; fraction: number | null } | null = null;
 
-function isBackendIndexTask(t: { title: string; cancellable: boolean }): boolean {
-  return !t.cancellable && t.title === "Indexing";
+function isBackendIndexTask(t: { id: number; title: string; cancellable: boolean; done?: boolean }): boolean {
+  if (indexBackendTask?.id === t.id) return true;
+  const state = useTasks.getState();
+  // Language servers also report "Indexing", and may change cancellability mid-task.
+  if (latest.has(t.id) || state.tasks.some((task) => task.id === t.id)) return false;
+  return !t.done && !t.cancellable && t.title === "Indexing" && state.indexing !== null && !indexBackendTask;
 }
 
 function indexCountsMessage(files: number, symbols: number): string {
@@ -87,6 +94,17 @@ export function canCancel(t: BackgroundTask): boolean {
   return !!t.cancel && !t.done && !t.cancelling;
 }
 
+/** The task the status bar shows: a working one wins over the queued ones waiting behind it. */
+export function currentTask(tasks: readonly BackgroundTask[]): BackgroundTask | undefined {
+  const running = tasks.filter((t) => !t.done);
+  return running.findLast((t) => !t.queued) ?? running[running.length - 1] ?? tasks[tasks.length - 1];
+}
+
+export function taskProgressSnapshot(task: BackgroundTask): ProgressSnapshot {
+  const { title, message, fraction, done, scan } = task;
+  return { title, message, fraction: progressFraction(fraction ?? (scan?.paused ? 0 : null), done), done };
+}
+
 /** Cancels task `id`: it shows "Cancelling…" until its producer ends it. */
 export function cancelTask(id: BackgroundTask["id"]) {
   const t = useTasks.getState().tasks.find((x) => x.id === id);
@@ -97,8 +115,11 @@ export function cancelTask(id: BackgroundTask["id"]) {
   t.cancel!();
 }
 
-export function setIndexing(indexing: boolean, files: number, symbols: number) {
+export function setIndexing(indexing: boolean, files: number, symbols: number, scan?: IndexScan) {
   if (!indexing) indexBackendTask = null;
+  else if (scan && scan.id !== indexBackendTask?.id) {
+    indexBackendTask = { id: scan.id, message: null, fraction: null };
+  }
   useTasks.setState({ indexing: indexing ? { files, symbols } : null });
   if (!indexing && useTasks.getState().tasks.some((t) => t.id === INDEX_TASK_ID && t.done)) return;
   upsertTask({
@@ -107,6 +128,7 @@ export function setIndexing(indexing: boolean, files: number, symbols: number) {
     message: indexing ? (indexBackendTask?.message ?? indexCountsMessage(files, symbols)) : null,
     fraction: indexing ? (indexBackendTask?.fraction ?? null) : null,
     done: !indexing,
+    scan,
     uncancellable: indexUncancellable(),
   });
 }
@@ -121,6 +143,7 @@ function applyBackendIndexTask(e: { id: number; message: string | null; fraction
       message: null,
       fraction: e.fraction,
       done: true,
+      scan: undefined,
       uncancellable: indexUncancellable(),
     });
     return;
@@ -264,7 +287,7 @@ export function installTaskEvents(): () => void {
       uncancellable: e.cancellable ? undefined : notCancellable,
     });
   });
-  const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols));
+  const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols, e.scan ?? undefined));
   if (isTauri()) {
     void commands
       .activeTasks()

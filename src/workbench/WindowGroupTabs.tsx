@@ -1,19 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
-import { basename } from "@/platform/project";
+import { useProject } from "@/platform/project";
 import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
 import { notifications } from "./contributions";
-import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "./tabColors";
 import styles from "./WindowGroupTabs.module.css";
 
 const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
 function resolveTabRemote(root: string | null, remoteHost: string | null | undefined) {
@@ -54,7 +54,7 @@ function run(work: Promise<unknown>) {
 
 export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
-  useSyncExternalStore(subscribeTabColors, tabColorsVersion);
+  const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const tx = useTx();
@@ -140,7 +140,7 @@ export function WindowGroupTabs() {
     };
   }, [grouped]);
 
-  if (tabs.length < 2) return null;
+  if (hidden || tabs.length < 2) return null;
   return (
     <div ref={bar} className={styles.bar} data-window-group>
       <div
@@ -151,7 +151,6 @@ export function WindowGroupTabs() {
       >
         {tabs.map((tab, index) => {
           const remote = resolveTabRemote(tab.root, tab.remoteHost);
-          const colorName = remote ? basename(remote.path) || tab.name : tab.name;
           const tabTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
           return (
             <div
@@ -162,8 +161,6 @@ export function WindowGroupTabs() {
               className={`${styles.item} ${tab.current ? styles.selected : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
               key={tab.label}
               data-project-tab={tab.label}
-              data-tinted={tab.root && tabColorOverride(tab.root) ? "" : undefined}
-              style={tabColorVars(colorName, tab.root ? tabColorOverride(tab.root) : null) as CSSProperties}
               onPointerDown={(e) => {
                 if (!(e.target as Element).closest('[role="tab"]')) return;
                 cancelDrag.current = startPointerDrag(
@@ -246,7 +243,7 @@ export function WindowGroupTabs() {
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
                   <span className={styles.remoteChip} data-remote-kind={remote.kind}>
-                    <Icon name="remote" size={12} />
+                    <Icon name={remote.kind === "iroh" ? "p2p" : "remote"} size={12} />
                     <span className={styles.remoteHost}>
                       {remote.kindLabel} · {remote.host}
                     </span>

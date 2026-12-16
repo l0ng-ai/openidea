@@ -9,6 +9,10 @@
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ContentRoot$`,
 //! `$ProjectFileDir$`, all the project directory here) and `$USER_HOME$` are replaced; another
 //! path variable skips the configuration.
+//!
+//! These files are read in the opened folder and in the IDEA projects inside it, up to
+//! [`NESTED_DEPTH`] levels down (a folder holding several repositories, each with its own
+//! `.run`). The project directory of a nested one is its own folder.
 
 use super::{
     Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, normalize, path_from,
@@ -21,11 +25,78 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The files read, in order of precedence, with the name the summary gives them.
-pub(crate) fn files(root: &Path) -> Vec<(String, PathBuf)> {
+/// How far below the opened folder the IDEA projects whose run configurations are read can be.
+const NESTED_DEPTH: usize = 2;
+
+/// Folders never searched for nested IDEA projects: build output and dependencies.
+const SKIPPED_DIRS: [&str; 7] = ["node_modules", "target", "build", "out", "dist", "vendor", "venv"];
+
+/// A file of run configurations, with the name the summary gives it and the IDEA project
+/// directory it belongs to.
+pub(crate) struct RunFile {
+    pub label: String,
+    pub path: PathBuf,
+    pub project_dir: PathBuf,
+    /// `.idea/workspace.xml`: its configurations are in `RunManager`.
+    workspace: bool,
+}
+
+/// The files read, in order of precedence: the opened folder's first, then those of the IDEA
+/// projects inside it.
+pub(crate) fn files(root: &Path) -> Vec<RunFile> {
+    let mut out = project_files(root, root);
+    for dir in nested_projects(root) {
+        out.extend(project_files(root, &dir));
+    }
+    out
+}
+
+/// Folders below `root` (sorted, shallowest first) that hold a `.run` or `.idea` folder.
+fn nested_projects(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..NESTED_DEPTH {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(read) = std::fs::read_dir(dir) else { continue };
+            let mut children: Vec<PathBuf> = read
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .filter(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_ref())
+                })
+                .map(|e| e.path())
+                .collect();
+            children.sort();
+            for child in children {
+                if child.join(".run").is_dir() || child.join(".idea").is_dir() {
+                    found.push(child.clone());
+                }
+                next.push(child);
+            }
+        }
+        level = next;
+    }
+    found
+}
+
+/// The run configuration files of the IDEA project in `dir`, labelled relative to `root`.
+fn project_files(root: &Path, dir: &Path) -> Vec<RunFile> {
+    let prefix = match dir.strip_prefix(root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => format!("{}/", rel.to_string_lossy().replace('\\', "/")),
+        _ => String::new(),
+    };
+    let file = |label: String, path: PathBuf, workspace: bool| RunFile {
+        label: format!("{prefix}{label}"),
+        path,
+        project_dir: dir.to_path_buf(),
+        workspace,
+    };
     let mut out = Vec::new();
-    for (dir, suffix) in [(".run", ".run.xml"), (".idea/runConfigurations", ".xml")] {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(root.join(dir))
+    for (sub, suffix) in [(".run", ".run.xml"), (".idea/runConfigurations", ".xml")] {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join(sub))
             .into_iter()
             .flatten()
             .flatten()
@@ -35,17 +106,17 @@ pub(crate) fn files(root: &Path) -> Vec<(String, PathBuf)> {
         found.sort();
         for p in found {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push((format!("{dir}/{name}"), p));
+            out.push(file(format!("{sub}/{name}"), p, false));
         }
     }
     // IDEA writes a workspace.xml in every project it opens: it counts only with configurations to import.
-    let workspace = root.join(".idea/workspace.xml");
+    let workspace = dir.join(".idea/workspace.xml");
     let has_configurations = std::fs::read_to_string(&workspace).is_ok_and(|text| {
         text.contains("RunManager")
             && parse(&text).map_or(true, |doc| configurations(&doc, "RunManager").next().is_some())
     });
     if has_configurations {
-        out.push((".idea/workspace.xml".into(), workspace));
+        out.push(file(".idea/workspace.xml".into(), workspace, true));
     }
     out
 }
@@ -64,9 +135,17 @@ pub(crate) fn entries(root: &Path, env: &BTreeMap<String, String>) -> IdeResult<
     let windows = cfg!(windows);
     let homes = if windows { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
     let home = homes.into_iter().find_map(|k| env_var(env, k, windows));
-    let cx = Cx { root: &normalize(root), home, modules: module_count(root), machine_values: Cell::new(false) };
+    let root = normalize(root);
     let mut out = Vec::new();
-    for (label, path) in files(root) {
+    for RunFile { label, path, project_dir, workspace } in files(&root) {
+        let project_dir = normalize(&project_dir);
+        let cx = Cx {
+            root: &root,
+            project_dir: &project_dir,
+            home: home.clone(),
+            modules: module_count(&project_dir),
+            machine_values: Cell::new(false),
+        };
         let doc = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| parse(&text));
         let doc = match doc {
             Ok(doc) => doc,
@@ -75,7 +154,6 @@ pub(crate) fn entries(root: &Path, env: &BTreeMap<String, String>) -> IdeResult<
                 continue;
             }
         };
-        let workspace = label == ".idea/workspace.xml";
         let manager = if workspace { "RunManager" } else { "ProjectRunConfigurationManager" };
         out.extend(configurations(&doc, manager).map(|c| cx.entry(c)));
     }
@@ -183,7 +261,11 @@ enum Unknown {
 }
 
 struct Cx<'a> {
+    /// The opened folder: the configurations' paths are relative to it.
     root: &'a Path,
+    /// The IDEA project the configuration comes from: `$PROJECT_DIR$`, and the default working
+    /// directory. The opened folder or a project inside it.
+    project_dir: &'a Path,
     home: Option<String>,
     /// Modules `.idea/modules.xml` lists. `$MODULE_DIR$` is the module's content root: the project
     /// directory in a single-module project, unknown here with several.
@@ -247,12 +329,12 @@ impl Cx<'_> {
             out.push_str(&rest[..start]);
             let name = &after[..len];
             let value = match name {
-                "PROJECT_DIR" | "ContentRoot" | "ProjectFileDir" => self.root.to_string_lossy().into_owned(),
+                "PROJECT_DIR" | "ContentRoot" | "ProjectFileDir" => self.project_dir.to_string_lossy().into_owned(),
                 // Which module's directory is unknown here when there are several.
                 "MODULE_DIR" | "MODULE_WORKING_DIR" if self.modules > 1 => {
                     return Err(SkipReason::SeveralModules { variable: format!("${name}$") });
                 }
-                "MODULE_DIR" | "MODULE_WORKING_DIR" => self.root.to_string_lossy().into_owned(),
+                "MODULE_DIR" | "MODULE_WORKING_DIR" => self.project_dir.to_string_lossy().into_owned(),
                 "USER_HOME" => {
                     self.machine_values.set(true);
                     self.home.clone().ok_or(SkipReason::PathVariable { variable: format!("${name}$") })?
@@ -306,9 +388,19 @@ impl Cx<'_> {
     /// The working directory (absolute) and the configuration's `cwd`.
     fn cwd(&self, value: Option<&str>) -> Res<(PathBuf, Option<PathBuf>)> {
         Ok(match self.path(value)? {
-            Some(dir) => working_dir(self.root, &dir),
-            None => (self.root.to_path_buf(), None),
+            // A relative one is in the project directory, as the default is.
+            Some(dir) => working_dir(self.root, &self.project_dir.join(dir).to_string_lossy()),
+            None => working_dir(self.root, &self.project_dir.to_string_lossy()),
         })
+    }
+
+    /// `rel` (relative to the project directory, `""` for itself) relative to the opened folder.
+    fn in_root(&self, rel: &str) -> String {
+        let dir = if rel.is_empty() { self.project_dir.to_path_buf() } else { self.project_dir.join(rel) };
+        match dir.strip_prefix(self.root) {
+            Ok(r) => r.to_string_lossy().replace('\\', "/"),
+            Err(_) => dir.to_string_lossy().into_owned(),
+        }
     }
 
     fn entry(&self, c: &El) -> Entry {
@@ -485,7 +577,7 @@ impl Cx<'_> {
         let Some(entry) = self.path(c.option("filePath"))? else {
             return Err(SkipReason::NothingToRun);
         };
-        let entry = normalize(&self.root.join(entry));
+        let entry = normalize(&self.project_dir.join(entry));
         let Some((package, _)) = dart_package(self.root, &entry) else {
             return Err(SkipReason::MissingFile { file: "pubspec.yaml".into() });
         };
@@ -601,8 +693,8 @@ impl Cx<'_> {
 
     /// `manage.py` relative to the working directory: there, at the root, or one level down.
     fn manage_py(&self, dir: &Path) -> Res<String> {
-        let mut candidates = vec![dir.join("manage.py"), self.root.join("manage.py")];
-        if let Ok(read) = std::fs::read_dir(self.root) {
+        let mut candidates = vec![dir.join("manage.py"), self.project_dir.join("manage.py")];
+        if let Ok(read) = std::fs::read_dir(self.project_dir) {
             let mut nested: Vec<PathBuf> =
                 read.flatten().map(|e| e.path().join("manage.py")).filter(|p| p.is_file()).collect();
             if nested.len() == 1 {
@@ -817,8 +909,11 @@ impl Cx<'_> {
     fn npm(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
         let package_json = self.path(c.value("package-json"))?;
         let dir = match &package_json {
-            Some(p) => normalize(&self.root.join(p)).parent().map(Path::to_path_buf).unwrap_or(self.root.to_path_buf()),
-            None => self.root.to_path_buf(),
+            Some(p) => normalize(&self.project_dir.join(p))
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(self.project_dir.to_path_buf()),
+            None => self.project_dir.to_path_buf(),
         };
         let manager = match self.path(c.value("package-manager"))? {
             Some(pm) if ["npm", "pnpm", "yarn", "bun"].contains(&command_name(&pm)) => command_name(&pm).to_owned(),
@@ -981,8 +1076,8 @@ impl Cx<'_> {
         rc.cwd = cwd.map(Into::into);
         self.envs(c, &mut rc);
         if let Some(module) = c.child("module").and_then(|m| m.attr("name")).filter(|m| !m.is_empty()) {
-            match module_dir(self.root, module) {
-                Some(dir) => rc.extras.module = Some(dir),
+            match module_dir(self.project_dir, module) {
+                Some(dir) => rc.extras.module = Some(self.in_root(&dir)),
                 None => ignored.push(format!("module {module}")),
             }
         }
@@ -1380,8 +1475,13 @@ mod tests {
 
     #[test]
     fn macros_and_settings_modules() {
-        let cx =
-            Cx { root: Path::new("/p"), home: Some("/home/me".into()), modules: 1, machine_values: Cell::new(false) };
+        let cx = Cx {
+            root: Path::new("/p"),
+            project_dir: Path::new("/p"),
+            home: Some("/home/me".into()),
+            modules: 1,
+            machine_values: Cell::new(false),
+        };
         assert_eq!(cx.expand("$PROJECT_DIR$/src $5 a$b").unwrap(), "/p/src $5 a$b");
         assert_eq!(cx.expand_with("cd $PROJECT_DIR$ && $PATH$", Unknown::Keep).unwrap(), "cd /p && $PATH$");
         assert!(!cx.machine_values.get());

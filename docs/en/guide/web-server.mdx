@@ -5,6 +5,10 @@ description: Run OpenIDEA in a web browser on a configurable host and port, dire
 
 OpenIDEA can run as a headless web application using `openidea-server --web`. The server hosts the built frontend assets and exposes the full Rust IDE backend (files, search, LSP code intelligence, integrated terminal, Git, run/debug, settings) over a single HTTP + WebSocket port.
 
+## From the Desktop App
+
+The desktop app can run the same web IDE: **Settings › Tools › Web Server › Start Web Server**. It listens on the host and port set on that page (default `127.0.0.1:8080`) and keeps a profile of its own (settings, recent projects, caches) in the app's data folder, separate from the desktop windows. **Open in Browser** opens it signed in with the access token of the current run; other browsers sign in with the password set on the page or a `?token=` link. While the server runs, OpenIDEA keeps running after its last window closes (in the Dock on macOS, as a tray icon on Windows and Linux); quitting OpenIDEA stops the server.
+
 ## Build
 
 Build both the frontend bundle and `openidea-server`:
@@ -69,6 +73,10 @@ Web mode is **authenticated by default**:
 
 - `openidea-server --web` binds to `127.0.0.1` by default and generates a random access token unless `--token <secret>` or `--no-auth` is passed.
 - On startup, the server prints a one-click URL containing `?token=...` (which sets a path-scoped `HttpOnly; SameSite=Lax` cookie — plus `Secure` behind HTTPS proxies — and redirects to strip the token from the URL) and serves a sign-in form for unauthenticated visitors.
+- A fixed token can be set in **Settings › Tools › Web Server › Access token** (`token` under `[webServer]` in the global `settings.toml`); `--token` and `OPENIDEA_WEB_TOKEN` take precedence.
+- To sign in with a username and password instead of the token, set a password on the same page (`username` and `password` under `[webServer]`; the username defaults to `user`). Without a password the sign-in page asks for the token. The password is stored as plain text in `settings.toml`. A password sign-in sets a session cookie valid for 30 days that stops working when the server restarts. Failed sign-ins and wrong tokens are throttled per client (5 per minute).
+- The host and port on that page (`host` and `port` under `[webServer]`) apply when neither the flag nor the environment variable is given.
+- Every request needs authentication, the static assets included; only `/api/health` is open.
 - WebSocket upgrades (`/api/ws`) enforce same-origin validation (`Origin` against `Host` / `X-Forwarded-Host`) to block Cross-Site WebSocket Hijacking (CSWSH).
 - When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands.
 

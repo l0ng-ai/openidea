@@ -16,6 +16,8 @@ import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
+import { installInclusionSync } from "./inclusionSync";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
@@ -33,7 +35,7 @@ import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
-import { DIFF_KIND, diffInput, diffTitle, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import { DIFF_KIND, diffInput, diffTitle, loadSide, openDiff, type DiffData, type DiffSide } from "./diffInput";
 import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
@@ -100,6 +102,7 @@ export function activateDiffWindow(parent: string): () => void {
   let stopClose: (() => void) | undefined;
   let stopSave: (() => void) | undefined;
   let stopLaunch: (() => void) | undefined;
+  let stopInclusion: (() => void) | undefined;
   // A close prompt pauses file switches until the window stays open or closes.
   const enqueue = (run: () => Promise<void>) => {
     const next = pending.then(async () => {
@@ -294,6 +297,8 @@ export function activateDiffWindow(parent: string): () => void {
     setContext("vcsAvailable", roots.length > 0);
     await refreshNow();
     if (disposed) return;
+    // The commit checkboxes in this window follow the project window's and report back (#9046).
+    stopInclusion = installInclusionSync(parent);
     useDiff.setState({ project: project.name });
     const off = await native.listen(LAUNCH_EVENT, readLaunch);
     if (disposed) {
@@ -308,6 +313,7 @@ export function activateDiffWindow(parent: string): () => void {
     stopClose?.();
     stopSave?.();
     stopLaunch?.();
+    stopInclusion?.();
     unregisterSave();
     unregisterToEditor();
     unregisterFontZoom();
@@ -348,14 +354,14 @@ export function installDiffEditorHost(): () => void {
   };
 }
 
-/** Opens one diff in a window of this project window; outside Tauri, `fallback` runs instead.
+/** Opens one diff in a window of this project window; without desktop windows, `fallback` runs instead.
  * Resolves once the window is on its way (the caller may dismiss a diff dialog it replaces). */
 export async function showDiffWindow(data: DiffData, fallback: () => void): Promise<boolean> {
-  if (!isTauri()) {
+  if (!isTauri() || hasMachineRoute()) {
     fallback();
     return true;
   }
-  const launch = toDiffLaunch(data);
+  const launch = await toDiffLaunch(data);
   return call(commands.windowOpenDiff(launch, windowBackgroundHex()))
     .then(() => true)
     .catch((error) => {
@@ -364,16 +370,25 @@ export async function showDiffWindow(data: DiffData, fallback: () => void): Prom
     });
 }
 
-function toDiffLaunch(data: DiffData): DiffLaunch {
+async function toDiffLaunch(data: DiffData): Promise<DiffLaunch> {
+  // Standalone windows receive self-contained text for agent snapshots.
+  const snapshot = async (side: DiffSide): Promise<DiffLaunch["left"]> =>
+    side.type === "agentBase" ? { type: "text", label: side.label, text: await loadSide(data.path, side) } : side;
+  const [left, middle, right, chain] = await Promise.all([
+    snapshot(data.left),
+    data.middle && snapshot(data.middle),
+    snapshot(data.right),
+    data.chain && Promise.all(data.chain.map(toDiffLaunch)),
+  ]);
   return {
     path: data.path,
-    left: data.left,
-    middle: data.middle,
-    right: data.right,
+    left,
+    middle,
+    right,
     line: data.line,
     lineSide: data.lineSide,
     col: data.col,
-    chain: data.chain?.map(toDiffLaunch),
+    chain,
   };
 }
 

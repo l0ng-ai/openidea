@@ -200,6 +200,19 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<bo
   return done;
 }
 
+export async function setPluginProjectEnabled(
+  id: string,
+  enabled: boolean | null,
+  onlyThisProject = false,
+): Promise<boolean> {
+  const verb = enabled === false ? "disable" : "enable";
+  const done = await withBusy(id, `Could not ${verb} ${nameOf(id)}`, () =>
+    pluginsBackend().setProjectEnabled(id, enabled, onlyThisProject),
+  );
+  if (done && (onlyThisProject || enabled !== false)) await adoptIconTheme(id);
+  return done;
+}
+
 export function reloadPlugin(id: string): Promise<boolean> {
   return withBusy(id, `Could not reload ${nameOf(id)}`, () => pluginsBackend().reload(id));
 }
@@ -458,6 +471,9 @@ export async function installFromDisk(
     notifications().notify({ group: "plugins", level: "error", title: "Could not install plugin", body: errorText(e) });
     return null;
   } finally {
+    await backend.releasePackagePreview(dir).catch((error: unknown) => {
+      console.warn("Could not release plugin package preview", error);
+    });
     usePlugins.setState({ installing: false });
     await refreshPlugins();
     if (installed) announcePluginsChanged();

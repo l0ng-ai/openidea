@@ -109,4 +109,46 @@ describe("click on a link", () => {
     expect(click(link("rfc")).defaultPrevented).toBe(false);
     expect(openUrl).toHaveBeenCalledTimes(3);
   });
+
+  it("routes cross-origin download links and preserves browser-managed downloads", async () => {
+    const off = installLinkClicks();
+    document.body.innerHTML = `<a href="https://example.com/archive" download>External</a>
+      <a href="/archive" download>Same origin</a>
+      <a href="blob:example" download>Blob</a>
+      <a href="data:text/plain,example" download>Data</a>`;
+    const [external, sameOrigin, blob, data] = document.querySelectorAll("a");
+    try {
+      expect(click(external!).defaultPrevented).toBe(true);
+      expect(click(sameOrigin!).defaultPrevented).toBe(false);
+      expect(click(blob!).defaultPrevented).toBe(false);
+      expect(click(data!).defaultPrevented).toBe(false);
+      await vi.waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/archive"));
+    } finally {
+      off();
+    }
+  });
+
+  it.each([false, true])("routes an unclaimed link whose propagation stops (capture: %s)", async (capture) => {
+    const off = installLinkClicks();
+    document.body.innerHTML = `<main>
+      <a href="https://example.com/unclaimed"><span>Unclaimed</span></a>
+      <a href="https://example.com/claimed" id="claimed">Claimed</a>
+    </main>`;
+    const main = document.querySelector("main")!;
+    main.addEventListener("click", (event) => event.stopPropagation(), { capture });
+    main.addEventListener(
+      "click",
+      (event) => {
+        if ((event.target as Element).id === "claimed") event.preventDefault();
+      },
+      { capture },
+    );
+    try {
+      expect(click(main.querySelector("span")!).defaultPrevented).toBe(true);
+      expect(click(main.querySelector("#claimed")!).defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/unclaimed"));
+    } finally {
+      off();
+    }
+  });
 });

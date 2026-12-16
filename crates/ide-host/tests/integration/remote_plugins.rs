@@ -77,10 +77,6 @@ async fn sync(peer: &Peer, desktop: &PluginHost, files: &[&str]) -> PackageSyncR
     serde_json::from_value(invoke(peer, SYNC_PACKAGES, args).await.unwrap()).unwrap()
 }
 
-fn official(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official").join(name)
-}
-
 /// A test fixture plugin (`crates/ide-plugin/tests/fixtures/<name>`).
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures").join(name)
@@ -110,6 +106,68 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(tmp.path()).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let path = project.join("markers.txt");
+    std::fs::write(&path, "target").unwrap();
+    let desktop = PluginHost::new(home.join("desktop"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    desktop.install_from_dir(&fixture("timers"), &Consent::default()).unwrap();
+
+    let client = Arc::new(Client::default());
+    let peer = Peer::spawn(
+        env!("CARGO_BIN_EXE_openidea-server"),
+        &["--stdio".into()],
+        &home,
+        &[
+            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
+            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
+        ],
+        client.clone(),
+        Box::new(|line| eprintln!("{line}")),
+    )
+    .unwrap();
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let report = sync(&peer, &desktop, &["timers"]).await;
+    assert_eq!(report.installed, ["timers"], "{report:?}");
+    let opened = invoke(&peer, "doc_open", json!({ "path": path })).await.unwrap();
+    let args = json!({ "doc": opened["id"] });
+    let first = invoke(&peer, "plugin_line_markers", args.clone()).await.unwrap();
+    assert_eq!(first["markers"], json!([]));
+
+    invoke(
+        &peer,
+        "plugin_run_command",
+        json!({
+            "pluginId": "timers", "commandId": "schedule", "arg": "markers:markers.txt 300", "editor": null
+        }),
+    )
+    .await
+    .unwrap();
+    until("line marker refresh", 5, || {
+        client.plugin_events.lock().iter().any(|m| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path: Some(file), languages } = &m.event else {
+                return false;
+            };
+            m.window.is_none()
+                && plugin_id == "timers"
+                && root == &project
+                && file == &path
+                && languages == &["plaintext"]
+        })
+    })
+    .await;
+    let second = invoke(&peer, "plugin_line_markers", args).await.unwrap();
+    assert_eq!(second["markers"][0]["tooltip"], "Index ready", "{second}");
+    peer.kill();
+    peer.exited().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     let _providers = common::editor_providers_guard();
@@ -127,7 +185,7 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
             .unwrap();
     desktop.set_program_path(path_var.clone());
     for name in ["checkstyle", "ai-completion"] {
-        let info = desktop.install_from_dir(&official(name), &Consent::all()).unwrap();
+        let info = desktop.install_from_dir(&fixture(name), &Consent::all()).unwrap();
         assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
     }
 
@@ -159,12 +217,12 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
 
     // Digests first; then the files of what the server lacks; then nothing to do.
     let first = sync(&peer, &desktop, &[]).await;
-    assert_eq!(first.missing, ["openidea.ai-completion", "openidea.checkstyle"], "{first:?}");
-    let second = sync(&peer, &desktop, &["openidea.ai-completion", "openidea.checkstyle"]).await;
+    assert_eq!(first.missing, ["test.ai-completion", "test.checkstyle"], "{first:?}");
+    let second = sync(&peer, &desktop, &["test.ai-completion", "test.checkstyle"]).await;
     assert_eq!(second.installed.len(), 2, "{second:?}");
     assert!(second.failed.is_empty(), "{second:?}");
     assert_eq!(sync(&peer, &desktop, &[]).await, PackageSyncReport::default());
-    let remote = plugins.host().info_of("openidea.checkstyle").unwrap();
+    let remote = plugins.host().info_of("test.checkstyle").unwrap();
     assert_eq!(remote.status, PluginStatus::Inactive, "{:?}", remote.error);
     assert!(remote.capabilities.iter().any(|c| c.id == "process:checkstyle" && c.granted));
 
@@ -182,7 +240,7 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     invoke(&peer, "plugin_post_events", json!({ "events": [saved] })).await.unwrap();
     let published = || {
         client.events.lock().iter().find_map(|m| match &m.event {
-            IdeEvent::Diagnostics { path, source, items } if source == "plugin:openidea.checkstyle" => {
+            IdeEvent::Diagnostics { path, source, items } if source == "plugin:test.checkstyle" => {
                 Some((path.0.clone(), items.clone()))
             }
             _ => None,
@@ -194,15 +252,15 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     assert_eq!((items.len(), items[0].range.start.line), (1, 1));
 
     // Secrets stay on the desktop: the server asks for them when used.
-    let secrets = plugins.host().secrets("openidea.ai-completion").unwrap();
+    let secrets = plugins.host().secrets("test.ai-completion").unwrap();
     assert_eq!(secrets, [("api-key".to_owned(), true)]);
-    assert_eq!(client.secret_requests.lock()[0].plugin, "openidea.ai-completion");
+    assert_eq!(client.secret_requests.lock()[0].plugin, "test.ai-completion");
 
     // A command of a remote plugin, with this window as its client.
     invoke(
         &peer,
         "plugin_run_command",
-        json!({ "pluginId": "openidea.ai-completion", "commandId": "toggle", "arg": null, "editor": null }),
+        json!({ "pluginId": "test.ai-completion", "commandId": "toggle", "arg": null, "editor": null }),
     )
     .await
     .unwrap();
@@ -216,10 +274,10 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     .await;
 
     // Disabled on the desktop: retained but stopped on the server.
-    desktop.set_enabled("openidea.checkstyle", false).unwrap();
+    desktop.set_enabled("test.checkstyle", false).unwrap();
     let removed = sync(&peer, &desktop, &[]).await;
     assert!(removed.removed.is_empty());
-    assert_eq!(plugins.host().info_of("openidea.checkstyle").unwrap().status, PluginStatus::Disabled);
+    assert_eq!(plugins.host().info_of("test.checkstyle").unwrap().status, PluginStatus::Disabled);
     plugins.host().shutdown();
 }
 
@@ -242,7 +300,7 @@ async fn remote_projects_get_plugin_views_and_custom_editors() {
         PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
             .unwrap();
     desktop.set_program_path(path_var.clone());
-    for dir in [official("csv-editor"), fixture("jobs"), fixture("settings-pages")] {
+    for dir in [fixture("csv-editor"), fixture("jobs"), fixture("settings-pages")] {
         let info = desktop.install_from_dir(&dir, &Consent::all()).unwrap();
         assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
     }
@@ -271,14 +329,14 @@ async fn remote_projects_get_plugin_views_and_custom_editors() {
     let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
     invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
     invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
-    let report = sync(&peer, &desktop, &["openidea.csv-editor", "jobs", "settings-pages"]).await;
+    let report = sync(&peer, &desktop, &["test.csv-editor", "jobs", "settings-pages"]).await;
     assert_eq!(report.installed.len(), 3, "{report:?}");
 
     // CSV Editor: the document is the server's.
     let opened = invoke(&peer, "doc_open", json!({ "path": project.join("people.csv") })).await.unwrap();
     let doc = opened["id"].as_u64().expect("doc id");
     let args = |extra: Value| {
-        let mut a = json!({ "pluginId": "openidea.csv-editor", "view": "table", "doc": doc });
+        let mut a = json!({ "pluginId": "test.csv-editor", "view": "table", "doc": doc });
         a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         a
     };
@@ -1138,5 +1196,64 @@ async fn a_remote_command_reads_the_clipboard_of_the_desktop_window() {
     assert_eq!(answered.await.unwrap(), true);
     let reply = tokio::time::timeout(Duration::from_secs(5), read).await.unwrap().unwrap().unwrap();
     assert_eq!(reply, "text=from the desktop image=-");
+    plugins.host().shutdown();
+}
+
+/// API 1.24 `project-structure.set` from a plugin of a remote project: the server's project
+/// takes the contribution live, and it stays out of the server's settings file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_projects_take_a_plugins_project_structure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop =
+        PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap();
+    let info = desktop.install_from_dir(&fixture("project-structure"), &Consent::all()).unwrap();
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let project = tmp.path().join("remote/demo");
+    std::fs::create_dir_all(project.join("java/app")).unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+    let base = tmp.path().join("server");
+    let peer_slot = Arc::new(OnceLock::new());
+    let sink_peer = peer_slot.clone();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_peer.clone(), Some(w.to_owned()))),
+        ..common::host_config(&base)
+    }));
+    let plugins = RemotePlugins::start(&base.join("data"), &host, peer_slot.clone()).unwrap();
+    let mut dispatcher = Dispatcher::standard();
+    plugins.register(&mut dispatcher);
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host.clone(), dispatcher, peer_slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    assert_eq!(sync(&peer, &desktop, &[]).await.missing, ["test.project-structure"]);
+    assert!(sync(&peer, &desktop, &["test.project-structure"]).await.failed.is_empty());
+
+    invoke(
+        &peer,
+        "plugin_run_command",
+        json!({
+            "pluginId": "test.project-structure",
+            "commandId": "set",
+            "arg": "source java/app\nmodule java/app||17\n",
+            "editor": null,
+        }),
+    )
+    .await
+    .unwrap();
+    let contributed = || {
+        host.project("main").is_ok_and(|p| {
+            let effective = p.settings.effective().project_structure;
+            p.roots().roots.iter().any(|r| r.path == "java/app")
+                && effective.modules.get("java/app").is_some_and(|m| m.language_level == "17")
+        })
+    };
+    until("the contributed Project Structure on the server", 20, contributed).await;
+    assert!(!project.join(".openidea/settings.toml").exists());
     plugins.host().shutdown();
 }

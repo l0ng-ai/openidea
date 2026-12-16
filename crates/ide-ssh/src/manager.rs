@@ -1,22 +1,26 @@
 //! App-wide SSH connections, one per SSH configuration, shared by every
 //! feature that works on that host (deployment, run targets, data sources).
 
+use crate::askpass::AuthPrompt;
 use crate::secrets::{LegacyPasswordAction, SecretFile};
-use crate::session::{ConnectError, Session, UnknownHostKey};
+use crate::session::{ConnectError, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
 use crate::target::{SshFiles, SshTarget};
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub struct SshManager {
     files: SshFiles,
     saved: SecretFile,
     startup_migration: std::sync::Once,
-    /// Secrets entered this session (not saved, or not yet), by configuration id.
+    /// Secrets entered this session (not saved, or not yet), by configuration id, and identity
+    /// files' passphrases by [`key_passphrase_id`].
     entered: Mutex<HashMap<String, String>>,
+    /// Asks for credentials while connecting (the desktop app's dialog).
+    prompt: RwLock<Option<AuthPrompt>>,
     configs: RwLock<Vec<SshConfiguration>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// Serialises connecting per configuration so concurrent users share one
@@ -38,6 +42,7 @@ impl SshManager {
             saved: SecretFile::ssh_passwords(secrets),
             startup_migration: std::sync::Once::new(),
             entered: Mutex::default(),
+            prompt: RwLock::default(),
             configs: RwLock::default(),
             sessions: Mutex::default(),
             opening: Mutex::default(),
@@ -121,6 +126,13 @@ impl SshManager {
         }
     }
 
+    /// Lets connections ask for the passphrase of each encrypted identity file in turn (OpenSSH
+    /// mode), or an additional server password after public-key authentication.
+    /// Without it, the connection fails with an explicit credential-required error.
+    pub fn set_auth_prompt(&self, prompt: AuthPrompt) {
+        *self.prompt.write() = Some(prompt);
+    }
+
     /// A password entered this session or saved under `key` (not an SSH configuration's).
     pub fn password(&self, key: &str) -> Option<String> {
         self.entered.lock().get(key).cloned().or_else(|| self.saved.get(key))
@@ -173,7 +185,7 @@ impl SshManager {
     /// A private session to `target`; an unknown host key is kept under `key`
     /// for [`SshManager::trust_host`].
     pub async fn connect(&self, key: &str, target: &SshTarget, secret: Option<&str>) -> IdeResult<Session> {
-        match Session::connect(target, secret, &self.files).await {
+        match Session::connect_with(target, secret, &self.files, Some(self)).await {
             Ok(s) => Ok(s),
             Err(ConnectError::Other(e)) => Err(e),
             Err(ConnectError::UnknownHostKey(k)) => {
@@ -204,10 +216,6 @@ impl SshManager {
         tokio::task::spawn_blocking(move || k.trust(&path)).await.map_err(|e| IdeError::internal(e.to_string()))?
     }
 
-    pub fn disconnect(&self, id: &str) {
-        self.sessions.lock().remove(id);
-    }
-
     /// Closes the shared session of configuration `id` when nothing but this manager holds it
     /// right now (no terminal, tunnel or transfer in progress); returns whether it did.
     pub fn release(&self, id: &str) -> bool {
@@ -227,5 +235,93 @@ impl SshManager {
     /// Whether connecting to `config` will need a secret the user has not given.
     pub fn needs_secret(&self, config: &SshConfiguration) -> bool {
         config.auth == SshAuth::Password && self.secret(config).is_none()
+    }
+}
+
+/// Where the passphrase of identity file `key` is kept, beside the configurations' secrets.
+fn key_passphrase_id(key: &Path) -> String {
+    format!("ssh-key:{}", key.display())
+}
+
+impl KeyPassphrases for SshManager {
+    fn known(&self, key: &Path) -> Vec<String> {
+        let id = key_passphrase_id(key);
+        let entered = self.entered.lock().get(&id).cloned();
+        entered.into_iter().chain(self.saved.get(&id)).collect()
+    }
+
+    fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer> {
+        let prompt = self.prompt.read().clone()?;
+        // `ssh`'s own wording, which the credential dialog recognises.
+        let text = if retry {
+            format!("Bad passphrase, try again for {}:", key.display())
+        } else {
+            format!("Enter passphrase for key '{}':", key.display())
+        };
+        Some(prompt(text, true))
+    }
+
+    fn ask_password(&self, user: &str, host: &str) -> Option<PromptAnswer> {
+        let prompt = self.prompt.read().clone()?;
+        // A username beginning with "username" must not turn this into a visible login prompt.
+        Some(prompt(format!("Password for {user}@{host}:"), false))
+    }
+
+    fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
+        let id = key_passphrase_id(key);
+        self.entered.lock().insert(id.clone(), passphrase.to_owned());
+        if save && let Err(e) = self.saved.set(&id, passphrase) {
+            tracing::warn!("SSH key passphrase kept for this session only: {}", e.message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_password_prompt_is_masked_without_offering_to_remember() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        manager.set_auth_prompt(Arc::new(|prompt, remember| {
+            assert_eq!(crate::askpass::classify(&prompt), crate::askpass::AskpassKind::Secret);
+            assert!(!remember);
+            Box::pin(async { None })
+        }));
+        assert!(manager.ask_password("username", "bastion").is_some());
+    }
+
+    #[tokio::test]
+    async fn key_passphrases_are_asked_for_by_key_and_saved_when_remembered() {
+        crate::secrets::testing::use_memory_store();
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        let key = dir.path().join("id_ed25519");
+        assert!(manager.ask(&key, false).is_none(), "nobody to ask without the desktop's dialog");
+
+        let asked: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let a = asked.clone();
+        manager.set_auth_prompt(Arc::new(move |prompt, remember| {
+            a.lock().push((prompt, remember));
+            Box::pin(async { Some(("pw".to_owned(), true)) })
+        }));
+        assert_eq!(manager.ask(&key, false).unwrap().await, Some(("pw".to_owned(), true)));
+        let _ = manager.ask(&key, true);
+        assert_eq!(
+            *asked.lock(),
+            [
+                (format!("Enter passphrase for key '{}':", key.display()), true),
+                (format!("Bad passphrase, try again for {}:", key.display()), true),
+            ]
+        );
+
+        manager.unlocked(&key, "session", false);
+        assert_eq!(manager.known(&key), ["session"]);
+        let other = dir.path().join("work_key");
+        manager.unlocked(&other, "saved", true);
+        let restarted = SshManager::new(dir.path().join("ssh-passwords.json"));
+        assert_eq!(restarted.known(&other), ["saved"]);
+        assert!(restarted.known(&key).is_empty(), "a passphrase not remembered lasts for the session");
     }
 }

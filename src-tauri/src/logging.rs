@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
@@ -19,7 +19,7 @@ const SUFFIX: &str = "log";
 const LOG_QUEUE_LINES: usize = 16_384;
 
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
-static GUARD: OnceLock<WorkerGuard> = OnceLock::new();
+static GUARD: Mutex<Option<WorkerGuard>> = Mutex::new(None);
 
 pub fn log_dir_for(identifier: &str) -> Option<PathBuf> {
     ide_host::data_dirs::log_dir(identifier).map_err(|error| eprintln!("{error}")).ok()
@@ -45,12 +45,18 @@ pub fn init(identifier: &str) {
         let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
             .buffered_lines_limit(LOG_QUEUE_LINES)
             .finish(appender);
-        let _ = GUARD.set(guard);
+        GUARD.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(guard);
         log_panics(dir.clone());
         let _ = LOG_DIR.set(dir);
         Some(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(writer).with_filter(filter()))
     });
     let _ = tracing_subscriber::registry().with(stdout).with(file).try_init();
+}
+
+/// Writes the queued lines to the file before the process exits; the exit path's own lines
+/// would otherwise be lost. Later lines only reach stdout.
+pub fn flush_before_exit() {
+    drop(GUARD.lock().unwrap_or_else(|e| e.into_inner()).take());
 }
 
 /// Panics go to the log file synchronously: the non-blocking writer may not

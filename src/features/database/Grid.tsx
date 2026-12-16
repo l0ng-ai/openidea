@@ -19,7 +19,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -43,6 +43,7 @@ import type { DbDriver } from "@/platform/ipc";
 export interface GridColumn {
   name: string;
   type: string;
+  comment?: string | null;
   primaryKey?: boolean;
   foreignKey?: boolean;
   /** Whether the column accepts SQL NULL (`undefined`: unknown — the editor assumes it does). */
@@ -58,6 +59,8 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
 export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", but even digit-only labels are strings.
+  if (/^enum(?:8|16)?\b/i.test(type)) return false;
   if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
   const values = sample.filter((v): v is string => v !== null);
   return values.length > 0 && values.every((v) => NUMBER.test(v));
@@ -104,6 +107,8 @@ export interface GridProps {
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
   onFilter?: (col: number, anchor: HTMLElement) => void;
+  /** A header was dragged onto column `to` (IDEA's CSV table editor): the file's columns are reordered. */
+  onMoveColumn?: (from: number, to: number) => void;
   filtered?: (col: number) => boolean;
   /** Cells matching the search bar's query. */
   isMatch?: (row: number, col: number) => boolean;
@@ -243,6 +248,7 @@ export function Grid(props: GridProps) {
     text: string;
     json: boolean;
     dialog: boolean;
+    readOnly: boolean;
   } | null>(null);
   /** The inline editor is being replaced or closed: its blur must not commit again. */
   const skipBlurCommit = useRef(false);
@@ -250,6 +256,12 @@ export function Grid(props: GridProps) {
     if (!editing?.dialog) skipBlurCommit.current = false;
   }, [editing?.dialog]);
   const columnKey = columns.map((c) => c.name).join("\u0000");
+  /** The caller reorders columns by dragging a header onto another one. */
+  const movable = typeof props.onMoveColumn === "function";
+  /** Header drag-and-drop (IDEA's CSV table editor): the header the pointer holds and the one it
+   * rests on, so their cells render the drag (`.headerDrag` / `.headerDrop`). */
+  const [heldCol, setHeldCol] = useState<number | null>(null);
+  const [dropCol, setDropCol] = useState<number | null>(null);
   const [widths, setWidths] = useState<number[]>([]);
   const [numeric, setNumeric] = useState<boolean[]>([]);
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
@@ -263,6 +275,8 @@ export function Grid(props: GridProps) {
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);
+    setHeldCol(null);
+    setDropCol(null);
     // Re-measure only when the column set changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columnKey]);
@@ -432,9 +446,21 @@ export function Grid(props: GridProps) {
     scrollRef.current?.focus();
   };
 
-  /** `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use. */
+  /**
+   * `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use.
+   * A read-only grid opens JSON values only, in the value window.
+   */
+  /** A read-only grid opens JSON values only; a cut value counts when its column is JSON. */
+  const opensReadOnly = (row: number, col: number) => {
+    const type = columns[col]?.type ?? "";
+    if (props.truncated?.(row, col) != null) return isJsonColumn(type);
+    const cell = value(row, col);
+    return cell !== null && isJsonValue(type, cell);
+  };
+
   const startEdit = (row: number, col: number, maximized = false) => {
-    if (!editable || props.rowState?.(row) === "deleted") return;
+    if (props.rowState?.(row) === "deleted") return;
+    if (!editable && !opensReadOnly(row, col)) return;
     // A cut value is read whole first: editing its start would write that back.
     if (props.truncated?.(row, col) != null) {
       void props.loadFull?.([{ row, col }]).then((full) => full && openEditor(row, col, full[0]!, maximized));
@@ -447,7 +473,15 @@ export function Grid(props: GridProps) {
     const text = cell ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(columns[col]?.type ?? "", cell);
-    setEditing({ row, col, text, json, dialog: maximized || text.length > CELL_PREVIEW_LIMIT || hasLineBreak(text) });
+    if (!editable && (!json || cell === null)) return;
+    setEditing({
+      row,
+      col,
+      text,
+      json,
+      dialog: !editable || maximized || text.length > CELL_PREVIEW_LIMIT || hasLineBreak(text),
+      readOnly: !editable,
+    });
   };
 
   /** The select editor's pick: values are final, so it commits at once (Escape still cancels). */
@@ -463,39 +497,46 @@ export function Grid(props: GridProps) {
     onEdit(r, c, value(r, c) === lit.t ? lit.f : lit.t);
   };
 
-  /** Set NULL over a range, unless a column is known to reject it. */
-  const nullOk = (n: { left: number; right: number }) =>
-    Array.from({ length: n.right - n.left + 1 }, (_, i) => columns[n.left + i]!).every((c) => c.nullable !== false);
+  /** Ctrl/⌘-selected rows stay whole even if Shift narrows the lead block. */
+  function* editableRows() {
+    if (!sel) return;
+    const block = norm(sel);
+    const wholeRows = new Set(sel.rows);
+    for (const r of selectedRows()) {
+      const state = props.rowState?.(r);
+      if (state === "deleted") continue;
+      const { left, right } = wholeRows.has(r) ? { left: 0, right: columns.length - 1 } : block;
+      yield { r, left, right, inserted: state === "inserted" };
+    }
+  }
 
-  /** Set DEFAULT over a range: added rows drop the cell's value (the DB default applies); */
-  /** otherwise the column's default is used, when introspected as a plain literal. */
-  const defaultable = (n: { top: number; bottom: number; left: number; right: number }): boolean => {
-    let usable = false;
-    for (let r = n.top; r <= n.bottom; r++) {
-      if (props.rowState?.(r) === "deleted") continue;
-      usable = true;
-      if (props.rowState?.(r) === "inserted") {
+  const nullOk = () => {
+    for (const { left, right } of editableRows())
+      for (let c = left; c <= right; c++) if (columns[c]!.nullable === false) return false;
+    return true;
+  };
+  const defaultable = () => {
+    for (const { left, right, inserted } of editableRows()) {
+      if (inserted) {
         if (!props.onResetCell) return false;
         continue;
       }
-      for (let c = n.left; c <= n.right; c++) {
+      for (let c = left; c <= right; c++) {
         const d = columns[c]!.default;
         if (d == null || defaultLiteralOf(d) === null) return false;
       }
     }
-    return usable;
+    return true;
   };
-  const setNulls = (n: { top: number; bottom: number; left: number; right: number }) => {
-    if (!onEdit || !nullOk(n)) return;
-    for (let r = n.top; r <= n.bottom; r++)
-      for (let c = n.left; c <= n.right; c++) if (props.rowState?.(r) !== "deleted") onEdit(r, c, null);
+  const setNulls = () => {
+    if (!onEdit) return;
+    for (const { r, left, right } of editableRows()) for (let c = left; c <= right; c++) onEdit(r, c, null);
   };
-  const setDefaults = (n: { top: number; bottom: number; left: number; right: number }) => {
-    if (!onEdit || !defaultable(n)) return;
-    for (let r = n.top; r <= n.bottom; r++) {
-      if (props.rowState?.(r) === "deleted") continue;
-      for (let c = n.left; c <= n.right; c++) {
-        if (props.rowState?.(r) === "inserted") {
+  const setDefaults = () => {
+    if (!onEdit) return;
+    for (const { r, left, right, inserted } of editableRows()) {
+      for (let c = left; c <= right; c++) {
+        if (inserted) {
           // An added row's untouched cells are omitted from the INSERT: the DB default applies.
           props.onResetCell?.(r, c);
           continue;
@@ -523,17 +564,17 @@ export function Grid(props: GridProps) {
       !!editable && !!onEdit && !!sel && !editing && selectedRows().some((r) => props.rowState?.(r) !== "deleted");
     const actions: CellActions = {
       canToggle: () => canEdit() && !!bools[sel!.c1] && props.rowState?.(sel!.r1) !== "deleted",
-      canSetNull: () => canEdit() && nullOk(norm(sel!)),
-      canSetDefault: () => canEdit() && defaultable(norm(sel!)),
+      canSetNull: () => canEdit() && nullOk(),
+      canSetDefault: () => canEdit() && defaultable(),
       canFilter: () => !!props.onFilter && !!sel && !editing,
       toggle: () => {
         if (actions.canToggle()) toggleBoolean(sel!.r1, sel!.c1, booleanLiterals(props.driver));
       },
       setNull: () => {
-        if (actions.canSetNull()) setNulls(norm(sel!));
+        if (actions.canSetNull()) setNulls();
       },
       setDefault: () => {
-        if (actions.canSetDefault()) setDefaults(norm(sel!));
+        if (actions.canSetDefault()) setDefaults();
       },
       filter: () => {
         if (!actions.canFilter()) return;
@@ -564,13 +605,18 @@ export function Grid(props: GridProps) {
   });
   useEffect(() => registerCellGrid(scrollRef.current!, cellActions.current), []);
 
+  const copySelection = () => {
+    if (!sel) return;
+    if (props.copySelectedCells) void props.copySelectedCells(selectedRows(), selectedCols());
+    else void copy(copyFormat, false);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      if (props.copySelectedCells && sel) void props.copySelectedCells(selectedRows(), selectedCols());
-      else copy(copyFormat, false);
+      copySelection();
       return;
     }
     if (mod && e.key.toLowerCase() === "f" && props.onFind) {
@@ -584,7 +630,7 @@ export function Grid(props: GridProps) {
       return;
     }
     if (!sel) return;
-    if ((e.key === "Enter" || e.key === "F2") && editable) {
+    if ((e.key === "Enter" || e.key === "F2") && (editable || opensReadOnly(sel.r1, sel.c1))) {
       e.preventDefault();
       startEdit(sel.r1, sel.c1, e.key === "Enter" && e.shiftKey);
       return;
@@ -649,8 +695,8 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const rows = parseDelimited(text, "\t");
-    const { top, left } = norm(sel);
+    const { top, left, right: selectionRight } = norm(sel);
+    const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>
@@ -682,7 +728,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     if (!sel) return;
     const items: MenuItem[] = [
-      { label: "Copy", shortcut: "⌘C", run: () => copy(copyFormat, false) },
+      { label: "Copy", shortcut: "⌘C", run: copySelection },
       {
         label: "Copy as",
         submenu: [
@@ -718,6 +764,36 @@ export function Grid(props: GridProps) {
     const extra = rowMenu?.(selectedRows(), selectedCols()) ?? [];
     if (extra.length) items.push({ kind: "separator" }, ...extra);
     showContextMenu(e, items);
+  };
+
+  const startHeaderDrag = (e: MouseEvent, col: number) => {
+    if (e.button !== 0 || !movable) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setHeldCol(col);
+    const headerAt = (x: number, y: number) => {
+      const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-col-index]");
+      return cell === undefined || cell === null ? null : Number(cell.dataset.colIndex);
+    };
+    const over = (ev: PointerEvent) => {
+      setDropCol(headerAt(ev.clientX, ev.clientY));
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", over);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      const to = headerAt(ev.clientX, ev.clientY);
+      setHeldCol(null);
+      setDropCol(null);
+      if (to !== null && to !== col) {
+        props.onMoveColumn?.(col, to);
+      } else {
+        onSort?.(columns[col]?.name ?? "", ev.shiftKey);
+      }
+    };
+    window.addEventListener("pointermove", over);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   const startResize = (e: MouseEvent, col: number) => {
@@ -760,7 +836,8 @@ export function Grid(props: GridProps) {
     >
       {editing?.dialog && editing.json && (
         <JsonValueWindow
-          title={tx`Edit ${columns[editing.col]!.name}`}
+          title={editing.readOnly ? tx`Value of ${columns[editing.col]!.name}` : tx`Edit ${columns[editing.col]!.name}`}
+          readOnly={editing.readOnly}
           initial={jsonWindowChanged ? editing.text : initialJsonText(editing.text)}
           baseline={jsonWindowChanged ? (value(editing.row, editing.col) ?? "") : undefined}
           validate={isJsonColumn(columns[editing.col]!.type)}
@@ -816,9 +893,26 @@ export function Grid(props: GridProps) {
                 // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                 key={ci}
                 role="columnheader"
-                className={clsx(styles.headerCell, onSort && styles.sortable)}
-                title={`${c.name}: ${c.type}${onSort ? "\nClick to sort, ⇧-click to add to the sort" : ""}`}
-                onClick={(e) => onSort?.(c.name, e.shiftKey)}
+                data-col-index={ci}
+                data-movable={movable ? "" : undefined}
+                onMouseDown={(e) => startHeaderDrag(e, ci)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  // A movable header sorts when it is released where it was pressed.
+                  if (!movable) onSort?.(c.name, e.shiftKey);
+                }}
+                className={clsx(
+                  styles.headerCell,
+                  onSort && styles.sortable,
+                  heldCol === ci && styles.headerDrag,
+                  dropCol === ci && heldCol !== ci && styles.headerDrop,
+                )}
+                title={
+                  `${c.name}: ${c.type}` +
+                  (c.comment?.trim() ? `\n${c.comment}` : "") +
+                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
+                  (movable ? "\nDrag onto another header to move the column before it" : "")
+                }
               >
                 <Icon
                   name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"}

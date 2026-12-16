@@ -54,6 +54,14 @@ const ws = (
 });
 const opts = { root: "/p", includeNonProject: false, typesOnly: false, excludeTypes: false, limit: 10 };
 
+describe("symbolItem flavor", () => {
+  it("carries the index's Kotlin flavor to the row", () => {
+    const row = symbolItem({ ...sym("Registry", "class", "/p/Registry.kt", 2), flavor: "object" });
+    expect(row.symbolFlavor).toBe("object");
+    expect(symbolItem(sym("Plain", "class", "/p/Plain.kt", 1)).symbolFlavor).toBeUndefined();
+  });
+});
+
 describe("mergeSymbols", () => {
   it("keeps index order and appends unknown LSP symbols, deduplicated", () => {
     const index = [sym("orderCount", "method", "/p/A.kt", 3), sym("ordinal", "field", "/p/B.kt", 1)];
@@ -397,7 +405,15 @@ describe("items and rows", () => {
   it("sectionsFor picks sources per tab and empty query", () => {
     expect(sectionsFor("all", true)).toEqual(["recent", "recentActions"]);
     expect(sectionsFor("classes", true)).toEqual([]);
-    expect(sectionsFor("all", false)).toEqual(["classes", "files", "symbols", "endpoints", "actions", "text"]);
+    expect(sectionsFor("all", false)).toEqual([
+      "classes",
+      "files",
+      "symbols",
+      "database",
+      "endpoints",
+      "actions",
+      "text",
+    ]);
     expect(sectionsFor("text", false)).toEqual(["text"]);
   });
 });
@@ -433,7 +449,7 @@ describe("topResultSettled", () => {
   });
 
   it("with mixing waits for every source but a text search the top row already beats", () => {
-    const strong = {
+    const strong: SectionState = {
       items: [fileItem({ path: "/p/upgrade.py", relPath: "upgrade.py", indices: [] })],
       hasMore: false,
       loading: false,

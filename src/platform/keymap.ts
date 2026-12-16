@@ -13,8 +13,16 @@
  * or the wheel direction (`WheelUp`, `WheelDown`), optionally with modifiers.
  */
 import { create } from "zustand";
-import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
+import {
+  executeAction,
+  executeActionFrom,
+  getAction,
+  isActionEnabled,
+  isActionKeyEnabled,
+  type Action,
+} from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
+import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
@@ -255,7 +263,12 @@ function platformPreset(preset: string): Keymap {
 
 export function bindingsFor(actionId: string): string[] {
   const { preset, overrides, extensions } = useKeymap.getState();
-  return overrides[actionId] ?? platformPreset(preset)[actionId] ?? usableExtensionBindings(extensions)[actionId] ?? [];
+  return (
+    shortcutOverride(actionId, overrides) ??
+    platformPreset(preset)[actionId] ??
+    usableExtensionBindings(extensions)[actionId] ??
+    []
+  );
 }
 
 let bindingsCache: {
@@ -283,9 +296,10 @@ function cachedBindings() {
   const base: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset) };
   // Keep overridden actions after preset/extension entries even when the action id already exists in the preset,
   // so user overrides win over preset bindings on the same keystroke.
+  const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !Object.hasOwn(overrides, id)),
-    ...Object.entries(overrides),
+    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
   const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
@@ -320,7 +334,8 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
     extensionCache.overrides === overrides
   )
     return extensionCache.usable;
-  const builtIn: Keymap = { ...platformPreset(preset), ...overrides };
+  const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
+  for (const id of shortcutFamilies.keys()) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -532,8 +547,12 @@ export function primaryKeyBinding(actionId: string): string | undefined {
   return bindingsFor(actionId).find((b) => !isMouseBinding(b) && !isPageSwipe(b));
 }
 
-export function shortcutLabel(actionId: string): string | undefined {
-  const b = primaryKeyBinding(actionId);
+export function hasShortcutOverride(actionId: string): boolean {
+  return shortcutOverride(actionId, useKeymap.getState().overrides) !== undefined;
+}
+
+export function shortcutLabel(actionId: string, fallback?: string): string | undefined {
+  const b = primaryKeyBinding(actionId) ?? (fallback && !hasShortcutOverride(actionId) ? fallback : undefined);
   return b ? formatBinding(b) : undefined;
 }
 
@@ -719,7 +738,9 @@ function isPlainTextField(target: EventTarget | null): boolean {
 function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const node = e.composedPath()[0] ?? e.target;
   const el = node instanceof Element ? node : null;
-  if (el?.closest(".cm-editor")) return ctx;
+  // In a popup, TextField is a control. Diff editors and code previews keep their shortcuts.
+  const editor = el?.closest(".cm-editor");
+  if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
   if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
   return {
     ...ctx,
@@ -728,6 +749,28 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
     embeddedEditorFocus: false,
     suspendEditorKeys: true,
   };
+}
+
+/** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
+export function shortcutKeyWhen(
+  action: Pick<Action, "id" | "keyWhen" | "sharedKeyWhen">,
+  draft: KeymapDraft,
+  binding?: string,
+): string | undefined {
+  if (!action.sharedKeyWhen) return action.keyWhen;
+  const parent = shortcutParent(action.id);
+  if (!binding || !parent) return action.sharedKeyWhen;
+  const preset = PRESETS[draft.preset];
+  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
+    ? action.sharedKeyWhen
+    : action.keyWhen;
+}
+
+export function actionForShortcut(id: string, binding?: string): Action | undefined {
+  const action = getAction(id);
+  if (!action?.sharedKeyWhen) return action;
+  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
@@ -757,7 +800,7 @@ export function isEditorActionKey(e: KeyboardEvent): boolean {
   };
   return effectiveBindings().some(([binding, id]) => {
     if (binding !== stroke) return false;
-    const action = getAction(id);
+    const action = actionForShortcut(id, binding);
     return !!action && evaluateWhen(action.when, editor) && evaluateWhen(action.keyWhen, editor);
   });
 }
@@ -792,8 +835,8 @@ export function isAltGrTyping(
   return e.key === "Dead" || e.key.toUpperCase() !== key;
 }
 
-function runIfEnabled(id: string): boolean {
-  const action = getAction(id);
+function runIfEnabled(id: string, binding: string): boolean {
+  const action = actionForShortcut(id, binding);
   if (!action || !isActionKeyEnabled(action)) return false;
   void executeActionFrom("keyboard", id);
   return true;
@@ -808,7 +851,7 @@ export function dispatchMouseShortcut(e: MouseEvent, prepare?: (id: string) => b
     .filter(([b]) => b === stroke)
     .map(([, id]) => id);
   for (const id of ids.reverse()) {
-    const action = getAction(id);
+    const action = actionForShortcut(id, stroke);
     if (!action || !isActionKeyEnabled(action)) continue;
     // A rectangular selection needs the drag; do not consume it as an ordinary click.
     if (id === "editor.createRectangularSelectionOnMouseDrag") return false;
@@ -859,6 +902,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.superMethod",
   "navigate.callHierarchy",
   "navigate.typeHierarchy",
+  "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
   "navigate.nextMethod",
@@ -940,7 +984,7 @@ function runMouseBinding(stroke: string): boolean {
   const ids = effectiveBindings()
     .filter(([b]) => b === stroke)
     .map(([, id]) => id);
-  for (const id of ids.reverse()) if (runIfEnabled(id)) return true;
+  for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return true;
   return false;
 }
 
@@ -999,7 +1043,7 @@ export function installKeyboardDispatcher(
       .filter(([b]) => b === binding)
       .map(([, id]) => id);
     for (const id of ids.reverse()) {
-      const action = getAction(id);
+      const action = actionForShortcut(id, binding);
       if (!action || !actionEnabledForKey(action, e)) continue;
       return () => {
         e.preventDefault();
@@ -1071,10 +1115,8 @@ export function installKeyboardDispatcher(
     // in the project view instead of reaching the Git log's Edit Commit
     // Message. An unmatching `keyWhen` fails the enablement check below, and
     // when no `keyWhen` matches, the preset/override order decides as before.
-    const { overrides } = useKeymap.getState();
-    const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
-      const action = getAction(id);
+      const action = actionForShortcut(id, seq);
       return !!action?.keyWhen && evaluateWhen(action.keyWhen, ctx);
     };
     const ordered = exact.reverse();
@@ -1084,11 +1126,11 @@ export function installKeyboardDispatcher(
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
-      if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
+      if (hasShortcutOverride(id)) (specific ? overridePreferred : overrideFallback).push(id);
       else (specific ? presetPreferred : presetFallback).push(id);
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
-      const action = getAction(id);
+      const action = actionForShortcut(id, seq);
       // A caret action pressed where there is no text editor to move in: the key moves the
       // focused list, tree, popup or text field instead, ahead of other actions on the key.
       const navigation = NAVIGATION_KEYS[id];
@@ -1147,7 +1189,7 @@ export function installKeyboardDispatcher(
     const ids = effectiveBindings()
       .filter(([b]) => b === binding)
       .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, binding)) return;
   };
 
   const onMouseDown = (e: MouseEvent) => {
@@ -1200,7 +1242,7 @@ export function installKeyboardDispatcher(
     wheelGesture = isDiscreteWheelEvent(e) ? null : { direction, at: e.timeStamp, binding: null };
     const match = effectiveBindings().findLast(([binding, id]) => {
       if (binding !== stroke || !supportsWheelShortcut(id)) return false;
-      const action = getAction(id);
+      const action = actionForShortcut(id, stroke);
       return !!action && isActionKeyEnabled(action);
     });
     if (!match) return;
@@ -1250,7 +1292,7 @@ export function installKeyboardDispatcher(
     const ids = effectiveBindings()
       .filter(([binding]) => binding === stroke)
       .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return;
   };
   target.addEventListener(PAGE_SWIPE_EVENT, onSwipe);
   target.addEventListener("keydown", onKeyDown, true);
@@ -1297,11 +1339,12 @@ export function presetBindings(preset: string, id: string): string[] {
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Sets the full binding list of `id`; drops the override when it equals the preset. */
+/** For linked actions the presence of an override matters even when its keys match the preset. */
 export function withBindings(draft: KeymapDraft, id: string, bindings: readonly string[]): Keymap {
   const list = [...new Set(bindings.map(normalizeBinding))];
   const overrides = { ...draft.overrides };
-  if (sameList(list, presetBindings(draft.preset, id))) delete overrides[id];
+  if (!shortcutParent(id) && !shortcutFamilies.has(id) && sameList(list, presetBindings(draft.preset, id)))
+    delete overrides[id];
   else overrides[id] = list;
   return overrides;
 }

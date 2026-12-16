@@ -3,6 +3,8 @@
  * editor change markers / annotations, Commit and Git tool windows, diff,
  * merge and Local History editors, remote operations.
  */
+import { auxiliaryWindow } from "@/platform/auxWindow";
+import { installInclusionSync } from "./inclusionSync";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -34,6 +36,7 @@ import {
   comparisonPaneIds,
   type BranchComparisonData,
 } from "./CompareBranches";
+import { registerPerforce } from "./perforce";
 import {
   controlLabel,
   controlOperation,
@@ -170,7 +173,7 @@ function trackTitleItem(): () => void {
  * The Commit tool window exists with the non-modal commit interface only; with the
  * modal one its tabs move to the Git tool window (and Commit… opens a dialog).
  */
-function trackCommitWindow(): () => void {
+export function trackCommitWindow(): () => void {
   let dispose: (() => void) | null = null;
   const sync = (nonModal: boolean) => {
     if (nonModal && !dispose) {
@@ -346,6 +349,8 @@ export function installUnavailableReposNotice(): () => void {
             label: tx("Retry"),
             run: () => {
               void refreshNow();
+              // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+              void call(commands.vcsRefreshRoots()).catch(() => undefined);
               void executeAction("project.refresh");
             },
           },
@@ -444,12 +449,14 @@ export function activate(): () => void {
     }),
     installFileConfirmations(),
     installDiffEditorHost(),
+    auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.
     onWorkflowSettingsChange(
       (w) => w.vcs.git.signOff,
       (signOff) => useCommit.setState({ signOff }),
     ),
     registerVcsActions(),
+    registerPerforce(),
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
@@ -492,7 +499,7 @@ export function activate(): () => void {
       kind: "git-merge-diff",
       standalone: true,
       reusesPreviewTab: true,
-      component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiff)),
+      component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiffTab)),
       title: (input) => (input.data as { path: string }).path,
       icon: () => "diff",
       restorable: true,

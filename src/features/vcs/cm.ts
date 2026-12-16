@@ -38,6 +38,7 @@ import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
@@ -47,8 +48,16 @@ import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
 import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
-import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
-import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
+import { braceMatching, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import {
+  bracketStyles,
+  caretStyles,
+  EDITOR_BRACE,
+  findLocals,
+  findStyles,
+  markWidgetStyles,
+  overviewStyles,
+} from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
@@ -370,6 +379,7 @@ export const diffWords: Extension = [
 export const viewerTheme = EditorView.theme(
   {
     ...overviewStyles,
+    ...bracketStyles,
     "&.cm-editor": { height: "100%" },
     "&": {
       // The editor colour scheme's surface and text, as the regular editor (a scheme other than
@@ -378,6 +388,7 @@ export const viewerTheme = EditorView.theme(
       color: "var(--fg-editor, var(--fg))",
       fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
       ...findLocals,
+      "--editor-brace": EDITOR_BRACE,
     },
     ".cm-scroller": {
       backgroundColor: "inherit",
@@ -414,6 +425,10 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "32px" },
     ".cm-gutters-after .cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 8px" },
+    // A mirrored pane's overview lane has its own column on the outer edge, clear of the text and
+    // of the gutters by the divider.
+    "&.cm-diffMirrored .cm-openidea-overview": { right: "auto", left: "0" },
+    "&.cm-diffMirrored.cm-openidea-withOverview .cm-scroller": { marginInlineStart: "var(--cm-overview-width)" },
     ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--fg-secondary)" },
     // Side-by-side panes colour lines by their chunk's type (changedLines) instead of the library's tint.
     "&.cm-merge-a .cm-changedLine, &.cm-merge-b .cm-changedLine": { backgroundColor: "transparent" },
@@ -543,20 +558,25 @@ export const viewerTheme = EditorView.theme(
 
 const caretSlot = new Compartment();
 const fontSlot = new Compartment();
+const braceSlot = new Compartment();
+
+const braceExtension = (): Extension => (editorPrefs().codeEditing.highlightBraces ? braceMatching : []);
 
 const editorSettings = () => useProject.getState().settings?.editor;
 
 /**
- * The editor's caret (Settings › Editor › General › Appearance) and font
- * (Settings › Editor › Font), kept in step with the settings.
+ * The editor's caret (Settings › Editor › General › Appearance), font
+ * (Settings › Editor › Font) and brace highlight, kept in step with the settings.
  */
 function viewerEditorLook(): Extension {
   return [
     caretSlot.of(caretExtension(editorPrefs())),
     fontSlot.of(fontExtension(editorSettings())),
+    braceSlot.of(braceExtension()),
     ViewPlugin.define((view) => {
       let appearance = editorPrefs().appearance;
       let editor = editorSettings();
+      let braces = editorPrefs().codeEditing.highlightBraces;
       const unsubscribe = useProject.subscribe(() => {
         const effects: StateEffect<unknown>[] = [];
         const next = editorPrefs();
@@ -567,6 +587,10 @@ function viewerEditorLook(): Extension {
         if (editorSettings() !== editor) {
           editor = editorSettings();
           effects.push(fontSlot.reconfigure(fontExtension(editor)));
+        }
+        if (next.codeEditing.highlightBraces !== braces) {
+          braces = next.codeEditing.highlightBraces;
+          effects.push(braceSlot.reconfigure(braceExtension()));
         }
         if (effects.length) view.dispatch({ effects });
       });
@@ -619,6 +643,9 @@ const lineNumbersAfter: Extension = gutter({
   },
 });
 
+/** The mirrored editor: its gutter on the right, its overview lane on the left (`viewerTheme`). */
+const mirrored: Extension = [lineNumbersAfter, EditorView.editorAttributes.of({ class: "cm-diffMirrored" })];
+
 /**
  * Base extensions for a read-only (or editable) viewer pane. `findBar`: the
  * viewer shows the editor's find bar (FindPanel) instead of CodeMirror's panel.
@@ -633,7 +660,7 @@ export function viewerBase(opts: {
   fontZoom?: number;
 }): Extension[] {
   return [
-    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
+    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? mirrored : lineNumbers(),
     viewerEditorLook(),
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     fontZoomField.init(() => opts.fontZoom ?? 0),
@@ -647,10 +674,12 @@ export function viewerBase(opts: {
     changedLines,
     EditorState.readOnly.of(opts.readOnly),
     EditorView.editable.of(!opts.readOnly),
+    // Input-method commits typed into an editable pane, as in the editor.
+    opts.readOnly ? [] : imeSyllableSpaces,
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
-    richTextCopyExtension(false),
+    richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];

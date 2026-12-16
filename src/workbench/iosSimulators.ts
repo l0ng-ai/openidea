@@ -8,6 +8,14 @@ import { call, commands, type IosSimulator, type RunConfig } from "@/platform/ip
 import { notifications } from "./contributions";
 
 const SELECTED_KEY = "openidea.ios.simulator:";
+const PINNED_KEY = "openidea.ios.pinned:";
+
+/** A simulator or device kept at the top of the chooser; the name outlives the device missing from the listing. */
+export interface PinnedDestination {
+  udid: string;
+  name: string;
+  runtime: string;
+}
 
 interface IosSimulatorsState {
   /** null: not an Xcode project, not macOS, or not loaded yet. */
@@ -16,6 +24,8 @@ interface IosSimulatorsState {
   /** The UDID chosen in the toolbar; kept while that simulator is missing. */
   preferred: string | null;
   root: string | null;
+  /** Destinations pinned to the top of the chooser, in pin order (kept per project). */
+  pinned: PinnedDestination[];
   /** A boot or shutdown under way, by UDID. */
   busy: string | null;
 }
@@ -25,6 +35,7 @@ export const useIosSimulators = create<IosSimulatorsState>(() => ({
   error: null,
   preferred: null,
   root: null,
+  pinned: [],
   busy: null,
 }));
 
@@ -33,6 +44,34 @@ function storedSimulator(root: string): string | null {
     return localStorage.getItem(SELECTED_KEY + root);
   } catch {
     return null;
+  }
+}
+
+function storedPins(root: string): PinnedDestination[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PINNED_KEY + root) ?? "[]");
+    return Array.isArray(value)
+      ? value.filter(
+          (p): p is PinnedDestination =>
+            !!p && typeof p.udid === "string" && typeof p.name === "string" && typeof p.runtime === "string",
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Pins `s`, or unpins it when pinned already. */
+export function togglePinnedIosSimulator(s: PinnedDestination) {
+  const { root, pinned } = useIosSimulators.getState();
+  const next = pinned.some((p) => p.udid === s.udid)
+    ? pinned.filter((p) => p.udid !== s.udid)
+    : [...pinned, { udid: s.udid, name: s.name, runtime: s.runtime }];
+  useIosSimulators.setState({ pinned: next });
+  try {
+    if (root) localStorage.setItem(PINNED_KEY + root, JSON.stringify(next));
+  } catch {
+    /* the pins last for this session */
   }
 }
 
@@ -75,11 +114,25 @@ export async function refreshIosSimulators() {
   }
 }
 
+/** The chooser can be mounted more than once (title bar copies); the store is shared, so the last one out resets it. */
+let watchers = 0;
+
 /** Loads the project's simulators until the returned function is called. */
 export function watchIosSimulators(root: string): () => void {
-  useIosSimulators.setState({ root, preferred: storedSimulator(root), list: null, error: null, busy: null });
+  if (watchers++ === 0 || useIosSimulators.getState().root !== root) {
+    useIosSimulators.setState({
+      root,
+      preferred: storedSimulator(root),
+      pinned: storedPins(root),
+      list: null,
+      error: null,
+      busy: null,
+    });
+  }
   void refreshIosSimulators();
-  return () => useIosSimulators.setState({ list: null, error: null, root: null, busy: null });
+  return () => {
+    if (--watchers === 0) useIosSimulators.setState({ list: null, error: null, root: null, pinned: [], busy: null });
+  };
 }
 
 export function selectIosSimulator(udid: string) {

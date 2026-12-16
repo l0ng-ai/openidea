@@ -1,7 +1,7 @@
 /**
- * Per-project tab colour overrides, persisted per project root in localStorage
+ * Project colour overrides, persisted per project root in localStorage
  * (like the tool window layout). A value is a preset slot "1"–"9" or "#rrggbb";
- * without one the tab keeps the name-hashed project colour.
+ * without one the project colour is derived from its name.
  */
 import { PROJECT_COLOR_COUNT, projectColorSlotVars, projectColorVars } from "./projectColor";
 

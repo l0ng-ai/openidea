@@ -5,7 +5,7 @@ import { getContext } from "@/platform/context";
 import { lazyComponent } from "@/ui";
 import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { selectionCode } from "./selection";
-import { execute, installConsole } from "./store";
+import { clearOutput, execute, installConsole } from "./store";
 
 const ID = "pythonConsole";
 
@@ -29,6 +29,14 @@ export function activate(): () => void {
         category: "Tools",
         when: "projectOpen",
         run: () => toolWindowService().show(ID, true),
+      },
+      {
+        id: "python.console.clear",
+        title: "Clear Console",
+        category: "Tools",
+        icon: "trash",
+        when: "projectOpen",
+        run: () => clearOutput(),
       },
       {
         id: "python.console.executeSelection",

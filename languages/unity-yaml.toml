@@ -1,0 +1,8 @@
+id = "unity-yaml"
+name = "Unity YAML"
+# Text-serialized Unity assets and scenes. They are YAML with Unity's !u! tags, which the generic
+# YAML language server rejects, so this language is highlighting-only.
+extensions = ["asset", "scene", "unity", "prefab", "mat", "anim", "controller", "overridecontroller", "lighting", "shadervariants"]
+line-comment = "#"
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "YAML"

@@ -132,7 +132,9 @@ describe("syncRow", () => {
     expect(syncRow(commit({ summary: "", message: "Only the message\n\nBody." })).subject).toBe("Only the message");
   });
 
-  it("shortens a long subject", () => {
-    expect(syncRow(commit({ summary: "word ".repeat(40) })).subject.endsWith("…")).toBe(true);
+  it("keeps a long subject for the list to fit to its width, bounding only a pathological one", () => {
+    const long = "local change with a fairly long subject line that a wider popup has room for";
+    expect(syncRow(commit({ summary: long })).subject).toBe(long);
+    expect(syncRow(commit({ summary: "word ".repeat(200) })).subject.endsWith("…")).toBe(true);
   });
 });

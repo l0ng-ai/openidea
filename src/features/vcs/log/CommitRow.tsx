@@ -8,14 +8,15 @@ import { IssueText } from "../issueLinks";
 import { type LogOptions } from "../logOptions";
 import { selectedCommits } from "../logStore";
 import { commitKey, commitRepo } from "../multiRoot";
-import { repoName, useVcs } from "../store";
+import { useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
 import { GraphCell } from "./GraphCell";
+import { RootCell, type RootSegment } from "./RootCell";
 import { RowResizeHandle } from "./RowResizeHandle";
 import { authorLabel } from "../model";
 import { commitMenu } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
-import { REPOSITORY_WIDTH, columnPrev } from "./useColumnResize";
+import { columnPrev, useRepositoryWidth } from "./useColumnResize";
 
 function CommitRowView({
   id,
@@ -42,6 +43,8 @@ function CommitRowView({
   columns,
   bookmarked,
   interactive,
+  rootSegment,
+  rootName,
 }: {
   id: string;
   commit: Commit;
@@ -68,6 +71,10 @@ function CommitRowView({
   bookmarked: boolean;
   /** False for rows rendered mid-scroll: their graph is drawn without hit targets. */
   interactive: boolean;
+  /** Where the row sits in its repository's run of commits, for the Repository column's stripe. */
+  rootSegment: RootSegment;
+  /** With Root Names, the row that names its repository: the first of a run, or the first one visible. */
+  rootName: boolean;
 }) {
   const merge = opts.highlightMerges && c.parents.length > 1;
   const subjectRef = useRef<HTMLSpanElement>(null);
@@ -107,6 +114,9 @@ function CommitRowView({
     />
   );
   const repository = opts.showRepository && !!commitRepo(c) && useVcs.getState().roots.length > 1;
+  const repositoryWidth = useRepositoryWidth(opts);
+  // The stripe alone has IDEA's fixed width; only the column with names resizes.
+  const repositoryNames = repository && opts.showRootNames;
   // The header's neighbours: an id without a shown column (a hidden one) is skipped.
   const visibleIds = columnSequence(opts.columnOrder, columns).filter(
     (cid) => cid === SUBJECT_COLUMN.id || columns.some((col) => col.id === cid),
@@ -114,12 +124,12 @@ function CommitRowView({
   const subjectCell = (
     <span key={SUBJECT_COLUMN.id} className={styles.colSubject}>
       {/* A leading Commit cell's left edge is the only row divider for the Repository column. */}
-      {repository && visibleIds[0] === SUBJECT_COLUMN.id && (
+      {repositoryNames && visibleIds[0] === SUBJECT_COLUMN.id && (
         <RowResizeHandle
           target={{
             id: SUBJECT_COLUMN.id,
             width: 0,
-            ...columnPrev(visibleIds, SUBJECT_COLUMN.id, opts, columns, repository),
+            ...columnPrev(visibleIds, SUBJECT_COLUMN.id, opts, columns, repositoryNames),
             leftOnly: true,
           }}
         />
@@ -168,11 +178,21 @@ function CommitRowView({
         anchor={subjectRef}
         role="tooltip"
         autoFocus={false}
-        restoreFocus={false}
         onClose={() => setTooltip(false)}
         className={styles.commitTooltip}
       >
-        <div ref={tooltipBody} onPointerEnter={() => clearTimeout(tooltipTimer.current)} onPointerLeave={leaveTooltip}>
+        <div
+          ref={tooltipBody}
+          onPointerEnter={() => clearTimeout(tooltipTimer.current)}
+          onPointerLeave={leaveTooltip}
+          // The card's links and buttons sit in the row: clicks would select it, keys would search the log.
+          onMouseDown={(e) => {
+            if (e.button === 0) e.stopPropagation();
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation();
+          }}
+        >
           <CommitMessage commit={c} />
         </div>
       </Popup>
@@ -200,13 +220,13 @@ function CommitRowView({
       }}
     >
       {repository && (
-        <span
-          className={styles.colRepository}
-          style={{ width: opts.columnWidths.repository ?? REPOSITORY_WIDTH }}
-          title={commitRepo(c)!}
-        >
-          {repoName(commitRepo(c)!)}
-        </span>
+        <RootCell
+          root={commitRepo(c)!}
+          segment={rootSegment}
+          names={opts.showRootNames}
+          showName={rootName}
+          width={repositoryWidth}
+        />
       )}
       {visibleIds.map((cid, _index, ids) => {
         if (cid === SUBJECT_COLUMN.id) return subjectCell;
@@ -228,7 +248,7 @@ function CommitRowView({
           >
             {column.render(c)}
             <RowResizeHandle
-              target={{ id: column.id, width, ...columnPrev(ids, column.id, opts, columns, repository) }}
+              target={{ id: column.id, width, ...columnPrev(ids, column.id, opts, columns, repositoryNames) }}
             />
           </span>
         );

@@ -2,21 +2,23 @@
  * Compact session header at the top of a conversation: agent identity, workspace/branch/worktree,
  * PR & Resources popovers, and terminal shortcut. Keeps environment metadata out of the composer.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, AgentTask, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx } from "@/platform/i18n";
+import { formatMessage, useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, IconButton, showContextMenu, T } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import clsx from "clsx";
 import { AgentBranchPicker } from "../AgentBranchPicker";
+import { attemptDisplayLabel, collectBatchTasks } from "../compareModel";
+import { summarizeEntriesUsage } from "../observabilityModel";
 import styles from "../Session.module.css";
 import { SessionAssets } from "../SessionAssets";
 import { formatSentAt } from "../conversation";
-import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
-import { agentIcon, useAgents } from "../store";
+import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
+import { agentIcon, openComparison, openTask, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
 
 export function SessionHeader({
@@ -33,6 +35,11 @@ export function SessionHeader({
   head: string | null;
   onFocusComposer: () => void;
 }) {
+  const usageSummary = useMemo(
+    () => summarizeEntriesUsage(entries),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `entriesRevision` marks in-place appends
+    [entries, entriesRevision],
+  );
   const tx = useTx();
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
@@ -66,6 +73,11 @@ export function SessionHeader({
       .catch(() => undefined);
   }, [currentRepo]);
 
+  const tasksMap = useAgents((s) => s.tasks);
+  const batchGroup = useMemo(
+    () => (task.batch ? collectBatchTasks(tasksMap.values(), task.batch.id) : null),
+    [task.batch, tasksMap],
+  );
   const pickedModel = task.status !== "archived" && task.config.some((o) => o.category === "model");
   return (
     <div
@@ -144,6 +156,45 @@ export function SessionHeader({
             onClick={() => void executeAction("agents.openSwarm", task.swarm?.swarmId)}
           />
         )}
+        {task.batch && batchGroup && (batchGroup.attempts.length > 1 || batchGroup.judge) && (
+          <>
+            <button
+              type="button"
+              className={styles.statusChip}
+              title={tx("Open Model Comparison")}
+              onClick={() => openComparison(task.batch!.id)}
+            >
+              <Icon name="scale" size={12} />
+              <span>{tx`Compare (${batchGroup.attempts.length})`}</span>
+            </button>
+            {batchGroup.attempts.map((sibling, idx) => (
+              <button
+                key={sibling.id}
+                type="button"
+                className={styles.statusChip}
+                aria-current={sibling.id === task.id ? "true" : undefined}
+                title={attemptDisplayLabel(sibling, idx)}
+                onClick={(e) => {
+                  if (sibling.id === task.id) return;
+                  if (e.altKey || e.metaKey || e.ctrlKey) {
+                    void editorService().openInput(
+                      {
+                        kind: "agent-session",
+                        key: sessionKey(sibling.id),
+                        data: { task: sibling.id, title: sibling.title },
+                      },
+                      { side: true, focus: true },
+                    );
+                  } else {
+                    openTask(sibling.id);
+                  }
+                }}
+              >
+                <span>{`#${idx + 1}`}</span>
+              </button>
+            ))}
+          </>
+        )}
         <SessionAssets
           task={task}
           entries={entries}
@@ -151,6 +202,15 @@ export function SessionHeader({
           head={head}
           placement="bottom-end"
           onFocusComposer={onFocusComposer}
+        />
+        <IconButton
+          size="small"
+          icon="toolwindow-profiler"
+          title={`${tx("Session Usage")} · ${formatMessage(tx("{count} calls"), { count: usageSummary.totalCalls })}\n${formatMessage(tx("MCP {mcp} · Skills {skills} · Memory {mem}"), { mcp: usageSummary.mcpCalls, skills: usageSummary.skillUses, mem: usageSummary.memoryOps })}`}
+          aria-label="Show Agent Session Usage"
+          data-testid="session-usage-toggle"
+          action="agents.showUsage"
+          actionArg={task.id}
         />
         {hasTaskTerminal(task, projectRoot) && (
           <IconButton

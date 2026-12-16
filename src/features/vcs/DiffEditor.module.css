@@ -271,10 +271,6 @@
 .hunkGutter {
   min-width: var(--h-row);
 }
-.host :global(.cm-openidea-withOverview .cm-gutters-after):has(> .hunkGutter) {
-  inset-inline-end: var(--space-3);
-  margin-inline-end: var(--space-3);
-}
 .hunkButtons {
   display: inline-flex;
   vertical-align: top;
@@ -313,7 +309,7 @@
   color: var(--fg);
 }
 .select {
-  height: var(--h-control-small);
+  height: var(--h-control);
   font-size: var(--fs-small);
 }
 .host :global(.cm-diffArrows) {
@@ -430,24 +426,6 @@
 .host :global(.cm-diffDivider > svg) {
   position: absolute;
   inset: 0;
-}
-/* The full colours of the change types (cm.ts), so bands and their midlines read as one shape. */
-.host :global(.cm-diffBand-inserted) {
-  --band: var(--diff-inserted);
-}
-.host :global(.cm-diffBand-deleted) {
-  --band: var(--diff-deleted);
-}
-.host :global(.cm-diffBand-modified) {
-  --band: var(--diff-modified);
-}
-.host :global(.cm-diffBand) {
-  fill: var(--band);
-}
-.host :global(.cm-diffBandLine) {
-  fill: none;
-  stroke: var(--band);
-  stroke-width: 1px;
 }
 .host :global(.cm-diffDivider button.cm-diffArrow) {
   position: absolute;
@@ -613,4 +591,7 @@
 .filesPopupTree {
   flex: 1 1 auto;
   min-height: 0;
+}
+.filesPopupDetail {
+  color: var(--fg-subtle);
 }

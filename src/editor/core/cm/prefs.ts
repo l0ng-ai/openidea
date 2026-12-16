@@ -45,7 +45,7 @@ import { markdownImages } from "./markdownImages";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
-import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
+import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
 import { openideaHighlightStyle } from "./highlight";
 import {
   cursorHumpLeft,
@@ -443,7 +443,13 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
 
 // --- rich-text copy -----------------------------------------------------------
 
-const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// Rich-text paste targets may discard the pre wrapper, so encode line breaks explicitly.
+const clipboardHtmlText = (s: string) =>
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\r\n?|\n/g, "<br>");
 
 /** HTML of `[from, to)` with the editor's syntax colours inlined (Copy as rich text). */
 export function richTextHtml(view: EditorView, from: number, to: number): string {
@@ -473,8 +479,8 @@ export function richTextHtml(view: EditorView, from: number, to: number): string
         const s = Math.max(a, from);
         const e = Math.min(b, to);
         if (e <= s) return;
-        if (s > pos) html += escapeHtml(state.sliceDoc(pos, s));
-        html += `<span style="${resolve(cls)}">${escapeHtml(state.sliceDoc(s, e))}</span>`;
+        if (s > pos) html += clipboardHtmlText(state.sliceDoc(pos, s));
+        html += `<span style="${resolve(cls)}">${clipboardHtmlText(state.sliceDoc(s, e))}</span>`;
         pos = e;
       },
       from,
@@ -483,7 +489,7 @@ export function richTextHtml(view: EditorView, from: number, to: number): string
   } finally {
     probe.remove();
   }
-  if (pos < to) html += escapeHtml(state.sliceDoc(pos, to));
+  if (pos < to) html += clipboardHtmlText(state.sliceDoc(pos, to));
   const cs = getComputedStyle(view.contentDOM);
   const bg = getComputedStyle(view.dom).backgroundColor;
   return `<pre style="font-family:${cs.fontFamily.replace(/"/g, "'")};font-size:${cs.fontSize};color:${cs.color};background:${bg}">${html}</pre>`;
@@ -943,9 +949,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (prefs.appearance.methodSeparators)
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
-  const hidden = GUTTER_ICON_GROUPS.filter(
-    (grp) => !appearance.gutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
-  );
+  const hidden = GUTTER_ICON_GROUPS.filter((grp) => !appearance.gutterIcons || !gutterIconGroupOn(prefs, grp.id));
   if (hidden.length)
     out.push(
       EditorView.editorAttributes.of({ class: hidden.map((grp) => `cm-openidea-hideGutter-${grp.id}`).join(" ") }),

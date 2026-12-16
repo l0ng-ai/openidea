@@ -199,7 +199,7 @@ pub struct PluginFileFilter {
 }
 
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
-/// `ui.input-multiline`, `ui.confirm`).
+/// `ui.input-multiline`, `ui.confirm`, `ui.message`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
@@ -209,6 +209,8 @@ pub enum Prompt {
     Input { prompt: String, value: Option<String>, multiline: bool },
     #[serde(rename_all = "camelCase")]
     Confirm { title: String, message: String },
+    #[serde(rename_all = "camelCase")]
+    Message { level: NotificationLevel, title: String, message: String },
     #[serde(rename_all = "camelCase")]
     PickDirectory { title: String, initial: Option<String> },
     #[serde(rename_all = "camelCase")]
@@ -250,13 +252,21 @@ pub enum EventKind {
     /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
     /// a JSON array of absolute paths (`Event::Other`).
     ProjectTreeExpanded,
+    /// A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`).
+    BuildSynced,
+    /// A Java debug session redefined classes through HotSwap (API 1.23):
+    /// JSON `{session, config, classes, error}` (`Event::Other`).
+    JavaClassesRedefined,
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24):
+    /// JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+    AgentLimitsChanged,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 27] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -279,6 +289,9 @@ impl EventKind {
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
+        Self::BuildSynced,
+        Self::JavaClassesRedefined,
+        Self::AgentLimitsChanged,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -307,6 +320,9 @@ impl EventKind {
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
+            Self::BuildSynced => "build-synced",
+            Self::JavaClassesRedefined => "java-classes-redefined",
+            Self::AgentLimitsChanged => "agent-limits-changed",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -322,6 +338,7 @@ impl EventKind {
         match self {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
+            Self::AgentLimitsChanged => Some(ide_extension::Capability::AgentsLimits),
             Self::Scheduled
             | Self::Timer
             | Self::RunStarted
@@ -381,6 +398,20 @@ pub struct FilesChanged {
     pub created: Vec<String>,
     pub modified: Vec<String>,
     pub removed: Vec<String>,
+}
+
+/// One Java debug session's HotSwap reload (API 1.23): which session (its debug session id and
+/// run configuration, as the Debug tool window shows them), the fully qualified names of the
+/// classes it redefined, and the failure message when the reload failed (or the "JVM contains
+/// obsolete methods" note). A plugin's agent refreshes its framework registrations in that JVM
+/// without redefining the classes again, which would drop their breakpoints.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JavaClassesRedefined {
+    pub session: String,
+    pub config: Option<String>,
+    pub classes: Vec<String>,
+    pub error: Option<String>,
 }
 
 /// The focused editor's input mode and optional visual sub-mode.
@@ -462,6 +493,22 @@ pub struct PluginResolvableCompletionList {
     pub incomplete: bool,
 }
 
+/// One usage-limit window reported by an agent (API 1.24).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageLimit {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_ms: Option<f64>,
+}
+
+/// Payload delivered to `agent-limits-changed` event subscribers (API 1.24).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimitsChangedEvent {
+    pub provider: String,
+}
+
 /// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -504,6 +551,15 @@ pub enum WorkbenchEvent {
     WatchedFilesChanged(FilesChanged),
     /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21).
     ProjectTreeExpanded(Vec<String>),
+    /// A Maven or Gradle build sync finished (API 1.23).
+    BuildSynced {
+        tool: String,
+        ok: bool,
+    },
+    /// A Java debug session redefined classes through HotSwap (API 1.23).
+    JavaClassesRedefined(JavaClassesRedefined),
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24).
+    AgentLimitsChanged(AgentLimitsChangedEvent),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -534,6 +590,9 @@ impl WorkbenchEvent {
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
+            Self::BuildSynced { .. } => EventKind::BuildSynced,
+            Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
+            Self::AgentLimitsChanged(_) => EventKind::AgentLimitsChanged,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }
@@ -614,8 +673,10 @@ pub struct Limits {
     /// Edit-path calls still running after this are interrupted (the instance
     /// is rebuilt on next use).
     pub edit_hard: Duration,
-    /// Linear memory cap per plugin.
+    /// Total bytes across all linear memories of the plugin.
     pub memory_bytes: usize,
+    /// Total elements across all tables of the plugin.
+    pub table_elements: usize,
     /// Wait before restarting after a crash; doubles with each consecutive crash.
     pub restart_backoff: Duration,
     /// Consecutive crashes after which the plugin is stopped for the session.
@@ -633,6 +694,7 @@ impl Default for Limits {
             edit_soft: Duration::from_millis(50),
             edit_hard: Duration::from_millis(500),
             memory_bytes: 256 << 20,
+            table_elements: 1 << 20,
             restart_backoff: Duration::from_secs(1),
             max_failures: 3,
             idle_timeout: Some(Duration::from_secs(300)),
@@ -678,8 +740,8 @@ pub struct SyntaxFold {
     pub kind: String,
 }
 
-/// An HTTP request from a plugin (WIT `net.request`); headers may hold
-/// `{{secret:<name>}}` placeholders for the host to fill in.
+/// An HTTP request from a plugin (WIT `net.request`); headers and UTF-8 bodies
+/// may hold `{{secret:<name>}}` placeholders for the host to fill in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: String,
@@ -1156,6 +1218,71 @@ pub enum ViewEvent {
     // A plugin dialog closed (API 1.18): its close button, Escape or its page.
     // Leaves as an `other` view-event, kind `closed`.
     Closed,
+    // A message posted by a specific plugin web tab instance (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-message`.
+    TabMessage { key: String, text: String },
+    // A plugin web tab became visible or hidden in its editor group (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-visibility`.
+    TabVisibility { key: String, visible: bool },
+    // A plugin web tab was closed by the user or plugin (API 1.23).
+    // Leaves as an `other` view-event, kind `tab-closed`.
+    TabClosed { key: String },
+}
+
+/// Trailing status dot tone shown on a plugin web tab (API 1.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TabBadge {
+    None,
+    Neutral,
+    Accent,
+    Warning,
+    Danger,
+    Success,
+}
+
+/// Where to open a plugin web tab relative to the active editor group (API 1.23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TabPlacement {
+    #[default]
+    Active,
+    SplitLeft,
+    SplitRight,
+    SplitBottom,
+    BesideLeft,
+    BesideRight,
+    BesideBottom,
+}
+
+/// A plugin-owned web editor tab (`views.open-web-tab`, API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTab {
+    pub tab_id: String,
+    pub key: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub icon_data: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    pub badge_tooltip: Option<String>,
+    pub focus: bool,
+    pub placement: TabPlacement,
+}
+
+/// Partial update to an open plugin web tab (`views.update-web-tab`, API 1.23).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebTabPatch {
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub icon_data: Option<String>,
+    pub params: Option<String>,
+    pub badge: Option<TabBadge>,
+    #[serde(default)]
+    pub badge_text: Option<String>,
+    pub badge_tooltip: Option<String>,
 }
 
 /// A plugin's HTTP route declaration in a project.
@@ -1331,6 +1458,47 @@ pub struct SdkInfo {
     pub active: bool,
 }
 
+/// Project Structure a plugin contributes (`project-structure.set`, API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureContribution {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// A library of a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    pub name: String,
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    pub path: String,
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A module's dependency in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` or `library`.
+    pub kind: String,
+    pub target: String,
+    pub scope: String,
+    pub exported: bool,
+}
+
 /// Origin of an artifact returned by `build.artifacts` (API 1.21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtifactOrigin {
@@ -1358,6 +1526,61 @@ pub struct ArtifactInfo {
     pub output_directory: String,
     pub main_class: String,
     pub include_libraries: Vec<String>,
+}
+
+/// A Maven plugin declared or inherited by a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenPluginInfo {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: Option<String>,
+    pub prefix: String,
+    pub goals: Vec<String>,
+}
+
+/// A Maven module in a project's build model (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenProjectInfo {
+    pub pom: String,
+    pub dir: String,
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    pub packaging: String,
+    pub display_name: String,
+    pub parent: Option<String>,
+    pub modules: Vec<String>,
+    pub aggregated: bool,
+    pub plugins: Vec<MavenPluginInfo>,
+    pub profiles: Vec<String>,
+    pub synced: bool,
+    pub stale: bool,
+}
+
+/// One occurrence in a Maven module's dependency tree with coordinates and local JAR size (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenDependencyNode {
+    pub group: String,
+    pub artifact: String,
+    pub version: String,
+    pub kind: String,
+    pub classifier: Option<String>,
+    pub scope: String,
+    pub optional: bool,
+    pub status: DependencyStatus,
+    pub requested_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub parent: Option<u32>,
+}
+
+/// Options for running or saving a Maven goal on a module (API 1.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MavenRunRequest {
+    pub pom: String,
+    pub goals: Vec<String>,
+    pub debug: bool,
+    pub name: Option<String>,
+    pub save_configuration: bool,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

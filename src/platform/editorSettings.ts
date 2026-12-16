@@ -12,7 +12,7 @@ export interface TextAttributesOverride {
   background?: string;
   bold?: boolean;
   italic?: boolean;
-  effect?: "underline" | "wave" | "strikeout" | "none";
+  effect?: "underline" | "boldUnderline" | "boldDotted" | "wave" | "strikeout" | "none";
   effectColor?: string;
   /** IDEA's ERROR_STRIPE_COLOR: the diff overview-lane marker of a change type. */
   errorStripeColor?: string;
@@ -266,12 +266,15 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVision: true,
     codeVisionUsages: true,
     codeVisionAuthor: true,
+    codeVisionInheritors: true,
     codeVisionNoUsages: true,
     codeVisionUsagesPosition: "top" as "top" | "right",
     codeVisionAuthorPosition: "top" as "top" | "right",
   },
   inlineCompletion: { enabled: true, onlyOnPause: false, pauseMs: 500, disabledLanguages: [] as string[] },
   gutterIconsDisabled: [] as string[],
+  /** Opt-in gutter icon groups (off by default) that were turned on. */
+  gutterIconsEnabled: [] as string[],
   showGutterIcons: true,
   codeStyle: {
     lineSeparator: "system",
@@ -300,6 +303,19 @@ export const EDITOR_EXTRA_DEFAULTS = {
 };
 
 export type EditorExtras = typeof EDITOR_EXTRA_DEFAULTS;
+
+/** Gutter icon groups that stay off until turned on, as IDEA's Lambda option. */
+export const OPT_IN_GUTTER_ICON_GROUPS: readonly string[] = ["lambda"];
+
+/** Whether a group is on in Settings › Gutter Icons, the master switch aside: an opt-in group is off unless enabled. */
+export function gutterIconGroupOn(
+  prefs: Pick<EditorExtras, "gutterIconsDisabled"> & Partial<Pick<EditorExtras, "gutterIconsEnabled">>,
+  group: string,
+): boolean {
+  return OPT_IN_GUTTER_ICON_GROUPS.includes(group)
+    ? (prefs.gutterIconsEnabled ?? []).includes(group)
+    : !prefs.gutterIconsDisabled.includes(group);
+}
 
 /** JetBrains Advanced Settings: behavior when pasting text copied linewise. */
 export type LinePasteMode = "above" | "caret" | "trim";
@@ -418,7 +434,7 @@ export function powerSaveExtras(p: EditorExtras): EditorExtras {
     ...p,
     completion: { ...p.completion, autoPopup: false, parameterInfo: false, showDocumentation: false },
     codeEditing: { ...p.codeEditing, quickDocOnHover: false, highlightUsages: false },
-    inlay: { ...p.inlay, codeVisionUsages: false },
+    inlay: { ...p.inlay, codeVisionUsages: false, codeVisionInheritors: false },
     inlineCompletion: { ...p.inlineCompletion, enabled: false },
   };
 }

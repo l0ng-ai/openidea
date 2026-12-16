@@ -1,5 +1,4 @@
-//! Runs the real `dotnet` CLI on F# and Visual Basic projects: the detected configurations
-//! build, run with their launch profile and name the assembly the debugger launches.
+//! Runs the real `dotnet` CLI and checks the detected launch profiles and their debug targets.
 //! Ignored by default (CI has no .NET SDK): `cargo test -p ide-run --test dotnet_cli -- --ignored`.
 
 use ide_run::{
@@ -80,4 +79,43 @@ async fn fsharp_and_vb_configurations_build_run_and_resolve_their_assembly() {
         let target = target_path(&root, &resolved).await.unwrap();
         assert!(target.ends_with(assembly), "{target}");
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the .NET 10 SDK"]
+async fn executable_profile_runs_a_managed_host_on_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    dotnet(&root, &["new", "console", "-o", "Orders", "--framework", "net10.0", "--no-restore"]);
+    let app = root.join("Orders");
+    fs::write(app.join("Program.cs"), "Console.WriteLine(Environment.GetEnvironmentVariable(\"MODE\"));\n").unwrap();
+    dotnet(&app, &["build", "-nologo", "-maxcpucount:1", "-p:NuGetAudit=false"]);
+
+    let output_dir = app.join("bin/Debug/net10.0");
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let host_name = format!("Orders Host{suffix}");
+    let host = output_dir.join(&host_name);
+    fs::copy(output_dir.join(format!("Orders{suffix}")), &host).unwrap();
+    fs::write(root.join("Game.csproj"), r#"<Project Sdk="Microsoft.NET.Sdk"/>"#).unwrap();
+    fs::create_dir(root.join("Properties")).unwrap();
+    fs::write(
+        root.join("Properties/launchSettings.json"),
+        serde_json::json!({"profiles": {"Editor": {
+            "commandName": "Executable",
+            "executablePath": host_name,
+            "workingDirectory": "$(MSBuildProjectDirectory)",
+            "environmentVariables": {"PATH": "Orders/bin/Debug/net10.0", "MODE": "editor"}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let config = detect(&root).into_iter().find(|config| config.name == "Game: Editor").unwrap();
+    let resolved = resolve(&root, config).unwrap();
+    let program = &resolved.extras.params["profileExecutable"];
+    assert_eq!(dunce::canonicalize(program).unwrap(), host);
+    assert_eq!(target_path(&root, &resolved).await.unwrap(), *program);
+    let run = Command::new(program).current_dir(resolved.cwd.as_deref().unwrap()).envs(&resolved.env).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "editor");
 }

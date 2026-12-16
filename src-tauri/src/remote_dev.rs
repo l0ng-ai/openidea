@@ -44,6 +44,8 @@ pub enum RemoteTarget {
     /// The dev container of local folder `folder`, built and started with the Dev Containers CLI;
     /// `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
     DevContainer { folder: String, config: String },
+    /// A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId).
+    Iroh { host: String },
 }
 
 /// Where the server is installed on the remote host (per version).
@@ -57,10 +59,34 @@ pub(crate) const SERVER_DIR: &str = ".openidea/server";
 /// File name of the server binary on every host.
 pub(crate) const SERVER_BIN: &str = "openidea-server";
 
-/// Canonical window key sent to the per-project `openidea-server` daemon, so
-/// reopening the project in another desktop window (`main` vs `project-1`)
-/// rebinds to the same open project and live terminal sessions on the server.
-const SERVER_WINDOW: &str = "main";
+/// The window name a desktop window's connection uses on the server, under its client name
+/// (see [`desktop_id`]).
+pub(crate) const SERVER_WINDOW: &str = "main";
+
+/// This desktop among the clients of a host's `openidea-server`: each window names itself
+/// `<desktop id>.<window>` there, so a window's reconnect replaces its own connection only.
+fn desktop_id(state: &AppState) -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let file = state.host.config_dir.join("remote-client-id");
+        if let Ok(id) = std::fs::read_to_string(&file)
+            && !id.trim().is_empty()
+        {
+            return id.trim().to_owned();
+        }
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        );
+        let id = format!("{:016x}", hasher.finish());
+        if let Err(e) = std::fs::write(&file, &id) {
+            tracing::warn!("cannot save {}: {e}", file.display());
+        }
+        id
+    })
+    .clone()
+}
 
 /// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
 pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
@@ -80,14 +106,19 @@ pub struct Connection {
     /// The version the server reports; another version than this app's lacks newer commands.
     pub server_version: String,
     pub commands: Vec<String>,
-    /// Streaming arguments by connection-wide id: the frontend channel and the id
-    /// it expects (each webview numbers its own, and a settings window shares this
-    /// connection with its parent).
+    /// Streaming arguments by connection-wide id: where their values go (each webview numbers
+    /// its own channels, a settings window shares this connection with its parent, and paired
+    /// phones' windows use it too).
     channels: Channels,
     next_channel: std::sync::atomic::AtomicU64,
-    /// Keeps the SSH connection alive; `None` for WSL and dev containers.
+    /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
+    /// labels, as views of the same project, and its events for them go to the phone.
+    pub(crate) phones: Mutex<Vec<String>>,
+    /// Keeps the SSH connection alive; `None` for WSL, dev containers and iroh P2P.
     session: Option<Arc<ide_ssh::Session>>,
-    /// How to reach a dev container's ports; `None` for SSH and WSL.
+    /// The multiplexed QUIC connection for an `iroh://` remote host; `None` for other targets.
+    iroh: Option<ide_pair::Connection>,
+    /// How to reach a dev container's ports; `None` for SSH, WSL and iroh P2P.
     exec: Option<Arc<ide_remote::container_tunnel::Exec>>,
     /// Marks a dev container's container as open in a window for as long as the connection lives.
     _attached: Option<ide_host::devcontainer::AttachedContainer>,
@@ -96,16 +127,27 @@ pub struct Connection {
     forwards: Mutex<Vec<(ForwardKey, Forward)>>,
     /// Ports of the remote built-in web server forwarded here, by remote port.
     web_forwards: Mutex<Vec<(u16, Forward)>>,
+    /// Client name sent in `initialize` (`<desktop-id>.<window>`), used to derive isolated utility
+    /// stream names (`<client>-plugin-sync`) over multiplexed iroh QUIC.
+    client_id: String,
+    /// Serializes `sync_plugin_packages` per connection so connect, trust, and command-change
+    /// hooks never stack concurrent multi-MB uploads on the transport.
+    plugin_sync_lock: tokio::sync::Mutex<()>,
+    /// Plugin `(id -> digest)` pairs that already failed (or were skipped on a rate-limited public
+    /// relay) on this connection, avoiding repeated upload storms until the plugin's digest changes.
+    failed_plugin_digests: Mutex<HashMap<String, String>>,
 }
 
 /// A forwarded port's host (`None`: the remote host itself) and remote port.
 type ForwardKey = (Option<String>, u16);
 
-/// A forwarded port: through the SSH connection, `docker exec` in a dev container, or — for
-/// WSL — nothing, the distribution's `localhost` already being this machine's.
+/// A forwarded port: through the SSH connection, `docker exec` in a dev container, multiplexed
+/// iroh QUIC TCP stream, or — for WSL — nothing, the distribution's `localhost` already being
+/// this machine's.
 enum Forward {
     Ssh(ide_ssh::Tunnel),
     Container(ide_remote::container_tunnel::Tunnel),
+    Iroh(crate::remote_iroh::IrohTunnel),
     /// The remote port, reachable here on the same port without a tunnel.
     Wsl(u16),
 }
@@ -115,12 +157,22 @@ impl Forward {
         match self {
             Self::Ssh(t) => t.port(),
             Self::Container(t) => t.port(),
+            Self::Iroh(t) => t.port(),
             Self::Wsl(port) => *port,
         }
     }
 }
 
-type Channels = Arc<Mutex<HashMap<u64, (Channel<ChannelFrame>, u64)>>>;
+/// Where the values of one streaming argument go.
+pub(crate) type ChannelTarget = Arc<dyn Fn(Value) + Send + Sync>;
+type Channels = Arc<Mutex<HashMap<u64, ChannelTarget>>>;
+
+/// A loss notification deferred while a replacement connect attempt is in flight; dispatched
+/// if the replacement fails and the closed connection is still the window's active one.
+struct DeferredLoss {
+    connection: Arc<Connection>,
+    notify: Box<dyn FnOnce() + Send>,
+}
 
 #[derive(Default)]
 pub struct Connections {
@@ -128,6 +180,48 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    /// Number of currently in-flight connect/replacement attempts per window; defers
+    /// transient loss notifications while a replacement dials and flushes them if it fails.
+    in_flight: Mutex<HashMap<String, usize>>,
+    deferred_loss: Mutex<HashMap<String, DeferredLoss>>,
+}
+
+/// RAII guard tracking an in-flight connect attempt on `Connections`.
+pub(crate) struct ConnectGuard<'a> {
+    connections: &'a Connections,
+    window: String,
+}
+
+impl Drop for ConnectGuard<'_> {
+    fn drop(&mut self) {
+        // Lock order: `windows` -> `in_flight` -> `deferred_loss` (matches `publish` and `defer_or_notify_loss`).
+        let notify = {
+            let windows = self.connections.windows.lock();
+            let mut in_flight = self.connections.in_flight.lock();
+            let settled = if let Some(count) = in_flight.get_mut(&self.window) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    in_flight.remove(&self.window);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if settled
+                && let Some(deferred) = self.connections.deferred_loss.lock().remove(&self.window)
+                && windows.get(&self.window).is_some_and(|c| Arc::ptr_eq(c, &deferred.connection))
+            {
+                Some(deferred.notify)
+            } else {
+                None
+            }
+        };
+        if let Some(notify) = notify {
+            notify();
+        }
+    }
 }
 
 impl Connection {
@@ -158,6 +252,10 @@ impl Connection {
         self.session.clone()
     }
 
+    pub(crate) fn iroh_connection(&self) -> Option<ide_pair::Connection> {
+        self.iroh.clone()
+    }
+
     /// This machine's decision about the project (`None`: none yet). A dev container is its local
     /// folder's project, trusted before it was started.
     pub fn trusted_here(&self, trust: &ide_host::trust::TrustStore) -> Option<bool> {
@@ -176,6 +274,86 @@ impl Connection {
     /// The target of this project's decisions on this machine, as JSON.
     fn target_key(&self) -> String {
         serde_json::to_string(&self.target).unwrap_or_default()
+    }
+
+    /// Canonical persistence key for this remote project (trust store & per-project plugin scope).
+    pub(crate) fn project_key(&self) -> String {
+        ide_host::trust::remote_key(&self.target_key(), &self.root)
+    }
+
+    pub(crate) fn host_peer(&self) -> Option<Peer> {
+        (!self.stopping.load(Ordering::Relaxed) && !self.peer.is_closed()).then(|| self.peer.clone())
+    }
+
+    /// A connection-wide id for a streaming argument whose values go to `target`.
+    pub(crate) fn open_channel(&self, target: ChannelTarget) -> u64 {
+        let id = self.next_channel.fetch_add(1, Ordering::Relaxed);
+        self.channels.lock().insert(id, target);
+        id
+    }
+
+    /// Runs `cmd` on the server in `window`, one of the project's windows there.
+    pub(crate) async fn invoke(&self, window: &str, cmd: String, args: Value) -> IdeResult<Value> {
+        let call = Invoke { window: window.to_owned(), cmd, args };
+        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30))
+            .await
+            .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
+    }
+}
+
+/// An edit made in `source` (the desktop's window of `c` or one of its phones' windows) goes to
+/// the project's other windows as a patch: the server does not echo it back.
+pub(crate) fn mirror_edit(app: &AppHandle, c: &Connection, desktop: &str, source: &str, edit: MirroredEdit) {
+    let MirroredEdit { doc, base_version, version, changes } = edit;
+    let windows = if ide_pair::scope_of(source).is_some() {
+        let mut windows = crate::events::document_edit_peers(app, desktop);
+        windows.push(desktop.to_owned());
+        windows
+    } else {
+        crate::events::document_edit_peers(app, source)
+    };
+    let phones: Vec<String> = c.phones.lock().iter().filter(|p| *p != source).cloned().collect();
+    if !phones.is_empty() {
+        let mobile = app.state::<AppState>().mobile.clone();
+        let event = ide_core::IdeEvent::DocPatched {
+            doc,
+            base_version,
+            version,
+            changes: changes.clone(),
+            workspace_edit: false,
+        };
+        for phone in phones {
+            if let Some(sink) = mobile.sink(&phone) {
+                sink.emit(event.clone());
+            }
+        }
+    }
+    if !windows.is_empty() {
+        crate::events::emit_document_edit(app, windows, doc, base_version, version, changes);
+    }
+}
+
+/// A `doc_edit` that succeeded, as [`mirror_edit`] sends it on.
+pub(crate) struct MirroredEdit {
+    pub doc: ide_core::DocId,
+    pub base_version: u32,
+    pub version: u32,
+    pub changes: Vec<ide_core::TextChange>,
+}
+
+impl MirroredEdit {
+    /// The edit `doc_edit` with `args` made, which the server answered with `result`.
+    pub(crate) fn of(args: &Value, result: &Value) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DocumentEdit {
+            doc: ide_core::DocId,
+            base_version: u32,
+            changes: ide_core::ChangeSet,
+        }
+        let edit: DocumentEdit = serde_json::from_value(args.clone()).ok()?;
+        let version = result.as_u64().and_then(|v| u32::try_from(v).ok())?;
+        Some(Self { doc: edit.doc, base_version: edit.base_version, version, changes: edit.changes.changes })
     }
 }
 
@@ -218,11 +396,41 @@ impl Connections {
         if attempts.get(window).copied() != Some(attempt) {
             return false;
         }
-        if let Some(old) = self.windows.lock().insert(window.to_owned(), connection) {
+        let old = {
+            let mut windows = self.windows.lock();
+            self.deferred_loss.lock().remove(window);
+            windows.insert(window.to_owned(), connection)
+        };
+        if let Some(old) = old {
             old.peer.kill();
             old.forwards.lock().clear();
         }
         true
+    }
+
+    /// Tracks an in-flight connect attempt until dropped (whether it publishes or fails).
+    pub(crate) fn track_in_flight(&self, window: &str) -> ConnectGuard<'_> {
+        *self.in_flight.lock().entry(window.to_owned()).or_insert(0) += 1;
+        ConnectGuard { connections: self, window: window.to_owned() }
+    }
+
+    /// Atomically verifies `connection` is still current for `window` under the same `windows`
+    /// lock as `publish` and `ConnectGuard::drop`, deferring `notify` while a replacement connect
+    /// is in flight or invoking it immediately otherwise.
+    fn defer_or_notify_loss(&self, window: &str, connection: Arc<Connection>, notify: Box<dyn FnOnce() + Send>) {
+        let run_now = {
+            let windows = self.windows.lock();
+            if !windows.get(window).is_some_and(|c| Arc::ptr_eq(c, &connection)) {
+                return;
+            }
+            let in_flight = self.in_flight.lock();
+            if in_flight.get(window).copied().unwrap_or(0) > 0 {
+                self.deferred_loss.lock().insert(window.to_owned(), DeferredLoss { connection, notify });
+                return;
+            }
+            notify
+        };
+        run_now();
     }
 
     /// Invalidates an in-flight connect attempt without dropping an already-active connection.
@@ -241,12 +449,13 @@ impl Connections {
     }
 }
 
-/// `ssh://` / `wsl://` / `devcontainer://` location, the same spelling the frontend stores.
+/// `ssh://` / `wsl://` / `devcontainer://` / `iroh://` location, the same spelling the frontend stores.
 pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     let (scheme, name) = match target {
         RemoteTarget::Ssh { config } => ("ssh", config.as_str()),
         RemoteTarget::Wsl { distro } => ("wsl", distro.as_str()),
         RemoteTarget::DevContainer { folder, .. } => ("devcontainer", folder.as_str()),
+        RemoteTarget::Iroh { host } => ("iroh", host.as_str()),
     };
     let config = match target {
         RemoteTarget::DevContainer { config, .. } if !config.is_empty() => format!(":{}", encode_uri_component(config)),
@@ -256,12 +465,14 @@ pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     format!("{scheme}://{}{config}{path}", encode_uri_component(name))
 }
 
-/// The remote project a `ssh://`, `wsl://` or `devcontainer://` location names.
+/// The remote project a `ssh://`, `wsl://`, `devcontainer://` or `iroh://` location names.
 pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     let (kind, rest) = if let Some(rest) = location.strip_prefix("ssh://") {
         ("ssh", rest)
     } else if let Some(rest) = location.strip_prefix("wsl://") {
         ("wsl", rest)
+    } else if let Some(rest) = location.strip_prefix("iroh://") {
+        ("iroh", rest)
     } else {
         ("devcontainer", location.strip_prefix("devcontainer://")?)
     };
@@ -287,6 +498,7 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     let target = match kind {
         "ssh" => RemoteTarget::Ssh { config: name },
         "wsl" => RemoteTarget::Wsl { distro: name },
+        "iroh" => RemoteTarget::Iroh { host: name },
         _ => RemoteTarget::DevContainer { folder: name, config },
     };
     Some((target, path))
@@ -382,6 +594,37 @@ struct ClientHandler {
 }
 
 impl ClientHandler {
+    /// The server's windows are this window, and the phones' windows on its project, which it
+    /// knows by their own labels.
+    fn deliver(&self, m: EventMessage) {
+        let phones = self
+            .connection
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|c| c.phones.lock().clone())
+            .unwrap_or_default();
+        let mobile = || self.app.state::<AppState>().mobile.clone();
+        match m.window.as_deref() {
+            Some(window) if ide_pair::scope_of(window).is_some() => {
+                if phones.iter().any(|p| p == window)
+                    && let Some(sink) = mobile().sink(window)
+                {
+                    sink.emit(m.event);
+                }
+            }
+            None if !phones.is_empty() => {
+                let mobile = mobile();
+                for phone in &phones {
+                    if let Some(sink) = mobile.sink(phone) {
+                        sink.emit(m.event.clone());
+                    }
+                }
+                TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+            }
+            _ => TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event),
+        }
+    }
+
     /// Whether this machine trusts the connection's project. Until it does, the server may not
     /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
     fn trusted(&self) -> bool {
@@ -402,9 +645,7 @@ impl Handler for ClientHandler {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
                     if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
-                        // The server's windows are this window.
-                        let _ = m.window;
-                        TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+                        self.deliver(m);
                     }
                 }
                 Err(e) => tracing::warn!("remote event: {e}"),
@@ -412,18 +653,19 @@ impl Handler for ClientHandler {
             // Plugin code of this window's project runs on the server.
             ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
-                    Ok(m) if ide_host::plugins::remote_host::forwarded(&m.event) => {
-                        crate::commands::plugin::deliver_to(&self.window, m.event)
+                    Ok(m) => {
+                        if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
+                            crate::commands::plugin::deliver_to(&self.window, event);
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
             "channel" => match serde_json::from_value::<ChannelMessage>(params) {
                 Ok(m) => {
                     let channel = self.channels.lock().get(&m.id).cloned();
-                    if let Some((c, id)) = channel {
-                        let _ = c.send(ChannelFrame { id, data: m.data.to_string() });
+                    if let Some(target) = channel {
+                        target(m.data);
                     }
                 }
                 Err(e) => tracing::warn!("remote channel: {e}"),
@@ -645,10 +887,9 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     let version = env!("CARGO_PKG_VERSION");
     let dir = install_dir(version);
     let q = ide_ssh::shell::tilde_quote;
-    let probe = session
-        .exec(&format!("echo {PROBE_MARK}; uname -sm; ls -d {}/*/openidea-server 2>/dev/null", q(&dir)), None)
-        .await?
-        .stdout_str();
+    let command = format!("echo {PROBE_MARK}; uname -sm; ls -d {}/*/openidea-server 2>/dev/null", q(&dir));
+    let probe =
+        tokio::time::timeout(OPEN_TIMEOUT, session.exec(&command, None)).await.map_err(open_timeout)??.stdout_str();
     let probe = probe.split_once(PROBE_MARK).map_or(probe.as_str(), |(_, rest)| rest);
     let mut lines = probe.lines().map(str::trim).filter(|l| !l.is_empty());
     let (os, arch) = platform(lines.next().unwrap_or_default());
@@ -724,6 +965,122 @@ fn binary_hash(path: &std::path::Path) -> IdeResult<blake3::Hash> {
     Ok(hash)
 }
 
+// Bound individual server round trips. Installing a server and waiting for a
+// trust decision can legitimately take much longer.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn open_timeout(_: tokio::time::error::Elapsed) -> IdeError {
+    IdeError::new(ide_core::error::ErrorKind::TimedOut, "The remote host did not respond while opening the project.")
+}
+
+async fn open_request<T: serde::de::DeserializeOwned>(
+    peer: &Peer,
+    method: &str,
+    params: impl Serialize,
+    timeout: Duration,
+) -> IdeResult<T> {
+    tokio::time::timeout(timeout, peer.request(method, params, None))
+        .await
+        .map_err(open_timeout)?
+        .map_err(ide_host::rpc::error_from_reply)
+}
+
+async fn host_instance(peer: &Peer) -> IdeResult<String> {
+    let call = Invoke { window: SERVER_WINDOW.into(), cmd: "host_instance".into(), args: serde_json::json!({}) };
+    open_request(peer, "invoke", call, OPEN_TIMEOUT).await
+}
+
+async fn attach_ssh(
+    session: &ide_ssh::Session,
+    bin: &str,
+    path: &str,
+    replace: bool,
+    handler: Arc<dyn Handler>,
+    tail: crate::remote_wsl::Tail,
+) -> IdeResult<Peer> {
+    let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
+    let stream = tokio::time::timeout(
+        OPEN_TIMEOUT,
+        session.exec_stream(&format!(
+            "{} --attach {}{} 2>&1",
+            ide_ssh::shell::tilde_quote(bin),
+            ide_ssh::shell::quote(attach_arg),
+            if replace { " --replace" } else { "" },
+        )),
+    )
+    .await
+    .map_err(open_timeout)?
+    .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
+    let (reader, writer) = tokio::io::split(stream);
+    Ok(Peer::connect_with_output(reader, writer, handler, move |line| tail.push(line)))
+}
+
+async fn initialize_server(
+    peer: &Peer,
+    client: &str,
+    host: &str,
+    tail: &crate::remote_wsl::Tail,
+) -> IdeResult<ServerInfo> {
+    // A server that dies on start-up says why on stderr (`wsl.exe` prints its own errors too).
+    let with_output = |e: IdeError| match tail.text() {
+        t if t.is_empty() => e,
+        // Another build's backend holds the project: the window offers to stop it (#6119).
+        t if t.contains(ide_host::rpc::OTHER_BUILD_BUSY) => IdeError {
+            data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
+            ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
+        },
+        t => IdeError { message: format!("{}: {t}", e.message), ..e },
+    };
+    let info: ServerInfo = open_request(
+        peer,
+        "initialize",
+        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": client }),
+        OPEN_TIMEOUT,
+    )
+    .await
+    .map_err(with_output)?;
+    if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
+        return Err(IdeError::unavailable(format!(
+            "openidea-server {} speaks protocol {}, this app {}",
+            info.version,
+            info.protocol,
+            ide_host::rpc::PROTOCOL_VERSION
+        )));
+    }
+    if info.version != env!("CARGO_PKG_VERSION") {
+        tracing::warn!(
+            "{host}: openidea-server {} with OpenIDEA {}: commands added since are not available",
+            info.version,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    Ok(info)
+}
+
+/// A short-lived desktop client of the host daemon. Attaching doesn't open a project.
+/// A distinct client name keeps simultaneous grants from taking over each other's sessions.
+pub(crate) async fn attach_for_phone(state: &AppState, config: &str) -> IdeResult<Peer> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let session = state.ssh.session(config).await?;
+    let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+    let tail = crate::remote_wsl::Tail::default();
+    let peer = attach_ssh(&session, &bin, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
+    let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
+    initialize_server(&peer, &client, session.label(), &tail).await?;
+    Ok(peer)
+}
+
+/// Like [`attach_for_phone`], over a paired P2P (iroh) host connection.
+pub(crate) async fn attach_for_phone_iroh(state: &AppState, host_id: &str) -> IdeResult<(Peer, String)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let (_conn, name, send, recv) = state.iroh.open_rpc(host_id).await?;
+    let tail = crate::remote_wsl::Tail::default();
+    let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+    let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
+    initialize_server(&peer, &client, &name, &tail).await?;
+    Ok((peer, name))
+}
+
 /// File › Remote Development: opens `path` on `target` (an SSH host, a WSL distribution, or a
 /// dev container, whose project folder is the container's own) in this window (installs /
 /// starts the server as needed).
@@ -736,6 +1093,7 @@ pub async fn remote_connect(
     target: RemoteTarget,
     mut path: String,
     replace: bool,
+    switching: bool,
     on_progress: Channel<RemoteProgress>,
 ) -> IdeResult<RemoteProject> {
     let progress: Arc<Progress> = Arc::new(move |stage, fraction| {
@@ -746,6 +1104,23 @@ pub async fn remote_connect(
     // A later connect or a disconnect supersedes this attempt, so it cannot replace
     // the connection that one published — or put one back after it was dropped.
     let attempt = state.remote_dev.begin(&label);
+    let expected = if switching {
+        let current = state.remote_dev.get(&label).ok_or_else(IdeError::cancelled)?;
+        if replace
+            || current.root != path
+            || !matches!(
+                (&current.target, &target),
+                (RemoteTarget::Ssh { .. }, RemoteTarget::Iroh { .. })
+                    | (RemoteTarget::Iroh { .. }, RemoteTarget::Ssh { .. })
+            )
+        {
+            return Err(IdeError::invalid("Invalid remote transport switch"));
+        }
+        Some(host_instance(&current.peer).await?)
+    } else {
+        None
+    };
+    let _in_flight = state.remote_dev.track_in_flight(&label);
     let channels: Channels = Arc::default();
     let connection_slot: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>> = Arc::default();
     let taken_over = Arc::new(AtomicBool::new(false));
@@ -759,30 +1134,15 @@ pub async fn remote_connect(
     let tail = crate::remote_wsl::Tail::default();
     let mut exec = None;
     let mut attached = None;
+    let mut iroh_conn = None;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
             let bin = ensure_server(&state, &session, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
-            let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
-            let stream = session
-                .exec_stream(&format!(
-                    "{} --attach {}{} 2>&1",
-                    ide_ssh::shell::tilde_quote(&bin),
-                    ide_ssh::shell::quote(attach_arg),
-                    if replace { " --replace" } else { "" },
-                ))
-                .await
-                .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
-            let (reader, writer) = tokio::io::split(stream);
-            let output = tail.clone();
-            (
-                Peer::connect_with_output(reader, writer, handler, move |line| output.push(line)),
-                Some(session),
-                config.label(),
-                config.label(),
-            )
+            let peer = attach_ssh(&session, &bin, &path, replace, handler, tail.clone()).await?;
+            (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
             let bin = crate::remote_wsl::ensure_server(&state, distro, progress.clone()).await?;
@@ -803,35 +1163,23 @@ pub async fn remote_connect(
                 .map_or_else(|| folder.clone(), |n| n.to_string_lossy().into_owned());
             (peer, None, name.clone(), format!("Dev Container: {name}"))
         }
+        RemoteTarget::Iroh { host: host_id } => {
+            progress(RemoteStage::Starting, None);
+            let (conn, name, send, recv) =
+                tokio::time::timeout(OPEN_TIMEOUT, state.iroh.open_rpc(host_id)).await.map_err(open_timeout)??;
+            iroh_conn = Some(conn);
+            let peer = Peer::connect(recv, send, handler);
+            (peer, None, name.clone(), format!("P2P: {name}"))
+        }
     };
-    // A server that dies on start-up says why on stderr (`wsl.exe` prints its own errors too).
-    let with_output = |e: IdeError| match tail.text() {
-        t if t.is_empty() => e,
-        // Another build's backend holds the project: the window offers to stop it (#6119).
-        t if t.contains(ide_host::rpc::OTHER_BUILD_BUSY) => IdeError {
-            data: Some(ide_core::error::ErrorData::RemoteBackendBusy),
-            ..IdeError::unavailable(ide_host::rpc::OTHER_BUILD_BUSY)
-        },
-        t => IdeError::unavailable(format!("{}: {t}", e.message)),
-    };
-    let info: ServerInfo = peer
-        .request("initialize", serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION }), None)
-        .await
-        .map_err(|e| with_output(ide_host::rpc::error_from_reply(e)))?;
-    if info.protocol != ide_host::rpc::PROTOCOL_VERSION {
-        return Err(IdeError::unavailable(format!(
-            "openidea-server {} speaks protocol {}, this app {}",
-            info.version,
-            info.protocol,
-            ide_host::rpc::PROTOCOL_VERSION
-        )));
-    }
-    if info.version != env!("CARGO_PKG_VERSION") {
-        tracing::warn!(
-            "{host}: openidea-server {} with OpenIDEA {}: commands added since are not available",
-            info.version,
-            env!("CARGO_PKG_VERSION")
-        );
+    let client = format!("{}.{label}", desktop_id(&state));
+    let info = initialize_server(&peer, &client, &host, &tail).await?;
+    if let Some(expected) = expected {
+        let actual = host_instance(&peer).await.inspect_err(|_| peer.kill())?;
+        if actual != expected {
+            peer.kill();
+            return Err(IdeError::invalid("SSH and P2P connections must use the same running OpenIDEA server."));
+        }
     }
     let commands: Vec<String> = crate::commands::routed().into_iter().map(str::to_owned).collect();
     let root = if path.trim().is_empty() || path.trim() == "~" {
@@ -844,8 +1192,7 @@ pub async fn remote_connect(
     progress(RemoteStage::Opening, None);
     let call =
         Invoke { window: SERVER_WINDOW.into(), cmd: "open_project".into(), args: serde_json::json!({ "path": root }) };
-    let project: ide_host::ops::project::ProjectInfo =
-        peer.request("invoke", call, None).await.map_err(ide_host::rpc::error_from_reply)?;
+    let project: ide_host::ops::project::ProjectInfo = open_request(&peer, "invoke", call, OPEN_TIMEOUT).await?;
     // As the server resolved it (symlinks, a trailing `/`): the frontend compares it with the project's.
     let root = serde_json::to_value(&project.root).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or(root);
     if !server_path(&root) {
@@ -865,9 +1212,14 @@ pub async fn remote_connect(
         commands: commands.clone(),
         channels,
         next_channel: std::sync::atomic::AtomicU64::new(1),
+        phones: Mutex::default(),
         session,
+        iroh: iroh_conn,
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
+        client_id: client,
+        plugin_sync_lock: tokio::sync::Mutex::new(()),
+        failed_plugin_digests: Mutex::new(HashMap::new()),
         exec,
         _attached: attached,
     });
@@ -882,8 +1234,12 @@ pub async fn remote_connect(
         return Err(IdeError::cancelled());
     }
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
+    crate::mobile::remote_connected(window.app_handle(), &connection);
     state.host.close_project(&label);
     state.host.mcp_reports.set_remote(&label, std::path::PathBuf::from(&connection.root));
+    if let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), &label) {
+        tracing::warn!(%error, "cannot merge remote project window into existing window");
+    }
     crate::window_groups::notify_changed(window.app_handle());
     let weak = Arc::downgrade(&connection);
     let peer = connection.peer.clone();
@@ -892,41 +1248,71 @@ pub async fn remote_connect(
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn(async move {
         peer.closed().await;
+        if let Some(connection) = weak.upgrade() {
+            crate::mobile::remote_closed(&app, &connection);
+        }
         let current = app.state::<AppState>().remote_dev.get(&auth_window);
         if current.is_none() {
             auth_plugins.forget_remote_loopbacks(&auth_window);
         }
         let Some(connection) = weak.upgrade() else { return };
         connection.forwards.lock().clear();
-        // Still the window's connection: not a disconnect or a replacement, so the window learns
-        // its project is unreachable instead of failing every command with "connection closed".
+        // Still the window's connection: not a disconnect or a replacement. If a replacement attempt
+        // is currently in flight, defer the notification until it settles (discarding if it
+        // succeeds, or firing if the replacement fails and leaves this dead connection active).
         if current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
-            auth_plugins.forget_remote_loopbacks(&auth_window);
-            if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
-                let taken_over = taken_over.load(Ordering::Acquire);
-                let local_data_dir = app.state::<AppState>().host.local_data_dir.clone();
-                let oom = if !taken_over { inspect_devcontainer_oom(&connection, &local_data_dir).await } else { None };
-                let current = app.state::<AppState>().remote_dev.get(&auth_window);
-                if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
-                    return;
-                }
-                tracing::info!(
-                    host = connection.host,
-                    taken_over,
-                    oom_killed = oom.is_some(),
-                    "remote backend disconnected"
-                );
-                TauriSink { app, window: Some(auth_window) }.emit(ide_core::IdeEvent::RemoteConnectionLost {
-                    host: connection.host.clone(),
-                    taken_over,
-                    oom_message: oom.as_ref().map(|o| o.message.clone()),
-                    oom_config_path: oom.and_then(|o| o.config_path),
-                });
-            }
+            let emit_loss = {
+                let app = app.clone();
+                let auth_window = auth_window.clone();
+                let auth_plugins = auth_plugins.clone();
+                let connection = connection.clone();
+                let taken_over = taken_over.clone();
+                Box::new(move || {
+                    tauri::async_runtime::spawn(async move {
+                        let current = app.state::<AppState>().remote_dev.get(&auth_window);
+                        if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+                            return;
+                        }
+                        auth_plugins.forget_remote_loopbacks(&auth_window);
+                        if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
+                            let taken_over = taken_over.load(Ordering::Acquire);
+                            let local_data_dir = app.state::<AppState>().host.local_data_dir.clone();
+                            let oom = if !taken_over {
+                                inspect_devcontainer_oom(&connection, &local_data_dir).await
+                            } else {
+                                None
+                            };
+                            let current = app.state::<AppState>().remote_dev.get(&auth_window);
+                            if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+                                return;
+                            }
+                            tracing::info!(
+                                host = connection.host,
+                                taken_over,
+                                oom_killed = oom.is_some(),
+                                "remote backend disconnected"
+                            );
+                            TauriSink { app, window: Some(auth_window) }.emit(
+                                ide_core::IdeEvent::RemoteConnectionLost {
+                                    host: connection.host.clone(),
+                                    taken_over,
+                                    oom_message: oom.as_ref().map(|o| o.message.clone()),
+                                    oom_config_path: oom.and_then(|o| o.config_path),
+                                },
+                            );
+                        }
+                    });
+                })
+            };
+            app.state::<AppState>().remote_dev.defer_or_notify_loss(&auth_window, connection, emit_loss);
         }
     });
     let plugins = state.plugins.clone();
+    let remote_keys: std::collections::BTreeSet<String> =
+        state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect();
     tauri::async_runtime::spawn(async move {
+        let p = plugins.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || p.set_remote_projects(remote_keys)).await;
         sync_plugin_languages(&plugins, &connection, &label).await;
         sync_plugin_packages(&plugins, &connection, &label).await;
     });
@@ -953,7 +1339,7 @@ pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &
     let call = Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_COMMAND.into(),
-        args: serde_json::json!({ "languages": plugins.remote_languages() }),
+        args: serde_json::json!({ "languages": plugins.remote_languages_for(Some(&c.project_key())) }),
     };
     match c.peer.request::<_, SyncReport>("invoke", call, None).await {
         Ok(report) => {
@@ -968,13 +1354,62 @@ pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &
     }
 }
 
+/// Largest base64-encoded plugin package uploaded automatically over n0's rate-limited public
+/// iroh relay (~384 KB raw). Direct P2P, SSH, and custom `OPENIDEA_IROH_RELAY_URL` relays have
+/// no such cap.
+const PUBLIC_RELAY_PLUGIN_MAX_BYTES: usize = 512 * 1024;
+
+/// Opens a short-lived dedicated QUIC bi-stream for bulk background plugin uploads so multi-MB
+/// JSON-RPC payloads never head-of-line block interactive file/terminal RPCs on `c.peer`.
+async fn open_iroh_plugin_sync_peer(c: &Connection) -> Option<Peer> {
+    let quic = c.iroh.as_ref()?;
+    let (send, recv) = ide_pair::open_rpc_stream(quic).await.ok()?;
+    let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+    let sync_client = format!("{}-plugin-sync", c.client_id);
+    let init = peer
+        .request::<_, ServerInfo>(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": sync_client }),
+            None,
+        )
+        .await;
+    if init.is_err() {
+        peer.kill();
+        return None;
+    }
+    let attach = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "open_project".into(),
+        args: serde_json::json!({ "path": c.root }),
+    };
+    if peer.request::<_, Value>("invoke", attach, None).await.is_err() {
+        peer.kill();
+        return None;
+    }
+    Some(peer)
+}
+
 /// Sends the desktop's live code plugins to the window's server, which runs
 /// them next to the project: digests and grants first,
 /// then the files of the packages the server lacks, one per request.
+///
+/// Serialized per connection, skips unchanged digests that already failed on this connection,
+/// avoids saturating n0's rate-limited public iroh relay with bulk uploads, and isolates
+/// iroh uploads onto a dedicated background QUIC bi-stream to prevent head-of-line blocking
+/// interactive file and terminal traffic.
 pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, c: &Connection, _window: &str) {
     use ide_host::plugins::remote_host::{PackageSyncReport, SYNC_PACKAGES};
+    let _sync_guard = c.plugin_sync_lock.lock().await;
+    if c.peer.is_closed() {
+        return;
+    }
     let host = plugins.clone();
-    let Ok(packages) = tauri::async_runtime::spawn_blocking(move || host.remote_packages()).await else { return };
+    let project_key = c.project_key();
+    let Ok(packages) = tauri::async_runtime::spawn_blocking(move || host.remote_packages_for(Some(&project_key))).await
+    else {
+        return;
+    };
+    let digests: HashMap<String, String> = packages.iter().map(|p| (p.id.clone(), p.digest.clone())).collect();
     let sync = |files: serde_json::Value| Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_PACKAGES.into(),
@@ -985,12 +1420,33 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
         Err(e) => return tracing::warn!("{}: syncing plugins: {e}", c.host),
     };
     let mut failed = report.failed;
-    for id in report.missing {
+    let missing: Vec<String> = report
+        .missing
+        .into_iter()
+        .filter(|id| {
+            let digest = digests.get(id).map(String::as_str);
+            !digest.is_some_and(|d| c.failed_plugin_digests.lock().get(id).is_some_and(|prev| prev == d))
+        })
+        .collect();
+    if missing.is_empty() {
+        for f in failed {
+            tracing::warn!("{}: plugin not available remotely: {f}", c.host);
+        }
+        return;
+    }
+
+    let on_public_relay = c.iroh.as_ref().is_some_and(|q| ide_pair::link_summary(q).relayed)
+        && !std::env::var("OPENIDEA_IROH_RELAY_URL").ok().is_some_and(|v| !v.trim().is_empty());
+    let mut to_upload = Vec::new();
+    for id in missing {
         let host = plugins.clone();
         let pid = id.clone();
         let files = match tauri::async_runtime::spawn_blocking(move || host.remote_package_files(&pid)).await {
             Ok(Ok(files)) => files,
             Ok(Err(e)) => {
+                if let Some(d) = digests.get(&id) {
+                    c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+                }
                 failed.push(format!("{id}: {e}"));
                 continue;
             }
@@ -999,13 +1455,51 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
                 continue;
             }
         };
-        match c
-            .peer
-            .request::<_, PackageSyncReport>("invoke", sync(serde_json::json!({ (id.clone()): files })), None)
-            .await
-        {
-            Ok(r) => failed.extend(r.failed),
-            Err(e) => failed.push(format!("{id}: {e}")),
+        let encoded_bytes: usize = files.iter().map(|f| f.data.len()).sum();
+        if on_public_relay && encoded_bytes > PUBLIC_RELAY_PLUGIN_MAX_BYTES {
+            if let Some(d) = digests.get(&id) {
+                c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+            }
+            tracing::warn!(
+                "{}: skipping automatic upload of plugin {id} (~{} KB) over public iroh relay to avoid rate-limit \
+                 throttling; install it via SSH, direct P2P, or a custom OPENIDEA_IROH_RELAY_URL",
+                c.host,
+                encoded_bytes / 1024
+            );
+            continue;
+        }
+        to_upload.push((id, files));
+    }
+
+    if !to_upload.is_empty() {
+        let bg_peer = open_iroh_plugin_sync_peer(c).await;
+        let upload_peer = bg_peer.as_ref().unwrap_or(&c.peer);
+        for (id, files) in to_upload {
+            let prefix = format!("{id}:");
+            match upload_peer
+                .request::<_, PackageSyncReport>("invoke", sync(serde_json::json!({ (id.clone()): files })), None)
+                .await
+            {
+                Ok(r) => {
+                    if r.failed.iter().any(|entry| entry.starts_with(&prefix)) {
+                        if let Some(d) = digests.get(&id) {
+                            c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+                        }
+                    } else {
+                        c.failed_plugin_digests.lock().remove(&id);
+                    }
+                    failed.extend(r.failed);
+                }
+                Err(e) => {
+                    if let Some(d) = digests.get(&id) {
+                        c.failed_plugin_digests.lock().insert(id.clone(), d.clone());
+                    }
+                    failed.push(format!("{id}: {e}"));
+                }
+            }
+        }
+        if let Some(peer) = bg_peer {
+            peer.kill();
         }
     }
     for f in failed {
@@ -1189,7 +1683,11 @@ pub fn remote_trust_set(window: Window, state: State<'_, AppState>, trusted: boo
     if trusted {
         let plugins = state.plugins.clone();
         let label = AppState::owner_window(window.label()).to_owned();
+        let remote_keys: std::collections::BTreeSet<String> =
+            state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect();
         tauri::async_runtime::spawn(async move {
+            let p = plugins.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || p.set_remote_projects(remote_keys)).await;
             sync_plugin_languages(&plugins, &c, &label).await;
             sync_plugin_packages(&plugins, &c, &label).await;
         });
@@ -1277,6 +1775,7 @@ pub async fn remote_forward_port(
 enum ForwardRoute {
     Ssh,
     Container,
+    Iroh,
     Wsl,
 }
 
@@ -1285,6 +1784,8 @@ fn forward_route(target: &RemoteTarget, host: Option<&str>) -> Option<ForwardRou
         (RemoteTarget::Ssh { .. }, None) => Some(ForwardRoute::Ssh),
         (RemoteTarget::Ssh { .. }, Some(_)) => None,
         (RemoteTarget::DevContainer { .. }, _) => Some(ForwardRoute::Container),
+        (RemoteTarget::Iroh { .. }, None) => Some(ForwardRoute::Iroh),
+        (RemoteTarget::Iroh { .. }, Some(_)) => None,
         (RemoteTarget::Wsl { .. }, None) => Some(ForwardRoute::Wsl),
         (RemoteTarget::Wsl { .. }, Some(_)) => None,
     }
@@ -1309,6 +1810,12 @@ async fn open_forward(c: &Connection, host: Option<&str>, remote_port: u16) -> I
                 ide_remote::container_tunnel::Tunnel::listen(exec, remote_port, host, remote_port).await?,
             ))
         }
+        Some(ForwardRoute::Iroh) => {
+            let conn = c.iroh.clone().ok_or_else(unsupported)?;
+            let tunnel =
+                crate::remote_iroh::IrohTunnel::listen(conn, Some(remote_port), "127.0.0.1", remote_port).await?;
+            Ok(Forward::Iroh(tunnel))
+        }
         Some(ForwardRoute::Wsl) => Ok(Forward::Wsl(remote_port)),
         None => Err(unsupported()),
     }
@@ -1331,6 +1838,8 @@ async fn forward_web_url(c: &Connection, url: &str) -> IdeResult<String> {
                 Forward::Container(
                     ide_remote::container_tunnel::Tunnel::listen(exec, remote, "127.0.0.1", remote).await?,
                 )
+            } else if let Some(conn) = c.iroh.clone() {
+                Forward::Iroh(crate::remote_iroh::IrohTunnel::listen(conn, Some(remote), "127.0.0.1", remote).await?)
             } else {
                 return Ok(url.to_owned());
             };
@@ -1415,11 +1924,20 @@ pub fn remote_cancel_connect(window: Window, state: State<'_, AppState>) {
 pub fn remote_disconnect(window: Window, state: State<'_, AppState>) {
     state.host.mcp_reports.remove_remote(AppState::owner_window(window.label()));
     state.remote_dev.disconnect(AppState::owner_window(window.label()));
+    let plugins = state.plugins.clone();
+    let remote_keys: std::collections::BTreeSet<String> =
+        state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect();
+    tauri::async_runtime::spawn_blocking(move || plugins.set_remote_projects(remote_keys));
+    state.mobile.projects_changed();
     crate::window_groups::notify_changed(window.app_handle());
 }
 
-/// Stops the persistent `openidea-server` daemon for this window's remote project,
-/// terminating its terminals, runs, language servers and agent sessions, then disconnects.
+/// Stops this window's remote project on its `openidea-server`, terminating its terminals, runs,
+/// language servers and agent sessions, then disconnects. The server exits when it has nothing
+/// else to serve: no other window's project, and no paired phone it lets in.
+///
+/// Returns once the daemon accepts the request: from then on it refuses every command and
+/// finishes stopping its processes on its own, which can take longer than the window should wait.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -1429,17 +1947,11 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
     if c.stopping.swap(true, Ordering::AcqRel) {
         return Err(IdeError::unavailable("The remote backend is already stopping"));
     }
-    let result: IdeResult<()> = async {
+    let result =
         tokio::time::timeout(Duration::from_secs(10), c.peer.request::<_, Value>("shutdown", Value::Null, None))
             .await
-            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))?
-            .map_err(ide_host::rpc::error_from_reply)?;
-        tokio::time::timeout(ide_host::rpc::SHUTDOWN_TIMEOUT, c.peer.closed())
-            .await
-            .map_err(|_| IdeError::unavailable("Timed out waiting for the remote backend to stop"))?;
-        Ok(())
-    }
-    .await;
+            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))
+            .and_then(|reply| reply.map_err(ide_host::rpc::error_from_reply));
     if result.is_err() {
         c.stopping.store(false, Ordering::Release);
     }
@@ -1451,6 +1963,8 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
             state.host.mcp_reports.remove_remote(&label);
         }
     }
+    c.peer.kill();
+    c.forwards.lock().clear();
     crate::window_groups::notify_changed(window.app_handle());
     Ok(())
 }
@@ -1479,8 +1993,10 @@ pub async fn remote_invoke(
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
             if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
-                let own = c.next_channel.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                c.channels.lock().insert(own, (on_channel.clone(), id));
+                let channel = on_channel.clone();
+                let own = c.open_channel(Arc::new(move |data: Value| {
+                    let _ = channel.send(ChannelFrame { id, data: data.to_string() });
+                }));
                 if (batch_execution && name == "onProgress")
                     || (cmd == "vcs_watch_commit_messages" && name == "onMessages")
                     || cmd.starts_with("docker_")
@@ -1492,23 +2008,7 @@ pub async fn remote_invoke(
             }
         }
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct DocumentEdit {
-        doc: ide_core::DocId,
-        base_version: u32,
-        changes: ide_core::ChangeSet,
-    }
-    let mirrored = if cmd == "doc_edit" {
-        let peers = crate::events::document_edit_peers(window.app_handle(), window.label());
-        if peers.is_empty() {
-            None
-        } else {
-            serde_json::from_value::<DocumentEdit>(args.clone()).ok().map(|edit| (peers, edit))
-        }
-    } else {
-        None
-    };
+    let mirrored = (cmd == "doc_edit").then(|| args.clone());
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
     let reply = invoke_reply(&c.peer, call, std::time::Duration::from_secs(30)).await;
@@ -1531,17 +2031,8 @@ pub async fn remote_invoke(
     if web_url && let Some(url) = result.as_str() {
         result = Value::String(forward_web_url(&c, url).await?);
     }
-    if let (Some((peers, edit)), Some(version)) =
-        (mirrored, result.as_u64().and_then(|version| u32::try_from(version).ok()))
-    {
-        crate::events::emit_document_edit(
-            window.app_handle(),
-            peers,
-            edit.doc,
-            edit.base_version,
-            version,
-            edit.changes.changes,
-        );
+    if let Some(edit) = mirrored.and_then(|args| MirroredEdit::of(&args, &result)) {
+        mirror_edit(window.app_handle(), &c, &label, window.label(), edit);
     }
     Ok(result.to_string())
 }
@@ -1638,16 +2129,24 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Conversation reads are snapshots; a silent host must not leave them pending forever.
-async fn invoke_reply(peer: &Peer, call: Invoke, entries_timeout: std::time::Duration) -> IdeResult<Value> {
+// Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
+async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
+    let timeout = match call.cmd.as_str() {
+        // The desktop still needs these replies after remote_connect publishes the session.
+        "project_trust_status" | "project_trust_set" | "project_current" => {
+            return open_request(peer, "invoke", call, snapshot_timeout).await;
+        }
+        "agent_entries" => Some("Loading the conversation timed out. Try again."),
+        "agent_providers" => Some("Loading agents timed out. Try again."),
+        _ => None,
+    };
     let reply = peer.request("invoke", &call, None);
-    if call.cmd == "agent_entries" {
-        tokio::time::timeout(entries_timeout, reply)
+    match timeout {
+        Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
-            .map_err(|_| IdeError::unavailable("Loading the conversation timed out. Try again."))?
-            .map_err(ide_host::rpc::error_from_reply)
-    } else {
-        reply.await.map_err(ide_host::rpc::error_from_reply)
+            .map_err(|_| IdeError::unavailable(message))?
+            .map_err(ide_host::rpc::error_from_reply),
+        None => reply.await.map_err(ide_host::rpc::error_from_reply),
     }
 }
 
@@ -1688,6 +2187,7 @@ mod tests {
                 "/workspaces/app",
                 "devcontainer://%2Fwork%2Fapp/workspaces/app",
             ),
+            (RemoteTarget::Iroh { host: "abc123endpoint".into() }, "/home/me/app", "iroh://abc123endpoint/home/me/app"),
         ];
         for (target, path, location) in cases {
             assert_eq!(remote_location(&target, path), location);
@@ -1701,10 +2201,13 @@ mod tests {
         let ssh = RemoteTarget::Ssh { config: "box".into() };
         let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
         let container = RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
         assert_eq!(forward_route(&ssh, None), Some(ForwardRoute::Ssh));
         assert_eq!(forward_route(&ssh, Some("selenium")), None);
         assert_eq!(forward_route(&container, None), Some(ForwardRoute::Container));
         assert_eq!(forward_route(&container, Some("selenium")), Some(ForwardRoute::Container));
+        assert_eq!(forward_route(&iroh, None), Some(ForwardRoute::Iroh));
+        assert_eq!(forward_route(&iroh, Some("selenium")), None);
         assert_eq!(forward_route(&wsl, None), Some(ForwardRoute::Wsl));
         assert_eq!(forward_route(&wsl, Some("selenium")), None);
     }
@@ -1741,6 +2244,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_requests_finishing_a_remote_open_time_out_on_a_silent_host() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for (method, params) in [
+            ("initialize", serde_json::json!({})),
+            ("invoke", serde_json::json!({"cmd": "open_project", "window": "main", "args": {"path": "/srv/app"}})),
+        ] {
+            let error = open_request::<Value>(&peer, method, params, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut);
+        }
+        for cmd in ["project_trust_status", "project_trust_set", "project_current"] {
+            let call = Invoke { window: "main".into(), cmd: cmd.into(), args: serde_json::json!({}) };
+            let error = invoke_reply(&peer, call, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut);
+        }
+    }
+
+    #[tokio::test]
     async fn conversation_read_times_out_when_the_host_never_replies() {
         let (client, _silent_host) = tokio::io::duplex(4096);
         let (reader, writer) = tokio::io::split(client);
@@ -1753,6 +2276,18 @@ mod tests {
         let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
         assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         assert_eq!(error.message, "Loading the conversation timed out. Try again.");
+        peer.kill();
+    }
+
+    #[tokio::test]
+    async fn providers_read_times_out_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let call = Invoke { window: "main".into(), cmd: "agent_providers".into(), args: serde_json::json!({}) };
+        let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert_eq!(error.message, "Loading agents timed out. Try again.");
         peer.kill();
     }
 
@@ -1772,6 +2307,7 @@ mod tests {
                 workspace: None,
                 unity: None,
                 unreal: None,
+                carried_untitled: None,
             })
             .unwrap())
         }
@@ -1797,11 +2333,16 @@ mod tests {
             commands: Vec::new(),
             channels: Arc::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
+            phones: Mutex::default(),
             session: None,
+            iroh: None,
             exec: None,
             _attached: None,
             forwards: Mutex::new(Vec::new()),
             web_forwards: Mutex::new(Vec::new()),
+            client_id: "test-desktop.main".into(),
+            plugin_sync_lock: tokio::sync::Mutex::new(()),
+            failed_plugin_digests: Mutex::new(HashMap::new()),
         }
     }
 

@@ -2,9 +2,23 @@
 
 English · [简体中文](README.zh-CN.md) · [Türkçe](README.tr.md) · [Русский](README.ru.md)
 
-**Use + Easy** — a desktop IDE focused on making everyday development easier.
+<p align="center">
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a>
+</p>
 
-Ueasy IDEA brings code editing, language support, run and debug tools, Git, a terminal, database tools and an HTTP client into one cross-platform application.
+<p align="center">
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh">Website</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Docs</a>
+  &nbsp;·&nbsp;
+  <a href="#benchmark">Benchmark</a>
+  &nbsp;·&nbsp;
+  <a href="#plugins">Plugins</a>
+  &nbsp;·&nbsp;
+  <a href="#community">Community</a>
+</p>
 
 The project is maintained for practical daily use and continued development.
 
@@ -17,7 +31,57 @@ corepack pnpm install
 corepack pnpm tauri dev
 ```
 
-Run the frontend tests with `corepack pnpm test` and Rust tests with `cargo nextest run --workspace`.
+## Sponsors
+
+<table>
+  <tr>
+    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
+    <td>Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br>HuaLongAI is a stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. <a href="https://openidea.hualong-ai.com/">Sign up through OpenIDEA to get $2 in free credit.</a></td>
+  </tr>
+</table>
+
+## Benchmark
+
+Opening [freqtrade](https://github.com/freqtrade/freqtrade) (Python, ~770 files)
+with warm caches, median of 5 runs:
+
+|                             | OpenIDEA          | IntelliJ IDEA 2026.2.3 |
+| --------------------------- | ----------------- | ---------------------- |
+| Window with the project     | **0.9 s**         | 3.1 s                  |
+| Ready (CPU settled)         | **1.1 s**         | 13.2 s                 |
+| Memory (USS, all processes) | **169 MB**        | 2011 MB                |
+| CPU time until ready        | **2.4 s**         | 47.9 s                 |
+| Idle CPU                    | **4 %** of a core | 7 % of a core          |
+| Quit                        | **0.3 s**         | 5.9 s                  |
+
+A release build of OpenIDEA from `main` and IDEA with default settings and plugins, on
+Windows 11, 32-core AMD, 62 GB RAM.
+IDEA analyses Python more deeply, so "ready" doesn't mean the same work on
+both sides. Both are measured from the outside, the same way: see
+[`perf/compare`](perf/compare) to run it on your machine and projects.
+
+## Plugins
+
+Plugins add actions, completion, quick fixes, tool windows, custom editors,
+themes, file icons and languages. They run as sandboxed WebAssembly components;
+themes, icon themes and languages need no code at all.
+
+Install them from Settings › Plugins, or start your own with
+`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins).
+The plugin API is still a preview.
+
+## Community
+
+- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
+- QQ group (ID `959996167`) — scan to join:
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ group QR code" width="200">
+
+- WeChat group — scan to join:
+
+  <img src=".github/assets/wechat-group-7.png" alt="WeChat group QR code" width="200">
+
+- Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 
 ## License
 

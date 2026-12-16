@@ -536,14 +536,22 @@ fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
     (host, root)
 }
 
+/// Generous deadline: these tests start real mock ACP services, and slow Windows CI runners
+/// can take more than the old fixed 8 s.
+const WAIT_UNTIL_TIMEOUT: Duration = Duration::from_secs(45);
+
 async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
-    for _ in 0..400 {
+    let deadline = tokio::time::Instant::now() + WAIT_UNTIL_TIMEOUT;
+    loop {
         if cond() {
             return;
         }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("timed out waiting for {desc}");
+    panic!("timed out after {WAIT_UNTIL_TIMEOUT:?} waiting for {desc}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2010,7 +2018,7 @@ async fn remote_daemon_stays_alive_across_disconnect_when_schedule_is_enabled() 
     .unwrap();
     assert_eq!(saved_val["name"], "Remote Nightly Sync");
 
-    let paths = ide_host::daemon::paths_for(&server_home, &home, &project.to_string_lossy()).unwrap();
+    let paths = ide_host::daemon::host_paths(&server_home).unwrap();
     assert!(paths.socket.exists());
 
     // Disconnect client relay and wait 2.2s (> 1s idle timeout): daemon MUST stay alive!
@@ -2160,6 +2168,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             config: vec![],
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
@@ -3478,6 +3487,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
             config: vec![],
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),

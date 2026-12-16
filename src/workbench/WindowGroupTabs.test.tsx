@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { executeAction } from "@/platform/actions";
+import type { Settings } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { setDragRequiresAlt } from "@/ui";
 import { useContextMenuStore } from "@/ui/Menu";
-import { projectColorVars } from "./projectColor";
-import { setTabColorOverride } from "./tabColors";
 import { projectTabDropTarget, WindowGroupTabs } from "./WindowGroupTabs";
 import styles from "./WindowGroupTabs.module.css";
 
@@ -17,6 +17,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 beforeEach(() => {
   vi.mocked(executeAction).mockClear();
   localStorage.clear();
+  useProject.setState({ settings: null });
   useWindowGroup.setState({
     tabs: [
       { label: "main", name: "Frontend", root: "/front", current: true },
@@ -54,6 +55,12 @@ it("blurs a tab after mouse click so the outgoing window does not keep hover/foc
 
 it("removes the tab row when the group dissolves", () => {
   useWindowGroup.setState({ tabs: [] });
+  render(<WindowGroupTabs />);
+  expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+});
+
+it("hides the tab row when Show project window tabs is off", () => {
+  useProject.setState({ settings: { appearance: { showProjectTabs: false } } as unknown as Settings });
   render(<WindowGroupTabs />);
   expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
 });
@@ -105,7 +112,7 @@ it("offers Move Tab to New Window for every tab in its context menu", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.detachTab", "project-1");
 });
 
-it("offers Tab Color… in the context menu", () => {
+it("offers Change Project Color… in the context menu", () => {
   render(<WindowGroupTabs />);
   fireEvent.contextMenu(screen.getByRole("tab", { name: "Backend" }));
   const item = useContextMenuStore
@@ -115,38 +122,6 @@ it("offers Tab Color… in the context menu", () => {
   };
   void item.run?.();
   expect(executeAction).toHaveBeenLastCalledWith("window.setTabColor", "project-1");
-});
-
-it("tints only tabs with a stored colour override", () => {
-  setTabColorOverride("/back", "#112233");
-  render(<WindowGroupTabs />);
-  const front = screen.getByRole("tab", { name: "Frontend" }).parentElement!;
-  const back = screen.getByRole("tab", { name: "Backend" }).parentElement!;
-  expect(front.style.getPropertyValue("--project-color")).toBe(projectColorVars("Frontend")["--project-color"]);
-  expect(front.hasAttribute("data-tinted")).toBe(false);
-  expect(back.style.getPropertyValue("--project-color")).toBe("#112233");
-  expect(back.hasAttribute("data-tinted")).toBe(true);
-});
-
-it("keys remote project tab colours by remote location and hashes the remote folder name by default", () => {
-  const remoteRoot = "ssh://coder/home/coder/git/openidea_all";
-  useWindowGroup.setState({
-    tabs: [
-      { label: "main", name: "openidea_all", root: "/Users/me/openidea_all", current: false },
-      { label: "project-1", name: "openidea_all [dengliu@deng-devbox]", root: remoteRoot, current: true },
-    ],
-  });
-  const { rerender } = render(<WindowGroupTabs />);
-  const remoteItem = document.querySelector('[data-project-tab="project-1"]') as HTMLElement;
-  expect(remoteItem.style.getPropertyValue("--project-color")).toBe(
-    projectColorVars("openidea_all")["--project-color"],
-  );
-  expect(remoteItem.hasAttribute("data-tinted")).toBe(false);
-
-  setTabColorOverride(remoteRoot, "#d24b8f");
-  rerender(<WindowGroupTabs />);
-  expect(remoteItem.style.getPropertyValue("--project-color")).toBe("#d24b8f");
-  expect(remoteItem.hasAttribute("data-tinted")).toBe(true);
 });
 
 it("renders a flat remote host label on remote project tabs and leaves local tabs plain", () => {

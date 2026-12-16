@@ -12,7 +12,6 @@ import {
   hasRunConfiguration,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import { activateSettingsPages } from "./settingsPages";
 import {
   insertLiveTemplate,
   saveAsLiveTemplate,
@@ -24,8 +23,9 @@ import { ChooserHost } from "./popup/Chooser";
 import { NewFileDialogHost, openNewFileDialog } from "./files/NewFileDialog";
 import { SaveFileTemplateDialogHost, openSaveFileTemplateDialog } from "./files/SaveFileTemplateDialog";
 import { defaultDirectory } from "./files/create";
-import { fileTemplates, useFileTemplates, watchTemplateProject } from "./files/store";
+import { availableFileTemplates, fileTemplates, useFileTemplates, watchTemplateProject } from "./files/store";
 import type { FileTemplate } from "./files/model";
+import { templateIcon } from "./files/icon";
 import { syncTemplatesFromStorage } from "./sync";
 import { tagAtCaret, updateTag } from "./emmet/editor";
 import { loadEmmet } from "./emmet/model";
@@ -33,7 +33,7 @@ import { promptAbbreviation, UpdateTagDialogHost } from "./emmet/UpdateTagDialog
 import { tx, txPart } from "@/platform/i18n";
 import type { ProjectType } from "@/ui/projectType";
 
-const EDITOR_WHEN = "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 const MARKUP_PATH = /\.(html?|xhtml|shtml|vue|svelte|xml)$/i;
 
 async function updateTagWithEmmet() {
@@ -74,7 +74,7 @@ const isTemplate = (t: unknown): t is FileTemplate =>
 
 function templateForExtension(extension: string | undefined, kindId: string | undefined): string | undefined {
   if (!extension) return undefined;
-  const matching = fileTemplates().filter((t) => t.enabled !== false && t.extension === extension);
+  const matching = availableFileTemplates(fileTemplates()).filter((t) => t.extension === extension);
   return (matching.find((t) => t.kinds.some((k) => k.id === kindId)) ?? matching[0])?.id;
 }
 
@@ -88,7 +88,7 @@ function newFileAction(t: FileTemplate): Action {
     id: `templates.new.${t.id}`,
     title: t.id === "file" ? "New Empty File…" : tx`New ${txPart(t.name)}…`,
     category: "File",
-    icon: t.icon,
+    icon: templateIcon(t),
     when: "projectOpen",
     keywords: [
       ...new Set(["new", "create", "template", t.extension, ...t.kinds.map((k) => k.extension), t.defaultName]),
@@ -103,6 +103,7 @@ function newFileAction(t: FileTemplate): Action {
 // Generic templates (including JavaScript and TypeScript) and user or plugin templates
 // have no project type restriction.
 const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
+  vue: ["vite", "node"],
   svelte: ["vite", "node"],
   rust: ["cargo"],
   python: ["python"],
@@ -110,10 +111,12 @@ const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
   go: ["go"],
   "go-mod": ["go"],
   zig: ["zig"],
+  "cpp-source": ["cmake", "make", "unreal"],
+  "cpp-header": ["cmake", "make", "unreal"],
   php: ["php"],
   "php-class": ["php"],
-  java: ["maven", "gradle"],
-  kotlin: ["maven", "gradle"],
+  java: ["maven", "gradle", "android"],
+  kotlin: ["maven", "gradle", "android"],
 };
 
 /** New popup / New › entries: the enabled templates ("File" is the project view's own entry), then From Template…. */
@@ -127,9 +130,9 @@ function registerNewMenuGroups(): () => void {
       items: (_menu, ctx) => {
         const directory = ctx.paths[0];
         const tomcat = directory !== undefined && hasRunConfiguration("tomcat", directory);
-        return fileTemplates()
+        return availableFileTemplates(fileTemplates())
           .filter((t) => {
-            if (t.enabled === false || t.id === "file") return false;
+            if (t.id === "file") return false;
             if (t.id === "tomcat-context") return tomcat;
             const types = templateProjectTypes[t.id];
             return !types || !ctx.projectType || types.includes(ctx.projectType);
@@ -139,7 +142,7 @@ function registerNewMenuGroups(): () => void {
             action: `templates.new.${t.id}`,
             arg: arg(ctx),
             label: t.name,
-            icon: t.icon,
+            icon: templateIcon(t),
           }));
       },
     }),
@@ -159,7 +162,7 @@ function registerFileTemplateActions(): () => void {
   let dispose = () => {};
   const sync = (templates: FileTemplate[]) => {
     dispose();
-    dispose = registerActions(templates.filter((t) => t.enabled !== false).map(newFileAction));
+    dispose = registerActions(availableFileTemplates(templates).map(newFileAction));
   };
   sync(useFileTemplates.getState().templates);
   const unsub = useFileTemplates.subscribe((s, prev) => {
@@ -227,7 +230,7 @@ export function activate(): () => void {
         id: "code.saveAsLiveTemplate",
         title: "Save as Live Template…",
         category: "Tools",
-        when: "textEditorActive && editorHasSelection && (editorFocus || !toolWindowFocus)",
+        when: "textEditorActive && editorHasSelection && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
         keywords: ["snippet", "template", "selection"],
         run: () => {
           const view = activeEditor()?.view;
@@ -238,7 +241,7 @@ export function activate(): () => void {
         id: "templates.saveFileAsTemplate",
         title: "Save File as Template…",
         category: "File",
-        when: "textEditorActive && (editorFocus || !toolWindowFocus)",
+        when: "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
         keywords: ["file", "template", "save"],
         enabled: () => {
           const editor = activeEditor();
@@ -282,7 +285,6 @@ export function activate(): () => void {
     ]),
     registerFileTemplateActions(),
     registerNewMenuGroups(),
-    activateSettingsPages(),
     syncTemplatesFromStorage(),
     watchTemplateProject(),
   ];

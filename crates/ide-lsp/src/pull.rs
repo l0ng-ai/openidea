@@ -93,26 +93,61 @@ impl LspManager {
     /// After `doc` was saved: servers whose diagnostics depend on other files pull those
     /// open files too.
     pub(crate) fn pull_dependents(&self, doc: DocId) {
+        for server in self.inter_file_servers(doc) {
+            // Covers the edits before the save: the typing pause need not pull them again.
+            server.dependents_pull.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.pull_others(doc, &server, false);
+        }
+    }
+
+    /// After `doc` was edited: the same once typing pauses. One timer per server, so a burst
+    /// of edits pulls each other open file once; a file still waiting for an answer is pulled
+    /// again after it rather than superseding it (a slow server would never get to answer).
+    pub(crate) fn pull_dependents_after_edit(&self, doc: DocId) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for server in self.inter_file_servers(doc) {
+            let edit = server.dependents_pull.fetch_add(1, Relaxed) + 1;
+            let me = self.me.clone();
+            self.runtime.spawn(async move {
+                tokio::time::sleep(AFTER_EDIT).await;
+                if server.dependents_pull.load(Relaxed) == edit
+                    && let Some(me) = me.upgrade()
+                {
+                    me.pull_others(doc, &server, true);
+                }
+            });
+        }
+    }
+
+    fn inter_file_servers(&self, doc: DocId) -> Vec<Arc<Server>> {
         let docs = self.docs.lock();
-        let Some(d) = docs.get(&doc) else { return };
-        let servers: Vec<Arc<Server>> = d
-            .servers
+        let Some(d) = docs.get(&doc) else { return Vec::new() };
+        d.servers
             .iter()
             .filter(|a| a.server.running().is_some_and(|run| provides_pull(&run) && inter_file(&run)))
             .map(|a| a.server.clone())
-            .collect();
-        let others: Vec<(DocId, Vec<Arc<Server>>)> = docs
+            .collect()
+    }
+
+    /// Pulls the open files of `server` other than `doc`; `after_answers`: a file waiting for
+    /// the answer to a pull is pulled once that answer arrives.
+    fn pull_others(&self, doc: DocId, server: &Server, after_answers: bool) {
+        let others: Vec<(DocId, PathBuf)> = self
+            .docs
+            .lock()
             .iter()
-            .filter(|(id, _)| **id != doc)
-            .map(|(id, o)| {
-                (*id, servers.iter().filter(|s| o.servers.iter().any(|a| a.server.id == s.id)).cloned().collect())
-            })
+            .filter(|(id, o)| **id != doc && o.servers.iter().any(|a| a.server.id == server.id))
+            .map(|(id, o)| (*id, o.path.clone()))
             .collect();
-        drop(docs);
-        for (other, servers) in others {
-            for server in servers {
-                self.schedule_pull(other, Some(&server), Duration::ZERO);
+        for (other, path) in others {
+            if after_answers {
+                let pulling = server.pulling.lock();
+                if pulling.contains_key(&path) {
+                    server.pull_after.lock().insert(path, other);
+                    continue;
+                }
             }
+            self.schedule_pull(other, Some(server), Duration::ZERO);
         }
     }
 
@@ -125,6 +160,26 @@ impl LspManager {
     }
 
     async fn pull(&self, t: PullTarget, pull: u64) {
+        let (server, path) = (t.server.clone(), t.path.clone());
+        self.pull_and_show(t, pull).await;
+        let again = {
+            let mut pulling = server.pulling.lock();
+            if pulling.get(&path) == Some(&pull) {
+                pulling.remove(&path);
+                server.pull_after.lock().remove(&path)
+            } else {
+                None
+            }
+        };
+        // A newer pull, still to be sent, comes after the edit that asked for this one.
+        if let Some(doc) = again
+            && server.is_latest_pull(&path, pull)
+        {
+            self.schedule_pull(doc, Some(&server), Duration::ZERO);
+        }
+    }
+
+    async fn pull_and_show(&self, t: PullTarget, pull: u64) {
         let mut attempt = 0;
         loop {
             if !t.server.is_latest_pull(&t.path, pull) {
@@ -137,6 +192,8 @@ impl LspManager {
             if let Some(identifier) = t.run.caps.read().raw.pointer("/diagnosticProvider/identifier") {
                 params["identifier"] = identifier.clone();
             }
+            // Ids only grow: an older pull reaching this point late does not hide a newer one.
+            t.server.pulling.lock().entry(t.path.clone()).and_modify(|p| *p = (*p).max(pull)).or_insert(pull);
             let request = t.run.peer.request::<Value, Value>("textDocument/diagnostic", params, None);
             let report = match tokio::time::timeout(TIMEOUT, request).await {
                 Ok(Ok(report)) => report,
@@ -175,10 +232,14 @@ impl LspManager {
             let result_id = report.get("resultId").and_then(Value::as_str).map(str::to_owned);
             let items = match report.get("kind").and_then(Value::as_str) {
                 Some("unchanged") => None,
-                _ => Some(crate::handler::lenient_diagnostics(
-                    &t.server.name,
-                    report.get("items").cloned().unwrap_or(json!([])),
-                )),
+                _ => {
+                    let mut items = crate::handler::lenient_diagnostics(
+                        &t.server.name,
+                        report.get("items").cloned().unwrap_or(json!([])),
+                    );
+                    self.drop_blade_markup_checks(&t.server.name, &t.path, &mut items);
+                    Some(items)
+                }
             };
             let shown = t.server.set_pulled(t.path.clone(), result_id, items);
             let enc = t.run.caps.read().encoding;

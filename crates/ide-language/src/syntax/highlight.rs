@@ -483,8 +483,51 @@ mod tests {
         assert_eq!(kind(":ok"), Some(K::Atom));
         assert_eq!(kind("end"), Some(K::Keyword));
         // Sorted and non-overlapping.
-        let h = crate::Syntax::new().highlights(&ide_core::LanguageId::new("elixir"), src).unwrap();
-        assert!(h.data.chunks(3).zip(h.data.chunks(3).skip(1)).all(|(a, b)| a[0] < a[1] && a[1] <= b[0]));
+        assert!(sorted_non_overlapping("elixir", src));
+    }
+
+    #[test]
+    fn highlights_scala() {
+        use SyntaxHighlightKind as K;
+        let src = "// hi\npackage demo\n\nclass Greeter(name: String) {\n  val greeting: String = \"hello\"\n  def greet(prefix: String): String = greeting + prefix\n}\nobject Main {\n  def main(args: Array[String]): Unit = println(s\"$greeting\", 42)\n}\n";
+        let got = spans("scala", src);
+        let kind = |t: &str| got.iter().find(|(s, _)| s == t).map(|(_, k)| *k);
+        assert_eq!(kind("// hi"), Some(K::Comment));
+        assert_eq!(kind("package"), Some(K::Keyword));
+        assert_eq!(kind("class"), Some(K::Keyword));
+        assert_eq!(kind("Greeter"), Some(K::Type));
+        assert_eq!(kind("String"), Some(K::Type));
+        assert_eq!(kind("name"), Some(K::Variable));
+        assert_eq!(kind("val"), Some(K::Keyword));
+        assert_eq!(kind("greeting"), Some(K::Variable));
+        assert_eq!(kind("\"hello\""), Some(K::String));
+        assert_eq!(kind("def"), Some(K::Keyword));
+        assert_eq!(kind("greet"), Some(K::FunctionCall));
+        assert_eq!(kind("prefix"), Some(K::Variable));
+        assert_eq!(kind("object"), Some(K::Keyword));
+        assert_eq!(kind("Main"), Some(K::Type));
+        assert_eq!(kind("main"), Some(K::FunctionCall));
+        assert_eq!(kind("args"), Some(K::Variable));
+        assert_eq!(kind("Array"), Some(K::Type));
+        assert_eq!(kind("Unit"), Some(K::Type));
+        assert_eq!(kind("println"), Some(K::FunctionCall));
+        // Interpolated string: the interpolator is a call, `$` punctuation; the inner
+        // identifier keeps the outer string colour (its `@none` capture paints nothing).
+        assert_eq!(kind("s"), Some(K::FunctionCall));
+        assert_eq!(kind("$"), Some(K::Punctuation));
+        // The interpolated identifier's span runs to the closing quote: `$greeting"` is one
+        // String-coloured range (the engine clears a capture only on `@embedded`).
+        let interpolated_tail: Option<K> = kind("greeting\"");
+        assert_eq!(interpolated_tail, Some(K::String));
+        assert_eq!(kind("42"), Some(K::Number));
+        // Sorted and non-overlapping.
+        assert!(sorted_non_overlapping("scala", src));
+    }
+
+    /// Highlights are sorted by start and never overlap.
+    fn sorted_non_overlapping(lang: &str, text: &str) -> bool {
+        let h = crate::Syntax::new().highlights(&ide_core::LanguageId::new(lang), text).unwrap();
+        h.data.chunks(3).zip(h.data.chunks(3).skip(1)).all(|(a, b)| a[0] < a[1] && a[1] <= b[0])
     }
 
     #[test]
@@ -614,8 +657,50 @@ mod tests {
     }
 
     #[test]
+    fn unity_yaml_highlights_signed_anchors_after_non_ascii_text() {
+        let src = "  m_Name: 𐐀\r\n--- !u!114 &-987654321 stripped\r\n  ref: {fileID: -34}\n";
+        let got = spans("unity-yaml", src);
+        for number in ["-987654321", "-34"] {
+            assert!(got.contains(&(number.to_owned(), SyntaxHighlightKind::Number)), "{got:?}");
+        }
+        assert!(got.contains(&("stripped".to_owned(), SyntaxHighlightKind::Keyword)));
+    }
+
+    #[test]
+    fn highlights_unity_yaml_headers_markers_ids_and_guids() {
+        use SyntaxHighlightKind as K;
+        let src = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &123456789 stripped\nGameObject:\n  m_Name: Player\n  m_Component:\n  - component: {fileID: 987654321}\n--- !u!114 &555\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: 0123456789abcdef0123456789abcdef, type: 3}\n  m_Other: {guid: 0123456789ABCDEF0123456789abcdef}\n";
+        let got = spans("unity-yaml", src);
+        for (text, expected) in [
+            ("%YAML", K::Keyword),
+            ("1.1", K::Number),
+            ("%TAG", K::Keyword),
+            ("!u!", K::Tag),
+            ("tag:unity3d.com,2011:", K::StringSpecial),
+            ("--- !u!", K::Keyword),
+            ("1", K::Number),
+            ("123456789", K::Number),
+            ("stripped", K::Keyword),
+            ("fileID", K::Property),
+            ("987654321", K::Number),
+            ("11500000", K::Number),
+            ("guid", K::Property),
+            ("0123456789abcdef0123456789abcdef", K::Constant),
+            ("0123456789ABCDEF0123456789abcdef", K::Constant),
+        ] {
+            assert!(
+                got.iter().any(|(word, kind)| word == text && *kind == expected),
+                "missing {text}: {expected:?} in {got:?}"
+            );
+        }
+        assert!(!got.iter().any(|(word, _)| word == "m_Name" || word == "Player"), "{got:?}");
+        assert!(sorted_non_overlapping("unity-yaml", src));
+    }
+
+    #[test]
     fn languages_without_a_query_have_none() {
         assert_eq!(crate::Syntax::new().highlights(&ide_core::LanguageId::new("rust"), "fn a() {}"), None);
+        assert_eq!(crate::Syntax::new().highlights(&ide_core::LanguageId::new("plaintext"), "hello"), None);
     }
 
     #[test]

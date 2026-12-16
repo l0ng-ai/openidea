@@ -10,7 +10,9 @@ async function placeCaret(page: Page, marker: string) {
   }, marker);
 }
 
-test("Angular templates highlight and close tags in inline and external documents", async ({ workbench: page }) => {
+test("Angular templates and styles highlight, and tags close, in inline and external documents", async ({
+  workbench: page,
+}) => {
   await page.evaluate(async () => {
     const backendPath = "/src/editor/core/backend.ts";
     const contributionsPath = "/src/workbench/contributions.ts";
@@ -20,7 +22,7 @@ test("Angular templates highlight and close tags in inline and external document
     files.set("/dev/acme-api/angular.json", "{}");
     files.set(
       "/dev/acme-api/app.ts",
-      '@Component({\n  template: `<div [title]="name">{{ name }}</div>\n    @if (ready) { <p>Ready</p> }\n    <r-card\n    <section\n    <article><\n  `\n})\nexport class App {}\n',
+      '@Component({\n  template: `<div [title]="name">{{ name }}</div>\n    @if (ready) { <p>Ready</p> }\n    <r-card\n    <section\n    <article><\n  `,\n  styles: [`:host { display: block; }`],\n})\nexport class App {}\n',
     );
     files.set("/dev/acme-api/app.html", "<r-card\n<div\n<article><");
     files.set("/dev/acme-api/plain.ts", "const data = { template: `<r-card/>` };");
@@ -30,6 +32,7 @@ test("Angular templates highlight and close tags in inline and external document
   await expect(inline).toBeVisible();
   await expect(inline.locator(".cm-content span").filter({ hasText: /^div$/ }).first()).toBeVisible();
   await expect(inline.locator(".cm-content span").filter({ hasText: /^@if$/ })).toBeVisible();
+  await expect(inline.locator(".cm-content span").filter({ hasText: /^display$/ })).toBeVisible();
   for (const [marker, text, result] of [
     ["<r-card", "/", "<r-card/>"],
     ["<section", ">", "<section></section>"],

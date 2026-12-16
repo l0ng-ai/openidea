@@ -13,7 +13,16 @@ import { EMPTY_ORGANIZE, groupMembers, sectionOfTask, statusGroups } from "./org
 import { SessionComposer } from "./session/SessionComposer";
 import { WorkingRow } from "./session/WorkingRow";
 import { Entry } from "./session/messages";
-import { connect, disconnect, markVisible, resetRecoveryState, trackNetworkOnline, useAgents } from "./store";
+import {
+  connect,
+  composerDraft,
+  updateComposer,
+  disconnect,
+  markVisible,
+  resetRecoveryState,
+  trackNetworkOnline,
+  useAgents,
+} from "./store";
 
 const backend = vi.hoisted(() => ({
   active: null as EditorInput | null,
@@ -143,6 +152,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("refreshes the open conversation in place and ignores the old subscription", async () => {
+  backend.tasks = [makeTask("current")];
+  await connect();
+  const previous = backend.channel!;
+  updateComposer("current", { text: "unsent" });
+  const positions = useAgents.getState().scrollPositions;
+  useAgents.setState({ docked: "current" });
+  backend.entries = [{ type: "user", text: "during outage", attachments: [] }];
+  backend.tasks = [makeTask("current", { title: "fresh" })];
+  await connect(new AbortController().signal);
+  await vi.waitFor(() => expect(useAgents.getState().entries.get("current")).toEqual(backend.entries));
+  previous.onmessage({ type: "task", task: makeTask("current", { title: "stale" }) });
+  expect(useAgents.getState().tasks.get("current")?.title).toBe("fresh");
+  backend.channel!.onmessage({ type: "task", task: makeTask("current", { title: "live" }) });
+  expect(useAgents.getState().tasks.get("current")?.title).toBe("live");
+  expect(useAgents.getState().docked).toBe("current");
+  expect(useAgents.getState().scrollPositions).toBe(positions);
+  expect(composerDraft("current").text).toBe("unsent");
+  expect(backend.resumeTask).not.toHaveBeenCalled();
+});
+
 describe("interrupted task grouping and organization", () => {
   it("groups Interrupted above Ready to Review and sorts interrupted tasks ahead inside custom groups", () => {
     const ready = makeTask("ready-1", { updatedMs: 5000 });
@@ -220,6 +250,33 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
       // Clicking hover Resume triggers agentResumeTask.
       fireEvent.click(screen.getByRole("button", { name: "Resume" }));
       await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith("t-intr"));
+    } finally {
+      act(dispose);
+    }
+  });
+
+  it("marks background work of a ready task without counting it as running", async () => {
+    backend.tasks = [
+      makeTask("bg-1", {
+        title: "Build watcher",
+        background: [{ id: "b1", kind: "local_bash", description: "sleep 900", startedMs: Date.now() }],
+      }),
+    ];
+    await connect();
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(useAgents.getState().loaded).toBe(true));
+      render(
+        <>
+          <AgentsView />
+          <AgentsStatus />
+        </>,
+      );
+
+      expect(screen.getByText("Build watcher")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /1 in background/i })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /1 running/i })).not.toBeInTheDocument();
     } finally {
       act(dispose);
     }
@@ -384,7 +441,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
   });
 
-  it("shows the retry number during backoff and offers Retry once Cursor is still at capacity", async () => {
+  it("shows the retry number during backoff and offers Retry once Cursor keeps failing", async () => {
     const task = makeTask("cursor-retry", {
       provider: "cursor",
       status: "running",
@@ -411,7 +468,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
         onOpenSubagent={() => {}}
       />,
     );
-    expect(screen.getByText("Cursor is still at capacity. Automatic retries have stopped.")).toBeVisible();
+    expect(screen.getByText("Cursor requests kept failing. Automatic retries have stopped.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
   });
@@ -431,6 +488,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     };
     render(
       <Entry
+        index={0}
         task={t}
         entry={recoveryEntry}
         turn={1}

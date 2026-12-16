@@ -107,8 +107,13 @@ export function useApplyTheme() {
     applyThemeAttributes(id, root);
     // Each theme ships its own accent; only a deliberate choice overrides it.
     const custom = !!accent && ACCENT_RE.test(accent) && !THEME_ACCENTS.has(accent.toLowerCase());
-    if (custom) root.style.setProperty("--accent", accent);
-    else root.style.removeProperty("--accent");
+    if (custom) {
+      root.style.setProperty("--accent", accent);
+      root.style.setProperty("--bg-message-dialog-primary", accent);
+    } else {
+      root.style.removeProperty("--accent");
+      root.style.removeProperty("--bg-message-dialog-primary");
+    }
     syncWindowBackground();
   }, [pending, id, accent]);
 }

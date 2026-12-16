@@ -2,6 +2,7 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { PruneTarget } from "@/platform/ipc";
+import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
@@ -26,6 +27,7 @@ import {
   containerOp,
   prune,
   pullImage,
+  pushImage,
   refresh,
   removeObjects,
   setDockerFilters,
@@ -167,6 +169,12 @@ export function execShell(t: DockerTarget | null) {
   });
 }
 
+/** Push Image…: the image under another repository or tag when the name is changed. */
+export async function pushPrompt(conn: string, image: string) {
+  const target = await promptText("Push Image", "Push as:", "e.g. registry.example.com/team/app:1.0", image);
+  if (target) await pushImage(conn, image, target);
+}
+
 export async function pullPrompt(conn: string) {
   const ref = await promptText("Pull Image", "Image to pull:", "e.g. postgres:16 or ghcr.io/org/app:latest");
   if (ref) await pullImage(conn, ref);
@@ -252,7 +260,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       {
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        shortcut: "F4",
+        shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
     );
@@ -275,7 +283,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
             {
               label: "Jump to Source",
               icon: "autoscroll-to-source",
-              shortcut: "F4",
+              shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
           ]
@@ -330,6 +338,12 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
           icon: "docker-pull",
           disabled: n.image.repository === "<none>",
           run: () => void pullImage(conn, nodeLabel(n)),
+        },
+        {
+          label: "Push Image…",
+          icon: "docker-push",
+          disabled: n.image.repository === "<none>",
+          run: () => void pushPrompt(conn, nodeLabel(n)),
         },
         { label: "Copy Image ID", icon: "copy", run: () => copy(shortId(n.image.id)) },
       );

@@ -320,6 +320,18 @@
   color: var(--fg);
 }
 
+.programInput {
+  padding: 0;
+  border: 0;
+  outline: none;
+  font: inherit;
+  color: var(--ansi-green);
+  caret-color: var(--fg);
+  background: transparent;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .consoleInner {
   position: relative;
   width: 100%;

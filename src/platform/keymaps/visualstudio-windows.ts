@@ -7,6 +7,8 @@
 import { intellijWindows } from "./intellij-windows";
 
 export const visualStudioWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "build.buildProject": ["F7"],
   "build.compileFile": ["Ctrl+F7"],
@@ -169,6 +171,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "toolwindow.resizeDown": [],
   "toolwindow.resizeUp": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "window.nextTab": [],
   "window.previousTab": [],
 };

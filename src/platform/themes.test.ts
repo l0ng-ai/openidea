@@ -29,6 +29,7 @@ import {
 import { colorSchemeItems, themeItems } from "@/workbench/quickSwitch";
 import { validateSettings } from "@/features/settings/model/schema";
 import { applyPluginTheme } from "@/features/plugins/bridge";
+import { languageDefaultsCss } from "@/test/colorScheme";
 
 const css = readFileSync("src/styles/tokens.css", "utf8");
 _setSchemeSource(css);
@@ -50,8 +51,17 @@ describe("built-in palettes", () => {
     expect(document.documentElement.dataset.theme).toBe(kind);
     expect(themeScheme()).toBe(id);
     expect(effectiveScheme(id)).toBe(id);
-    expect(schemeCss("theme-default", undefined)).toBe("");
+    // The theme's own scheme: only the language defaults Rider and RustRover bring to dark and light.
+    expect(schemeCss("theme-default", undefined)).toBe(languageDefaultsCss(id));
     expect(schemeTokens(id).get("--bg-editor")).not.toContain("var(");
+  });
+
+  it.each(BUILTIN_THEMES)("keeps selected text visible on the current line in $id", ({ id }) => {
+    const tokens = schemeTokens(id);
+    for (const selection of ["--bg-editor-selection", "--bg-editor-selection-inactive"]) {
+      expect(tokens.get(selection)).toBeDefined();
+      expect(tokens.get(selection)).not.toBe(tokens.get("--bg-current-line"));
+    }
   });
 
   it("rejects unknown ids and retains legacy fallbacks", () => {

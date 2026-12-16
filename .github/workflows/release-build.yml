@@ -82,12 +82,27 @@ jobs:
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { key: "${{ matrix.target }}", cache-on-failure: true }
+      # The release link of the arm64 app outgrows the 16 GB runner (killed mid-link in
+      # v0.1.60): give it swap.
+      - name: Swap
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo fallocate -l 16G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          free -h
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
       - run: pnpm install --frozen-lockfile
+      # tauri-action takes the first tauri.conf.json it finds in the checkout, and mobile/ sorts
+      # before src-tauri/: without this it looks for the mobile app's bundles.
+      - name: Hide the mobile app's config
+        shell: bash
+        run: rm mobile/tauri.conf.json
       # Signing is optional: forks and unconfigured repos produce unsigned builds instead of
       # failing. The secrets go only into the steps that sign (never $GITHUB_ENV), so the other
       # steps and the actions' post steps never see them. Tauri treats a set-but-empty key as a

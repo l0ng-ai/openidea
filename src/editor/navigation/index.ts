@@ -38,7 +38,7 @@ import {
 } from "./structureNav";
 import { tx } from "@/platform/i18n";
 
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /** A backend document id for `path` while `fn` runs (open editors are reused). */
 async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promise<T> {
@@ -83,7 +83,7 @@ async function gotoMethod(view: EditorView, dir: 1 | -1) {
 async function superFallback(ctx: EditorDocContext, pos: Pos): Promise<Location[]> {
   const kind = ctx.language === "go" ? "implementation" : ctx.language === "rust" ? "declaration" : null;
   if (!kind) return [];
-  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind)).catch(() => [] as Location[]);
+  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind, true)).catch(() => [] as Location[]);
   return dedupeLocations(locs).filter((l) => !(l.path === ctx.path && l.range.start.line === pos.line));
 }
 
@@ -134,6 +134,7 @@ async function superMethod(view: EditorView) {
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, head),
+    targetKind: method ? "superMethod" : "superClass",
     title: method
       ? tx`Choose Super Method of ${baseName(method.name)} (${locs.length} found)`
       : tx`Choose Super Class or Interface (${locs.length} found)`,
@@ -159,6 +160,7 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
         kind: "list",
         anchor: caretAnchor(view, view.state.selection.main.head),
         title,
+        targetKind: items.some((item) => item.kind === "create") ? "test" : "testSubject",
         items: items.map((it, i) => ({
           id: `${i}`,
           label: it.label,
@@ -364,5 +366,8 @@ export function registerNavigationActions(): () => void {
 
 export { implementationGutter } from "./implementationGutter";
 export { springAopGutter } from "./springAopGutter";
+export { springEventGutter } from "./springEventGutter";
+export { recursionGutter } from "./recursionGutter";
+export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";

@@ -47,6 +47,10 @@ const WIDGET_INLINE_BLOCKS: Record<string, { count: number; why: string }> = {
   "src/features/search/bookmarks/gutter.ts": { count: 1, why: "gutter spacer marker" },
   "src/features/vcs/inlineBlame.ts": { count: 1, why: "inline blame widget at the line end" },
   "src/features/vcs/cm.ts": { count: 1, why: "the 2px bar of a fragment empty on this side (a widget)" },
+  "src/features/vcs/mergeGutters.ts": {
+    count: 1,
+    why: "the merge panes' 2px bar of a word empty on this side (a widget)",
+  },
   "src/editor/core/cm/iconArea.ts": { count: 1, why: "gutter icon spacer" },
   "src/editor/core/cm/codeLens.ts": { count: 1, why: "inline code lens widget" },
   "src/editor/core/cm/stickyScroll.ts": { count: 1, why: "sticky header, outside the lines" },

@@ -193,12 +193,9 @@
   margin: 0 4px;
   background: var(--border-popup);
 }
-.repoColor {
-  flex: none;
-  width: 10px;
-  height: 10px;
+/* In a 14px row icon's place. */
+.row > .repoColor {
   margin: 0 2px;
-  border-radius: 2px;
 }
 .subChevron {
   flex: none;
@@ -206,4 +203,17 @@
 }
 .groupRow {
   color: var(--fg-secondary);
+}
+
+:global(:root[data-form-factor="phone"]) .keys,
+:global(:root[data-form-factor="phone"]) .branchIcon {
+  display: none;
+}
+:global(:root[data-form-factor="phone"]) .star {
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+:global(:root[data-form-factor="phone"]) .star .starIcon {
+  visibility: visible;
 }

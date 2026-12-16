@@ -317,3 +317,35 @@
 .tabCount {
   color: var(--fg-muted);
 }
+
+/* Bottom Text / custom-editor tab strip (`layout = "tabs"`). */
+.tabsEditor {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tabsSource {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Kept mounted while a plugin tab shows, so the text document stays open. */
+.tabsHidden {
+  display: none;
+}
+.tabsView {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-editor, var(--bg-app));
+}
+.bottomTabs {
+  flex: none;
+  border-top: 1px solid var(--border);
+}

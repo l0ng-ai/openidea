@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.nativeOpen, save: mock
 vi.mock("./messages", async (original) => ({ ...(await original<object>()), confirm: mocks.confirm }));
 
 import { choosePath, choosePaths, chooseSavePath } from "@/platform/choosePath";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { InputDialogsHost, parentPath } from "./inputDialogs";
 
@@ -36,6 +37,7 @@ const tree: Record<string, [string, "dir" | "file"][]> = {
     ["plugins", "dir"],
     ["server.jar", "file"],
   ],
+  "/srv/app/runner/plugins": [],
   "/srv": [["app", "dir"]],
 };
 
@@ -72,10 +74,25 @@ afterEach(() => {
   for (const d of screen.queryAllByRole("dialog")) fireEvent.click(within(d).getByRole("button", { name: "Cancel" }));
   cleanup();
   useRemote.setState({ session: null });
+  useProject.setState({ project: null });
   vi.clearAllMocks();
 });
 
 const dialog = () => within(screen.getByRole("dialog"));
+
+it.each(["plugins", "server.jar"])("accepts a library directory or archive locally: %s", async (name) => {
+  useRemote.setState({ session: null });
+  let result!: Promise<string | null>;
+  act(() => {
+    result = choosePath({ directory: false, allowDirectory: true, defaultPath: "/srv/app/runner" });
+  });
+  const entry = await screen.findByText(name);
+  fireEvent.mouseDown(entry);
+  fireEvent.click(entry);
+  fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+  await expect(result).resolves.toBe(`/srv/app/runner/${name}`);
+  expect(mocks.nativeOpen).not.toHaveBeenCalled();
+});
 
 describe("choosePath in a remote window", () => {
   it("browses the remote host instead of opening the desktop's dialog", async () => {
@@ -110,6 +127,35 @@ describe("choosePath in a remote window", () => {
     await expect(result).resolves.toBe("/srv");
   });
 
+  it("narrows the list to what is typed and opens a typed folder (#9361)", async () => {
+    let result!: Promise<string | null>;
+    act(() => {
+      result = choosePath({ directory: false, title: "Select File", defaultPath: "/srv/app" });
+    });
+    await waitFor(() => expect(dialog().getByText("runner")).toBeTruthy());
+    const field = dialog().getByRole("textbox");
+    fireEvent.change(field, { target: { value: "/srv/app/P" } });
+    expect(dialog().getByText("pom.xml")).toBeTruthy();
+    expect(dialog().queryByText("build.xml")).toBeNull();
+    expect(dialog().queryByText("runner")).toBeNull();
+    fireEvent.change(field, { target: { value: "/srv/app/x" } });
+    expect(dialog().getByText("Nothing matches the filter")).toBeTruthy();
+    // A typed folder opens, and what follows it narrows that folder.
+    fireEvent.change(field, { target: { value: "/srv/app/runner/s" } });
+    await waitFor(() => expect(dialog().getByText("server.jar")).toBeTruthy());
+    expect(dialog().queryByText("plugins")).toBeNull();
+    expect((field as HTMLInputElement).value).toBe("/srv/app/runner/s");
+    // A folder that doesn't exist is reported only on OK.
+    fireEvent.change(field, { target: { value: "/srv/nowhere/a" } });
+    await waitFor(() => expect(mocks.readDir).toHaveBeenCalledWith("/srv/nowhere"));
+    expect(dialog().queryByText("No such file or folder")).toBeNull();
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(dialog().getByText("No such file or folder")).toBeTruthy());
+    fireEvent.change(field, { target: { value: "/srv/app/runner/server.jar" } });
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await expect(result).resolves.toBe("/srv/app/runner/server.jar");
+  });
+
   it("starts in a file's folder and rejects a missing path", async () => {
     let result!: Promise<string | null>;
     act(() => {
@@ -141,6 +187,18 @@ describe("choosePath in a remote window", () => {
     fireEvent.click(dialog().getByRole("button", { name: "OK" }));
     await expect(result).resolves.toEqual(["/srv/app/pom.xml", "/srv/app/build.xml"]);
     expect(mocks.nativeOpen).not.toHaveBeenCalled();
+  });
+
+  it("starts an unnamed save destination in the project folder", async () => {
+    useProject.setState({ project: { root: "/srv/app" } as never });
+    let result!: Promise<string | null>;
+    act(() => {
+      result = chooseSavePath({ title: "Destination file", defaultPath: "/srv/app" });
+    });
+    await dialog().findByText("runner");
+    fireEvent.change(dialog().getByRole("textbox"), { target: { value: "new.go" } });
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await expect(result).resolves.toBe("/srv/app/new.go");
   });
 
   it("keeps a proposed name while browsing to a new save destination", async () => {

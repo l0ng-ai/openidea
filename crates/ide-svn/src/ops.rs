@@ -190,6 +190,47 @@ impl Depth {
 /// The most revisions Incoming, or Update Info grouped by changelist, reads at once: the newest.
 pub const REVISIONS_LIMIT: u64 = 500;
 
+/// Revisions given to one `svn log -r N -r M …` of [`WorkingCopy::source_revisions`].
+const SOURCE_REVISIONS_PER_CALL: usize = 100;
+
+/// `entries` of a verbose log as revisions with their files; a file under `repo_path` (the log's
+/// location in the repository, percent-decoded as log paths are) is also given as its place under
+/// `local_root`.
+fn incoming_revisions(entries: Vec<xml::LogEntry>, repo_path: &str, local_root: &Path) -> Vec<IncomingRevision> {
+    let prefix = repo_path.trim_end_matches('/').to_owned();
+    let local = |path: &str| -> Option<PathBuf> {
+        let rest = if prefix.is_empty() { Some(path) } else { path.strip_prefix(&prefix) }?;
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            return None;
+        }
+        // Segment by segment: the platform's separators (`C:\wc\src\a.txt` on Windows, as
+        // `svn update` prints it), and never a `..` out of the working copy.
+        rest.split('/').filter(|s| !s.is_empty()).try_fold(local_root.to_path_buf(), |dir, segment| {
+            (segment != "." && segment != "..").then(|| dir.join(segment))
+        })
+    };
+    entries
+        .into_iter()
+        .map(|e| IncomingRevision {
+            revision: e.revision,
+            author: e.author,
+            time_ms: e.time_ms,
+            message: e.message,
+            paths: e
+                .paths
+                .into_iter()
+                .map(|p| IncomingPath {
+                    local: local(&p.path),
+                    action: p.action,
+                    path: p.path,
+                    kind: p.kind,
+                    copy_from: p.copy_from,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 /// The lines of `svn update`'s output an [`UpdateResult`] keeps; all of them are streamed.
 const UPDATE_OUTPUT_LINES: usize = 1000;
 
@@ -626,6 +667,7 @@ impl WorkingCopy {
             let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
             let status_out =
                 self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+            let mut link_cache = self.link_cache();
             let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
                 .into_iter()
                 .filter(|e| {
@@ -634,15 +676,23 @@ impl WorkingCopy {
                 .filter_map(|e| {
                     let raw = PathBuf::from(&e.path);
                     let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
-                    let canon = dunce::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
-                    (canon != scope_canon && canon.starts_with(&scope_canon)).then_some(abs)
+                    // The folder's real path and the name: a link counts where it is, not where it
+                    // points; what is behind one is not this working copy's.
+                    let canon = match (abs.parent().map(dunce::canonicalize), abs.file_name()) {
+                        (Some(Ok(parent)), Some(name)) => parent.join(name),
+                        _ => abs.clone(),
+                    };
+                    (link_cache.link_above(&abs).is_none() && canon != scope_canon && canon.starts_with(&scope_canon))
+                        .then_some(abs)
                 })
                 .collect();
             // Sort longest-first so nested children are handled safely if both parent and child appear.
             targets_to_delete.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
             for path in targets_to_delete {
                 let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                if meta.file_type().is_symlink() {
+                    let _ = crate::backend::remove_link(&path);
+                } else if meta.file_type().is_file() {
                     let _ = std::fs::remove_file(&path);
                 } else if meta.file_type().is_dir() && !contains_nested_vcs(&path) {
                     let _ = std::fs::remove_dir_all(&path);
@@ -1629,6 +1679,50 @@ impl WorkingCopy {
         self.log_of(&repo.url, &repo.path, self.root(), from, to, limit, cancel)
     }
 
+    /// The files of `revisions` of `source_url` (`svn log -v`), newest first, each also given as
+    /// its place in this working copy: what a merge from `source_url` changes of it (IntelliJ's
+    /// To Be Merged details and its local changes intersection check).
+    pub fn source_revisions(
+        &self,
+        source_url: &str,
+        revisions: &[u64],
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<IncomingRevision>> {
+        self.source_revisions_per_call(source_url, revisions, SOURCE_REVISIONS_PER_CALL, cancel)
+    }
+
+    /// [`source_revisions`](Self::source_revisions), at most `per_call` revisions to one svn call.
+    pub fn source_revisions_per_call(
+        &self,
+        source_url: &str,
+        revisions: &[u64],
+        per_call: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<IncomingRevision>> {
+        let source_url = validate_merge_source(source_url)?;
+        let repository = self.current_repository();
+        let rest = source_url.strip_prefix(repository.root_url.trim_end_matches('/')).unwrap_or_default();
+        let repo_path = if rest.is_empty() { "/".to_owned() } else { unescape_url(rest) };
+        let mut wanted = revisions.to_vec();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut found = Vec::new();
+        // Only the revisions asked for (`-r N` for each), a bounded number per call: a pick of r100
+        // and r5000 does not read what lies between them.
+        for chunk in wanted.chunks(per_call.max(1)) {
+            let mut argv = args(["log", "--xml", "-v"]);
+            for revision in chunk {
+                argv.extend(args(["-r", &revision.to_string()]));
+            }
+            argv.push("--".into());
+            argv.push(url_target(source_url));
+            let entries = xml::log(&self.remote(&argv, Some(cancel))?)?;
+            found.extend(incoming_revisions(entries, &repo_path, self.root()));
+        }
+        found.sort_by_key(|r| std::cmp::Reverse(r.revision));
+        Ok(found)
+    }
+
     /// The newest `limit` revisions `from` to `to` of `url` (at `repo_path` in the repository),
     /// with their files; a file under `repo_path` is also given as its place under `local_root`.
     #[allow(clippy::too_many_arguments)]
@@ -1651,39 +1745,7 @@ impl WorkingCopy {
         let argv =
             [args(["log", "--xml", "-v", "-r", &range, "--limit", &limit, "--"]), vec![url_target(url)]].concat();
         let entries = xml::log(&self.remote(&argv, Some(cancel))?)?;
-        // The location's repository path: `/trunk`, percent-decoded as log paths are.
-        let prefix = repo_path.trim_end_matches('/').to_owned();
-        let local = |path: &str| -> Option<PathBuf> {
-            let rest = if prefix.is_empty() { Some(path) } else { path.strip_prefix(&prefix) }?;
-            if !(rest.is_empty() || rest.starts_with('/')) {
-                return None;
-            }
-            // Segment by segment: the platform's separators (`C:\wc\src\a.txt` on Windows, as
-            // `svn update` prints it), and never a `..` out of the working copy.
-            rest.split('/').filter(|s| !s.is_empty()).try_fold(local_root.to_path_buf(), |dir, segment| {
-                (segment != "." && segment != "..").then(|| dir.join(segment))
-            })
-        };
-        let mut out: Vec<IncomingRevision> = entries
-            .into_iter()
-            .map(|e| IncomingRevision {
-                revision: e.revision,
-                author: e.author,
-                time_ms: e.time_ms,
-                message: e.message,
-                paths: e
-                    .paths
-                    .into_iter()
-                    .map(|p| IncomingPath {
-                        local: local(&p.path),
-                        action: p.action,
-                        path: p.path,
-                        kind: p.kind,
-                        copy_from: p.copy_from,
-                    })
-                    .collect(),
-            })
-            .collect();
+        let mut out = incoming_revisions(entries, repo_path, local_root);
         out.sort_by_key(|a| std::cmp::Reverse(a.revision));
         Ok(out)
     }

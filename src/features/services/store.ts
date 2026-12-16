@@ -572,6 +572,12 @@ export const pullImage = (connId: string, reference: string) =>
     call(commands.dockerPull(r, endpointOf(connId), reference, out)),
   );
 
+/** IDEA's Push Image: `source` tagged as `target` when they differ, then pushed. */
+export const pushImage = (connId: string, source: string, target: string) =>
+  task(connId, `Pushing ${target}…`, tx`Could not push ${target}`, (r, out) =>
+    call(commands.dockerPush(r, endpointOf(connId), source, target, out)),
+  );
+
 export function prune(connId: string, target: PruneTarget) {
   const title = {
     containers: tx("Pruning stopped containers…"),

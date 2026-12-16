@@ -43,10 +43,11 @@ describe("Delete in the changes tree follows project.delete keymap binding", () 
     useKeymap.setState({ preset: "intellij-windows", overrides: {} });
     const row = await renderAndSelect();
     act(() => fireEvent.keyDown(row, { key: "Backspace", code: "Backspace" }));
+    await new Promise((resolve) => setTimeout(resolve));
     expect(confirm).not.toHaveBeenCalled();
     // The bound Delete key still deletes.
     act(() => fireEvent.keyDown(row, { key: "Delete", code: "Delete" }));
-    expect(confirm).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
   });
 
   it("deletes on Backspace with the macOS keymap (Backspace is a delete key)", async () => {
@@ -54,7 +55,7 @@ describe("Delete in the changes tree follows project.delete keymap binding", () 
     useKeymap.setState({ preset: "intellij-macos", overrides: {} });
     const row = await renderAndSelect();
     act(() => fireEvent.keyDown(row, { key: "Backspace", code: "Backspace" }));
-    expect(confirm).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
   });
 
   it("edits the active search instead of deleting on Backspace with the macOS keymap", async () => {

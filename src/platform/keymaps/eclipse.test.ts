@@ -33,10 +33,18 @@ const owners = (km: Record<string, string[]>, key: string) =>
 const shared = [
   ["navigate.gotoClass", "terminal.new"],
   ["navigate.gotoLine", "agents.focusInput", "vcs.log.focusTextFilter"],
-  ["navigate.recentLocations", "project.open", "debug.jumpToSource", "diff.jumpToSource", "find.popup.openResult"],
+  [
+    "navigate.recentLocations",
+    "view.jumpToSource",
+    "project.open",
+    "debug.jumpToSource",
+    "diff.jumpToSource",
+    "find.popup.openResult",
+  ],
   [
     "navigate.declaration",
     "db.goToDdl",
+    "view.jumpToSource",
     "project.open",
     "debug.jumpToSource",
     "diff.jumpToSource",

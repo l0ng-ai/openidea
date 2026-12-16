@@ -338,6 +338,7 @@ pub fn structure_compile_file_plan(
     jdk: Option<&StructureJdk>,
     language_level: &str,
     file: &Path,
+    encoding: &str,
 ) -> IdeResult<BuildPlan> {
     let name = single::is_java_file(file)?;
     let rel = rel_str(root, file);
@@ -367,7 +368,7 @@ pub fn structure_compile_file_plan(
 
     let (level, env, javac) = structure_compiler(root, ps, jdk, language_level);
     let release = single::release_args(level, jdk.map(|j| j.major));
-    let step = single::build_javac_step(&javac, root, out_dir, &cp, "UTF-8", &src_roots, release, file, env)?;
+    let step = single::build_javac_step(&javac, root, out_dir, &cp, encoding, &src_roots, release, file, env)?;
     Ok(BuildPlan { system: BuildSystem::Javac, title: format!("Compile {name}"), steps: vec![step] })
 }
 
@@ -1054,6 +1055,7 @@ fn build_structure_set(
             libraries,
             upstream_states,
             processor_path: Vec::new(),
+            processor_states: Vec::new(),
             java_home: ctx.jdk.home.clone(),
             jvm_args: Vec::new(),
             encoding: Some("UTF-8"),
@@ -1381,6 +1383,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: String::new(),
             }],
             ..Default::default()
@@ -1550,6 +1553,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: String::new(),
             }],
             artifacts: vec![
@@ -1688,9 +1692,16 @@ mod tests {
             StructureRoots { sources: vec![root.join("src")], tests: vec![root.join("test")], ..Default::default() };
 
         let jdk21 = StructureJdk { home: PathBuf::from("/jdk21"), major: 21 };
-        let main_plan =
-            structure_compile_file_plan(&root, &ps, &roots, Some(&jdk21), "17", &root.join("src/com/a/Main.java"))
-                .unwrap();
+        let main_plan = structure_compile_file_plan(
+            &root,
+            &ps,
+            &roots,
+            Some(&jdk21),
+            "17",
+            &root.join("src/com/a/Main.java"),
+            "UTF-8",
+        )
+        .unwrap();
         assert_eq!(main_plan.system, BuildSystem::Javac);
         assert_eq!(main_plan.title, "Compile Main.java");
         let main_step = &main_plan.steps[0];
@@ -1700,9 +1711,16 @@ mod tests {
         assert!(main_step.args.iter().any(|a| a == "-implicit:none"));
 
         let jdk8 = StructureJdk { home: PathBuf::from("/jdk8"), major: 8 };
-        let test_plan =
-            structure_compile_file_plan(&root, &ps, &roots, Some(&jdk8), "8", &root.join("test/com/a/MainTest.java"))
-                .unwrap();
+        let test_plan = structure_compile_file_plan(
+            &root,
+            &ps,
+            &roots,
+            Some(&jdk8),
+            "8",
+            &root.join("test/com/a/MainTest.java"),
+            "UTF-8",
+        )
+        .unwrap();
         let test_step = &test_plan.steps[0];
         let test_cp = &test_step.args[test_step.args.iter().position(|a| a == "-cp").unwrap() + 1];
         assert!(test_cp.contains("out/production/shop") || test_cp.contains("out\\production\\shop"), "{test_cp}");
@@ -1731,7 +1749,7 @@ mod tests {
         let cancel = CancellationToken::new();
 
         // 1. Valid file compiles cleanly without touching or failing on BrokenSibling.java.
-        let plan = structure_compile_file_plan(&root, &ps, &roots, None, "", &good).unwrap();
+        let plan = structure_compile_file_plan(&root, &ps, &roots, None, "", &good, "UTF-8").unwrap();
         let events = std::sync::Mutex::new(Vec::new());
         let result = run(&root, &plan, &cancel, &|e| events.lock().unwrap().push(e)).unwrap();
         assert!(result.success, "expected single-file compile to succeed: {:?}", result.messages);
@@ -1739,8 +1757,16 @@ mod tests {
         assert!(root.join("out/production/demo/p/Good.class").is_file());
         assert!(!root.join("out/production/demo/p/BrokenSibling.class").exists());
 
+        // A GBK comment containing 中文 is invalid UTF-8.
+        let legacy = root.join("src/p/Legacy.java");
+        fs::write(&legacy, b"package p; // \xd6\xd0\xce\xc4\npublic class Legacy {}\n").unwrap();
+        let plan = structure_compile_file_plan(&root, &ps, &roots, None, "", &legacy, "GBK").unwrap();
+        let result = run(&root, &plan, &cancel, &|_| {}).unwrap();
+        assert!(result.success, "{:?}", result.messages);
+        assert!(root.join("out/production/demo/p/Legacy.class").is_file());
+
         // 2. Broken target fails, streams raw compiler output, and produces structured diagnostics.
-        let plan = structure_compile_file_plan(&root, &ps, &roots, None, "", &bad_target).unwrap();
+        let plan = structure_compile_file_plan(&root, &ps, &roots, None, "", &bad_target, "UTF-8").unwrap();
         let bad_events = std::sync::Mutex::new(Vec::new());
         let bad_result = run(&root, &plan, &cancel, &|e| bad_events.lock().unwrap().push(e)).unwrap();
         assert!(!bad_result.success);
@@ -2059,6 +2085,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: "WebRoot".into(),
             }],
             artifacts: vec![

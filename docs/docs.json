@@ -81,6 +81,7 @@
                 "group": "Tools",
                 "pages": [
                   "en/guide/vcs",
+                  "en/guide/perforce",
                   "en/guide/github",
                   "en/guide/terminal",
                   "en/guide/database",
@@ -98,6 +99,7 @@
                 "group": "Remote development",
                 "pages": [
                   "en/guide/remote/ssh",
+                  "en/guide/remote/p2p",
                   "en/guide/remote/server",
                   "en/guide/remote/containers",
                   "en/guide/web-server"
@@ -139,7 +141,10 @@
                   "en/languages/csharp",
                   "en/languages/rust",
                   "en/languages/swift",
-                  "en/languages/sql"
+                  "en/languages/android",
+                  "en/languages/sql",
+                  "en/languages/wgsl",
+                  "en/languages/asm"
                 ]
               },
               {
@@ -157,7 +162,7 @@
             "groups": [
               {
                 "group": "Get started",
-                "pages": ["en/plugins/index", "en/plugins/quickstart", "en/plugins/examples"]
+                "pages": ["en/plugins/index", "en/plugins/quickstart"]
               },
               {
                 "group": "Concepts",
@@ -311,6 +316,7 @@
                 "group": "工具",
                 "pages": [
                   "zh/guide/vcs",
+                  "zh/guide/perforce",
                   "zh/guide/github",
                   "zh/guide/terminal",
                   "zh/guide/database",
@@ -328,6 +334,7 @@
                 "group": "远程开发",
                 "pages": [
                   "zh/guide/remote/ssh",
+                  "zh/guide/remote/p2p",
                   "zh/guide/remote/server",
                   "zh/guide/remote/containers",
                   "zh/guide/web-server"
@@ -369,7 +376,10 @@
                   "zh/languages/csharp",
                   "zh/languages/rust",
                   "zh/languages/swift",
-                  "zh/languages/sql"
+                  "zh/languages/android",
+                  "zh/languages/sql",
+                  "zh/languages/wgsl",
+                  "zh/languages/asm"
                 ]
               },
               {
@@ -387,7 +397,7 @@
             "groups": [
               {
                 "group": "开始",
-                "pages": ["zh/plugins/index", "zh/plugins/quickstart", "zh/plugins/examples"]
+                "pages": ["zh/plugins/index", "zh/plugins/quickstart"]
               },
               {
                 "group": "概念",
@@ -483,7 +493,9 @@
   },
   "redirects": [
     { "source": "/en/plugins", "destination": "/plugins" },
-    { "source": "/zh/home", "destination": "/zh" }
+    { "source": "/zh/home", "destination": "/zh" },
+    { "source": "/en/plugins/examples", "destination": "/en/plugins/index" },
+    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/index" }
   ],
   "footer": {
     "socials": {

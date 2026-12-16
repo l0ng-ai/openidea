@@ -68,6 +68,15 @@ describe("launchSettings.json run icons", () => {
     expect(profileConfig(configs, "/repo/src/Other/Properties/launchSettings.json", "http")).toBeNull();
   });
 
+  it("marks Executable profiles that name a host but not incomplete ones", () => {
+    const text = `{"profiles": {
+      "Host": {"commandName": "Executable", "executablePath": "./Editor.exe"},
+      "Incomplete": {"commandName": "Executable"},
+      "Container": {"commandName": "Docker", "executablePath": "./other"}
+    }}`;
+    expect(projectProfiles(text).map((entry) => entry.name)).toEqual(["Host"]);
+  });
+
   it("read Visual Basic profiles from My Project and the others from Properties", () => {
     useProject.setState({ project: { root: "/repo" } as never });
     const of = (project: string) => ({

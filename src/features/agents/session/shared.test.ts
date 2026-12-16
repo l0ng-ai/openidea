@@ -18,8 +18,16 @@ describe("commandTitle", () => {
     expect(commandTitle(task, `cd "/repo/my app/" && ls`)).toEqual({ title: "ls", dir: "/repo/my app" });
   });
 
-  it("leaves commands without a leading cd, or that are only a cd, as they are", () => {
-    expect(commandTitle(task, "git status && cd x && ls")).toEqual({ title: "git status && cd x && ls", dir: null });
+  it("preserves a provider title when the command is missing", () => {
+    const label = "Inspect the project and report the current branch";
+    expect(commandTitle(task, null, label)).toEqual({ title: label, dir: null });
+  });
+
+  it("preserves a chain with unrecognised steps", () => {
+    expect(commandTitle(task, "git status && cd x && ls")).toEqual({
+      title: "git status && cd x && ls",
+      dir: null,
+    });
     expect(commandTitle(task, "cd /tmp")).toEqual({ title: "cd /tmp", dir: null });
     expect(commandTitle(task, "cat /repo/app/src/a.ts")).toEqual({ title: "cat src/a.ts", dir: null });
   });

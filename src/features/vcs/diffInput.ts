@@ -8,7 +8,14 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
 import { readWorkingText } from "./ops";
-import { changeFileNodes, groupFileNodes, renamedFromPath, stagingSide, type ChangeNode } from "./changes";
+import {
+  changeFileNodes,
+  groupFileNodes,
+  renamedFromPath,
+  stagingSide,
+  type ChainTag,
+  type ChangeNode,
+} from "./changes";
 import { currentRepoRoot, repoOf, statusOf, vcsKindOf } from "./store";
 import { repositoryPath } from "./repositoryPaths";
 import { stagingAreaOn } from "./staging";
@@ -38,6 +45,8 @@ export type DiffSide =
       editable?: boolean;
       gitlinkSource?: GitDiffSide;
     }
+  /** The file at the start of an agent task, read when this diff is displayed. */
+  | { type: "agentBase"; task: string; label: string }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -76,6 +85,8 @@ export interface DiffData {
    * past the last / first difference move to the next / previous one. Entries carry no chain.
    */
   chain?: DiffData[];
+  /** The change-tree group the file was listed under, which the chain's files popup groups by. */
+  tag?: ChainTag;
   /** Select the first or last difference once shown (moving along the chain). */
   reveal?: "first" | "last";
   /**
@@ -114,6 +125,8 @@ export function sideKey(s: DiffSide): string {
       return `file:${s.path}`;
     case "text":
       return `text:${s.label}:${textHash(s.text)}`;
+    case "agentBase":
+      return `agentBase:${s.task}`;
     case "history":
       return `hist:${s.id}`;
   }
@@ -138,6 +151,7 @@ export function sideLabel(s: DiffSide): string {
     case "file":
       return s.label ?? s.path;
     case "text":
+    case "agentBase":
     case "history":
       return s.label;
   }
@@ -210,6 +224,8 @@ export function diffTitle(data: DiffData): string {
   if (data.middle)
     return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.middle)} ↔ ${sideLabel(data.right)})`;
   if (data.left.type === "file") return `${baseName(data.left.path)} ↔ ${baseName(data.path)}`;
+  if (data.left.type === "worktree" && data.right.type === "file")
+    return `${baseName(data.path)} ↔ ${baseName(data.right.path)}`;
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
@@ -312,7 +328,7 @@ export function stagingGutterDiffData(path: string, line?: number, range?: Stagi
 export function changeNodeDiffData(roots: readonly ChangeNode[], node: ChangeNode): DiffData {
   const nodes = groupFileNodes(roots, node);
   return withChain(
-    nodes.map((n) => changeNodeDiff(n)),
+    nodes.map((n) => taggedDiff(roots, n)),
     Math.max(0, nodes.indexOf(node)),
   );
 }
@@ -326,9 +342,21 @@ export function changeTreeDiffData(roots: readonly ChangeNode[], node: ChangeNod
   const all = changeFileNodes(roots);
   const nodes = all.includes(node) ? all : [node];
   return withChain(
-    nodes.map((n) => changeNodeDiff(n)),
+    nodes.map((n) => taggedDiff(roots, n)),
     nodes.indexOf(node),
   );
+}
+
+/** A changes-tree file's diff, tagged with the group it is listed under. */
+export function taggedDiff(roots: readonly ChangeNode[], node: ChangeNode): DiffData {
+  const data = changeNodeDiff(node);
+  // A partially staged file is under both Staged and Unstaged, so its own group decides.
+  const group = roots.find(
+    (root) => root.group === node.group && (node.changelist === undefined || root.changelist === node.changelist),
+  );
+  if (!group) return data;
+  const named = group.changelist !== undefined || group.group === "amend";
+  return { ...data, tag: named ? { group: group.group, list: group.label } : { group: group.group } };
 }
 
 /** Default local-changes diff for a working file: HEAD (or empty) vs the working copy. */
@@ -408,6 +436,10 @@ export function revisionChangeDiffData(change: RevisionChange, root = currentRep
   return { path, left, right };
 }
 
+// The editor may mount twice, and F7 probes a file before displaying it. Share the
+// immutable snapshot only for the lifetime of this side of the diff.
+const agentBases = new WeakMap<DiffSide, { path: string; text: Promise<string | null> }>();
+
 export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
     case "rev":
@@ -426,6 +458,16 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
       return readWorkingText(side.path);
     case "text":
       return side.absent ? null : side.text;
+    case "agentBase": {
+      const cached = agentBases.get(side);
+      if (cached?.path === path) return cached.text;
+      const text = call(commands.agentBaseText(side.task, path, null)).catch(() => {
+        agentBases.delete(side);
+        return null;
+      });
+      agentBases.set(side, { path, text });
+      return text;
+    }
     case "history":
       return call(commands.historyContent(side.id));
   }

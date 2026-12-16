@@ -1,20 +1,26 @@
-//! Persistent per-project `openidea-server` daemon over a local Unix domain socket.
+//! Persistent `openidea-server` daemon over a local Unix domain socket: one per user and server
+//! home on a host, serving every project opened there to every client attached to it
+//! ([`crate::clients`]).
 //!
-//! * `openidea-server --attach <project_path>` connects to the daemon for `<project_path>`
-//!   (spawning it detached in a new session if none is listening) and bridges its own
-//!   stdin / stdout to the Unix socket. Closing the desktop window ends the SSH / WSL /
-//!   `docker exec` attach relay while the daemon — and its index, language servers,
-//!   terminals, runs and agent sessions — keeps running.
+//! * `openidea-server --attach <project_path>` connects to the daemon (spawning it detached in a
+//!   new session if none is listening) and bridges its own stdin / stdout to the Unix socket.
+//!   Closing the desktop window ends the SSH / WSL / `docker exec` attach relay while the daemon
+//!   — and its index, language servers, terminals, runs and agent sessions — keeps running.
+//!   Earlier versions ran a daemon per project: one still serving `<project_path>` is retired
+//!   first, as another build's daemon is.
 //! * `openidea-server --daemon <socket_path> <build>` is the process `--attach` starts.
 
 use crate::Host;
-use crate::rpc::{self, Dispatcher, PeerSlot, RemoteIdlePolicy};
+use crate::clients::{ClientKind, Clients};
+use crate::rpc::{self, Dispatcher, RemoteIdlePolicy};
 use ide_core::CancellationToken;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{FlockOperation, flock};
 use std::fs::{File, OpenOptions};
-use std::future::{Future, pending};
+use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
+use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -22,14 +28,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Keep socket paths well below macOS (104) and Linux (108) `sun_path` limits.
 const MAX_SUN_PATH: usize = 96;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
-const EOF_DRAIN: Duration = Duration::from_secs(2);
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
 const EMPTY_IDLE_EXIT: Duration = Duration::from_secs(30);
 const IDLE_ENV: &str = "OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS";
 pub type BuildId = [u8; 16];
@@ -60,7 +66,17 @@ pub fn normalize_project_path(raw_path: &str, home: &Path) -> PathBuf {
     if text.len() > 1 && text.ends_with('/') { PathBuf::from(text.trim_end_matches('/')) } else { canonical }
 }
 
-/// Deterministic socket, lock and log paths for a project and server home, across builds.
+/// Socket, lock and log paths of the daemon for server home `base`, across builds.
+pub fn host_paths(base: &Path) -> io::Result<DaemonPaths> {
+    std::fs::create_dir_all(base)?;
+    let base_canon = dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"host\0");
+    hasher.update(base_canon.as_os_str().as_encoded_bytes());
+    paths_in(base, "h", hasher.finalize().to_hex()[..16].to_owned())
+}
+
+/// Socket, lock and log paths of an earlier version's daemon for one project and server home.
 pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result<DaemonPaths> {
     let project = normalize_project_path(raw_project_path, home);
     std::fs::create_dir_all(base)?;
@@ -69,10 +85,12 @@ pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result
     hasher.update(project.as_os_str().as_encoded_bytes());
     hasher.update(&[0]);
     hasher.update(base_canon.as_os_str().as_encoded_bytes());
-    let key = hasher.finalize().to_hex()[..16].to_owned();
+    paths_in(base, "s", hasher.finalize().to_hex()[..16].to_owned())
+}
 
-    let sock_name = format!("s-{key}.sock");
-    let lock_name = format!("s-{key}.lock");
+fn paths_in(base: &Path, kind: &str, key: String) -> io::Result<DaemonPaths> {
+    let sock_name = format!("{kind}-{key}.sock");
+    let lock_name = format!("{kind}-{key}.lock");
     let preferred_dir = base.join("run");
     let run_dir = if preferred_dir.join(&sock_name).as_os_str().len() <= MAX_SUN_PATH {
         ensure_private_dir(&preferred_dir)?;
@@ -120,30 +138,91 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Connects to the daemon for `project_path` (spawning it if needed) and bridges
-/// `input` / `output` to its Unix socket. With `replace`, a daemon of another build that
-/// refuses to retire is stopped first.
+/// Computes the 16-byte ASCII hex build identifier of the current `openidea-server` binary.
+pub fn current_build_id() -> Result<(BuildId, String), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
+    let mut hasher = blake3::Hasher::new();
+    hasher
+        .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
+        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
+    let hex = hasher.finalize().to_hex();
+    let build_str = hex.as_str()[..16].to_owned();
+    let build: BuildId = build_str.as_bytes().try_into().map_err(|_| "invalid build id length".to_owned())?;
+    Ok((build, build_str))
+}
+
+/// Connects to the host's running daemon if one is alive for this build; returns `Ok(None)` if not running.
+pub fn connect_existing_host(base: &Path) -> Result<Option<UnixStream>, String> {
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (_, build_str) = current_build_id()?;
+    let _lock = lock(&paths)?;
+    existing_daemon(&paths, &build_str)
+}
+
+/// Connects to the host's running daemon, spawning one detached if none is listening.
+pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (_, build_str) = current_build_id()?;
+    connect_or_spawn(&exe, &paths, &build_str, replace)
+}
+
+/// Prepares the host socket for foreground `--serve` mode, removing any stale socket and refusing
+/// to clobber an already-active same-build daemon.
+pub fn prepare_foreground_socket(base: &Path, replace: bool) -> Result<(PathBuf, BuildId), String> {
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (build, build_str) = current_build_id()?;
+    let _lock = lock(&paths)?;
+    match existing_daemon(&paths, &build_str) {
+        Ok(Some(_)) => return Err(format!("openidea-server is already serving at {}", paths.socket.display())),
+        Ok(None) => {}
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
+        Err(e) => return Err(e),
+    }
+    match std::fs::remove_file(&paths.socket) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot remove stale socket {}: {e}", paths.socket.display())),
+    }
+    Ok((paths.socket, build))
+}
+
+/// Connects to the daemon (spawning it if needed) and bridges `input` / `output` to its Unix
+/// socket. With `replace`, a daemon of another build that refuses to retire is stopped first,
+/// and so is an earlier version's daemon still serving `project_path`.
 pub fn attach(
     base: &Path,
     home: &Path,
     project_path: &str,
     replace: bool,
     input: impl Read + Send + 'static,
-    output: impl Write,
+    output: impl AsFd,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
-    let paths = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
-    let mut hasher = blake3::Hasher::new();
-    hasher
-        .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
-        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
-    let hex = hasher.finalize().to_hex();
-    let build = &hex.as_str()[..16];
-    let stream = connect_or_spawn(&exe, &paths, build, replace)?;
+    let legacy = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let (_, build) = current_build_id()?;
+    retire_project_daemon(&legacy, &build, replace)?;
+    let stream = connect_or_spawn(&exe, &paths, &build, replace)?;
     bridge(stream, input, output).map_err(|e| format!("daemon relay failed: {e}"))
 }
 
-fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
+/// Retires an earlier version's daemon for one project, as another build's daemon is: it hands
+/// over when idle, and refuses while it has work unless `replace` stops it.
+fn retire_project_daemon(paths: &DaemonPaths, build: &str, replace: bool) -> Result<(), String> {
+    if !paths.socket.exists() {
+        return Ok(());
+    }
+    let _lock = lock(paths)?;
+    match existing_daemon(paths, build) {
+        // The same build never runs one; whatever answers keeps running until it is idle.
+        Ok(_) => Ok(()),
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket),
+        Err(e) => Err(e),
+    }
+}
+
+fn lock(paths: &DaemonPaths) -> Result<File, String> {
     let lock_file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -154,7 +233,11 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
         .map_err(|e| format!("cannot open {}: {e}", paths.lock.display()))?;
     flock(&lock_file, FlockOperation::LockExclusive)
         .map_err(|e| format!("cannot lock {}: {e}", paths.lock.display()))?;
+    Ok(lock_file)
+}
 
+fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
+    let _lock = lock(paths)?;
     match existing_daemon(paths, build) {
         Ok(Some(stream)) => return Ok(stream),
         Ok(None) => {}
@@ -321,13 +404,13 @@ fn read_log_tail(file: &mut File, offset: u64) -> String {
 
 /// Copies `input` to `stream` and `stream` to `output`, returning promptly when either
 /// side closes.
-pub fn bridge(
-    mut from_daemon: UnixStream,
-    mut input: impl Read + Send + 'static,
-    mut output: impl Write,
-) -> io::Result<()> {
-    from_daemon.set_read_timeout(Some(Duration::from_millis(100)))?;
+pub fn bridge(mut from_daemon: UnixStream, mut input: impl Read + Send + 'static, output: impl AsFd) -> io::Result<()> {
     let mut to_daemon = from_daemon.try_clone()?;
+    to_daemon.set_write_timeout(Some(OUTPUT_TIMEOUT))?;
+    // stdout may be an SSH pipe whose reader has disappeared without closing
+    // the descriptor. A blocking write would prevent even stdin EOF from winning.
+    let flags = rustix::fs::fcntl_getfl(&output)?;
+    rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)?;
     let (eof_tx, eof_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
@@ -343,30 +426,38 @@ pub fn bridge(
                 Err(_) => break,
             }
         }
-        let _ = to_daemon.shutdown(Shutdown::Write);
-        let _ = eof_tx.send(Instant::now());
+        let _ = to_daemon.shutdown(Shutdown::Both);
+        let _ = eof_tx.send(());
     });
 
     let mut buf = [0u8; 16 * 1024];
-    let mut input_closed: Option<Instant> = None;
-    loop {
-        if let Ok(at) = eof_rx.try_recv() {
-            input_closed = Some(at);
-        }
-        if input_closed.is_some_and(|at| at.elapsed() >= EOF_DRAIN) {
-            break;
-        }
-        match from_daemon.read(&mut buf) {
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+    'relay: loop {
+        let n = match from_daemon.read(&mut buf) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if output.write_all(&buf[..n]).and_then(|()| output.flush()).is_err() {
-                    break;
+            Ok(n) => n,
+        };
+        let mut pending = &buf[..n];
+        let mut last_progress = Instant::now();
+        while !pending.is_empty() {
+            match rustix::io::write(&output, pending) {
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::AGAIN) => {
+                    if last_progress.elapsed() >= OUTPUT_TIMEOUT || eof_rx.try_recv().is_ok() {
+                        break 'relay;
+                    }
+                    let wait = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+                    let _ = poll(&mut [PollFd::new(&output, PollFlags::OUT)], Some(&wait));
+                }
+                Ok(0) | Err(_) => break 'relay,
+                Ok(n) => {
+                    pending = &pending[n..];
+                    last_progress = Instant::now();
                 }
             }
         }
     }
+    let _ = rustix::fs::fcntl_setfl(&output, flags);
     let _ = from_daemon.shutdown(Shutdown::Both);
     Ok(())
 }
@@ -378,7 +469,8 @@ pub async fn serve(
     build: BuildId,
     host: Arc<Host>,
     dispatcher: Dispatcher,
-    slot: Arc<PeerSlot>,
+    clients: Arc<Clients>,
+    shutdown: CancellationToken,
     cleanup: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let start = || {
@@ -401,13 +493,12 @@ pub async fn serve(
         }
     };
 
-    let shutdown = CancellationToken::new();
     host.automations.start(&host);
-    let idle_policy = RemoteIdlePolicy { override_seconds: idle_override() };
+    let idle_policy = idle_policy();
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
     let mut idle = None;
     let mut retiring = None;
-    let mut active: Option<ide_jsonrpc::Peer> = None;
+    let mut handshakes = tokio::task::JoinSet::new();
 
     let result = loop {
         tokio::select! {
@@ -419,69 +510,51 @@ pub async fn serve(
                 host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                 break Ok(());
             }
-            _ = async {
-                match &active {
-                    Some(peer) => { peer.closed().await; }
-                    None => pending().await,
-                }
-            } => {
-                active = None;
-                slot.remove();
-                host.client_disconnected();
-                idle = None;
-            }
             accepted = listener.accept() => {
                 let mut stream = match accepted {
                     Ok((stream, _)) => stream,
                     Err(e) => break Err(e),
                 };
-                let mut requested_build = [0; 16];
-                if !matches!(
-                    tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut requested_build)).await,
-                    Ok(Ok(_))
-                ) {
-                    continue;
-                }
-                if active.as_ref().is_some_and(ide_jsonrpc::Peer::is_closed) {
-                    active = None;
-                    slot.remove();
-                    host.client_disconnected();
-                    idle = None;
-                }
+                // One client that hasn't sent its build yet must not stop accepts.
+                handshakes.spawn(async move {
+                    let ready = async {
+                        let mut requested_build = [0; 16];
+                        stream.read_exact(&mut requested_build).await.ok()?;
+                        stream.writable().await.ok()?;
+                        Some((stream, requested_build))
+                    };
+                    tokio::time::timeout(HANDSHAKE_TIMEOUT, ready).await.ok().flatten()
+                });
+            }
+            ready = handshakes.join_next(), if !handshakes.is_empty() => {
+                let Some(Ok(Some((stream, requested_build)))) = ready else { continue };
                 if shutdown.is_cancelled() {
                     break Ok(());
                 }
                 if requested_build != build {
-                    let busy = active.is_some() || has_live_work(&host);
+                    let busy = !clients.is_empty() || has_live_work(&host);
                     if busy {
-                        let _ = stream.write_u8(BUSY).await;
-                    } else if stream.write_u8(RETIRING).await.is_ok() {
+                        let _ = stream.try_write(&[BUSY]);
+                    } else if matches!(stream.try_write(&[RETIRING]), Ok(1)) {
                         host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                         retiring = Some(stream);
                         break Ok(());
                     }
                     continue;
                 }
-                if stream.write_u8(ATTACHED).await.is_err() {
+                if !matches!(stream.try_write(&[ATTACHED]), Ok(1)) {
                     continue;
                 }
-                if let Some(old) = slot.remove() {
-                    // Await an acknowledgement before tearing down the old transport.
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(750),
-                        old.request::<_, ()>(rpc::SESSION_REPLACED, (), None),
-                    ).await;
-                    old.kill();
-                    host.client_disconnected();
-                }
                 let (reader, writer) = stream.into_split();
-                active = Some(rpc::connect_persistent(
-                    host.clone(), dispatcher.clone(), slot.clone(), shutdown.clone(), idle_policy, reader, writer,
-                ));
+                let (peer, generation) = rpc::connect_persistent(
+                    host.clone(), dispatcher.clone(), clients.clone(), shutdown.clone(), idle_policy,
+                    ClientKind::Pending, reader, writer,
+                );
+                tokio::spawn(watch_client(host.clone(), clients.clone(), peer, generation));
                 idle = None;
             }
             _ = check.tick() => {
-                if active.is_some() || has_live_work(&host) {
+                if !clients.is_empty() || has_live_work(&host) || clients.keep_alive() {
                     idle = None;
                 } else {
                     if idle.is_none() {
@@ -501,21 +574,34 @@ pub async fn serve(
         }
     };
 
+    drop(handshakes);
     shutdown.cancel();
-    slot.remove();
-    if let Some(peer) = &active {
+    let peers = clients.peers();
+    for peer in &peers {
         let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, peer.flush()).await;
-        host.client_disconnected();
     }
     cleanup.await;
     if let Err(e) = std::fs::remove_file(socket_path) {
         tracing::warn!("cannot remove remote backend socket {}: {e}", socket_path.display());
     }
-    if let Some(active) = active {
-        active.kill();
+    for peer in peers {
+        peer.kill();
     }
     drop(retiring);
     result
+}
+
+/// Cleans up after client `generation` once its connection closes, unless a reconnect of the
+/// same client replaced it first (and cleaned up then).
+pub async fn watch_client(host: Arc<Host>, clients: Arc<Clients>, peer: ide_jsonrpc::Peer, generation: u64) {
+    peer.closed().await;
+    let Some(kind) = clients.remove(generation) else { return };
+    let _ = tokio::task::spawn_blocking(move || clients.left(&host, &kind)).await;
+}
+
+/// The idle timeout the environment sets for this daemon, if any (`OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS`).
+pub fn idle_policy() -> RemoteIdlePolicy {
+    RemoteIdlePolicy { override_seconds: idle_override() }
 }
 
 fn idle_override() -> Option<u64> {

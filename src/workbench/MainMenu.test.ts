@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { resolveMenuItems } from "@/ui/Menu";
-import { menuItems, onLoneAlt } from "./MainMenu";
+import { menuItems, onLoneAlt, visibleMenuCount } from "./MainMenu";
+
+it("reserves the overflow button only when needed and keeps at least one title", () => {
+  const ends = [48, 102, 162, 218];
+  expect(visibleMenuCount(ends, 218, 30)).toBe(4);
+  expect(visibleMenuCount(ends, 217, 30)).toBe(3);
+  expect(visibleMenuCount(ends, 192, 30)).toBe(3);
+  expect(visibleMenuCount(ends, 191.5, 30)).toBe(2);
+  expect(visibleMenuCount(ends, 50, 30)).toBe(1);
+});
 
 describe("lone Alt opens the main menu", () => {
   const key = (type: string, k: string, init: KeyboardEventInit = {}) =>

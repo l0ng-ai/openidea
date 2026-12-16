@@ -368,3 +368,26 @@ fn later_negations_allow_reignoring_shared_and_local_paths_without_batch_duplica
         assert_eq!(std::fs::read(file).unwrap(), once);
     }
 }
+
+/// #9330: a tracked file stays tracked after its folder is added to `.gitignore`, so its edits
+/// are listed and committed; `git add -A` of such a path stages it but fails ("The following
+/// paths are ignored"), so the commit forces it, as the user picked it from the change list.
+#[test]
+fn a_tracked_file_in_an_ignored_folder_commits_its_edit() {
+    let fx = Fixture::new();
+    git(&fx.root, &["config", "user.name", "Test User"]);
+    git(&fx.root, &["config", "user.email", "test@example.com"]);
+    git(&fx.root, &["config", "commit.gpgsign", "false"]);
+    let settings = fx.file(".openidea/settings.toml");
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-qm", "base"]);
+    std::fs::write(fx.root.join(".gitignore"), "**/.openidea\n").unwrap();
+    std::fs::write(&settings, "changed\n").unwrap();
+
+    let repo = ide_vcs::Repo::discover(&fx.root).unwrap().expect("repository found");
+    repo.set_execution_allowed(true);
+    let options = ide_vcs::CommitOptions { stage: vec![settings.clone().into()], ..Default::default() };
+    repo.commit_with("settings", &options, &|_| Ok(encoding_rs::UTF_8)).unwrap();
+    assert_eq!(git(&fx.root, &["show", "--format=", "--name-only", "HEAD"]).trim(), ".openidea/settings.toml");
+    assert_eq!(git(&fx.root, &["show", "HEAD:.openidea/settings.toml"]), "changed\n");
+}

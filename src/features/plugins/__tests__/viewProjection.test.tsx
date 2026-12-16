@@ -18,6 +18,17 @@ const view = (id: string, extra = {}): UiContribution => ({
 });
 let stop: () => void;
 
+function renderWindow() {
+  const window = useContributions.getState().toolWindows.get(groupId)!;
+  const Header = window.headerContent!;
+  return render(
+    <>
+      <Header id={groupId} />
+      <window.component id={groupId} />
+    </>,
+  );
+}
+
 beforeEach(() => {
   clearUiContributions();
   useContextKeys.setState({}, true);
@@ -41,8 +52,7 @@ it("does not activate inactive plugins for declarations or hidden and unselected
   const items = [view("routes", { when: "plugin.spring.ready" }), view("beans")];
   syncUiContributions(items, plugins);
   expect(renderView).not.toHaveBeenCalled();
-  const window = useContributions.getState().toolWindows.get(groupId)!;
-  render(<window.component id={groupId} />);
+  renderWindow();
   expect(await screen.findByText("beans content")).toBeInTheDocument();
   expect(renderView.mock.calls.map((c) => c[1])).toEqual(["beans"]);
   act(() => setContext("plugin.spring.ready", true));
@@ -67,7 +77,7 @@ it("keeps declaration order when a single view changes", () => {
   expect(window.title).toBe("Updated routes");
   // The content is loaded lazily; observing tabs must not call the plugin here.
   setPluginsBackend(createMemoryPluginsBackend([]));
-  render(<window.component id={groupId} />);
+  renderWindow();
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Updated routes", "beans"]);
 });
 
@@ -78,7 +88,7 @@ it("follows manifest tab reordering on reload", () => {
   syncUiContributions([...items].reverse(), plugins);
   const window = useContributions.getState().toolWindows.get(groupId)!;
   expect(window.title).toBe("beans");
-  render(<window.component id={groupId} />);
+  renderWindow();
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["beans", "routes"]);
 });
 

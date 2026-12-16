@@ -1,3 +1,13 @@
+:global(:root[data-form-factor="phone"]) .toolWindowActions,
+:global(:root[data-form-factor="phone"]) .toolWindowRail {
+  --size-icon-button-small: var(--h-list-row);
+  --toolbar-icon-button-size: var(--size-icon-button-small);
+}
+
+:global(:root[data-form-factor="phone"]) .toolWindowRail {
+  --w-toolwindow-toolbar: var(--h-header);
+}
+
 .toolWindowRail {
   flex: none;
   display: flex;

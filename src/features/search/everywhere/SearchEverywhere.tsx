@@ -43,6 +43,7 @@ import { useFileDecoration } from "@/workbench/contributions";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
 import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { useFormFactor } from "@/platform/formFactor";
 import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
 import { SeController, type SeSnapshot } from "./controller";
@@ -156,7 +157,9 @@ function SearchEverywhereDialog() {
   const fileSet = useSearchEverywhere((s) => s.fileSet);
   const session = useSearchEverywhere((s) => s.session);
   const ctx = useSearchEverywhere((s) => s.ctx);
-  const preview = useSearchEverywhere((s) => s.preview);
+  // A phone has no room for the preview, the scope options or the footer: just the query and its results.
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const preview = useSearchEverywhere((s) => s.preview) && !phone;
   const filters = useSearchEverywhere((s) => s.filters);
   const caseSensitive = useFindPopup((s) => s.caseSensitive);
   const wholeWord = useFindPopup((s) => s.wholeWord);
@@ -323,13 +326,11 @@ function SearchEverywhereDialog() {
   );
   const active = stableIndex(rows, sel.key, sel.lead, sel.moved);
   const activeRow = active >= 0 ? rows[active] : undefined;
-  // Rows still answer an older query (debounce / in-flight search): Enter must wait.
-  const settled =
-    !!snap &&
-    query === debounced &&
-    snap.query === debounced &&
-    snap.tab === tab &&
-    topResultSettled(snap.sections, mix);
+  const current = snap && query === debounced && snap.query === debounced && snap.tab === tab;
+  // Enter on a visible match needn't wait for slower providers. A section can
+  // still be showing the previous query until its first batch arrives.
+  const fresh = current && activeRow && "section" in activeRow && !snap.sections.get(activeRow.section)?.stale;
+  const settled = current && topResultSettled(snap.sections, mix);
   const pendingEnter = useRef<{ side: boolean } | null>(null);
   const opening = useRef(false);
 
@@ -538,7 +539,7 @@ function SearchEverywhereDialog() {
       else if (hasPrimaryModifier(e) && tab === "text")
         closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }));
       else if (listing) activate(activeRow);
-      else if (!settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
+      else if (!fresh && !settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
       else activateSelection(e.shiftKey);
       return;
     }
@@ -599,7 +600,9 @@ function SearchEverywhereDialog() {
     <div
       ref={listRef}
       className={styles.results}
-      style={rows.length && !preview ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined}
+      style={
+        rows.length && !preview && !phone ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined
+      }
     >
       {rows.length > 0 && (
         <List<SeRow>
@@ -684,7 +687,7 @@ function SearchEverywhereDialog() {
           ))}
         </div>
         <div className={styles.tools}>
-          {tab === "all" || tab === "actions" ? (
+          {phone ? null : tab === "all" || tab === "actions" ? (
             <Checkbox
               className={styles.include}
               checked={includeNonProject}
@@ -711,15 +714,17 @@ function SearchEverywhereDialog() {
               />
             )
           )}
-          <IconButton
-            icon="list"
-            size="small"
-            className={styles.headerButton}
-            title={tx("Preview")}
-            pressed={preview}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setSearchEverywherePreview(!preview)}
-          />
+          {!phone && (
+            <IconButton
+              icon="list"
+              size="small"
+              className={styles.headerButton}
+              title={tx("Preview")}
+              pressed={preview}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setSearchEverywherePreview(!preview)}
+            />
+          )}
           {isFilterTab(tab) && (
             <IconButton
               icon="filter"
@@ -733,14 +738,16 @@ function SearchEverywhereDialog() {
               onClick={(e) => setFilterAnchor(filterAnchor ? null : e.currentTarget)}
             />
           )}
-          <IconButton
-            icon="open-in-tool-window"
-            size="small"
-            className={styles.headerButton}
-            title={tx("Open in Find Tool Window")}
-            shortcut={tab === "text" ? formatBinding(hostBinding("Meta+Enter")) : undefined}
-            onClick={() => closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }))}
-          />
+          {!phone && (
+            <IconButton
+              icon="open-in-tool-window"
+              size="small"
+              className={styles.headerButton}
+              title={tx("Open in Find Tool Window")}
+              shortcut={tab === "text" ? formatBinding(hostBinding("Meta+Enter")) : undefined}
+              onClick={() => closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }))}
+            />
+          )}
         </div>
       </div>
       <div className={styles.queryRow}>
@@ -844,7 +851,7 @@ function SearchEverywhereDialog() {
         ) : null}
         {!rows.length && <div id="se-results" hidden />}
       </div>
-      {rows.length > 0 && (
+      {rows.length > 0 && !phone && (
         <footer className={styles.footer}>
           <FooterDescription row={activeRow} />
           {canSplit && (
@@ -892,7 +899,7 @@ function describe(row: SeRow | undefined): string {
     case "command":
       return "";
     case "action": {
-      if (isCustomTab(row.section)) return row.description ?? row.title;
+      if (row.run || isCustomTab(row.section)) return row.description ?? row.title;
       const a = getAction(row.id);
       const text = a?.description ?? (row.category ? `${row.category} | ${row.title}` : row.title);
       return `${text}  ·  ${translate`${formatBinding("Alt+Enter")} to assign a shortcut`}`;
@@ -1137,7 +1144,7 @@ function SymbolRow({ row, tone }: { row: Extract<SeRow, { kind: "symbol" }>; ton
   const rel = origin ? sourceOriginArchiveName(origin) : row.rel;
   return (
     <>
-      <SymbolBadge kind={badgeKind(row.symbolKind)} className={styles.icon} />
+      <SymbolBadge kind={badgeKind(row.symbolKind, row.path, row.symbolFlavor)} className={styles.icon} />
       <span className={styles.main}>
         <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
         {row.container && <span className={styles.location}>{row.container}</span>}

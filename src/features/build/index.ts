@@ -12,6 +12,7 @@ import { basename, useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
   maybeEditorService,
+  registerLaunchBuildFollower,
   registerMenuGroup,
   registerTitleItem,
   registerToolWindow,
@@ -20,11 +21,13 @@ import { BuildTitleItem } from "./BuildTitleItem";
 import { BuildHeaderActions, BuildView } from "./BuildView";
 import {
   BUILD_RUNNING,
+  followLaunchBuild,
   resetBuildRun,
   startBuild,
   startCompileFile,
   startDotnetCommand,
   startDotnetEf,
+  startDotnetT4,
   startDotnetFormat,
   startDotnetPublish,
   stopBuild,
@@ -59,6 +62,7 @@ function useErrorBadge(): number | null {
 
 export function activate(): () => void {
   const disposers = [
+    registerLaunchBuildFollower(followLaunchBuild),
     registerToolWindow({
       id: "build",
       title: "Build",
@@ -218,6 +222,19 @@ export function activate(): () => void {
             onDone?: (success: boolean) => unknown;
           };
           const result = await startDotnetEf(a.file, a.startup, a.framework, a.args, a.rerun);
+          if (result) await a.onDone?.(result.success);
+        },
+      },
+      // The .NET feature's Run T4 Template action runs this; `onDone` gets whether it succeeded.
+      {
+        id: "build.dotnetT4",
+        title: "Run t4",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: async ({ arg }) => {
+          const a = arg as { file: string; rerun: string; onDone?: (success: boolean) => unknown };
+          const result = await startDotnetT4(a.file, a.rerun);
           if (result) await a.onDone?.(result.success);
         },
       },

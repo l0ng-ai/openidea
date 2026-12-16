@@ -92,3 +92,35 @@ it("keeps changes to a file made read-only on disk in the project window when it
     await Promise.all([...project.byId.values()].map((model) => backend.close(model.doc)));
   }
 });
+
+it("saves text typed while the closing save is written before it releases the documents", async () => {
+  mocks.destroy.mockClear();
+  mocks.error.mockClear();
+  backend.files.set("/p/b.php", "saved\n");
+  const stop = activateDeploymentWindow("project-2");
+  const doc = await attachDocument("/p/b.php");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const save = backend.save;
+  try {
+    view.dispatch({ changes: { from: 0, insert: "mine " } });
+    let typed = false;
+    backend.save = async (...args) => {
+      const saved = await save.apply(backend, args);
+      if (!typed) {
+        typed = true;
+        view.dispatch({ changes: { from: 0, insert: "late " } });
+      }
+      return saved;
+    };
+    await vi.waitFor(() => expect(mocks.closeRequested).not.toBeNull());
+    await mocks.closeRequested!({ preventDefault: () => {} });
+    expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+    expect(backend.files.get("/p/b.php")).toBe("late mine saved\n");
+  } finally {
+    backend.save = save;
+    view.destroy();
+    doc.release();
+    stop();
+  }
+});

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { detectRunTargets, goFuzzConfig, jsNamePattern, targetConfig, type RunTarget } from "./targets";
+import { testConfigFor } from "./context";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
   name: over.id,
@@ -40,6 +41,13 @@ describe("detectRunTargets", () => {
     ]);
     expect(pick(detectRunTargets("#[test]\nfn x() {}", "crates/a/src/foo/bar.rs"))).toEqual([[1, "test", "foo/bar/x"]]);
     expect(detectRunTargets("fn main() {}", "src/lib.rs")).toEqual([]);
+    // Cargo's multi-file binaries and examples at a package root (`""`); their other files are modules.
+    const at = (path: string, roots = [""]) => pick(detectRunTargets("fn main() {}", path, false, false, roots));
+    expect(at("src/bin/tool/main.rs")).toEqual([[0, "main", ""]]);
+    expect(at("examples/demo/main.rs")).toEqual([[0, "main", ""]]);
+    expect(at("examples/demo/main.rs", [])).toEqual([]);
+    expect(at("examples/demo/util.rs")).toEqual([]);
+    expect(at("src/examples/demo/main.rs")).toEqual([]);
   });
 
   it("js/ts: describe chains and test names", () => {
@@ -98,13 +106,52 @@ describe("detectRunTargets", () => {
       "class Helper(Mixin):",
       "    def test_no(self): pass",
     ].join("\n");
-    expect(pick(detectRunTargets(src, "polls/tests.py", true))).toEqual([
+    expect(pick(detectRunTargets(src, "polls/tests.py"))).toEqual([
       [1, "suite", "QuestionTests"],
       [2, "test", "QuestionTests/test_recent"],
     ]);
-    expect(pick(detectRunTargets(src, "polls/models.py", true))).toEqual([]);
-    // Outside Django projects `tests.py` is a script: no test targets.
-    expect(pick(detectRunTargets(src, "polls/tests.py"))).toEqual([]);
+    expect(pick(detectRunTargets(src, "polls/models.py"))).toEqual([
+      [1, "suite", "QuestionTests"],
+      [2, "test", "QuestionTests/test_recent"],
+    ]);
+  });
+
+  it("python: keeps methods in a multiline TestCase declaration", () => {
+    const src = "class MathChecks(\n    unittest.TestCase,\n):\n    def test_add(self): pass";
+    const targets = detectRunTargets(src, "checks.py");
+    expect(pick(targets)).toEqual([
+      [0, "suite", "MathChecks"],
+      [3, "test", "MathChecks/test_add"],
+    ]);
+    expect(targets.every((t) => t.unittest)).toBe(true);
+  });
+
+  it("python: ignores local tests inside a multiline function declaration", () => {
+    const src = "def main(\n    number=1,\n):\n    def test_local(): return number";
+    expect(detectRunTargets(src, "test_script.py")).toEqual([]);
+  });
+
+  it("python: triple quotes in a comment do not hide tests", () => {
+    const src = '# """Example\ndef test_add(): pass';
+    expect(pick(detectRunTargets(src, "test_real.py"))).toEqual([[1, "test", "test_add"]]);
+  });
+
+  it("python: ignores examples in strings, local functions and classes without tests", () => {
+    const src = [
+      '"""',
+      "def test_example(): pass",
+      '"""',
+      "import pytest",
+      "# def test_commented(): pass",
+      "def main():",
+      "    def test_local(): pass",
+      "class TestData:",
+      "    pass",
+      "class TestClient:",
+      "    def test_connection(self): pass",
+      "    def __init__(self, url): pass",
+    ].join("\n");
+    expect(detectRunTargets(src, "test_script.py")).toEqual([]);
   });
 
   it("go and jvm", () => {
@@ -182,14 +229,14 @@ describe("targetConfig", () => {
       "app/test_q.py::QTests::test_a",
     ]);
     const django = [cfg({ id: "django:test", kind: "django-test", command: "python3", args: ["manage.py", "test"] })];
-    const test = detectRunTargets("class QTests(TestCase):\n    def test_a(self): pass", "polls/tests.py", true)[1]!;
+    const test = detectRunTargets("class QTests(TestCase):\n    def test_a(self): pass", "polls/tests.py")[1]!;
     expect(targetConfig(test, "polls/tests.py", django)!.args).toEqual([
       "manage.py",
       "test",
       "polls.tests.QTests.test_a",
     ]);
     // A module-level function or a plain class: unittest's loader would call it, so no Django run.
-    const fn = detectRunTargets("def test_top():\n    pass", "polls/tests.py", true)[0]!;
+    const fn = detectRunTargets("def test_top():\n    pass", "polls/tests.py")[0]!;
     expect(targetConfig(fn, "polls/tests.py", django)).toBeNull();
     // Relative to the working directory, where manage.py is.
     const nested = [{ ...django[0]!, cwd: "backend" }];
@@ -414,12 +461,113 @@ describe("php (PHPUnit)", () => {
     expect(detectRunTargets(src, "src/Calc.php")).toEqual([]);
   });
 
+  it("keeps test markers on final public methods and off the following helpers", () => {
+    const source = [
+      "<?php",
+      "class CalcTest {",
+      "    #[Test]",
+      "    final public function adds() {}",
+      "    public function helper() {}",
+      "    /** @test */",
+      "    public final function subtracts() {}",
+      "    static final public function testMultiply()",
+      "    {",
+      "    }",
+      "    #[\\PHPUnit\\Framework\\Attributes\\Test]",
+      "    public static final function divides() {}",
+      "    #[Test]",
+      "    final protected function hidden() {}",
+      "    public function other() {}",
+      "    /** @test */",
+      "    static private function testPrivate() {}",
+      "    public function another() {}",
+      "    #[Test]",
+      "    final function implicit() {}",
+      "    public function afterImplicit() {}",
+      "    /** @test */",
+      "    final const RATE = 1;",
+      "    public function afterConstant() {}",
+      "}",
+    ].join("\r\n");
+    const rel = "tests/CalcTest.php";
+    const targets = detectRunTargets(source, rel);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "CalcTest"],
+      [3, "test", "CalcTest/adds"],
+      [6, "test", "CalcTest/subtracts"],
+      [7, "test", "CalcTest/testMultiply"],
+      [11, "test", "CalcTest/divides"],
+    ]);
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const run = targetConfig(targets[1]!, rel, [phpunit], source);
+    expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+  });
+
+  it("runs uppercase #[Test] methods even when the method shares the class name", () => {
+    const source = [
+      "<?php",
+      "class OrderTest extends TestCase {",
+      "    #[Test]",
+      "    public function Adds() {}",
+      "    #[Test]",
+      "    public function OrderTest() {}",
+      "}",
+    ].join("\n");
+    const rel = "tests/OrderTest.php";
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const [suite, method, sameName] = detectRunTargets(source, rel);
+    expect(targetConfig(suite!, rel, [phpunit], source)?.args).toEqual(["--filter", "/(OrderTest::.*)$/", rel]);
+    expect(targetConfig(method!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::Adds( with data set .*)?)$/",
+      rel,
+    ]);
+    expect(targetConfig(sameName!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::OrderTest( with data set .*)?)$/",
+      rel,
+    ]);
+  });
+
   it("runs a method with --filter ahead of the file", () => {
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const target = detectRunTargets(src, "tests/CalcTest.php")[1]!;
     const run = targetConfig(target, "tests/CalcTest.php", [phpunit], src);
     expect(run?.args).toEqual(["--filter", "/(CalcTest::testAdd( with data set .*)?)$/", "tests/CalcTest.php"]);
     expect(run?.command).toBe("vendor/bin/phpunit");
+  });
+
+  it("keeps PHPUnit option values when selecting a file or replacing its filter", () => {
+    const rel = "tests/CalcTest.php";
+    const options = [
+      "vendor/bin/phpunit",
+      "-d",
+      "memory_limit=512M",
+      "--coverage-html=build/html",
+      "--log-junit",
+      "my report.xml",
+    ];
+    const phpunit = cfg({
+      id: "phpunit",
+      kind: "phpunit",
+      command: "php",
+      args: [...options, "--filter", "old", "--coverage-text", "tests"],
+    });
+    expect(testConfigFor(rel, [phpunit], undefined, src)?.args).toEqual([
+      ...options,
+      "--filter",
+      "old",
+      "--coverage-text",
+      rel,
+    ]);
+    const method = detectRunTargets(src, rel)[1]!;
+    expect(targetConfig(method, rel, [phpunit], src)?.args).toEqual([
+      ...options,
+      "--coverage-text",
+      "--filter",
+      "/(CalcTest::testAdd( with data set .*)?)$/",
+      rel,
+    ]);
   });
 });
 
@@ -483,6 +631,110 @@ describe("php (Pest)", () => {
     ]);
     expect(run(18)?.args[1]).toBe("/::it doubles( with data set .*)?$/");
     expect(run(18)?.command).toBe("vendor/bin/pest");
+  });
+
+  it("runs a named architecture test under its describe block", () => {
+    const file = "tests/ArchTest.php";
+    const source = [
+      "<?php",
+      "describe('shipping', function () {",
+      "    arch('objects [final]')",
+      "        ->expect([Parcel::class, Tariff::class])",
+      "        ->toBeFinal();",
+      "});",
+    ].join("\r\n");
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "shipping"],
+      [2, "test", "shipping/objects [final]"],
+    ]);
+    expect(targetConfig(targets[1]!, file, [pest], source)?.args).toEqual([
+      "--filter",
+      "/::`shipping` → objects \\[final\\]( with data set .*)?$/",
+      file,
+    ]);
+  });
+
+  it("keeps a split arch call on its first line and skips comments and computed names", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "arch('disabled');",
+      "*/",
+      "arch()->expect(Parcel::class)->toBeFinal();",
+      "arch($description);",
+      "arch('objects ' . $suffix);",
+      'arch("rules for $model");',
+      "$policy->arch('method');",
+      "// arch('disabled');",
+      "arch",
+      "(",
+      '    "objects are final",',
+      "    function () { expect(Parcel::class)->toBeFinal(); },",
+      ");",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([[10, "test", "objects are final"]]);
+    expect(detectRunTargets(source, "src/Rules.php")).toEqual([]);
+  });
+
+  it("ignores a commented describe and comments around the arch description", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "describe('inactive', function () {",
+      "*/",
+      "    arch /* rule */ (",
+      "        # Description",
+      "        'active /* rule */' /* note */",
+      "    )->expect(Parcel::class)->toBeFinal();",
+    ].join("\r\n");
+    const file = "tests/ArchTest.php";
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([[4, "test", "active /* rule */"]]);
+    expect(targetConfig(targets[0]!, file, [pest], source)?.args[1]).toBe(
+      "/::active \\/\\* rule \\*\\/( with data set .*)?$/",
+    );
+  });
+
+  it("skips PHP document strings without losing the tests that follow them", () => {
+    const source = [
+      "<?php",
+      "$example = <<<'EXAMPLE'",
+      "    EXAMPLE_more",
+      "    describe('inactive', function () {",
+      "    arch('example');",
+      "    EXAMPLE;",
+      "arch('after nowdoc');",
+      '$help = <<<"TEXT"',
+      "Don't remove the object",
+      "TEXT;",
+      "arch('after heredoc');",
+      "$body = <<<RULE",
+      '    "',
+      "    arch('sample');",
+      "    RULE;",
+      "arch('visible');",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [6, "test", "after nowdoc"],
+      [10, "test", "after heredoc"],
+      [15, "test", "visible"],
+    ]);
+  });
+
+  it("uses literal escapes but skips names that need PHP string evaluation", () => {
+    const source = [
+      "<?php",
+      'arch("a\\tb");',
+      'arch("hex\\x20escape");',
+      'arch("unicode\\u{20}escape");',
+      'arch("keeps \\"quotes\\", \\$ and \\\\t");',
+      "arch('a\\tb');",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [4, "test", 'keeps "quotes", $ and \\t'],
+      [5, "test", "a\\tb"],
+    ]);
   });
 
   it("runs every test of a describe block", () => {
@@ -580,5 +832,169 @@ describe("Go declaration and callback scopes", () => {
     expect(() =>
       detectRunTargets('func TestBroken(t *testing.T) { t.Run("\\UFFFFFFFF", nil) }', "broken_test.go"),
     ).not.toThrow();
+  });
+});
+
+describe("scala test targets", () => {
+  const scalatest = [
+    "package com.acme.calc", // 0
+    "", // 1
+    "import org.scalatest.funsuite.AnyFunSuite", // 2
+    "", // 3
+    "class CalcTest extends AnyFunSuite {", // 4
+    '  test("adds numbers") {', // 5
+    "    assert(1 + 1 === 2)", // 6
+    "  }", // 7
+    "", // 8
+    '  // test("commented out")', // 9
+    "", // 10
+    '  val note = "test(\\"not a test\\")"', // 11
+    "", // 12
+    "  def helper(): Unit = {}", // 13
+    "", // 14
+    '  test("subs numbers") {', // 15
+    "    assert(1 - 1 === 0)", // 16
+    "  }", // 17
+    "}", // 18
+  ].join("\n");
+  const rel = "src/test/scala/CalcTest.scala";
+  const munitSrc = [
+    "package com.acme", // 0
+    "", // 1
+    "class MUnitTest extends munit.FunSuite {", // 2
+    '  test("adds numbers") { assertEquals(1 + 1, 2) }', // 3
+    "}", // 4
+  ].join("\n");
+  const junitSrc = [
+    "package com.acme", // 0
+    "import org.junit.Test", // 1
+    "", // 2
+    "class JUnitScalaTest {", // 3
+    "  @Test def adds(): Unit = {}", // 4
+    "  @Test", // 5
+    "  def subs(): Unit = {}", // 6
+    "  def helper(): Unit = {}", // 7
+    "}", // 8
+  ].join("\n");
+
+  it("finds ScalaTest suites and tests, not comments, strings or plain defs", () => {
+    const targets = detectRunTargets(scalatest, rel);
+    expect(pick(targets)).toEqual([
+      [4, "suite", "CalcTest"],
+      [5, "test", "CalcTest/adds numbers"],
+      [15, "test", "CalcTest/subs numbers"],
+    ]);
+    expect(targets.map((t) => t.className)).toEqual([
+      "com.acme.calc.CalcTest",
+      "com.acme.calc.CalcTest",
+      "com.acme.calc.CalcTest",
+    ]);
+  });
+
+  it("finds MUnit suites and tests", () => {
+    expect(pick(detectRunTargets(munitSrc, "src/test/scala/MUnitTest.scala"))).toEqual([
+      [2, "suite", "MUnitTest"],
+      [3, "test", "MUnitTest/adds numbers"],
+    ]);
+  });
+
+  it("finds JUnit @Test defs and marks them", () => {
+    const targets = detectRunTargets(junitSrc, "src/test/scala/JUnitScalaTest.scala");
+    expect(pick(targets)).toEqual([
+      [3, "suite", "JUnitScalaTest"],
+      [4, "test", "JUnitScalaTest/adds"],
+      [6, "test", "JUnitScalaTest/subs"],
+    ]);
+    expect(targets.filter((t) => t.kind === "test").every((t) => t.junit)).toBe(true);
+  });
+
+  it("uses declarations instead of guessing from the filename", () => {
+    expect(detectRunTargets("package a\nclass CalcTest {\n  def x: Int = 1\n}", rel)).toEqual([]);
+    expect(
+      detectRunTargets('package a\nclass Helper extends AnyFunSuite {\n  test("x") {}\n}', rel)[0]?.className,
+    ).toBe("a.Helper");
+  });
+
+  it("reads the package of a package object", () => {
+    const src = ["package object calc", "", "class CalcTest {", '  test("adds") {}', "}"].join("\n");
+    expect(detectRunTargets(src, rel).map((t) => t.className)).toEqual(["calc.CalcTest", "calc.CalcTest"]);
+  });
+
+  it("quotes ScalaTest names inside the sbt command and rejects command separators", () => {
+    const root = cfg({ id: "sbt:test", kind: "sbt", args: ["test"] });
+    const one = (name: string) => {
+      const src = scalatest.replace('"adds numbers"', JSON.stringify(name));
+      return targetConfig(detectRunTargets(src, rel)[1]!, rel, [root], src);
+    };
+    expect(one('two "quotes"')?.args).toEqual(['testOnly com.acme.calc.CalcTest -- -t "two \\"quotes\\""']);
+    expect(one("first; second")).toBeNull();
+  });
+
+  it("runs a file, its suite and one test on the project's sbt test configuration", () => {
+    const root = cfg({ id: 'sbt:task:["",root]:test', kind: "sbt", command: "sbt", args: ["test"] });
+    const core = cfg({ id: 'sbt:task:["core",core]:test', kind: "sbt", command: "sbt", args: ["core/test"] });
+    // The file: a suite glob of the build owning it, in the owning project's task.
+    expect(testConfigFor(rel, [root], undefined, scalatest)!.args).toEqual(["testOnly *CalcTest"]);
+    expect(testConfigFor("core/src/test/scala/CalcTest.scala", [core], undefined, scalatest)!.args).toEqual([
+      "core/testOnly *CalcTest",
+    ]);
+    const target = (src: string, relPath: string, path: string) =>
+      detectRunTargets(src, relPath).find((t) => t.path.join("/") === path)!;
+    // The suite: its class, unfiltered.
+    expect(targetConfig(target(scalatest, rel, "CalcTest"), rel, [root], scalatest)!.args).toEqual([
+      "testOnly com.acme.calc.CalcTest",
+    ]);
+    // One test: the framework's filter, after sbt's `--`.
+    expect(targetConfig(target(scalatest, rel, "CalcTest/adds numbers"), rel, [root], scalatest)!.args).toEqual([
+      'testOnly com.acme.calc.CalcTest -- -t "adds numbers"',
+    ]);
+    expect(
+      targetConfig(
+        target(munitSrc, "src/test/scala/MUnitTest.scala", "MUnitTest/adds numbers"),
+        "src/test/scala/MUnitTest.scala",
+        [root],
+        munitSrc,
+      )!.args,
+    ).toEqual(['testOnly com.acme.MUnitTest -- "com.acme.MUnitTest.adds numbers"']);
+    // A ScalaTest file that merely mentions another framework in a comment stays ScalaTest.
+    const mentioning = scalatest.replace(
+      "import org.scalatest.funsuite.AnyFunSuite",
+      "// Ported from the munit suite; org.scalatest stays.\nimport org.scalatest.funsuite.AnyFunSuite",
+    );
+    expect(targetConfig(target(mentioning, rel, "CalcTest/adds numbers"), rel, [root], mentioning)!.args).toEqual([
+      'testOnly com.acme.calc.CalcTest -- -t "adds numbers"',
+    ]);
+    expect(
+      targetConfig(
+        target(junitSrc, "src/test/scala/JUnitScalaTest.scala", "JUnitScalaTest/adds"),
+        "src/test/scala/JUnitScalaTest.scala",
+        [root],
+        junitSrc,
+      )!.args,
+    ).toEqual(['testOnly com.acme.JUnitScalaTest -- "--tests=^adds$"']);
+    // A file whose framework says nothing: one test cannot be selected, so only the suite runs.
+    const bare = ["class CalcTest {", '  test("adds numbers") {', "  }", "}"].join("\n");
+    expect(detectRunTargets(bare, rel).some((t) => t.kind === "test")).toBe(true);
+    expect(targetConfig(target(bare, rel, "CalcTest/adds numbers"), rel, [root], bare)).toBeNull();
+    // sbt wins over Gradle for Scala files when the project has both.
+    const gradle = cfg({ id: "gradle:test", kind: "gradle", command: "./gradlew", args: ["test"] });
+    expect(testConfigFor(rel, [gradle, root], undefined, scalatest)!.args).toEqual(["testOnly *CalcTest"]);
+    // Gradle runs a JUnit Scala method by its name…
+    expect(
+      targetConfig(
+        target(junitSrc, "src/test/scala/JUnitScalaTest.scala", "JUnitScalaTest/adds"),
+        "src/test/scala/JUnitScalaTest.scala",
+        [gradle],
+        junitSrc,
+      )!.args,
+    ).toEqual(["test", "--tests", "com.acme.JUnitScalaTest.adds"]);
+    // …but a framework test name is not a method: one test has no Gradle run of its own.
+    expect(targetConfig(target(scalatest, rel, "CalcTest/adds numbers"), rel, [gradle], scalatest)).toBeNull();
+    // Its suite still does.
+    expect(targetConfig(target(scalatest, rel, "CalcTest"), rel, [gradle], scalatest)!.args).toEqual([
+      "test",
+      "--tests",
+      "com.acme.calc.CalcTest",
+    ]);
   });
 });

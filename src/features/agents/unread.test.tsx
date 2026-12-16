@@ -12,6 +12,7 @@ import {
 import { AgentsView } from "./AgentsView";
 import { AgentsStatus } from "./AgentsStatus";
 import { activate } from "./index";
+import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
 import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { commands } from "@/platform/ipc";
@@ -29,6 +30,7 @@ import {
   openHome,
   openTask,
   refreshChanges,
+  runQuietly,
   setSessionLocation,
   undockTask,
   useAgents,
@@ -135,6 +137,37 @@ afterEach(() => {
   visible.splice(0).forEach((hide) => hide());
   disconnect();
   vi.restoreAllMocks();
+});
+
+it("keeps a prompt rewrite off the task list and status bar while awaiting the reply", () => {
+  const release = runQuietly("one");
+  try {
+    emit({ type: "task", task: { ...task("one"), title: "Rewrite the prompt" } });
+    render(
+      <>
+        <AgentsView />
+        <AgentsStatus />
+      </>,
+    );
+    expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
+    expect(screen.getByText("two")).toBeVisible();
+    expect(screen.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "1 running" })).not.toBeInTheDocument();
+  } finally {
+    act(release);
+  }
+});
+
+it.each(["before", "after"])("ignores late replies when a cancelled rewrite is released %s removal", (when) => {
+  const release = runQuietly("one");
+  if (when === "before") release();
+  emit({ type: "removed", id: "one" });
+  if (when === "after") release();
+  finished();
+  expect(useAgents.getState().tasks.has("one")).toBe(false);
+  expect(useAgents.getState().tasks.has("two")).toBe(true);
+  expect(useAgents.getState().unread.size).toBe(0);
+  expect(backend.notify).not.toHaveBeenCalled();
 });
 
 describe("agent tab titles", () => {
@@ -678,14 +711,41 @@ describe("the diff of an agent change", () => {
     repo: null,
   });
 
+  it("shares the base read between a navigation probe and the editor", async () => {
+    const read = vi.spyOn(commands, "agentBaseText");
+    try {
+      await openChangeDiff(task("one"), "/project/a.ts");
+      const { path, left } = backend.openInput.mock.lastCall![0].data;
+      const texts = await Promise.all([loadSide(path, left), loadSide(path, left)]);
+      expect(texts).toEqual(["base of /project/a.ts", "base of /project/a.ts"]);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("opens an added file without reading sibling bases", async () => {
+    const read = vi.spyOn(commands, "agentBaseText");
+    try {
+      const files = Array.from({ length: 7 }, (_, i) => change(`/project/${i}.ts`));
+      useAgents.setState({ changes: new Map([["one", [...files, { ...change("/project/new.ts"), kind: "added" }]]]) });
+      await openChangeDiff(task("one"), "/project/new.ts");
+      expect(read).not.toHaveBeenCalled();
+      expect(backend.openInput.mock.lastCall![0].data.left.absent).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("lists the task's other changed files, so F7 moves on to the next one", async () => {
     useAgents.setState({ changes: new Map([["one", [change("/project/a.ts"), change("/project/b.ts")]]]) });
     await openChangeDiff(task("one"), "/project/b.ts");
     const input = backend.openInput.mock.lastCall![0];
     expect(input.data.path).toBe("/project/b.ts");
-    expect(input.data.left).toEqual({ type: "text", text: "base of /project/b.ts", label: "Base" });
+    expect(await loadSide(input.data.path, input.data.left)).toBe("base of /project/b.ts");
     expect(input.data.chain.map((d: { path: string }) => d.path)).toEqual(["/project/a.ts", "/project/b.ts"]);
-    expect(input.data.chain[0].left.text).toBe("base of /project/a.ts");
+    const previous = chainNeighbour(input.data, -1)!;
+    expect(await loadSide(previous.path, previous.left)).toBe("base of /project/a.ts");
   });
 
   it("in the last turn, lists that turn's files against how they were as it started", async () => {

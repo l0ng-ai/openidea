@@ -70,6 +70,55 @@ async function openHistory(page: Page, provider = task.provider) {
   return stream;
 }
 
+test("follows the reloaded history through layout changes after reopening a project", async ({ page }) => {
+  const stream = await openHistory(page);
+  const gap = () => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+
+  await page.evaluate(
+    async ({ task, entries }) => {
+      const projectPath = "/src/platform/project.ts";
+      const trustPath = "/src/platform/projectTrust.ts";
+      const storePath = "/src/features/agents/store.ts";
+      const ipcPath = "/src/platform/ipc.ts";
+      const project = await import(projectPath);
+      const { commands } = await import(ipcPath);
+      const store: typeof AgentStore = await import(storePath);
+      const initial = project.useProject.getState().project;
+      (await import(trustPath)).provideProjectTrustPrompt(async () => true);
+      commands.closeProject = async () => {};
+      commands.openProject = async () => ({ status: "ok", data: initial });
+      commands.agentEntries = async () => ({ status: "ok", data: entries });
+
+      await project.closeProject();
+      await project.openProject(initial.root);
+      const state = store.useAgents.getState();
+      if (state.entries.has(task.id) || state.scrollPositions.has(task.id)) throw new Error("Project retained history");
+      store.useAgents.setState({ loaded: true, tasks: new Map([[task.id, task]]) });
+      store.openTaskInEditorLocation(task.id);
+    },
+    { task, entries },
+  );
+
+  await expect(stream.locator(":scope > *")).toHaveCount(80 * 3);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await stream.evaluate(async (el) => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    // History rows can change height twice before WebKit delivers the resulting scroll event.
+    const row = el.lastElementChild as HTMLElement;
+    row.style.display = "none";
+    void el.scrollHeight;
+    row.style.removeProperty("display");
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await stream.hover();
+  await page.mouse.wheel(0, -240);
+  await expect(page.getByRole("button", { name: "Jump to Latest" })).toBeVisible();
+});
+
 test("shows the submitted Claude prompt above the composer before the first reply", async ({ page }) => {
   const stream = await openHistory(page, "claude");
   await page.evaluate(async () => {
@@ -186,7 +235,7 @@ test("returns to the reply when scrolling down after the conversation viewport g
 });
 
 for (const placement of ["editor", "toolWindow"] as const) {
-  test(`lets small upward wheel steps leave the end while replies stream in the ${placement}`, async ({ page }) => {
+  test(`lets the wheel leave and return to the end while replies stream in the ${placement}`, async ({ page }) => {
     // Streams into an 80-turn conversation for several seconds: close to 30 s on CI runners.
     test.slow();
     const stream = await openHistory(page);
@@ -243,15 +292,26 @@ for (const placement of ["editor", "toolWindow"] as const) {
       expect(Math.abs((await stream.evaluate((el) => el.scrollTop)) - top)).toBeLessThanOrEqual(1);
       const jump = page.getByRole("button", { name: "Jump to Latest" });
       await expect(jump).toBeVisible();
+      const rowRight = await stream.evaluate((el) => el.lastElementChild!.getBoundingClientRect().right);
+      expect(await jump.evaluate((el) => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(rowRight);
       await jump.click();
       await expect
         .poll(() => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
         .toBeLessThan(2);
       const resumed = await chunks();
       await expect.poll(chunks).toBeGreaterThan(resumed + 3);
-      await expect
-        .poll(() => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
-        .toBeLessThan(2);
+      const gap = () => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      await expect.poll(gap).toBeLessThan(2);
+
+      // Return by wheel alone while the end keeps moving.
+      await stream.hover();
+      await page.mouse.wheel(0, -180);
+      await expect.poll(gap).toBeGreaterThan(150);
+      await page.mouse.wheel(0, (await gap()) + 1000);
+      const wheeled = await chunks();
+      await expect.poll(chunks).toBeGreaterThan(wheeled + 3);
+      await expect.poll(gap).toBeLessThan(2);
+      await expect(jump).toBeHidden();
     } finally {
       await page.evaluate((timer) => window.clearInterval(timer), timer);
     }

@@ -33,6 +33,27 @@ import { useRowHeight } from "@/ui/density";
 /** A commit range can be long; the popup shows what git lists, bounded like Compare Branches. */
 const LIMIT = 2000;
 
+/** The size the popup was last resized to, kept across sessions like the branches popup's. */
+const SIZE_KEY = "openidea.vcs.syncCommitsPopup.size";
+
+function loadPopupSize(): { w: number; h: number } | null {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null");
+    const { w, h } = (v ?? {}) as Record<string, unknown>;
+    return typeof w === "number" && typeof h === "number" ? { w, h } : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePopupSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export interface SyncCommitsSource {
   repo: string | null;
   branch: SyncBranch;
@@ -153,6 +174,7 @@ function SyncCommitsPopup({
   const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const unfetched = source.direction !== "outgoing" && !!source.unfetchedRemote;
   const destination = outgoingDestination(source.branch.outgoing);
+  const [initialSize] = useState(loadPopupSize);
 
   useEffect(() => {
     if (!sections.length) return;
@@ -271,7 +293,7 @@ function SyncCommitsPopup({
       );
     if (!total) return <div className={styles.empty}>{tx("No commits")}</div>;
     return (
-      <div ref={listRef}>
+      <div ref={listRef} className={styles.listWrap}>
         <List
           items={rows}
           getKey={(row) => row.key}
@@ -314,7 +336,19 @@ function SyncCommitsPopup({
   };
 
   return (
-    <Popup open anchor={anchor} placement="bottom-start" onClose={onClose} aria-label={title} className={styles.popup}>
+    <Popup
+      open
+      anchor={anchor}
+      placement="bottom-start"
+      onClose={onClose}
+      aria-label={title}
+      className={styles.popup}
+      resizable="both"
+      minWidth={360}
+      minHeight={200}
+      initialSize={initialSize}
+      onResized={savePopupSize}
+    >
       <div className={styles.header}>{title}</div>
       {source.direction !== "incoming" && destination && destination !== source.branch.upstream && (
         <div className={styles.destination}>{tx`Push destination: ${destination}`}</div>

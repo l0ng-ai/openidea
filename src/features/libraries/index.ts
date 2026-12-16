@@ -80,7 +80,7 @@ const GROUP_ICONS: Record<string, string> = {
   cargo: "file-cargo",
   go: "file-go",
   goModules: "file-gomod",
-  maven: "maven-project",
+  maven: "folder-library",
   gradle: "file-gradle",
   classpath: "file-java",
   ruby: "file-ruby",
@@ -226,7 +226,7 @@ export function goModuleRoot(groups: readonly LibraryGroup[], path: string, vers
 
 const goModules = (groups: readonly LibraryGroup[]) => JSON.stringify(groups.filter((g) => g.kind === "goModules"));
 
-/** Settings that change which SDKs the project uses. */
+/** Settings that change which SDKs the project uses, or (`files`) which folders are searched for libraries. */
 const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
   const l = s.settings?.languages;
   return JSON.stringify([
@@ -245,6 +245,8 @@ const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
     l?.zig?.zig,
     s.settings?.projectStructure?.libraries,
     s.settings?.projectStructure?.sourceRoots,
+    s.settings?.files?.exclude,
+    s.settings?.files?.ignoredNames,
   ]);
 };
 
@@ -389,6 +391,11 @@ export function activate(): () => void {
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
+  const unsubClasspath = onIdeEvent("lspRefresh", (e) => {
+    if (e.kind !== "javaClasspath") return;
+    clearTimeout(timer);
+    timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
+  });
   // A restored materialized library tab may open before java-analyzer becomes ready.
   const unsubLsp = onIdeEvent("languageServer", (e) => {
     if (e.status !== "ready") return;
@@ -403,6 +410,7 @@ export function activate(): () => void {
     unsubEditor();
     unsubFs();
     unsubRoots();
+    unsubClasspath();
     unsubLsp();
     disposeActions();
     disposeGoMod();

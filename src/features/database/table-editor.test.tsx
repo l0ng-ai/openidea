@@ -2,13 +2,16 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
-import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { executeAction, getAction, isActionEnabled, registerAction } from "@/platform/actions";
+import { activate } from "./index";
+import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
-import { ContextMenuHost } from "@/ui";
+import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 
 const backend = vi.hoisted(() => ({
   driver: "clickhouse" as DbDriver,
@@ -16,6 +19,7 @@ const backend = vi.hoisted(() => ({
   catalogPage: vi.fn(),
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
+  completion: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -25,6 +29,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...actual.commands,
       cancelRequest: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+      dbConsolesDir: async () => ({ status: "ok", data: "/data/consoles/db" }),
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
       dbApplyEdits: backend.applyEdits,
@@ -32,13 +37,22 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-vi.mock("./store", () => ({
-  sourceById: () => ({ driver: backend.driver, readOnly: false }),
-  withConnection: (_id: string, run: () => unknown) => run(),
-  openDialog: vi.fn(),
-  openDdl: backend.openDdl,
-  prefetchDdl: vi.fn(),
-}));
+vi.mock("./store", async (original) => {
+  const actual = await original<typeof import("./store")>();
+  return {
+    ...actual,
+    sourceById: () => ({ driver: backend.driver, readOnly: false }),
+    withConnection: (_id: string, run: () => unknown) => run(),
+    openDialog: vi.fn(),
+    openDdl: backend.openDdl,
+    prefetchDdl: vi.fn(),
+    loadCompletion: vi.fn(),
+    useDatabase: {
+      ...actual.useDatabase,
+      getState: () => ({ ...actual.useDatabase.getState(), completion: backend.completion }),
+    },
+  };
+});
 
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
@@ -83,6 +97,27 @@ beforeEach(() => {
 });
 
 describe("table editor capabilities", () => {
+  it("shows the introspected comment alongside the type in a table column header", async () => {
+    backend.driver = "mysql";
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...page,
+        details: {
+          ...page.details,
+          columns: [page.details.columns[0], { ...page.details.columns[1], comment: "用户姓名" }],
+        },
+      },
+    });
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "app", "users")} />);
+    });
+    const name = await screen.findByRole("columnheader", { name: "name" });
+    const id = screen.getByRole("columnheader", { name: "id" });
+    expect(name.getAttribute("title")?.split("\n").slice(0, 2)).toEqual(["name: String", "用户姓名"]);
+    expect(id.getAttribute("title")).toBe("id: UInt64\nClick to sort, ⇧-click to add to the sort");
+  });
+
   it("routes a catalog preview to its explicit catalog on the base connection", async () => {
     backend.driver = "jdbc";
     backend.page.mockClear();
@@ -188,6 +223,137 @@ describe("table editor capabilities", () => {
     expect(screen.getByRole("textbox", { name: "Edit name" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add Row" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" })).toBeTruthy();
+  });
+
+  it("prefers Go to Column over a later File Structure override only in the table (#10270)", async () => {
+    const previous = useKeymap.getState().overrides;
+    const deactivate = activate();
+    const fileStructure = vi.fn();
+    const unregister = registerAction({ id: "navigate.fileStructure", title: "File Structure", run: fileStructure });
+    const uninstall = installKeyboardDispatcher();
+    try {
+      useKeymap.setState({ overrides: { "db.goToColumn": ["Meta+F12"], "navigate.fileStructure": ["Meta+F12"] } });
+      render(
+        <>
+          <TableEditor input={tableInput("source", "app", "users")} />
+          <button>Outside</button>
+        </>,
+      );
+      const shortcut = { key: "F12", code: "F12", metaKey: true };
+      const outside = screen.getByRole("button", { name: "Outside" });
+      act(() => outside.focus());
+      fireEvent.keyDown(outside, shortcut);
+      expect(fileStructure).toHaveBeenCalledTimes(1);
+
+      const grid = await screen.findByRole("grid");
+      act(() => grid.focus());
+      fireEvent.keyDown(grid, shortcut);
+      expect(fileStructure).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText("Search columns")).toBeTruthy();
+    } finally {
+      uninstall();
+      unregister();
+      deactivate();
+      useKeymap.setState({ overrides: previous });
+    }
+  });
+
+  it("focuses the WHERE and ORDER BY fields from actions and Escape returns to the grid (#10268)", async () => {
+    const uninstallFocus = installTableEditorFocus();
+    const deactivate = activate();
+    try {
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      const grid = await screen.findByRole("grid");
+      const where = screen.getByRole("textbox", { name: "WHERE filter" }) as HTMLInputElement;
+      const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
+      fireEvent.change(where, { target: { value: "name = 'Ann'", selectionStart: 0 } });
+      act(() => grid.focus());
+      expect(isActionEnabled(getAction("db.editFilterCriteria")!)).toBe(true);
+      expect(isActionEnabled(getAction("db.editOrdering")!)).toBe(true);
+
+      await act(() => executeAction("db.editFilterCriteria"));
+      expect(document.activeElement).toBe(where);
+      expect([where.selectionStart, where.selectionEnd]).toEqual([0, where.value.length]);
+      // An empty field opens its column list on focus: the first Escape closes it.
+      fireEvent.keyDown(where, { key: "Escape" });
+      if (document.activeElement === where) fireEvent.keyDown(where, { key: "Escape" });
+      expect(document.activeElement).toBe(grid);
+
+      act(() => grid.focus());
+      await act(() => executeAction("db.editOrdering"));
+      expect(document.activeElement).toBe(order);
+      fireEvent.keyDown(order, { key: "Escape" });
+      if (document.activeElement === order) fireEvent.keyDown(order, { key: "Escape" });
+      expect(document.activeElement).toBe(grid);
+    } finally {
+      deactivate();
+      uninstallFocus();
+    }
+  });
+
+  it("remembers a table's applied WHERE filters and ORDER BY expressions (#10269)", async () => {
+    localStorage.removeItem("openidea.database.filterHistory");
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+      const where = screen.getByRole("textbox", { name: "WHERE filter" }) as HTMLInputElement;
+      const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
+
+      const apply = (input: HTMLElement, value: string, caret: number) => {
+        fireEvent.change(input, { target: { value, selectionStart: caret } });
+        // A SQL completion popup takes the first Enter; close it like a user does before applying.
+        if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(input, { key: "Escape" });
+        fireEvent.keyDown(input, { key: "Enter" });
+      };
+      apply(where, "status = 'active'", 18);
+      apply(where, "id > 100", 8);
+
+      const whereHistory = screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement;
+      expect(whereHistory.disabled).toBe(false);
+      fireEvent.click(whereHistory);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id > 100", "status = 'active'"]);
+      fireEvent.click(screen.getByRole("option", { name: "id > 100" }));
+      expect(where.value).toBe("id > 100");
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+
+      fireEvent.keyDown(where, { key: "ArrowDown" });
+      expect(screen.getByRole("listbox", { name: "Filter History" })).toBeTruthy();
+      fireEvent.keyDown(where, { key: "Escape" });
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+
+      fireEvent.click(whereHistory);
+      fireEvent.click(screen.getAllByRole("button", { name: "Remove from History" })[0]!);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["status = 'active'"]);
+      fireEvent.click(screen.getByRole("button", { name: "Clear History" }));
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+      expect(whereHistory.disabled).toBe(true);
+
+      apply(order, "id desc", 7);
+      const orderHistory = screen.getByRole("button", { name: "Order by History" });
+      fireEvent.click(orderHistory);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id desc"]);
+      fireEvent.click(screen.getByRole("option", { name: "id desc" }));
+      expect(order.value).toBe("id desc");
+
+      // The history is read from storage when the table mounts again.
+      view.unmount();
+      _resetTableViewStates();
+      await act(async () => {
+        view = render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+      expect((screen.getByRole("button", { name: "Order by History" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement).disabled).toBe(true);
+      view.unmount();
+      _resetTableViewStates();
+    } finally {
+      localStorage.removeItem("openidea.database.filterHistory");
+    }
   });
 
   it("offers Submit and Revert to the keyboard while the grid has focus and edits are pending (#1549)", async () => {
@@ -491,5 +657,149 @@ describe("table editor view state", () => {
       render(<TableEditor input={input} />);
     });
     expect(backend.page.mock.calls[0]![5]).toEqual(sorted[5]);
+  });
+});
+
+describe("go to related rows (#9089)", () => {
+  const orders: DbTablePage = {
+    ...page,
+    result: {
+      ...page.result,
+      columns: [
+        { name: "id", typeName: "int4" },
+        { name: "customer_id", typeName: "int4" },
+      ],
+      rows: [["7", "42"]],
+    },
+    details: {
+      ...page.details,
+      columns: [
+        { name: "id", dataType: "int4", primaryKey: true, nullable: false, default: null },
+        { name: "customer_id", dataType: "int4", primaryKey: false, nullable: true, default: null },
+      ],
+      foreignKeys: [
+        {
+          schema: "public",
+          table: "orders",
+          columns: ["customer_id"],
+          refSchema: "public",
+          refTable: "customers",
+          refColumns: ["id"],
+        },
+      ],
+    },
+  };
+  afterEach(() => {
+    provideEditorService(undefined);
+    backend.completion = {};
+  });
+
+  it("opens the referenced and the referencing tables filtered on the row", async () => {
+    backend.driver = "postgres";
+    backend.completion = {
+      source: {
+        defaultSchema: "public",
+        tables: [],
+        foreignKeys: [
+          ...orders.details.foreignKeys,
+          {
+            schema: "public",
+            table: "invoices",
+            columns: ["order_id"],
+            refSchema: "public",
+            refTable: "orders",
+            refColumns: ["id"],
+          },
+        ],
+      },
+    };
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const cell = await screen.findByRole("gridcell", { name: "42" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.contextMenu(cell);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
+    expect(screen.getByText("Referencing Rows")).toBeTruthy();
+    await act(async () => fireEvent.click(await screen.findByRole("menuitem", { name: "customers (id)" })));
+    expect(openInput).toHaveBeenCalledWith(tableInput("source", "public", "customers"), { focus: true });
+
+    backend.page.mockClear();
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "customers")} />);
+    });
+    expect(backend.page.mock.calls[0]![4]).toBe("id = 42");
+  });
+
+  it("opens related rows at the selected cell with the assigned shortcut and navigates by keyboard", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    const previous = useKeymap.getState().overrides;
+    const deactivate = activate();
+    const uninstall = installKeyboardDispatcher();
+    const id = "db.goToRelatedRows";
+    try {
+      useKeymap.setState({ overrides: { ...previous, [id]: ["Alt+Shift+G"] } });
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+      const cell = await screen.findByRole("gridcell", { name: "42" });
+      const grid = screen.getByRole("grid");
+      const action = getAction(id);
+      expect(action?.title).toBe("Go to Related Rows");
+      expect(isActionEnabled(action!)).toBe(false);
+      vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(123, 25, 55, 20));
+      fireEvent.mouseDown(cell, { button: 0 });
+      expect(isActionEnabled(action!)).toBe(true);
+      // A virtualized selection can scroll out of the rendered rows.
+      cell.removeAttribute("aria-selected");
+      expect(isActionEnabled(action!)).toBe(false);
+      cell.setAttribute("aria-selected", "true");
+      fireEvent.keyDown(grid, { key: "G", code: "KeyG", altKey: true, shiftKey: true });
+      expect(useContextMenuStore.getState().menu).toMatchObject({ x: 123, y: 45 });
+      const item = await screen.findByRole("menuitem", { name: "customers (id)" });
+      expect(item).toHaveFocus();
+      await act(async () => fireEvent.keyDown(item, { key: "Enter" }));
+      expect(openInput).toHaveBeenCalledWith(tableInput("source", "public", "customers"), { focus: true });
+      fireEvent.contextMenu(cell);
+      const submenu = screen.getByRole("menuitem", { name: /Go to Related Rows/ });
+      expect(submenu).toHaveTextContent(shortcutLabel(id)!);
+      fireEvent.keyDown(submenu, { key: "Escape" });
+    } finally {
+      uninstall();
+      deactivate();
+      useKeymap.setState({ overrides: previous });
+    }
+  });
+
+  it("does not offer a keyboard popup when every foreign key is null", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: { ...orders, result: { ...orders.result, rows: [["7", null]] } },
+    });
+    const uninstall = installTableEditorFocus();
+    try {
+      render(<TableEditor input={tableInput("source", "public", "orders")} />);
+      fireEvent.mouseDown(await screen.findByRole("gridcell", { name: "7" }), { button: 0 });
+      const command = activeTableEditor()!.commands!.relatedRows!;
+      expect(command.enabled([])).toBe(false);
+      expect(command.enabled([0])).toBe(false);
+    } finally {
+      uninstall();
+    }
   });
 });

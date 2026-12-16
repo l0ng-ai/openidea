@@ -72,3 +72,50 @@ for (const theme of ["light", "dark"]) {
     }
   });
 }
+
+test("a Vue style block below a long template doesn't shift the code, idle or scrolled into view (#10012)", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    const source = "/dev/acme-api/Demo.vue";
+    docBackend().files.set(
+      source,
+      [
+        "<template>",
+        '  <div class="demo-container">',
+        ...Array.from({ length: 1500 }, (_, i) => `    <p>Line ${i}</p>`),
+        "  </div>",
+        "</template>",
+        "",
+        '<script setup lang="ts">',
+        "const msg = 'hello'",
+        "</script>",
+        "",
+        "<style scoped>",
+        ".demo-container {",
+        "  color: #409eff;",
+        "  background-color: #ffffff;",
+        "}",
+        "</style>",
+      ].join("\n"),
+    );
+    window.__ipc.handlers.window_is_fullscreen = () => false;
+    await editorService().openFile(source);
+  });
+  const swatches = page.locator(".cm-gutter.cm-openidea-gutter-colors span[title]");
+  const content = page.locator(".cm-content");
+  await expect(content).toContainText("Line 0");
+  await expect(swatches).toHaveCount(0);
+  const left = (await content.boundingBox())!.x;
+  // The background parse reaching the style block doesn't widen the gutter either (#9019).
+  await page.waitForTimeout(1500);
+  expect((await content.boundingBox())!.x).toBe(left);
+  await page.locator(".cm-scroller").evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect(swatches).toHaveCount(2);
+  expect((await content.boundingBox())!.x).toBe(left);
+});

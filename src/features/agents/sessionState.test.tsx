@@ -1,3 +1,5 @@
+import { gzipSync } from "node:zlib";
+import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
@@ -15,6 +17,7 @@ import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type Su
 import { ChangesTab } from "./session/ChangesTab";
 import {
   acceptChanges,
+  loadEarlierEntries,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -59,6 +62,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    createdMs?: number | null;
     inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
@@ -84,6 +88,7 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    agentEntriesMobile: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
     fsProbe: async () => ({
@@ -349,6 +354,42 @@ beforeEach(() => {
   });
 });
 
+it("shows a Codex auto approval as a completed permission and keeps other warnings as alerts", async () => {
+  const approved = "Automatic approval review approved (risk: low, authorization: high): Local tests only.";
+  const warnings = [
+    "Automatic approval review is unavailable",
+    "Automatic approval review denied (risk: high, authorization: low): Outside the project.",
+    "Automatic approval review approved by mistake",
+    `Command failed: ${approved}`,
+  ];
+  backend.entries.set(
+    "A",
+    [approved, ...warnings].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({ entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(approved)).closest('[role="status"]')).toHaveClass(styles.permissionDone!);
+  expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(warnings);
+});
+
+it("uses the original agent for auto approvals after a handoff", async () => {
+  const previous = "Automatic approval review approved (risk: medium, authorization: high): Run the build.";
+  const current = "Automatic approval review approved (risk: low, authorization: high): Read the output.";
+  const switched = { ...task("A"), provider: "other", previousAgents: [{ provider: "local", endEntry: 1 }] };
+  backend.entries.set(
+    "A",
+    [previous, current].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({
+    providers: [{ id: "local", base: "codex", name: "Local" } as AgentProvider],
+    tasks: new Map([["A", switched]]),
+    entries: new Map(backend.entries),
+  });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(previous)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(current);
+});
+
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
   const message = "thread s1 already has an active writer";
   const failed: AgentTask = { ...task("A"), status: "failed", error: message };
@@ -548,6 +589,23 @@ describe("conversation rows", () => {
     ).not.toBeNull();
   });
 
+  it("ends a multi-click selection in the reply text before its footer", async () => {
+    backend.entries.set("A", [
+      { type: "user", text: "Question", attachments: [], steered: false, sentMs: 1, doneMs: 2 },
+      { type: "agent", text: "Final reply" },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    const reply = await screen.findByText("Final reply");
+    const text = reply.firstChild!;
+    const footer = stream().querySelector(`.${styles.messageFooter}`)!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 0, footer, 0);
+    fireEvent.mouseUp(reply, { detail: 3 });
+    expect(selection.focusNode).toBe(text);
+    expect(selection.toString()).toBe("Final reply");
+  });
+
   it("builds only the requested tail, with absolute indexes", () => {
     const entries = Array.from({ length: 45 }, (_, i) => ({ type: "agent", text: `reply ${i}` }) as AgentEntry);
     const rows = conversationRows(entries, 40);
@@ -685,6 +743,23 @@ describe("working status", () => {
       }),
     });
   };
+
+  it("names a running program and shows its late description on the closed command card", async () => {
+    const command = "cd /tmp/cache-test\nMODE='cache'\npython3 check.py";
+    const entry = { kind: "execute", status: "running", command } as const;
+    running([tool("Bash", entry)]);
+    render(<SessionEditor input={input("A")} />);
+    const summary = (await screen.findByRole("button", { name: "Copy Command" })).closest("summary")!;
+    expect(summary).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.working}`)).toHaveTextContent("Running python3");
+    act(() => running([tool("Bash", { ...entry, description: "Check cache fields" })]));
+    expect(summary).toHaveTextContent("Check cache fields");
+    expect(summary).not.toHaveTextContent("python3");
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.terminalOutput}`)).toBeNull();
+  });
 
   it("says what the agent does", async () => {
     running([tool("one", { status: "running" })]);
@@ -1364,38 +1439,72 @@ describe("scrolling", () => {
     expect(await screen.findByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
   });
 
-  it("offers one click back to the latest message after scrolling up", async () => {
+  async function scrollAway(top: number) {
     render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    await screen.findByText("Answer A");
     const el = stream();
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      value: 1000,
+    Object.defineProperties(el, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTo: { configurable: true, value: vi.fn() },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, 600);
+        },
+      },
     });
-    Object.defineProperty(el, "clientHeight", {
-      configurable: true,
-      value: 400,
-    });
-    fireEvent.wheel(el);
-    el.scrollTop = 100;
+    fireEvent.wheel(el, { deltaY: -1 });
     fireEvent.scroll(el);
-    const jump = await screen.findByRole("button", { name: "Jump to Latest" });
-    Object.defineProperty(el, "scrollTo", {
-      configurable: true,
-      value: vi.fn(),
-    });
+    return { el, jump: await screen.findByRole("button", { name: "Jump to Latest" }) };
+  }
+
+  it("scrolls smoothly back to the latest message within one viewport", async () => {
+    const { el, jump } = await scrollAway(300);
     fireEvent.click(jump);
     expect(el.scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
   });
+
+  it.each([false, true])("refreshes a far jump only while still following (wheel up: %s)", async (wheelUp) => {
+    const { el, jump } = await scrollAway(100);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      fireEvent.click(jump);
+      expect(el.scrollTo).not.toHaveBeenCalled();
+      expect(el.scrollTop).toBe(600);
+      expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+      if (wheelUp) fireEvent.wheel(el, { deltaY: -1 });
+      const writes = vi.spyOn(el, "scrollTop", "set");
+      act(() => vi.advanceTimersToNextFrame());
+      if (wheelUp) expect(writes).not.toHaveBeenCalled();
+      else expect(writes).toHaveBeenCalledWith(599);
+      expect(el.scrollTop).toBe(600);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("tool calls", () => {
+  it("summarizes a finished Codex command and expands to the exact script", () => {
+    const command = "cat docs/ARCHITECTURE.md; cat Cargo.toml; git status --short";
+    const entry = tool("command", { kind: "execute", command, output: "done" });
+    useAgents.setState({ entries: new Map([["A", [entry]]]) });
+    render(<SessionEditor input={input("A")} />);
+    const summary = screen.getByText("Read docs/ARCHITECTURE.md, Cargo.toml · Check Git status").closest("summary")!;
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent(command);
+  });
+
   it.each(["pnpm dev:app", null])("renders ANSI diagnostics with command %s", (command) => {
     const output = "\x1b[1m\x1b[33mwarning\x1b[0m: 未使用的字段\n\x1b[94m12 |\x1b[0m authors";
     const entry = tool("cargo", { kind: "execute", status: "running", command, output });
     useAgents.setState({ entries: new Map([["A", [entry]]]) });
     render(<SessionEditor input={input("A")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Command" }).closest("summary")!);
     const warning = screen.getByText("warning");
     expect(warning.style.color).toBe("var(--ansi-yellow)");
     expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
@@ -1709,7 +1818,9 @@ describe("a settled question or form record", () => {
     // Short single question: question sits inline above choice without a fold.
     const shortRegion = within(stream()).getByRole("region", { name: shortQuestion });
     expect(shortRegion.querySelector("details")).toBeNull();
-    expect(within(shortRegion).getByText(shortQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(shortRegion).getByText(shortQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(shortRegion).getByText(shortChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Multi-question record: folds all questions under a count + headers summary.
@@ -1724,16 +1835,109 @@ describe("a settled question or form record", () => {
 
     // Async single question: strips the duplicated "${question}: " prefix and wraps the choice.
     const asyncRegion = within(stream()).getByRole("region", { name: asyncQuestion });
-    expect(within(asyncRegion).getByText(asyncQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(asyncRegion).getByText(asyncQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(asyncRegion).getByText(asyncChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Skipped async question: marked dismissed.
     const skippedRegion = within(stream()).getByRole("region", { name: "Include optional benchmarks?" });
     expect(within(skippedRegion).getByText("Skipped")).toHaveClass(styles.questionRecordDismissed!);
   });
+
+  it("renders Markdown tables and inline code in settled question records", async () => {
+    const tableQuestion = ["Re-scanned `acme-api`.", "", "| # | Branch |", "|---:|---|", "| 1 | `fix/scroll` |"].join(
+      "\n",
+    );
+    const inlineCodeQuestion = "Update `tsconfig.json`?";
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 26,
+        title: tableQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "Question", question: tableQuestion, multiSelect: false, options: [] }],
+        chosen: "Cancel (delete nothing)",
+      },
+      {
+        type: "permission",
+        id: 27,
+        title: inlineCodeQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "", question: inlineCodeQuestion, multiSelect: false, options: [] }],
+        chosen: "Yes",
+      },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const tableRegion = await screen.findByRole("region", { name: /Re-scanned `acme-api`\./ });
+    fireEvent.click(tableRegion.querySelector("summary")!);
+    const context = tableRegion.querySelector<HTMLElement>(`.${styles.questionRecordContext}`)!;
+    expect(context.querySelector("table")).not.toBeNull();
+    expect([...context.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch"]);
+    expect([...context.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll"]);
+    expect(context.querySelector("td code")?.textContent).toBe("fix/scroll");
+
+    const inlineRegion = within(stream()).getByRole("region", { name: inlineCodeQuestion });
+    expect(inlineRegion.querySelector(`.${styles.questionRecordInlinePrompt} code`)?.textContent).toBe("tsconfig.json");
+  });
 });
 
 describe("a pending AskUserQuestion", () => {
+  it("renders Markdown tables, inline code, and emphasis in pending question prompts", async () => {
+    const prompt = [
+      "Re-scanned `acme-api` for merged branches.",
+      "",
+      "| # | Branch | PR |",
+      "|---:|---|---:|",
+      "| 1 | `fix/scroll` | #412 |",
+      "",
+      "**#1** is dirty. What would you like to do?",
+    ].join("\n");
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 12,
+        title: prompt,
+        chosen: null,
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "cancel", name: "Cancel", kind: "reject_once" },
+        ],
+        questions: [
+          {
+            header: "Question",
+            question: prompt,
+            multiSelect: false,
+            options: [
+              { label: "Cancel (delete nothing) (Recommended)", description: "", preview: null },
+              { label: "Delete anyway", description: "", preview: null },
+            ],
+          },
+        ],
+      },
+    ]);
+    backend.answers = [];
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const card = await screen.findByRole("form", { name: /Re-scanned `acme-api` for merged branches\./ });
+    const table = card.querySelector("table")!;
+    expect(table).not.toBeNull();
+    expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch", "PR"]);
+    expect([...table.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll", "#412"]);
+    expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["acme-api", "fix/scroll"]);
+    expect(card.querySelector("strong")?.textContent).toBe("#1");
+
+    fireEvent.click(within(card).getByRole("radio", { name: /^Cancel \(delete nothing\)/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+    await waitFor(() =>
+      expect(backend.answers).toEqual([
+        ["A", 12, JSON.stringify({ [prompt]: ["Cancel (delete nothing) (Recommended)"] })],
+      ]),
+    );
+  });
   it("keeps separate answers for Codex question ids with identical wording", async () => {
     backend.entries.set("A", [
       {
@@ -2144,6 +2348,32 @@ describe("a pending permission request above the composer", () => {
 
 describe("conversation loading", () => {
   beforeEach(() => useAgents.setState({ entries: new Map() }));
+
+  it("opens just the latest phone page and prepends an earlier page once", async () => {
+    vi.spyOn(phoneRoute, "phoneServes").mockReturnValue(true);
+    const history = backend.entries.get("A")!;
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const request = vi
+      .mocked(commands.agentEntriesMobile)
+      .mockResolvedValueOnce(page(1, history))
+      .mockResolvedValueOnce(page(0, older));
+    render(<SessionEditor input={input("A")} />);
+    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(request).toHaveBeenCalledExactlyOnceWith("A", null, null, null);
+    const answer = screen.getByText("Answer A");
+    await act(async () => {
+      await Promise.all([loadEarlierEntries("A", null), loadEarlierEntries("A", null)]);
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith("A", null, 1, null);
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+  });
 
   it.each(["Remote host disconnected", ""])(
     "shows load errors (%s) in the conversation and retries the same task",
@@ -2860,6 +3090,55 @@ describe("sessions from other apps", () => {
     expect(state.external.map((e) => e.sessionId)).toEqual(["thread-1"]);
   });
 
+  it("windows the history popup's sessions behind a Show more button", async () => {
+    backend.external = Array.from({ length: 120 }, (_, i) => ({
+      provider: "claude",
+      sessionId: `s${i}`,
+      title: `Session ${i}`,
+      cwd: "/work/app",
+      updatedMs: 0,
+    }));
+    await openHistory();
+    expect(screen.getByText("Session 49")).toBeInTheDocument();
+    expect(screen.queryByText("Session 50")).toBeNull();
+    const more = screen.getByRole("button", { name: "Show more" });
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 50")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 50"));
+    expect(screen.getByText("Session 99")).toBeInTheDocument();
+    expect(screen.queryByText("Session 100")).toBeNull();
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 100")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 100"));
+    expect(screen.getByText("Session 119")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("lists where and when a session ran in its row tooltip", async () => {
+    const created = Date.parse("2026-01-02T03:04:05Z");
+    const updated = Date.parse("2026-02-03T06:07:08Z");
+    backend.external = [
+      {
+        provider: "claude",
+        sessionId: "abc",
+        title: "Login fix",
+        cwd: "/work/app",
+        updatedMs: updated,
+        createdMs: created,
+      },
+    ];
+    await openHistory();
+    const row = screen.getByText("Login fix").closest("[data-tooltip]")!;
+    expect(row.getAttribute("data-tooltip")).toContain("Login fix");
+    expect(row.getAttribute("data-tooltip")).toContain("/work/app");
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(created).toLocaleString());
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(updated).toLocaleString());
+  });
+
   it("shows listing errors instead of the section", async () => {
     backend.externalError = "no home";
     await openHistory();
@@ -2956,7 +3235,9 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
+    forkable: true,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -3073,9 +3354,16 @@ describe("fork external session", () => {
 
 describe("import sessions dialog", () => {
   const sessions = [
-    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
-    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
-    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
+    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0, forkable: true },
+    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0, forkable: true },
+    {
+      provider: "jcode",
+      sessionId: "session_one",
+      title: "Parser fix",
+      cwd: "/work/app",
+      updatedMs: 0,
+      forkable: true,
+    },
   ];
   const third = {
     provider: "claude",
@@ -3083,7 +3371,9 @@ describe("import sessions dialog", () => {
     title: "Fix flaky test",
     cwd: "/work/api",
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
+    forkable: true,
   };
   const open = () => {
     render(<ImportSessionsOverlay />);
@@ -3369,29 +3659,29 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     expect(
       row(/Login fix/)
-        .querySelector("[title]")
-        ?.getAttribute("title"),
+        .querySelector("[data-tooltip]")
+        ?.getAttribute("data-tooltip"),
     ).toBe("Login fix\n/work/app");
   });
 
-  it("tells when only the 50 most recent are shown", async () => {
+  it("lists every session and filters all of them, not only the 50 newest", async () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({
         provider: "claude",
         sessionId: `s${i}`,
-        title: `Session ${i}`,
+        title: i === 115 ? "Storage team work summary" : `Routine sync ${i}`,
         cwd: null,
         updatedMs: 0,
       }));
-    // The backend lists every session; the dialog shows the 50 newest matches.
-    backend.external = many(51);
+    backend.external = many(120);
     open();
-    await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
-    act(() => hideImportSessions());
-    backend.external = many(50);
-    act(() => showImportSessions());
-    await listed("Session 0");
-    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
+    await listed("Routine sync 0");
+    expect(screen.queryByText(/most recent sessions are shown/)).toBeNull();
+    // Select All covers every session, not a first page of them.
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(screen.getByRole("button", { name: /^Import/ })).toHaveTextContent("120");
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    expect(await screen.findByRole("option", { name: /Storage team work summary/ })).toBeInTheDocument();
   });
 
   it("never shows rows from before the scan", async () => {

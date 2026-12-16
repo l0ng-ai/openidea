@@ -6,7 +6,15 @@ import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
-import { expandableKeys, gradleChildren, gradleRoots, mavenChildren, mavenRoots, profileKey } from "./model";
+import {
+  type BuildNode,
+  expandableKeys,
+  gradleChildren,
+  gradleRoots,
+  mavenChildren,
+  mavenRoots,
+  profileKey,
+} from "./model";
 import { executeBuildLine } from "./runAnything";
 import { loadModel, PROFILE_RELOAD_DELAY_MS, resetBuild, setProfile, syncTool, useBuild } from "./store";
 
@@ -110,6 +118,26 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("keeps a module distinct from the same POM linked as its own workspace project", () => {
+  const maven = model.maven!;
+  const [first, second] = maven.projects;
+  const parent = { ...first!, modules: [second!.pom] };
+  const module = { ...second!, projectRoot: parent.projectRoot, aggregated: true };
+  const linked = { ...maven, projects: [parent, second!, module] };
+  const roots = mavenRoots(linked);
+  const children = (node: BuildNode) => mavenChildren(node, linked, []) ?? [];
+  const projects = roots.filter((node) => node.kind === "mavenProject");
+  const nested = children(projects[0]!).find((node) => node.kind === "mavenProject");
+  expect(nested?.project).toBe(module);
+  const keys: string[] = [];
+  const visit = (node: BuildNode) => {
+    keys.push(node.key);
+    children(node).forEach(visit);
+  };
+  roots.forEach(visit);
+  expect(new Set(keys).size).toBe(keys.length);
+});
+
 it("lists linked Maven projects and keeps duplicate profile choices and goal directories independent", async () => {
   const maven = model.maven!;
   const roots = mavenRoots(maven);
@@ -132,7 +160,15 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
   await act(async () => {
     await vi.advanceTimersByTimeAsync(PROFILE_RELOAD_DELAY_MS);
   });
-  expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, ["local"], members[1], expect.anything());
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "maven",
+    expect.any(Number),
+    false,
+    ["local"],
+    members[1],
+    expect.anything(),
+    false,
+  );
   const runs: { config: RunConfig; select?: boolean }[] = [];
   const off = registerAction({
     id: "run.runConfig",
@@ -180,6 +216,83 @@ it("reloads all Maven members with their own profile choices", async () => {
   ]);
 });
 
+it("asks only the last member of a Reload All for its model and keeps that one", async () => {
+  const stale: BuildModel = { ...model, maven: { ...model.maven!, syncError: "an earlier member's model" } };
+  // A server before `skipModel` returns every model: only the last one may land.
+  for (const first of [null, stale]) {
+    const fresh: BuildModel = { ...model };
+    mocks.sync.mockClear();
+    mocks.sync.mockResolvedValueOnce(first).mockResolvedValueOnce(fresh);
+    // oxlint-disable-next-line no-await-in-loop -- each case reloads on its own
+    await syncTool("maven");
+    expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+      [members[0], true],
+      [members[1], false],
+    ]);
+    expect(useBuild.getState().model).toBe(fresh);
+  }
+
+  // An attached primary project (no `projectRoot`) reloads every member, as before.
+  const attached: BuildModel = {
+    ...model,
+    maven: {
+      ...model.maven!,
+      projects: model.maven!.projects.map((p, i) => ({ ...p, projectRoot: i ? p.projectRoot : null })),
+    },
+  };
+  useBuild.setState({ model: attached });
+  mocks.sync.mockClear();
+  mocks.sync.mockResolvedValue(attached);
+  await syncTool("maven");
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+    [null, false],
+    [members[1], false],
+  ]);
+
+  // A scoped reload counts only the members it sends; with the attached primary it keeps every reply.
+  for (const [base, stale, sent] of [
+    [model, [members[0]!], [[members[0], false]]],
+    [
+      attached,
+      ["/workspace", members[1]!],
+      [
+        ["/workspace", false],
+        [members[1], false],
+      ],
+    ],
+  ] as const) {
+    const fresh: BuildModel = { ...base };
+    useBuild.setState({ model: base });
+    mocks.sync.mockClear();
+    mocks.sync.mockResolvedValue(fresh);
+    // oxlint-disable-next-line no-await-in-loop -- each case reloads on its own
+    await syncTool("maven", null, stale);
+    expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual(sent);
+    expect(useBuild.getState().model).toBe(fresh);
+  }
+
+  // A scoped reload that leaves the attached primary out keeps every reply too.
+  const third = "/projects/third";
+  const three: BuildModel = {
+    ...attached,
+    maven: {
+      ...attached.maven!,
+      projects: [
+        ...attached.maven!.projects,
+        { ...attached.maven!.projects[1]!, projectRoot: third, pom: `${third}/pom.xml`, dir: third },
+      ],
+    },
+  };
+  useBuild.setState({ model: three });
+  mocks.sync.mockClear();
+  mocks.sync.mockResolvedValue(three);
+  await syncTool("maven", null, [members[1]!, third]);
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+    [members[1], false],
+    [third, false],
+  ]);
+});
+
 it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh directory", async () => {
   const roots = gradleRoots(model.gradle ?? []);
   act(() =>
@@ -206,7 +319,15 @@ it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh
   off();
   expect(runs[0]).toMatchObject({ cwd: members[1], command: `${members[1]}/gradlew`, args: ["test"] });
   await syncTool("gradle", members[1]);
-  expect(mocks.sync).toHaveBeenCalledWith("gradle", expect.any(Number), false, [], members[1], expect.anything());
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "gradle",
+    expect.any(Number),
+    false,
+    [],
+    members[1],
+    expect.anything(),
+    false,
+  );
 });
 
 it("refreshes availability after workspace membership changes and does not load untrusted windows", async () => {

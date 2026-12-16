@@ -5,10 +5,36 @@
  * Record / Value / Aggregates side panel following the selection.
  */
 import { writeClipboardText } from "@/platform/clipboard";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import clsx from "clsx";
+import type { GroupImperativeHandle } from "react-resizable-panels";
 import { create } from "zustand";
-import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
+import {
+  Button,
+  Checkbox,
+  Icon,
+  IconButton,
+  Input,
+  Popup,
+  SearchField,
+  Select,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  Tabs,
+  T,
+  type MenuItem,
+} from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
@@ -232,6 +258,8 @@ export interface DataViewProps extends Pick<
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
+  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
+  onMoveColumn?: GridProps["onMoveColumn"];
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
   /** A new object opens and focuses the search bar, or moves to the next or previous match. */
@@ -363,9 +391,49 @@ export function DataView(props: DataViewProps) {
     : props.sort;
 
   const panelAtBottom = usePanelPosition((s) => s.position === "bottom");
+  const split = useRef<GroupImperativeHandle>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const storageKey = panel ? `openidea.database.panelSize.v1.${panelAtBottom ? "bottom" : "right"}` : undefined;
+  // Until the first resize keep the original 38% default capped at 300px (360px below).
+  const reset = useCallback(() => {
+    const element = host.current;
+    if (!element) return;
+    const extent = panelAtBottom ? element.clientHeight : element.clientWidth;
+    const value = Math.min(38, ((panelAtBottom ? 360 : 300) * 100) / extent);
+    split.current?.setLayout({ grid: 100 - value, value });
+  }, [panelAtBottom]);
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (!storageKey || !element) return;
+    const update = () => {
+      try {
+        if (localStorage.getItem(storageKey)) return;
+      } catch {
+        // The splitter also works with storage disabled.
+      }
+      reset();
+    };
+    // Let SplitGroup recalculate its pixel minimums for the new container size first.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [storageKey, reset]);
   return (
-    <div className={clsx(styles.dataView, panelAtBottom && styles.dataViewStacked)}>
-      <div className={styles.dataMain}>
+    <SplitGroup
+      className={styles.dataView}
+      orientation={panelAtBottom ? "vertical" : "horizontal"}
+      storageKey={storageKey}
+      groupRef={split}
+      elementRef={host}
+    >
+      <SplitPanel id="grid" title="Grid" className={styles.dataMain}>
         {searchOpen && (
           <GridSearchBar
             inputRef={searchInput}
@@ -385,6 +453,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
+            onMoveColumn={props.onMoveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
@@ -428,7 +497,7 @@ export function DataView(props: DataViewProps) {
           )}
         </div>
         {props.pager && <div className={styles.pagerDock}>{props.pager}</div>}
-      </div>
+      </SplitPanel>
       {filterAt && (
         <FilterPopup
           anchor={filterAt.anchor}
@@ -448,21 +517,40 @@ export function DataView(props: DataViewProps) {
         />
       )}
       {panel && (
-        <SidePanel
-          panel={panel}
-          onPanelChange={onPanelChange}
-          columns={columns}
-          range={range}
-          value={(r, c) => value(at(r), c)}
-          truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
-          loadFull={
-            props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
-          }
-          editable={!!props.editable && !!props.onEdit && !!range && props.rowState?.(at(range.lead.row)) !== "deleted"}
-          onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
-        />
+        <>
+          <SplitHandle
+            aria-label={tx("Resize value panel")}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              reset();
+            }}
+          />
+          <SplitPanel
+            id="value"
+            title="Value panel"
+            defaultSize="38%"
+            minSize={panelAtBottom ? "120px" : "160px"}
+            maxSize={panelAtBottom ? "60%" : "50%"}
+          >
+            <SidePanel
+              panel={panel}
+              onPanelChange={onPanelChange}
+              columns={columns}
+              range={range}
+              value={(r, c) => value(at(r), c)}
+              truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
+              loadFull={
+                props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
+              }
+              editable={
+                !!props.editable && !!props.onEdit && !!range && props.rowState?.(at(range.lead.row)) !== "deleted"
+              }
+              onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
+            />
+          </SplitPanel>
+        </>
       )}
-    </div>
+    </SplitGroup>
   );
 }
 

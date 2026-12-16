@@ -38,6 +38,10 @@ describe("expression scanning", () => {
     expect(scan("var a = new ArrayList<String>()", "java")).toBe("new ArrayList<String>()");
     expect(scan("val n = user?.name!!", "kotlin")).toBe("user?.name!!");
     expect(scan("print(len(xs))", "python")).toBe("print(len(xs))");
+    expect(scan("x = 𠮷v", "java")).toBe("𠮷v");
+    expect(scan("x = a𠮷", "java")).toBe("a𠮷");
+    expect(scan("x = 吉r`hi`", "typescript")).toBe("`hi`");
+    expect(scan("x = 𠮷r`hi`", "typescript")).toBe("`hi`");
     expect(scan("a + b", "go")).toBe("b");
     expect(scan("  f(", "go")).toBe("");
   });
@@ -116,5 +120,19 @@ describe("postfix target", () => {
         expect(keys).toContain(k);
     }
     expect(postfixTemplatesFor("typescript", new Set(["ts.if"])).some((t) => t.key === "if")).toBe(false);
+  });
+
+  it("puts the user's templates first, for the languages of their group", () => {
+    const custom = [
+      { id: "custom.ts.a", group: "ts", key: "if", description: "mine", body: "when($EXPR$)$END$" },
+      { id: "custom.ts.b", group: "ts", key: "bad key", description: "", body: "$EXPR$" },
+    ];
+    const ts = postfixTemplatesFor("typescriptreact", new Set(), custom);
+    expect(ts.find((t) => t.key === "if")?.description).toBe("mine");
+    expect(ts.some((t) => t.key === "bad key")).toBe(false);
+    expect(postfixTemplatesFor("rust", new Set(), custom).find((t) => t.key === "if")?.id).toBe("rust.if");
+    expect(postfixTemplatesFor("typescript", new Set(["custom.ts.a"]), custom).find((t) => t.key === "if")?.id).toBe(
+      "ts.if",
+    );
   });
 });

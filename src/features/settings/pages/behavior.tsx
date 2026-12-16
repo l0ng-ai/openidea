@@ -6,10 +6,10 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import { shortcutLabel } from "@/platform/keymap";
-import { usePlatform } from "@/platform/platformInfo";
+import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
@@ -18,11 +18,21 @@ import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
-import { ColorSwatches, FormGroup, NumberInput, Row, SearchLabel, Select, Toggle } from "../components/Form";
+import {
+  ColorSwatches,
+  FormGroup,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Select,
+  SettingToggle,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
+  TREE_STICKY_MAX_ROWS,
   type Antialiasing,
   type BackgroundImageAnchor,
   type BackgroundImageFill,
@@ -44,17 +54,26 @@ import type { PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
-import { BUILTIN_THEMES, useContributedIconThemes, useContributedSchemes } from "@/platform/themes";
+import {
+  BUILTIN_THEMES,
+  useContributedIconThemes,
+  useContributedSchemes,
+  useContributedThemes,
+} from "@/platform/themes";
 import {
   currentThemeChoice,
   originDetail,
+  prefersLight,
   previewTheme,
+  resolveThemeChoice,
   schemeSelectOptions,
+  subscribeScheme,
   themeSelectOptions,
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
+import { effectiveBackgroundImage, effectiveGlass, type GlassSettingsValid } from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -387,13 +406,75 @@ function ProjectColorsOption() {
   );
 }
 
+/**
+ * The sticky folders switch and the most folders the stack holds.
+ */
+function TreeStickyOption() {
+  const [on, setOn] = useSetting<boolean>("appearance.treeStickyScroll");
+  const [maxRows, setMaxRows] = useSetting<number>("appearance.treeStickyScrollMaxRows");
+  const id = useId();
+  return (
+    <>
+      <Toggle
+        label="Show sticky folders while scrolling"
+        hint="Folders that contain the top row stay pinned in the Project view"
+        checked={on}
+        onChange={setOn}
+      />
+      <Indented>
+        <Row label="Maximum number of folders" htmlFor={id} disabled={!on}>
+          <NumberInput
+            id={id}
+            value={maxRows}
+            min={TREE_STICKY_MAX_ROWS.min}
+            max={TREE_STICKY_MAX_ROWS.max}
+            integer
+            disabled={!on}
+            aria-label="Maximum number of folders"
+            onChange={setMaxRows}
+          />
+        </Row>
+      </Indented>
+    </>
+  );
+}
+
+/** The project window switchers side by side: the top tab row and the left sidebar rail. */
+function ProjectWindowToggles() {
+  return (
+    <Grid
+      left={<BoundToggle k="appearance.showProjectTabs" label="Show project window tabs" />}
+      right={<BoundToggle k="appearance.showProjectWindowRail" label="Show open project windows in the sidebar" />}
+    />
+  );
+}
+
+/** Only macOS returns the last window to Welcome; on Windows and Linux closing it exits the app. */
+function CloseWithoutWelcomeOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.closeWithoutWelcome"
+      label="Close the window instead of showing the Welcome screen"
+      hint="When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock."
+    />
+  );
+}
+
 function UiOptionsGrid() {
+  const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
   return (
     <Grid
       left={
         <>
           <BoundToggle k="appearance.compactMode" label="Compact mode" hint="UI elements take up less screen space" />
           <BoundToggle k="appearance.fullPathInTitle" label="Always show full path in window header" />
+          <BoundToggle
+            k="appearance.projectTabsFitNames"
+            label="Size project tabs to their names"
+            hint="Project tabs of a window group no longer share the row equally"
+          />
           <ProjectColorsOption />
         </>
       }
@@ -409,7 +490,9 @@ function UiOptionsGrid() {
             label="Use smaller indents in trees"
             hint="Project, Structure, Commit and other tool window trees indent less per level"
           />
+          <TreeStickyOption />
           <BoundToggle k="appearance.menuIcons" label="Display icons in menu items" />
+          {supportsMnemonics && <BoundToggle k="appearance.menuMnemonics" label="Enable mnemonics in menu" />}
           <BoundToggle
             k="appearance.mainMenuAlt"
             label="Open main menu with a lone Alt press"
@@ -421,15 +504,24 @@ function UiOptionsGrid() {
   );
 }
 
+/** Smooth scrolling's hint; on Wayland WebKitGTK 2.54+ animates wheel scrolling itself and ignores the setting. */
+export function smoothScrollingHint(wayland: boolean, webkitVersion: string | null): string {
+  if (wayland && webkitGtkAtLeast(webkitVersion, 2, 54))
+    return "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.";
+  return "Animates each mouse wheel step. Turn it off if scrolling stutters";
+}
+
 /** Linux (with desktop) only: WebKitGTK's wheel animation */
 function SmoothScrollingRow() {
   const linux = usePlatform((s) => s.os === "linux");
+  const wayland = usePlatform((s) => s.wayland);
+  const webkitVersion = usePlatform((s) => s.webkitVersion);
   if (!isTauri() || !linux) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"
       label="Smooth scrolling"
-      hint="Animates each mouse wheel step. Turn it off if scrolling stutters"
+      hint={smoothScrollingHint(wayland, webkitVersion)}
     />
   );
 }
@@ -491,27 +583,39 @@ const ANCHOR_OPTIONS: SelectOption<BackgroundImageAnchor>[] = [
   { value: "bottom-right", label: "Bottom right" },
 ];
 
+const SCOPE_OPTIONS: readonly { value: BackgroundImageValid["scope"]; label: string }[] = [
+  { value: "surfaces", label: "Editor and tool windows" },
+  { value: "window", label: "Entire window" },
+];
+
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
 
 /** Appearance › Background Image: an image shown through the project window. */
 function BackgroundImageRows() {
   const [bg, setBg] = useSetting<BackgroundImageValid>("appearance.backgroundImage");
   const set = (patch: Partial<BackgroundImageValid>) => setBg({ ...bg, ...patch });
+  // Without an image of the user's own, the selected theme's shows, with its own opacity, fill and anchor.
+  const themeId = useStagedThemeChoice();
+  const theme = useContributedThemes((s) => s.themes.find((t) => t.id === themeId));
+  const fromTheme = !bg.path && !!theme?.backgroundImage;
+  const image = effectiveBackgroundImage(bg, theme?.backgroundImage);
   const id = useId();
   const tr = useTx();
   const [preview, setPreview] = useState<{ path: string; url?: string; error?: string } | null>(null);
   useEffect(() => {
-    if (!bg.path || !isTauri()) return;
+    const path = image.path;
+    if (!path || !isTauri()) return;
     let live = true;
-    call(commands.fsReadImage(bg.path)).then(
-      (url) => live && setPreview({ path: bg.path, url }),
-      (e: unknown) => live && setPreview({ path: bg.path, error: e instanceof Error ? e.message : String(e) }),
+    call(commands.fsReadImage(path)).then(
+      (url) => live && setPreview({ path, url }),
+      (e: unknown) => live && setPreview({ path, error: e instanceof Error ? e.message : String(e) }),
     );
     return () => {
       live = false;
     };
-  }, [bg.path]);
-  const shown = preview?.path === bg.path ? preview : null;
+  }, [image.path]);
+  const shown = preview?.path === image.path ? preview : null;
+  const name = theme?.label ?? "";
   const browse = async () => {
     const { open } = await import("@/platform/dialog");
     const picked = await open({
@@ -523,15 +627,20 @@ function BackgroundImageRows() {
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (path) set({ path });
   };
-  const off = !bg.path;
+  const off = !image.path;
+  const hint = shown?.error
+    ? tr`Cannot load the image: ${shown.error}`
+    : fromTheme
+      ? tr("Choose an image to use your own instead")
+      : undefined;
   return (
     <>
-      <Row label="Image" htmlFor={id} hint={shown?.error ? tr`Cannot load the image: ${shown.error}` : undefined}>
+      <Row label="Image" htmlFor={id} hint={hint}>
         <Input
           id={id}
           className={styles.pathInput}
           value={bg.path}
-          placeholder={tr("None")}
+          placeholder={fromTheme ? tr`From the theme ${name}` : tr("None")}
           onChange={(e) => set({ path: e.target.value })}
         />
         <IconButton
@@ -547,34 +656,126 @@ function BackgroundImageRows() {
       <Indented>
         <Row label="Opacity">
           <NumberInput
-            value={bg.opacity}
+            value={image.opacity}
             min={0}
             max={100}
             integer
             unit="%"
-            disabled={off}
+            disabled={off || fromTheme}
             aria-label="Opacity"
             onChange={(opacity) => set({ opacity })}
           />
         </Row>
         <Row label="Fill">
           <Select
-            value={bg.fill}
+            value={image.fill}
             options={FILL_OPTIONS}
-            disabled={off}
+            disabled={off || fromTheme}
             onChange={(fill) => set({ fill })}
             aria-label="Fill"
           />
         </Row>
         <Row label="Anchor">
           <Select
-            value={bg.anchor}
+            value={image.anchor}
             options={ANCHOR_OPTIONS}
-            disabled={off}
+            disabled={off || fromTheme}
             onChange={(anchor) => set({ anchor })}
             aria-label="Anchor"
           />
         </Row>
+        <Row label="Apply to">
+          <Select
+            value={bg.scope}
+            options={SCOPE_OPTIONS}
+            disabled={off}
+            onChange={(scope) => set({ scope })}
+            aria-label="Apply to"
+          />
+        </Row>
+      </Indented>
+      <GlassRows disabled={off} />
+    </>
+  );
+}
+
+/** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
+function useStagedThemeChoice() {
+  const [theme] = useSetting<string>("appearance.theme");
+  const [syncWithOs] = useSetting<boolean>("appearance.syncWithOs");
+  const [preferredLightTheme] = useSetting<string>("appearance.preferredLightTheme");
+  const [preferredDarkTheme] = useSetting<string>("appearance.preferredDarkTheme");
+  const systemLight = useSyncExternalStore(subscribeScheme, prefersLight, () => false);
+  return resolveThemeChoice({ theme, syncWithOs, preferredLightTheme, preferredDarkTheme }, systemLight);
+}
+
+/** Appearance › Background Image › Glass: translucent, blurred surfaces over the image. */
+function GlassRows({ disabled }: { disabled: boolean }) {
+  // Unset (`null`), the selected theme's glass applies; the first edit makes it the user's own.
+  const [own, setGlass] = useSetting<GlassSettingsValid | null>("appearance.glass");
+  const themeId = useStagedThemeChoice();
+  const themeGlass = useContributedThemes((s) => s.themes.find((t) => t.id === themeId)?.glass);
+  const glass = effectiveGlass(own, themeGlass);
+  const set = (patch: Partial<GlassSettingsValid>) => setGlass({ ...glass, ...patch });
+  const off = disabled || !glass.enabled;
+  const percent = (label: string, value: number, min: number, max: number, apply: (v: number) => void) => (
+    <Row label={label}>
+      <NumberInput
+        value={value}
+        min={min}
+        max={max}
+        integer
+        unit="%"
+        disabled={off}
+        aria-label={label}
+        onChange={apply}
+      />
+    </Row>
+  );
+  return (
+    <>
+      <Toggle
+        label="Glass surfaces"
+        hint={
+          disabled && themeGlass?.enabled
+            ? "The theme uses glass surfaces: choose an image to show them"
+            : "Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        }
+        checked={glass.enabled}
+        disabled={disabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      <Indented>
+        {percent("Surface opacity", glass.uiSolidity, 0, 100, (uiSolidity) => set({ uiSolidity }))}
+        {percent("Popup opacity", glass.popupSolidity, 0, 100, (popupSolidity) => set({ popupSolidity }))}
+        <Row label="Blur">
+          <NumberInput
+            value={glass.blur}
+            min={0}
+            max={40}
+            integer
+            unit="px"
+            disabled={off}
+            aria-label="Blur"
+            onChange={(blur) => set({ blur })}
+          />
+        </Row>
+        {percent("Saturation", glass.saturation, 100, 300, (saturation) => set({ saturation }))}
+        {themeGlass && own && (
+          <div>
+            <Button
+              size="small"
+              onClick={(e) => {
+                // The button goes away: keep focus in the group, on the Glass surfaces checkbox above it.
+                const group = e.currentTarget.parentElement?.parentElement;
+                group?.previousElementSibling?.querySelector<HTMLInputElement>("input")?.focus();
+                setGlass(null);
+              }}
+            >
+              Use theme defaults
+            </Button>
+          </div>
+        )}
       </Indented>
     </>
   );
@@ -610,6 +811,11 @@ function ToolWindowsGrid() {
             k="appearance.toggleToolWindowsOnShortcut"
             label="Hide open tool windows on shortcut"
             hint="Off, a shortcut focuses an unfocused tool window before hiding it"
+          />
+          <BoundToggle
+            k="appearance.toolWindowOpenIn"
+            label="Choose where tool windows open"
+            hint="Adds Open In to a stripe button's menu; off, a tool window opens where its button is"
           />
         </>
       }
@@ -1002,7 +1208,19 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           {
             kind: "custom",
             label: "Image",
-            keywords: ["Background image", "wallpaper", "Opacity", "Fill", "Anchor", "Scale", "Tile"],
+            keywords: [
+              "Background image",
+              "wallpaper",
+              "Opacity",
+              "Fill",
+              "Anchor",
+              "Scale",
+              "Tile",
+              "Glass surfaces",
+              "translucent",
+              "blur",
+              "Saturation",
+            ],
             component: BackgroundImageRows,
           },
         ],
@@ -1031,6 +1249,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         options: [
           { kind: "toggle", key: "appearance.showMainToolbar", label: "Show main toolbar" },
           { kind: "toggle", key: "appearance.showStatusBar", label: "Show status bar" },
+          {
+            kind: "custom",
+            label: "Show project window tabs",
+            keywords: ["Show open project windows in the sidebar"],
+            component: ProjectWindowToggles,
+          },
           { kind: "select", key: "appearance.navigationBar", label: "Navigation bar", options: NAV_BAR_OPTIONS },
           {
             kind: "custom",
@@ -1047,8 +1271,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Project color strength",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
+              "Enable mnemonics in menu",
               "Use smaller indents in trees",
               "tree indent",
+              "Show sticky folders while scrolling",
+              "Maximum number of folders",
             ],
             component: UiOptionsGrid,
           },
@@ -1084,6 +1311,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Widescreen tool window layout",
               "Remember size for each tool window",
               "Hide open tool windows on shortcut",
+              "Choose where tool windows open",
               "stripes",
             ],
             component: ToolWindowsGrid,
@@ -1219,10 +1447,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Exit",
         options: [
           {
-            kind: "toggle",
-            key: "general.closeWithoutWelcome",
+            kind: "custom",
             label: "Close the window instead of showing the Welcome screen",
-            hint: "When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.",
+            component: CloseWithoutWelcomeOption,
           },
           {
             kind: "toggle",

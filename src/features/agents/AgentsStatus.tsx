@@ -11,15 +11,16 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "./automationsModel";
-import { isInterrupted } from "./model";
+import { backgroundTaskIcon, hasBackgroundTasks, isInterrupted } from "./model";
 import { openTask, useAgents } from "./store";
+import { useListedTasks } from "./storeState";
 import styles from "./Agents.module.css";
 import autoStyles from "./Automations.module.css";
 
 export function AgentsStatus() {
   useAutomationsSync();
   const tx = useTx();
-  const tasks = useAgents((s) => s.tasks);
+  const tasks = useListedTasks();
   const unread = useAgents((s) => s.unread);
   const host = useAutomations((s) => s.snapshot.host);
   const schedulerBtnRef = useRef<HTMLButtonElement>(null);
@@ -30,12 +31,17 @@ export function AgentsStatus() {
   const input = list.filter((t) => t.status === "needsInput");
   const interrupted = list.filter(isInterrupted).sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
   const running = list.filter((t) => t.status === "running" || t.status === "starting").length;
-  const hasTasks = !!(input.length || interrupted.length || running || unseen.length);
+  const background = list.filter((t) => t.status === "ready" && hasBackgroundTasks(t));
+  const hasTasks = !!(input.length || interrupted.length || running || background.length || unseen.length);
   const hasSchedules = host.activeSchedules > 0 || host.unreadRuns > 0 || host.needsInputRuns > 0;
   if (!hasTasks && !hasSchedules) return null;
 
   const target =
-    input[0] ?? interrupted[0] ?? unseen[0] ?? list.find((t) => t.status === "running" || t.status === "starting");
+    input[0] ??
+    interrupted[0] ??
+    unseen[0] ??
+    list.find((t) => t.status === "running" || t.status === "starting") ??
+    background[0];
 
   return (
     <>
@@ -57,6 +63,12 @@ export function AgentsStatus() {
             <span className={styles.statusPart}>
               <Spinner size={10} />
               {running} <T>running</T>
+            </span>
+          )}
+          {background.length > 0 && (
+            <span className={styles.statusPart} title={tx("Running in the background")}>
+              <Icon name={backgroundTaskIcon(background[0]!)} size={13} />
+              {background.length} <T>in background</T>
             </span>
           )}
           {unseen.length > 0 && (

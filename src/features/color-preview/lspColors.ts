@@ -22,7 +22,7 @@ import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppea
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, type DocumentColor } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { colorGutter, colorMarkers, limitSwatches, lineSwatches, parseUpTo } from "./gutter";
+import { PARSE_BUDGET_MS, colorGutter, colorMarkers, limitSwatches, lineSwatches, parseUpTo } from "./gutter";
 import { pluginSwatches } from "./pluginColors";
 import { ProviderSwatch, mapColors } from "./providerSwatch";
 import styles from "./ColorPreview.module.css";
@@ -40,9 +40,6 @@ const colors = StateField.define<DocumentColor[]>({
 function colorsShown(state: EditorState, settings?: unknown): boolean {
   return gutterIconsOn(state, "colors", editorPrefs(settings));
 }
-
-/** How long checking a server's answer may parse the document up to its last color. */
-const PARSE_BUDGET_MS = 200;
 
 /**
  * The server colors without a built-in swatch for the same text, one per range when several

@@ -30,6 +30,8 @@ export interface SemanticToken {
   from: number;
   doc: Text;
   tree: Tree | undefined;
+  /** Set by the hook: whether the token is a local for rainbow colouring, overriding `isLocal`. */
+  local?: boolean;
 }
 
 /** Documentation of a language construct that has no source declaration. */
@@ -63,6 +65,7 @@ export interface LanguageSemantics {
     tree: Tree,
     doc: Text,
     windows: ReadonlyArray<{ from: number; to: number }>,
+    rainbow?: (name: string) => string,
   ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
   rangesReach?: number;
@@ -70,6 +73,8 @@ export interface LanguageSemantics {
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */
   isLocal?(token: Pick<SemanticToken, "type" | "modifiers" | "kind">): boolean;
+  /** Display the leading signature in Quick Documentation without changing the server response. */
+  formatDocSignature?(text: string): string;
   /** Documentation of the language construct called at `pos`, if there is one. */
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */

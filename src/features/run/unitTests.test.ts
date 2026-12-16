@@ -3,13 +3,15 @@ import type { DotnetTestDiscovery, RunConfig } from "@/platform/ipc";
 
 const discovery = vi.hoisted(() => new Map<string, DotnetTestDiscovery>());
 const executed = vi.hoisted(() => [] as Array<{ id: string; arg: unknown }>);
+const refreshes = vi.hoisted(() => [] as boolean[]);
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
     ...real,
     commands: {
       ...real.commands,
-      runDotnetDiscoverTests: async (project: string) => {
+      runDotnetDiscoverTests: async (project: string, _framework: string, refresh: boolean) => {
+        refreshes.push(refresh);
         const found = discovery.get(project);
         return found ? { status: "ok", data: found } : { status: "error", error: { kind: "invalid", message: "no" } };
       },
@@ -69,6 +71,7 @@ const names = (nodes: readonly { name: string; children: readonly unknown[] }[])
 beforeEach(() => {
   resetUnitTests();
   executed.length = 0;
+  refreshes.length = 0;
   discovery.clear();
   discovery.set(XUNIT, {
     targetPath: DLL,
@@ -125,6 +128,13 @@ describe("unit tests tree", () => {
         ],
       },
     ]);
+  });
+
+  it("builds the projects only on Refresh; otherwise unchanged assemblies keep their listing (#9160)", async () => {
+    await discover();
+    expect(refreshes).toEqual([false, false]);
+    await discover(true);
+    expect(refreshes).toEqual([false, false, true, true]);
   });
 
   it("runs a node's tests only, one run per project", async () => {

@@ -91,6 +91,14 @@ export function rememberSearch(kind: "find" | "replace", text: string) {
   save(projectKey(HISTORY_KEYS[kind]), [text, ...searchHistory(kind).filter((x) => x !== text)].slice(0, MAX_HISTORY));
 }
 
+export function clearSearchHistory(kind: "find" | "replace") {
+  try {
+    globalThis.localStorage?.removeItem(projectKey(HISTORY_KEYS[kind]));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 /**
  * A user-defined scope: a name and an IDEA-style pattern
  * (`file:src//*.ts&&!file:*test*`), matched by the backend (`SearchScope::Pattern`).

@@ -36,9 +36,9 @@
   font-family: var(--font-mono);
   color: var(--accent);
 }
+/* The preview is a box of its own outside the list's. */
 .withPreview {
-  flex-direction: row;
-  min-width: 0;
+  overflow: visible;
 }
 .listMain {
   display: flex;
@@ -47,8 +47,13 @@
   flex: none;
 }
 .withPreview .listMain {
-  flex: 1 1 320px;
-  min-width: 300px;
+  flex-shrink: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.withPreview .listBody {
+  flex-shrink: 1;
   min-height: 0;
 }
 .mnemonic {
@@ -59,39 +64,50 @@
   color: var(--fg-subtle);
   text-align: right;
 }
+/* Placed from the list's padding box: 1px is its border. Below the caret both share the top edge, above it the bottom one. */
 .previewPanel {
-  flex: 0 1 var(--list-preview-width);
-  min-width: 300px;
-  min-height: 60px;
-  max-height: 300px;
+  --beside-list: calc(100% + 1px + var(--space-1));
+  position: absolute;
+  top: -1px;
   overflow: auto;
-  border-left: 1px solid var(--border-popup);
   background: var(--bg-popup-inline, var(--bg-elev));
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup-large, 10px);
+  box-shadow: var(--shadow-popup);
 }
-.previewLeft {
-  flex-direction: row-reverse;
+.previewPanel > .previewContent {
+  background: none;
 }
-.previewLeft .previewPanel {
-  border-left: 0;
-  border-right: 1px solid var(--border-popup);
+.previewAbove {
+  top: auto;
+  bottom: -1px;
 }
-.previewBelow {
-  flex-direction: column;
+.preview-right {
+  left: var(--beside-list);
 }
-.previewBelow .listMain {
-  flex: 0 1 auto;
-  min-width: 0;
+.preview-left {
+  right: var(--beside-list);
 }
-.previewBelow .previewPanel {
-  flex: 0 1 auto;
-  min-width: 0;
-  min-height: 0;
-  max-height: min(300px, 40vh);
-  border-left: 0;
-  border-top: 1px solid var(--border-popup);
+.preview-stacked {
+  left: -1px;
+  top: var(--beside-list);
 }
-.previewBelow .previewPanel[aria-busy] {
-  height: 60px;
+.preview-stacked.previewAbove {
+  top: auto;
+  bottom: var(--beside-list);
+}
+.previewLoading {
+  display: flex;
+  justify-content: flex-end;
+}
+.previewLoading > svg {
+  flex: none;
+  margin: var(--space-2);
+}
+.overPreview {
+  position: sticky;
+  top: 0;
+  height: 0;
 }
 .previewText {
   padding: 8px 10px;
@@ -134,6 +150,18 @@
 .centeredList,
 .targetPopup {
   min-width: min(360px, 90vw);
+}
+.targetPopup:not([data-resized]) {
+  width: var(--list-width);
+}
+.listPopup[data-resized] {
+  min-width: 0;
+  max-width: calc(100vw - 12px);
+}
+.listPopup[data-resized] .listMain,
+.listPopup[data-resized] .listBody {
+  flex: 1 1 0;
+  min-height: 0;
 }
 .centeredList .listMain,
 .centeredList .listBody,
@@ -236,6 +264,10 @@
 .targetPath {
   max-width: 44%;
   direction: rtl;
+}
+/* Beyond the 720 px default cap, give extra width to the path while keeping ~390 px for the symbol. */
+.targetPopup[data-resized] .targetPath {
+  max-width: max(44%, calc(100% - 390px));
 }
 .shortcut {
   flex: none;
@@ -796,4 +828,13 @@
   max-height: 280px;
   overflow: auto;
   overflow-wrap: anywhere;
+}
+
+:global(:root[data-form-factor="phone"]) .subArrow {
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+}
+:global(:root[data-form-factor="phone"]) .shortcut,
+:global(:root[data-form-factor="phone"]) .mnemonic {
+  display: none;
 }

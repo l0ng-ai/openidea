@@ -1,0 +1,8 @@
+id = "shaderlab"
+name = "ShaderLab"
+extensions = ["shader"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+# Unity's shader format; its HLSLPROGRAM / CGPROGRAM blocks are highlighted as HLSL.
+ui-mode = "ShaderLab"

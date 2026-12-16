@@ -12,7 +12,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
@@ -20,6 +19,7 @@ import {
 import clsx from "clsx";
 import type { View, ViewEvent, ViewField, ViewTable, ViewTreeItem, Viewport } from "@/bindings";
 import { isTauri } from "@/platform/ipc";
+import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import {
   Checkbox,
@@ -37,8 +37,14 @@ import {
   type MenuItem,
 } from "@/ui";
 import { pluginsBackend, webSchemeUrl } from "../backend";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { FRAME_HOST_PATH, FRAME_TAG, frameDocument, frameTheme, frameThemeMessage } from "./frame";
+import {
+  FRAME_HOST_PATH,
+  FRAME_TAG,
+  frameDocument,
+  frameTheme,
+  frameThemeMessage,
+  useFrameThemeUpdates,
+} from "./frame";
 import { localizeView, usePluginT } from "../pluginText";
 import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
 import { ServicePane } from "./ServicePane";
@@ -66,6 +72,16 @@ const ROW_HEIGHT = 24;
 
 /** Each rendered view root → its item menu, read when a command runs from a shortcut. */
 const viewMenus = new WeakMap<Element, (key: string) => MenuItem[]>();
+
+export function viewItemProps(pluginId: string, itemMenu: PluginViewProps["itemMenu"], selected?: string) {
+  return {
+    ref: (el: HTMLDivElement | null) => {
+      if (el && itemMenu) viewMenus.set(el, itemMenu);
+    },
+    "data-plugin-view": pluginId,
+    "data-selected-key": selected,
+  };
+}
 
 const offers = (items: MenuItem[], action: string): boolean =>
   items.some((i) =>
@@ -188,15 +204,7 @@ function PluginViewContent({
   // (`focusedViewItem`); only a key the view still shows.
   const currentKey = selection && items?.some((i) => i.key === selection.key) ? selection.key : undefined;
   return (
-    <div
-      ref={(el) => {
-        if (el && itemMenu) viewMenus.set(el, itemMenu);
-      }}
-      className={styles.view}
-      aria-label={label}
-      data-plugin-view={pluginId}
-      data-selected-key={currentKey}
-    >
+    <div {...viewItemProps(pluginId, itemMenu, currentKey)} className={styles.view} aria-label={label}>
       {content.toolbar.length > 0 && (
         <div className={styles.toolbar} role="toolbar">
           {content.toolbar.map((b) =>
@@ -374,7 +382,7 @@ export function treeNodes(items: readonly ViewTreeItem[]): TreeNode[] {
   return roots;
 }
 
-function openItemMenu(
+export function openItemMenu(
   e: ReactMouseEvent | MouseEvent,
   itemMenu: ((key: string) => MenuItem[]) | undefined,
   key: string,
@@ -753,30 +761,23 @@ function HtmlBody({
   // In the app the document is written into a page of the plugin scheme: a `srcdoc` frame
   // would inherit the workbench's CSP, which blocks the document's inline scripts.
   const host = isTauri() ? webSchemeUrl(FRAME_HOST_PATH) : null;
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
-  const postTheme = useCallback(
-    () => frame.current?.contentWindow?.postMessage(frameThemeMessage(frameTheme()), "*"),
-    [],
-  );
-  useEffect(postTheme, [theme, postTheme]);
+  const postTheme = useCallback(() => postToFrame(frame.current, frameThemeMessage(frameTheme())), []);
+  useFrameThemeUpdates(postTheme);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow) return;
       const data = e.data as { tag?: unknown; text?: unknown; ready?: unknown } | null;
       if (data?.tag !== FRAME_TAG) return;
-      if (data.ready === true) frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, document: doc }, "*");
+      if (data.ready === true) postToFrame(frame.current, { tag: FRAME_TAG, document: doc });
       else if (typeof data.text === "string") send({ kind: "message", text: data.text });
     };
-    window.addEventListener("message", onMessage);
-    const off = onViewMessage(
-      pluginId,
-      view,
-      (text) => frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
-      { frame: true },
-    );
+    const stopMessages = bindFrameMessages(() => frame.current, onMessage);
+    const off = onViewMessage(pluginId, view, (text) => postToFrame(frame.current, { tag: FRAME_TAG, text }), {
+      frame: true,
+    });
     return () => {
-      window.removeEventListener("message", onMessage);
+      stopMessages();
       off();
     };
   }, [pluginId, view, send, doc]);

@@ -1,0 +1,7 @@
+{
+  "default": "openidea-mobile.svg",
+  "bg_color": "#141839",
+  "android_bg": "openidea-android-background.svg",
+  "android_fg": "openidea-android-foreground.svg",
+  "android_fg_scale": 100
+}

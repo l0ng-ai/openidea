@@ -40,6 +40,30 @@ test("Compare With… compares against a file picked in the browser", async ({ w
   await expect(tabs.getByRole("tab", { name: /other\.md/ })).toBeVisible({ timeout: 15_000 });
 });
 
+test("Compare Files keeps the tab title in pane order when swapping sides", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backend = "/src/editor/core/backend.ts";
+    const { files } = (await import(/* @vite-ignore */ backend)).docBackend();
+    const paths = ["/dev/acme-api/first.txt", "/dev/acme-api/second.txt"];
+    files.set(paths[0], "first file\n");
+    files.set(paths[1], "second file\n");
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("diff.compareFiles", paths);
+  });
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { selected: true });
+  const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
+  const swap = toolbar.getByRole("button", { name: "Swap Sides", exact: true });
+  const left = toolbar.locator("..").locator(".cm-content").first();
+  await expect(tab).toHaveAccessibleName("first.txt ↔ second.txt");
+  await expect(left).toContainText("first file");
+  await swap.click();
+  await expect(left).toContainText("second file");
+  await expect(tab).toHaveAccessibleName("second.txt ↔ first.txt");
+  await swap.click();
+  await expect(left).toContainText("first file");
+  await expect(tab).toHaveAccessibleName("first.txt ↔ second.txt");
+});
+
 for (const fragment of [false, true]) {
   test(`clipboard comparison labels the ${fragment ? "selection" : "file"} and its origin`, async ({
     workbench: page,
@@ -75,6 +99,10 @@ for (const fragment of [false, true]) {
     await expect(caption.getByText("src", { exact: true })).toHaveCSS("font-size", "12px");
     const sides = viewer.locator(".cm-content");
     await expect(sides.first()).toContainText("const estimate = 3;");
+    // The clipboard text is editable, so changes apply toward it too (<<), as in Compare Files.
+    await expect(sides.first()).toHaveAttribute("contenteditable", "true");
+    const applyLeft = viewer.getByTitle("Apply change to the left (‹‹‹ Replace)").first();
+    await expect(applyLeft).toBeVisible();
     await expect(sides.last()).toContainText("const estimate = 4;");
     const remainingLine = sides.last().getByText("const total =", { exact: false });
     if (fragment) await expect(remainingLine).toBeHidden();
@@ -83,9 +111,18 @@ for (const fragment of [false, true]) {
     const title = `Clipboard ↔ estimate.ts${fragment ? " (selection)" : ""}`;
     await expect(tabs.getByRole("tab", { name: title, exact: true })).toBeVisible();
 
+    if (fragment) {
+      await applyLeft.click();
+      await expect(sides.first()).toContainText("const estimate = 4;");
+    } else {
+      await expect(sides.last()).toHaveAttribute("contenteditable", "true");
+      await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
+      await expect(sides.last()).toContainText("const estimate = 3;");
+    }
     await toolbar.getByRole("button", { name: "Swap Sides", exact: true }).click();
     await expect(caption).toBeVisible();
     expect((await caption.boundingBox())!.x).toBeLessThan((await clipboard.boundingBox())!.x);
+    await expect(sides.last()).toContainText(fragment ? "const estimate = 4;" : "const estimate = 3;");
     await toolbar.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
     await expect(viewer.getByTitle(`${file} src → From Clipboard`, { exact: true })).toBeVisible();

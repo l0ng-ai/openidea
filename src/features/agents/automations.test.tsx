@@ -9,10 +9,13 @@ import type {
   AutomationSnapshot_Serialize,
 } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { closeSettings, openSettings, useSettingsDialog } from "@/features/settings/model/staging";
 import feedbackStyles from "@/ui/Feedback.module.css";
-import { automationRunTone } from "./model";
+import { maybeEditorService, provideEditorService, type EditorService } from "@/workbench/contributions";
+import { AUTOMATIONS_KEY, AUTOMATIONS_KIND, automationRunTone } from "./model";
 import { AutomationDialog } from "./AutomationDialog";
 import { AutomationsEditor } from "./AutomationsEditor";
+import { AutomationsSettingsPage } from "./AutomationsSettingsPage";
 import { useAgents } from "./store";
 import {
   EMPTY_AUTOMATION_SNAPSHOT,
@@ -383,6 +386,28 @@ describe("Agent Automations model & UI", () => {
     expect(automatedTaskVisible(autoArchived, unread, "all", latest)).toBe(true);
     expect(automatedTaskVisible(autoNeedsInput, unread, "hidden", latest)).toBe(false);
     expect(automatedTaskVisible(sameTaskRead, unread, "hidden", latest)).toBe(false);
+  });
+
+  it("previews Markdown without loading embedded media or changing the prompt source", async () => {
+    const { backend } = makeMockBackend();
+    const prompt =
+      "    keep this indentation\n\n## Summary\n\n- Read `NOTES.md`  \n- ![status](https://example.com/status)\n";
+    render(<AutomationDialog backend={backend} />);
+    openAutomationDialog({ prefillName: "Daily notes", prefillPrompt: prompt });
+    fireEvent.click(await screen.findByRole("radio", { name: "Preview" }));
+    const preview = within(screen.getByRole("document", { name: "Prompt preview" }));
+    expect(await preview.findByRole("heading", { name: "Summary" })).toBeVisible();
+    expect(preview.getByText("NOTES.md").tagName).toBe("CODE");
+    expect(preview.queryByRole("img")).toBeNull();
+    expect(backend.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: "Edit" }));
+    expect(screen.getByLabelText("Prompt Instructions")).toHaveValue(prompt);
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: { text: prompt, files: [], images: [] } }),
+      ),
+    );
   });
 
   it("creates, runs, pauses, imports, and marks runs as read in AutomationsEditor + AutomationDialog", async () => {
@@ -1036,5 +1061,31 @@ describe("Agent Automations model & UI", () => {
     scrollBody.scrollTop = 240;
     setAutomationsTab("runs");
     await waitFor(() => expect(scrollBody.scrollTop).toBe(0));
+  });
+
+  it("opens Agent Automations before closing Settings from AutomationsSettingsPage", async () => {
+    let resolveOpen!: () => void;
+    const openInput = vi.fn(() => new Promise<void>((resolve) => (resolveOpen = resolve)));
+    const previous = maybeEditorService();
+    provideEditorService({ openInput } as unknown as EditorService);
+    openSettings("agents.automations");
+    try {
+      const { backend } = makeMockBackend();
+      render(<AutomationsSettingsPage backend={backend} />);
+      fireEvent.click(screen.getByRole("button", { name: "Open Automations" }));
+
+      expect(openInput).toHaveBeenCalledWith({
+        kind: AUTOMATIONS_KIND,
+        key: AUTOMATIONS_KEY,
+        data: {},
+      });
+      // Settings must wait for openInput (cross-window IPC in native Settings) before closing.
+      expect(useSettingsDialog.getState().open).toBe(true);
+      resolveOpen();
+      await waitFor(() => expect(useSettingsDialog.getState().open).toBe(false));
+    } finally {
+      closeSettings();
+      provideEditorService(previous);
+    }
   });
 });

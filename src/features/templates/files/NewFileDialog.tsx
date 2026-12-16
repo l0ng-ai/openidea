@@ -8,7 +8,8 @@ import { notifications } from "@/workbench/contributions";
 import { Dialog, Icon, Input, List, listNavigate } from "@/ui";
 import { createFromTemplate, packageFor, packageStyleFor } from "./create";
 import { planFile, withKind, type FileTemplate } from "./model";
-import { useFileTemplates } from "./store";
+import { availableFileTemplates, useFileTemplates } from "./store";
+import { templateIcon } from "./icon";
 import styles from "./NewFileDialog.module.css";
 import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
 
@@ -34,11 +35,12 @@ const close = () => useNewFile.setState({ request: null });
 export function NewFileDialogHost() {
   const { request, seq } = useNewFile();
   const templates = useFileTemplates((s) => s.templates);
-  const enabled = useMemo(() => templates.filter((t) => t.enabled !== false), [templates]);
+  const unity = useProject((s) => !!s.project?.unity);
+  const enabled = useMemo(() => availableFileTemplates(templates, unity), [templates, unity]);
   const [picked, setPicked] = useState<{ seq: number; id: string } | null>(null);
   if (!request) return null;
   const id = request.templateId ?? (picked?.seq === seq ? picked.id : undefined);
-  const template = request.template ?? (id ? templates.find((t) => t.id === id) : undefined);
+  const template = request.template ?? (id ? enabled.find((t) => t.id === id) : undefined);
   if (template)
     return (
       <NameStep
@@ -97,7 +99,7 @@ function TemplateStep({
           aria-label="File templates"
           renderItem={(t) => (
             <span className={styles.templateRow}>
-              <Icon name={t.icon} size={16} className={styles.icon} />
+              <Icon name={templateIcon(t)} size={16} className={styles.icon} />
               {tx(t.name)}
             </span>
           )}
@@ -249,7 +251,7 @@ function NameStep({
       <div className={styles.form}>
         {template.fileName === undefined && (
           <div className={hasVariables ? undefined : styles.nameField}>
-            {!hasVariables && <Icon name={template.icon} size={16} className={styles.icon} />}
+            {!hasVariables && <Icon name={templateIcon(template)} size={16} className={styles.icon} />}
             <Input
               className={styles.nameInput}
               variant={hasVariables ? "framed" : "bare"}
@@ -301,7 +303,7 @@ function NameStep({
               }}
               renderItem={(k) => (
                 <>
-                  <Icon name={template.icon} size={16} className={styles.icon} />
+                  <Icon name={k.icon ?? templateIcon(template)} size={16} className={styles.icon} />
                   <span className={styles.kindLabel}>{tx(k.label)}</span>
                 </>
               )}

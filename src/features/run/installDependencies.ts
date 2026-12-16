@@ -1,9 +1,9 @@
 /**
- * One place in the project view's context menu of a package manifest that installs its
+ * One item in the context menus of a package manifest (project view, editor, editor tab) that installs its
  * dependencies, through its ecosystem's action: `package.json` the detected Node.js package
  * manager, `composer.json` Composer, Python manifests pip / uv / Poetry / PDM / Pipenv, .NET
  * projects and solutions `dotnet restore`, `go.mod` `go mod download`, `Podfile` `pod install`.
- * Those features leave the item out of their own project view groups.
+ * Those features leave the item out of their own menu groups.
  */
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -172,7 +172,7 @@ export function registerInstallDependencies(): () => void {
     ]),
     registerMenuGroup({
       id: "run.installDependencies",
-      menus: ["projectView"],
+      menus: ["projectView", "editor", "editorTab"],
       items: (_menu, ctx) => installDependenciesMenu(ctx, useProject.getState().project?.root),
     }),
   ];

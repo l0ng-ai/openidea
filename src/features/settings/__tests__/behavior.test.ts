@@ -3,7 +3,9 @@ import { formatPattern, formatTimestamp } from "@/platform/dateFormat";
 import { usePlatform } from "@/platform/platformInfo";
 import { resolveThemeId } from "@/workbench/theme";
 import { useCompactMode } from "@/ui/density";
+import { useTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { applyAppearanceOptions, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
+import { smoothScrollingHint } from "../pages/behavior";
 import { validateSettings } from "../model/schema";
 import { validateGeneralExtras, validateAppearanceExtras, validateNotifications } from "../model/behaviorSchema";
 
@@ -12,6 +14,17 @@ describe("appearance & behavior settings", () => {
     expect(validateSettings({}).general.autoCheckUpdates).toBe(true);
     expect(validateSettings({ general: { autoCheckUpdates: false } }).general.autoCheckUpdates).toBe(false);
     expect(validateSettings({ general: { autoCheckUpdates: "off" } }).general.autoCheckUpdates).toBe(true);
+  });
+
+  it("notes that Wayland with WebKitGTK 2.54 or newer ignores Smooth scrolling", () => {
+    const base = smoothScrollingHint(false, "2.54.4");
+    expect(base).toBe("Animates each mouse wheel step. Turn it off if scrolling stutters");
+    expect(smoothScrollingHint(true, "2.54.4")).toContain("ignores this setting");
+    expect(smoothScrollingHint(true, "2.54")).toContain("ignores this setting");
+    expect(smoothScrollingHint(true, "2.60.0")).toContain("ignores this setting");
+    expect(smoothScrollingHint(true, "2.50.4")).toBe(base);
+    expect(smoothScrollingHint(true, null)).toBe(base);
+    expect(smoothScrollingHint(false, "2.54.4")).toBe(base);
   });
 
   it("steps zoom within 50–300%", () => {
@@ -103,10 +116,28 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ showToolWindowBadges: 1 }).showToolWindowBadges).toBe(true);
   });
 
+  it("defaults Show project window tabs to on and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectTabs).toBe(true);
+    expect(validateAppearanceExtras({ showProjectTabs: false }).showProjectTabs).toBe(false);
+    expect(validateAppearanceExtras({ showProjectTabs: "no" }).showProjectTabs).toBe(true);
+  });
+
+  it("defaults the sidebar project window switcher to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).showProjectWindowRail).toBe(false);
+    expect(validateAppearanceExtras({ showProjectWindowRail: true }).showProjectWindowRail).toBe(true);
+    expect(validateAppearanceExtras({ showProjectWindowRail: "no" }).showProjectWindowRail).toBe(false);
+  });
+
   it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {
     expect(validateAppearanceExtras({}).toggleToolWindowsOnShortcut).toBe(false);
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: true }).toggleToolWindowsOnShortcut).toBe(true);
     expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: "yes" }).toggleToolWindowsOnShortcut).toBe(false);
+  });
+
+  it("defaults Choose where tool windows open to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).toolWindowOpenIn).toBe(false);
+    expect(validateAppearanceExtras({ toolWindowOpenIn: true }).toolWindowOpenIn).toBe(true);
+    expect(validateAppearanceExtras({ toolWindowOpenIn: "yes" }).toolWindowOpenIn).toBe(false);
   });
 
   it("defaults the Navigation Bar to the status bar and migrates the legacy boolean", () => {
@@ -143,6 +174,14 @@ describe("appearance & behavior settings", () => {
     expect(useCompactMode.getState()).toBe(false);
   });
 
+  it("sizes project tabs to their names only when asked", () => {
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(root.dataset.projectTabs).toBeUndefined();
+    applyAppearanceOptions(validateSettings({ appearance: { projectTabsFitNames: true } }), root);
+    expect(root.dataset.projectTabs).toBe("fit");
+  });
+
   it("defaults Use smaller indents in trees to off and applies the indent variable", () => {
     expect(validateAppearanceExtras({}).smallTreeIndents).toBe(false);
     expect(validateAppearanceExtras({ smallTreeIndents: true }).smallTreeIndents).toBe(true);
@@ -155,6 +194,27 @@ describe("appearance & behavior settings", () => {
     expect(root.style.getPropertyValue("--tree-indent")).toBe("");
     applyAppearanceOptions(validateSettings({ appearance: { smallTreeIndents: false } }), root);
     expect(root.style.getPropertyValue("--tree-indent")).toBe("");
+  });
+
+  it("defaults sticky folders to off with 5 rows, clamps the row count and pushes both to the tree store", () => {
+    const rows = (value: unknown) =>
+      validateAppearanceExtras({ treeStickyScrollMaxRows: value }).treeStickyScrollMaxRows;
+    expect(validateAppearanceExtras({}).treeStickyScroll).toBe(false);
+    expect(validateAppearanceExtras({}).treeStickyScrollMaxRows).toBe(5);
+    expect(validateAppearanceExtras({ treeStickyScroll: true }).treeStickyScroll).toBe(true);
+    expect(validateAppearanceExtras({ treeStickyScroll: "on" }).treeStickyScroll).toBe(false);
+    expect(rows(0)).toBe(1);
+    expect(rows(99)).toBe(20);
+    expect(rows(3.6)).toBe(4);
+    expect(rows("7")).toBe(5);
+    const root = document.createElement("div");
+    applyAppearanceOptions(
+      validateSettings({ appearance: { treeStickyScroll: true, treeStickyScrollMaxRows: 8 } }),
+      root,
+    );
+    expect(useTreeStickyScroll.getState()).toEqual({ enabled: true, maxRows: 8 });
+    applyAppearanceOptions(validateSettings({}), root);
+    expect(useTreeStickyScroll.getState()).toEqual({ enabled: false, maxRows: 5 });
   });
 
   it("defaults Smooth scrolling to on", () => {
@@ -185,6 +245,7 @@ describe("appearance & behavior settings", () => {
       },
     });
     applyAppearanceOptions(settings, root);
+    expect(root.style.getPropertyValue("--font-message-dialog")).toBe(root.style.getPropertyValue("--font-ui"));
     expect(root.style.getPropertyValue("--font-ui")).toBe(
       '"Menlo", "Songti SC", var(--ui-platform-fonts, var(--ui-system-fonts)), var(--font-icons)',
     );
@@ -196,6 +257,7 @@ describe("appearance & behavior settings", () => {
     settings.appearance.useCustomFont = false;
     applyAppearanceOptions(settings, root);
     expect(root.style.getPropertyValue("--font-ui")).toBe("");
+    expect(root.style.getPropertyValue("--font-message-dialog")).toBe("");
   });
 
   it("formats dates with an override pattern and pretty dates", () => {

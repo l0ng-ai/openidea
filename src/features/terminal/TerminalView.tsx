@@ -1,5 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
 import { EDITOR_TAB_MIME, toolWindowService } from "@/workbench/contributions";
@@ -7,9 +10,13 @@ import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindow
 import { usePlatform } from "@/platform/platformInfo";
 import { commands, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
-import { workflowSettings } from "@/platform/workflowSettings";
+import { sshSessionConfigs, sshSessionName } from "@/platform/sshSessions";
+import type { SshConfigValid } from "@/platform/remoteSettings";
+import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   Badge,
+  Button,
+  T,
   dropZoneAt,
   IconButton,
   Input,
@@ -52,7 +59,7 @@ import {
   type TerminalTab,
 } from "./store";
 import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
-import { openTerminalFind, TerminalFindBar } from "./FindBar";
+import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
@@ -132,6 +139,12 @@ function paneMenu(e: MouseEvent, key: string) {
       run: () => session.copySelection(),
     },
     {
+      label: "Copy Working Directory",
+      icon: "copy",
+      disabled: !session.state.cwd,
+      run: () => void writeClipboardText(session.state.cwd).catch(() => undefined),
+    },
+    {
       label: "Paste",
       shortcut: mac ? "⌘V" : "Ctrl+Shift+V",
       run: () => void session.pasteClipboard(),
@@ -176,6 +189,31 @@ function LayoutNode({ node, corners }: { node: GroupLayout; corners: Corners | n
   );
 }
 
+function TerminalKeys({ sessionKey }: { sessionKey: string }) {
+  const tx = useTx();
+  const running = useTerminals((s) => s.sessions[sessionKey]?.status === "running");
+  const searching = useTerminalFind((s) => s.open);
+  if (!running || searching) return null;
+  const send = (key: string) => void executeAction("terminal.sendKey", key);
+  return (
+    <div className={styles.keys} role="group" aria-label={tx("Terminal Keys")} onMouseDown={(e) => e.preventDefault()}>
+      <Button size="small" onClick={() => send("Escape")}>
+        <T>Esc</T>
+      </Button>
+      <Button size="small" onClick={() => send("Tab")}>
+        <T>Tab</T>
+      </Button>
+      <Button size="small" onClick={() => send("Ctrl+C")}>
+        <T>Ctrl+C</T>
+      </Button>
+      <IconButton icon="arrow-left" title="Left Arrow" onClick={() => send("ArrowLeft")} />
+      <IconButton icon="arrow-up" title="Up Arrow" onClick={() => send("ArrowUp")} />
+      <IconButton icon="arrow-down" title="Down Arrow" onClick={() => send("ArrowDown")} />
+      <IconButton icon="arrow-right" title="Right Arrow" onClick={() => send("ArrowRight")} />
+    </div>
+  );
+}
+
 /** A tab group: its own header while the window is split, then its selected tab's terminal. */
 function TabGroup({ group, corners }: { group: string; corners: Corners | null }) {
   const allTabs = useTerminals((s) => s.tabs);
@@ -183,6 +221,7 @@ function TabGroup({ group, corners }: { group: string; corners: Corners | null }
   const activeTab = useTerminals((s) => s.activeTab);
   const tabs = useMemo(() => groupTabs(allTabs, group), [allTabs, group]);
   const active = tabs.find((t) => t.id === activeTab);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
 
   // A tab dropped on this group, like an editor tab on a pane: an edge of the terminal
   // splits off a new group, the middle (and the header's empty part) joins at the end.
@@ -255,6 +294,7 @@ function TabGroup({ group, corners }: { group: string; corners: Corners | null }
             </div>
           ))}
         </div>
+        {phone && active && <TerminalKeys sessionKey={active.session} />}
       </div>
     </div>
   );
@@ -357,6 +397,19 @@ function availableShells(): Promise<string[]> {
   return shellList;
 }
 
+/** The saved SSH connections, one click each; "SSH Session…" below them leads to editing. */
+export function sshItems(configs: readonly SshConfigValid[]): MenuItem[] {
+  return configs
+    .filter((c) => c.host.trim())
+    .map((c) => ({
+      kind: "action",
+      action: "ssh.startSession",
+      arg: c.id,
+      label: sshSessionName(c),
+      verbatim: true,
+    }));
+}
+
 /** "zsh", or "bash (/opt/homebrew/bin/bash)" when several shells share a name. */
 export function shellItems(paths: string[]): MenuItem[] {
   const name = (p: string) =>
@@ -388,6 +441,10 @@ function focusActiveTab(raf: { current: number }) {
 
 /** A tab group's session tabs. */
 function GroupTabs({ group }: { group: string }) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  // tabTitle and tabFullTitle also depend on settings when the PTY is idle.
+  useWorkflowSettings((s) => s.terminal.appTitleAsTabName);
+  useWorkflowSettings((s) => s.terminal.keepSshTabName);
   const allTabs = useTerminals((s) => s.tabs);
   const selected = useTerminals((s) => s.selected[group] ?? null);
   const sessions = useTerminals((s) => s.sessions);
@@ -395,6 +452,18 @@ function GroupTabs({ group }: { group: string }) {
   const tabs = useMemo(() => groupTabs(allTabs, group), [allTabs, group]);
   const [renaming, setRenaming] = useState<{ id: string; anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [connections, setConnections] = useState<SshConfigValid[]>([]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    let live = true;
+    void sshSessionConfigs().then(
+      (configs) => live && setConnections(configs),
+      () => live && setConnections([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [menuOpen]);
   const [shells, setShells] = useState<string[]>([]);
   const menuRef = useRef<HTMLButtonElement>(null);
   const focusRaf = useRef(0);
@@ -470,6 +539,7 @@ function GroupTabs({ group }: { group: string }) {
   const renameTarget = renaming && tabs.find((t) => t.id === renaming.id);
   const sessionItems: MenuItem[] = [
     ...shellItems(shells),
+    ...sshItems(connections),
     { kind: "action", action: "ssh.startSession", label: "SSH Session…" },
     { kind: "separator" },
     { kind: "action", action: "file.settings", arg: "tools.terminal", label: "Settings", icon: "settings" },
@@ -516,6 +586,17 @@ function GroupTabs({ group }: { group: string }) {
         }}
         trailing={
           <div className={styles.tabActions}>
+            {phone && selected && (
+              <IconButton
+                icon="search"
+                size="small"
+                title="Find in Terminal"
+                onClick={() => {
+                  activateGroup(group);
+                  openTerminalFind();
+                }}
+              />
+            )}
             {/* New Tab and the menu's actions go to this group. */}
             <IconButton
               icon="plus"

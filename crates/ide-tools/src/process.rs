@@ -3,7 +3,7 @@
 
 use crate::InstallEvent;
 use ide_core::error::ErrorKind;
-use ide_core::output_encoding::decode_tool_output;
+use ide_core::output_encoding::{decode_console_tool_output, decode_tool_output};
 use ide_core::process::{kill_tree, own_group};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -157,7 +157,11 @@ pub fn run_npm_with_public_fallback(
 /// Like [`run_streamed`] but returns `(success, output, status text)` instead of failing on a non-zero exit.
 pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> IdeResult<(bool, String, String)> {
     emit(InstallEvent::Line { text: format!("$ {}", describe(&cmd)) });
-    own_group(ide_core::process::prepare(&mut cmd)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, Some(cancel));
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    own_group(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run {}: {e}", describe(&cmd))))?;
     let (tx, rx) = mpsc::channel::<String>();
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
@@ -204,7 +208,7 @@ pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> 
 
 /// Runs `cmd` to completion within `timeout`; returns (success, stdout + stderr).
 pub fn run_quiet(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> {
-    ide_core::process::prepare(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, None).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -369,10 +373,47 @@ fn revoke_best_effort(curl: &Path) -> bool {
 
 /// Whether the environment names a proxy, which curl then follows on its own.
 fn environment_names_proxy() -> bool {
+    environment_proxy().is_some()
+}
+
+/// The proxy the environment names (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`), if any.
+fn environment_proxy() -> Option<String> {
     ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
         .iter()
         .flat_map(|name| [name.to_string(), name.to_ascii_lowercase()])
-        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+}
+
+/// The proxy curl goes through for `url`, as [`Http`] sets it up: the manual one, else the
+/// environment's, else the one `system` reads from the system settings; `None` when direct.
+fn curl_proxy(url: &str, system: impl FnOnce() -> Option<String>) -> Option<String> {
+    match ide_core::proxy_settings::proxy().route_for_url(url) {
+        ide_core::proxy_settings::ProxyRoute::Via(proxy) => Some(proxy),
+        ide_core::proxy_settings::ProxyRoute::Direct => None,
+        ide_core::proxy_settings::ProxyRoute::System => environment_proxy().or_else(system),
+    }
+}
+
+/// The proxy the system settings (a macOS PAC script, macOS / Windows proxy settings) give for
+/// `url`, which curl doesn't read itself.
+fn system_proxy(url: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let pac = ide_http::system_pac_route(url);
+    #[cfg(not(target_os = "macos"))]
+    let pac = None;
+    system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()).into_iter().nth(1)
+}
+
+/// `proxy` for a message: without credentials or a trailing `/`.
+fn shown_proxy(proxy: &str) -> String {
+    let proxy = proxy.trim_end_matches('/');
+    match proxy.rsplit_once('@') {
+        Some((before, host)) => match before.split_once("://") {
+            Some((scheme, _)) => format!("{scheme}://{host}"),
+            None => host.to_owned(),
+        },
+        None => proxy.to_owned(),
+    }
 }
 
 /// `--proxy` for `url` from the system proxy `matcher` reads (macOS and Windows settings),
@@ -404,6 +445,76 @@ fn curl_takes_revoke_best_effort(version: &str) -> bool {
     (major, minor) >= (7, 70) && first.split_whitespace().any(|w| w.eq_ignore_ascii_case("schannel"))
 }
 
+/// curl's own exit 43 ("A libcurl function was given a bad argument") never reaches the
+/// server: for an HTTPS URL the transfer dies inside the tunnel setup — almost always the
+/// HTTP proxy in front of it, whose CONNECT reply is not a proper HTTP response
+/// (curl/curl#17330), or a curl build that rejects one of the options the IDE passes
+/// (TLS revocation, proxy, redirects). Neither is fixable by retrying, so the bare
+/// `curl: (43)` is turned into what the user can actually act on. `proxy` is the one curl went
+/// through ([`curl_proxy`]), including a system proxy the user may not know is set.
+fn explain_curl_bad_argument(message: &str, proxy: Option<&str>) -> String {
+    let why = match proxy {
+        Some(proxy) => format!(
+            "the HTTP proxy {} in front of this download answered its tunnel (CONNECT) request with \
+             something that is not a proper HTTP response, so the server was never reached",
+            shown_proxy(proxy)
+        ),
+        None => "this curl build rejected one of the options the IDE passes (TLS revocation, proxy, \
+                 redirects) before the server was reached"
+            .to_owned(),
+    };
+    format!(
+        "{message} (curl exited 43 before the server answered: {why} — check the proxy in \
+         Settings › Appearance & Behavior › System Settings › HTTP Proxy and the system's \
+         proxy settings, or try again without a proxy)"
+    )
+}
+
+/// How [`Http::fetch`] runs curl: `resume` continues the partial file, `write_out` reports the
+/// HTTP code (left out for a curl that rejects `--write-out`).
+#[derive(Clone, Copy)]
+struct Fetch {
+    resume: bool,
+    write_out: bool,
+}
+
+/// curl's "a libcurl function was given a bad argument" exit.
+const CURL_BAD_ARGUMENT: i32 = 43;
+
+/// Whether curl's `-f` message reports an HTTP 404 ("The requested URL returned error: 404").
+fn is_http_404(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.trim_end().ends_with("returned error: 404"))
+}
+
+/// Where a `curl --head --location` run for `url` ended: the last `Location` header, resolved
+/// against the URL before it, or `url` when nothing redirected.
+fn redirected_url(url: &str, headers: &str) -> String {
+    let mut current = url.to_owned();
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        if !name.trim().eq_ignore_ascii_case("location") {
+            continue;
+        }
+        let target = value.trim();
+        current = if target.contains("://") {
+            target.to_owned()
+        } else {
+            let (scheme, rest) = current.split_once("://").unwrap_or(("https", current.as_str()));
+            let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            if let Some(path) = target.strip_prefix("//") {
+                format!("{scheme}://{path}")
+            } else if target.starts_with('/') {
+                format!("{scheme}://{host}{target}")
+            } else {
+                let path = rest.split(['?', '#']).next().unwrap_or(rest);
+                let dir = path.rfind('/').map_or(host, |i| &path[..i]);
+                format!("{scheme}://{dir}/{target}")
+            }
+        };
+    }
+    current
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Request {
     Get,
@@ -420,6 +531,7 @@ pub struct Http {
     gh: Option<std::path::PathBuf>,
     explicit_github_token: Option<String>,
     https_only: bool,
+    follow_redirects: bool,
     revoke_best_effort: bool,
     accept: Option<&'static str>,
     compressed: bool,
@@ -437,6 +549,7 @@ impl Http {
             gh,
             explicit_github_token,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort,
             accept: None,
             compressed: false,
@@ -446,6 +559,12 @@ impl Http {
     /// Refuses every protocol but HTTPS, redirects included.
     pub fn https_only(mut self) -> Self {
         self.https_only = true;
+        self
+    }
+
+    /// Disables following HTTP redirects so requests only contact the initial host.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -505,20 +624,31 @@ impl Http {
             cmd.arg("-q");
         }
         own_group(ide_core::process::prepare(&mut cmd));
-        cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "-A", "openidea"]);
+        cmd.args([
+            if self.follow_redirects { "-fsSL" } else { "-fsS" },
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "20",
+            "-A",
+            "openidea",
+        ]);
+        if !self.follow_redirects {
+            // Overrides `location` if set in a user's curlrc while keeping proxy/TLS settings.
+            cmd.args(["--max-redirs", "0"]);
+        }
         // A connection that stops delivering (a stalled proxy or mirror) fails and is retried
         // instead of leaving the request waiting forever.
         cmd.args(["--speed-limit", "1", "--speed-time", "30"]);
         // System Settings › HTTP Proxy (a manual proxy comes in through `prepare`'s environment).
         let proxy = ide_core::proxy_settings::proxy();
         cmd.args(proxy.curl_args(url));
-        if proxy.route_for_url(url) == ide_core::proxy_settings::ProxyRoute::System && !environment_names_proxy() {
-            // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
-            #[cfg(target_os = "macos")]
-            let pac = ide_http::system_pac_route(url);
-            #[cfg(not(target_os = "macos"))]
-            let pac = None;
-            cmd.args(system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()));
+        // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
+        if proxy.route_for_url(url) == ide_core::proxy_settings::ProxyRoute::System
+            && !environment_names_proxy()
+            && let Some(system) = system_proxy(url)
+        {
+            cmd.arg("--proxy").arg(system);
         }
         if self.https_only {
             cmd.args(["--proto", "=https", "--proto-redir", "=https"]);
@@ -580,15 +710,75 @@ impl Http {
         request: Request,
         cancel: &CancellationToken,
     ) -> IdeResult<String> {
+        let mut write_out = request != Request::Get;
+        let (status, mut body, token, err) = loop {
+            let attempt = self.get_text_attempt(url, max_bytes, request, write_out, cancel)?;
+            if write_out && attempt.0.code() == Some(CURL_BAD_ARGUMENT) {
+                // curl 8.8.0 rejects `--write-out` on HTTPS transfers (curl/curl#13845): ask again
+                // without it and read the same answer from the response and curl's message.
+                write_out = false;
+                continue;
+            }
+            break attempt;
+        };
+        match request {
+            Request::GetOrEmptyOn404 if write_out => {
+                if let Some(split) = body.iter().rposition(|b| *b == b'\n') {
+                    if &body[split + 1..] == b"404" {
+                        return Ok("[]".into());
+                    }
+                    body.truncate(split);
+                }
+            }
+            Request::GetOrEmptyOn404 if !status.success() && is_http_404(&err) => return Ok("[]".into()),
+            Request::Head if !write_out && status.success() => {
+                let effective = redirected_url(url, &String::from_utf8_lossy(&body));
+                body.extend_from_slice(format!("\n{effective}").as_bytes());
+            }
+            _ => {}
+        }
+        if let Some(max) = max_bytes
+            && body.len() as u64 > max
+        {
+            return Err(IdeError::new(ErrorKind::Io, format!("{url}: response is larger than {max} bytes")));
+        }
+        if !status.success() {
+            let message = format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref()));
+            return Err(IdeError::new(
+                ErrorKind::Io,
+                if status.code() == Some(CURL_BAD_ARGUMENT) {
+                    explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
+                } else {
+                    message
+                },
+            ));
+        }
+        String::from_utf8(body).map_err(|_| IdeError::new(ErrorKind::Protocol, format!("{url}: response is not UTF-8")))
+    }
+
+    /// One curl run for [`Self::get_text_response`]: exit status, body (cut past `max_bytes`), token
+    /// and stderr. `write_out` appends what the request needs after the body (HTTP code, final URL).
+    fn get_text_attempt(
+        &self,
+        url: &str,
+        max_bytes: Option<u64>,
+        request: Request,
+        write_out: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<(std::process::ExitStatus, Vec<u8>, Option<String>, String)> {
         let (mut cmd, token) = self.base(url, cancel)?;
-        let empty_on_404 = request == Request::GetOrEmptyOn404;
         match request {
             Request::Get => {}
             Request::GetOrEmptyOn404 => {
-                cmd.args(["--write-out", "\n%{http_code}"]);
+                if write_out {
+                    cmd.args(["--write-out", "\n%{http_code}"]);
+                }
             }
             Request::Head => {
-                cmd.args(["--head", "--write-out", "\n%{url_effective}"]);
+                cmd.arg("--head");
+                if write_out {
+                    cmd.args(["--write-out", "\n%{url_effective}"]);
+                }
             }
         }
         if let Some(max) = max_bytes {
@@ -616,29 +806,12 @@ impl Http {
                 None => std::thread::sleep(Duration::from_millis(30)),
             }
         };
-        let mut body = out_t.join().unwrap_or_default();
-        if empty_on_404 && let Some(split) = body.iter().rposition(|b| *b == b'\n') {
-            let code = &body[split + 1..];
-            if code == b"404" {
-                return Ok("[]".into());
-            }
-            body.truncate(split);
-        }
-        if let Some(max) = max_bytes
-            && body.len() as u64 > max
-        {
-            return Err(IdeError::new(ErrorKind::Io, format!("{url}: response is larger than {max} bytes")));
-        }
+        let body = out_t.join().unwrap_or_default();
+        let mut err = Vec::new();
         if !status.success() {
-            let mut err = Vec::new();
             let _ = stderr.read_to_end(&mut err);
-            let err = decode_tool_output(&err);
-            return Err(IdeError::new(
-                ErrorKind::Io,
-                format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref())),
-            ));
         }
-        String::from_utf8(body).map_err(|_| IdeError::new(ErrorKind::Protocol, format!("{url}: response is not UTF-8")))
+        Ok((status, body, token, decode_tool_output(&err)))
     }
 
     /// Downloads `url` to `dest`, reporting progress against `size` when known.
@@ -669,12 +842,19 @@ impl Http {
         std::fs::write(&url_path, url)?;
         let had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
         let mut resume = true;
+        let mut write_out = true;
         loop {
-            let attempt = self.fetch(url, dest, size, cancel, emit, resume);
+            let attempt = self.fetch(url, dest, size, cancel, emit, Fetch { resume, write_out });
             if cancel.is_cancelled() {
                 let _ = std::fs::remove_file(&url_path);
             }
             let (status, http_code, stderr, token) = attempt?;
+            if write_out && status.code() == Some(CURL_BAD_ARGUMENT) {
+                // curl 8.8.0 rejects `--write-out` on HTTPS transfers (curl/curl#13845); `-f` still
+                // turns HTTP errors into a failed exit.
+                write_out = false;
+                continue;
+            }
             // Some curl versions return success for 416 even for oversized partials.
             if resume && had_partial && (status.code() == Some(33) || http_code == 416) {
                 resume = false;
@@ -684,9 +864,14 @@ impl Http {
             if status.success() && http_code != 416 {
                 break;
             }
+            let message = format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref()));
             return Err(IdeError::new(
                 ErrorKind::Io,
-                format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref())),
+                if status.code() == Some(CURL_BAD_ARGUMENT) {
+                    explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
+                } else {
+                    message
+                },
             ));
         }
         std::fs::remove_file(url_path)?;
@@ -706,13 +891,16 @@ impl Http {
         size: Option<u64>,
         cancel: &CancellationToken,
         emit: Emit,
-        resume: bool,
+        Fetch { resume, write_out }: Fetch,
     ) -> IdeResult<(std::process::ExitStatus, u16, String, Option<String>)> {
         let (mut cmd, token) = self.base(url, cancel)?;
         if resume {
             cmd.args(["-C", "-"]);
         }
-        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg("--").arg(url);
+        if write_out {
+            cmd.args(["--write-out", "%{http_code}"]);
+        }
+        cmd.arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
@@ -767,7 +955,37 @@ pub(crate) fn run_input(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
+    let run = collect_input(cmd, input, timeout, cancel)?;
+    if !run.status.success() {
+        let diagnostics = decode_console_tool_output(&run.stderr);
+        return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
+            format!("Formatter exited with {}", run.status)
+        } else {
+            diagnostics
+        }));
+    }
+    run.written?;
+    String::from_utf8(run.stdout).map_err(|e| IdeError::invalid(e.to_string()))
+}
+
+/// What a [`collect_input`] run left: its exit status, its output, and whether all the input
+/// reached it (a tool that fails may exit before reading it).
+pub(crate) struct InputRun {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub written: std::io::Result<()>,
+}
+
+/// Runs `cmd` with `input` on stdin to its end within `timeout`, whatever its exit status.
+pub(crate) fn collect_input(
+    cmd: &mut Command,
+    input: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> IdeResult<InputRun> {
     use std::io::Write;
+    ide_core::process::prepare_tool(cmd, Some(cancel));
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -828,19 +1046,9 @@ pub(crate) fn run_input(
         kill_tree(&mut child);
     }
     result?;
-    let output = output.unwrap()?;
-    let errors = errors.unwrap()?;
-    let status = status.unwrap();
-    if !status.success() {
-        let diagnostics: String = String::from_utf8_lossy(&errors).into_owned();
-        return Err(IdeError::invalid(if diagnostics.trim().is_empty() {
-            format!("Formatter exited with {status}")
-        } else {
-            diagnostics
-        }));
-    }
-    written.unwrap()?;
-    String::from_utf8(output).map_err(|e| IdeError::invalid(e.to_string()))
+    let stdout = output.unwrap()?;
+    let stderr = errors.unwrap()?;
+    Ok(InputRun { status: status.unwrap(), stdout, stderr, written: written.unwrap() })
 }
 
 #[cfg(test)]
@@ -920,6 +1128,48 @@ mod tests {
     }
 
     #[test]
+    fn a_curl_43_names_the_proxy_it_died_in() {
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings};
+        let url =
+            "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz";
+        let message = format!("download of {url} failed: curl: (43) A libcurl function was given a bad argument");
+        // A manual proxy is in front of the download: the CONNECT reply was not HTTP, the server was never reached.
+        ide_core::proxy_settings::set_proxy(ProxySettings {
+            mode: ProxyMode::Manual,
+            host: "proxy.example".into(),
+            port: 3128,
+            ..Default::default()
+        });
+        let explained = explain_curl_bad_argument(&message, curl_proxy(url, || None).as_deref());
+        assert!(explained.contains("curl exited 43"), "{explained}");
+        assert!(
+            explained.contains("proxy proxy.example:3128 in front")
+                || explained.contains("://proxy.example:3128 in front"),
+            "{explained}"
+        );
+        assert!(explained.contains("CONNECT"), "{explained}");
+        assert!(explained.contains("HTTP Proxy"), "{explained}");
+        // Without a proxy, a 43 is this curl build refusing one of the IDE's options.
+        ide_core::proxy_settings::set_proxy(ProxySettings { mode: ProxyMode::None, ..Default::default() });
+        let explained =
+            explain_curl_bad_argument(&message, curl_proxy(url, || Some("http://10.0.0.1:1/".into())).as_deref());
+        assert!(explained.contains("rejected one of the options"), "{explained}");
+        // Following the system settings, a proxy from them (the Windows registry, macOS settings)
+        // is named, since curl went through it although it doesn't read those settings itself (#9170).
+        ide_core::proxy_settings::set_proxy(ProxySettings::default());
+        let explained =
+            explain_curl_bad_argument(&message, curl_proxy(url, || Some("http://127.0.0.1:7890/".into())).as_deref());
+        assert!(explained.contains("the HTTP proxy http://127.0.0.1:7890 in front"), "{explained}");
+    }
+
+    #[test]
+    fn proxies_are_shown_without_credentials() {
+        assert_eq!(shown_proxy("http://user:secret@proxy.example:3128/"), "http://proxy.example:3128");
+        assert_eq!(shown_proxy("user:pw@10.0.0.1:8080"), "10.0.0.1:8080");
+        assert_eq!(shown_proxy("socks5h://127.0.0.1:1080"), "socks5h://127.0.0.1:1080");
+    }
+
+    #[test]
     fn revoke_best_effort_needs_schannel_curl_7_70() {
         let schannel = "curl 8.9.1 (Windows) libcurl/8.9.1 Schannel zlib/1.3 WinIDN\nRelease-Date: 2024-07-31\n";
         assert!(curl_takes_revoke_best_effort(schannel));
@@ -934,6 +1184,14 @@ mod tests {
         assert!(curl_takes_revoke_best_effort(&format!("WARNING: this libcurl is Debug-enabled\n\n{schannel}")));
     }
 
+    #[test]
+    fn redirected_url_follows_absolute_and_relative_locations() {
+        assert_eq!(redirected_url("https://a.test/x", "HTTP/2 200\r\n"), "https://a.test/x");
+        assert_eq!(redirected_url("https://a.test/x/y", "Location: z\r\n"), "https://a.test/x/z");
+        assert_eq!(redirected_url("https://a.test/x", "Location: //b.test/q\r\n"), "https://b.test/q");
+        assert_eq!(redirected_url("https://a.test/x?q=1", "location: /p\r\n"), "https://a.test/p");
+    }
+
     #[cfg(unix)]
     #[test]
     fn absent_build_is_empty_but_http_failures_are_not() {
@@ -945,6 +1203,7 @@ mod tests {
             gh: None,
             explicit_github_token: None,
             https_only: false,
+            follow_redirects: true,
             revoke_best_effort: false,
             accept: None,
             compressed: false,
@@ -1099,6 +1358,7 @@ mod github_auth_tests {
                         gh: Some(gh),
                         explicit_github_token: None,
                         https_only: false,
+                        follow_redirects: true,
                         revoke_best_effort: false,
                         accept: None,
                         compressed: false,
@@ -1212,6 +1472,49 @@ mod github_auth_tests {
             assert!(!error.contains("gho_fake_first"));
             let error = f.http.download(API, &dest, None, &CancellationToken::new(), &|_| {}).unwrap_err().to_string();
             assert!(!error.contains("gho_fake_first"));
+        }
+
+        /// curl 8.8.0 exits 43 whenever `--write-out` is given on an HTTPS transfer (#9170).
+        const REJECTS_WRITE_OUT: &str = "case \" $* \" in *' --write-out '*) echo 'curl: (43) A libcurl function was given a bad argument' >&2; exit 43;; esac";
+
+        #[test]
+        fn a_curl_that_rejects_write_out_still_downloads() {
+            let f = Fixture::new();
+            let dest = f.path("download");
+            f.curl(&format!("{REJECTS_WRITE_OUT}\nprintf downloaded > {}", quote(&dest)));
+            f.http.download("https://example.test/file", &dest, None, &CancellationToken::new(), &|_| {}).unwrap();
+            assert_eq!(fs::read_to_string(&dest).unwrap(), "downloaded");
+            assert!(!fs::read_to_string(f.path("curl-args")).unwrap().contains("--write-out"));
+            // An HTTP error still fails the download (`-f`).
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\necho 'curl: (22) The requested URL returned error: 403' >&2; exit 22"
+            ));
+            let error = f.http.download("https://example.test/file", &dest, None, &CancellationToken::new(), &|_| {});
+            assert!(error.unwrap_err().to_string().contains("403"));
+        }
+
+        #[test]
+        fn a_curl_that_rejects_write_out_still_reads_404s_and_redirects() {
+            let f = Fixture::new();
+            let cancel = CancellationToken::new();
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\necho 'curl: (22) The requested URL returned error: 404' >&2; exit 22"
+            ));
+            assert_eq!(f.http.get_text_or_empty_on_404("https://example.test/build", &cancel).unwrap(), "[]");
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\necho 'curl: (22) The requested URL returned error: 500' >&2; exit 22"
+            ));
+            assert!(f.http.get_text_or_empty_on_404("https://example.test/build", &cancel).is_err());
+            f.curl(&format!("{REJECTS_WRITE_OUT}\nprintf '[1]'"));
+            assert_eq!(f.http.get_text_or_empty_on_404("https://example.test/build", &cancel).unwrap(), "[1]");
+            f.curl(&format!(
+                "{REJECTS_WRITE_OUT}\nprintf 'HTTP/2 302\\r\\nLocation: https://cdn.example.test/r/v2\\r\\n\\r\\n\
+                 HTTP/2 301\\r\\nlocation: /r/v3/file\\r\\n\\r\\nHTTP/2 200\\r\\ncontent-length: 1\\r\\n\\r\\n'"
+            ));
+            assert_eq!(
+                f.http.effective_url("https://example.test/latest", &cancel).unwrap(),
+                "https://cdn.example.test/r/v3/file"
+            );
         }
 
         #[test]

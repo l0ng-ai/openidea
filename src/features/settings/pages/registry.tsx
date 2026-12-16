@@ -12,13 +12,14 @@ import { MCP_SERVER_PAGE } from "./mcpServer";
 import { preloadBuiltinPage } from "./lazyPage";
 import { OptionsPage } from "./OptionsPage";
 import { REMOTE_DEVELOPMENT_PAGE } from "./remoteDevelopment";
+import { WEB_SERVER_PAGE } from "./webServer";
 import { RUN_TARGET_PAGES } from "./runTargets";
 import { SCOPE_PAGES } from "./scopes";
 import { SETTINGS_SYNC_PAGE } from "./settingsSync";
 import { flattenOptions, specLabels, type PageSpec } from "./spec";
 import { SSH_PAGES } from "./ssh";
 import { TOOLS_PAGES } from "./tools";
-import { UPDATES_PAGE } from "./updates";
+import { UPDATES_PAGE, updatesPage } from "./updates";
 import { VCS_PAGES } from "./vcs";
 
 export { preloadBuiltinPage };
@@ -37,6 +38,7 @@ const BUILTIN_PAGES = [
   ...TOOLS_PAGES,
   ...SSH_PAGES,
   REMOTE_DEVELOPMENT_PAGE,
+  WEB_SERVER_PAGE,
   ...LANGUAGE_PAGES,
 ];
 // Pages whose component another feature registers; listed here so their option labels stay searchable.
@@ -76,16 +78,19 @@ export function registerBuiltinPages(opts: { updates?: boolean } = {}): () => vo
   // Code Style › <Language> pages come from the backend's language list, which plugins change.
   let live = true;
   let disposeUpdates = () => {};
-  if (opts.updates !== undefined) {
-    if (opts.updates) disposeUpdates = registerSettingsPage(toContribution(UPDATES_PAGE));
-  } else {
+  // Builds without an update endpoint keep the page for the language servers' updates.
+  const registerUpdates = (ide: boolean) => {
+    if (!live) return;
+    const spec = updatesPage(ide);
+    specs.set(spec.id, spec);
+    disposeUpdates = registerSettingsPage(toContribution(spec));
+  };
+  if (opts.updates !== undefined) registerUpdates(opts.updates);
+  else
     void commands
       .appBuildInfo()
-      .then((info) => {
-        if (live && info.updates) disposeUpdates = registerSettingsPage(toContribution(UPDATES_PAGE));
-      })
-      .catch(() => {});
-  }
+      .then((info) => registerUpdates(info.updates))
+      .catch(() => registerUpdates(false));
   let disposeLanguagePages = () => {};
   let generation = 0;
   const loadLanguagePages = () => {

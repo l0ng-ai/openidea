@@ -110,4 +110,4 @@ plugins/build.sh --check                 # CI 跑的检查：没有过期产物�
 cargo test -p ide-host --test plugins
 ```
 
-宿主的集成测试（`crates/ide-host/tests/plugins.rs` 以及其他 `plugin_*.rs`）会加载官方插件和 `crates/ide-plugin/tests/fixtures/` 中夹具的已提交组件。修改插件、SDK 或 `wit/` 之后要重新构建它们。`pnpm perf:rust` 包含插件运行时的基准（`plugins/load_50`、`plugins/cold_activation`、`plugins/syntax_highlights_2k_lines`）。
+宿主的集成测试（`crates/ide-host/tests/plugins.rs` 以及其他 `plugin_*.rs`）会加载 `crates/ide-plugin/tests/fixtures/` 中夹具的已提交组件。修改夹具、SDK 或 `wit/` 之后要重新构建它们。`pnpm perf:rust` 包含插件运行时的基准（`plugins/load_50`、`plugins/cold_activation`、`plugins/syntax_highlights_2k_lines`）。

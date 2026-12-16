@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
-import { EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
+import { Compartment, EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, keymap, drawSelection, type DecorationSet } from "@codemirror/view";
-import { attachDocument, codePreviewExtensions, type DocumentAttachment } from "@/editor/api";
+import { attachDocument, codePreviewExtensions, editorContributions, type DocumentAttachment } from "@/editor/api";
 import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
 import { findExtension } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
@@ -68,6 +68,7 @@ export function MatchText({
 }
 
 const WINDOW = 300;
+const findPreviewContributions = new Compartment();
 
 export interface PreviewHighlight {
   line: number;
@@ -125,6 +126,7 @@ export function CodePreview({
   highlights,
   version = 0,
   showBookmarkGutter = false,
+  findInFiles = false,
   findScope,
 }: {
   path: string | null;
@@ -132,6 +134,7 @@ export function CodePreview({
   highlights: readonly PreviewHighlight[];
   version?: number;
   showBookmarkGutter?: boolean;
+  findInFiles?: boolean;
   findScope?: RefObject<HTMLElement | null>;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -218,14 +221,19 @@ export function CodePreview({
         }
         const fail = (error: unknown) =>
           notifications().notify({ level: "error", title: t("app.unsaved.saveFailed"), body: String(error) });
+        const contributed = findInFiles
+          ? editorContributions().map((c) => c.findPreviewExtensions?.(att.context()) ?? [])
+          : [];
+        const saved = att.editorState();
         view = new EditorView({
           parent: hostRef.current!,
           state:
-            att.editorState() ??
+            saved?.update({ effects: findPreviewContributions.reconfigure(contributed) }).state ??
             EditorState.create({
               doc: att.text(),
               extensions: [
                 extensions,
+                findPreviewContributions.of(contributed),
                 ...(showBookmarkGutter
                   ? [
                       bookmarkGutter(
@@ -278,7 +286,7 @@ export function CodePreview({
         if (attachment) releasePreview(attachment);
       }
     };
-  }, [path, version, showBookmarkGutter]);
+  }, [path, version, showBookmarkGutter, findInFiles]);
 
   const current = !!path && loaded?.path === path && loaded.version === version;
   // A new file or line scrolls to the line; new highlights alone only repaint.

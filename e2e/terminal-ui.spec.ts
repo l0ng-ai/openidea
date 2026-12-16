@@ -23,6 +23,7 @@ test("terminal output menu groups session, clipboard and split actions and opens
     "Close Session",
     "",
     /^Copy/,
+    "Copy Working Directory",
     /^Paste/,
     "Select All",
     "",
@@ -31,7 +32,7 @@ test("terminal output menu groups session, clipboard and split actions and opens
     "Split Right",
     "Split Down",
   ]);
-  await expect(menu.getByRole("menuitem", { name: /^Copy/ })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: /^Copy(?! Working Directory)/ })).toBeDisabled();
   await find.press("Enter");
   const field = terminal.getByRole("textbox", { name: "Find in terminal" });
   await expect(menu).toBeHidden();
@@ -117,6 +118,50 @@ for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, 
     await expect(terminal.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
   });
 }
+
+test("Copy Working Directory copies the session cwd and is disabled without one", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    const layout = await import(path);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const output = terminal.getByRole("tabpanel").locator(".xterm");
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  const cwd = await page.evaluate(async () => {
+    const path = "/src/features/terminal/runtime.ts";
+    const { activeSession } = await import(path);
+    return activeSession().state.cwd;
+  });
+  expect(cwd).not.toBe("");
+  await page.evaluate(() => {
+    const writes: string[] = [];
+    (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites = writes;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void writes.push(text) },
+    });
+  });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  const copyCwd = menu.getByRole("menuitem", { name: "Copy Working Directory" });
+  await expect(copyCwd).toBeEnabled();
+  await copyCwd.click();
+  await expect(menu).toBeHidden();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites))
+    .toEqual([cwd]);
+
+  await page.evaluate(async () => {
+    const path = "/src/features/terminal/runtime.ts";
+    const { activeSession } = await import(path);
+    activeSession().state.cwd = "";
+  });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  await expect(menu.getByRole("menuitem", { name: "Copy Working Directory" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+});
 
 test("Paste on right click pastes on a plain right-click and keeps the menu on Shift+right-click", async ({
   workbench: page,

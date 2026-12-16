@@ -210,6 +210,64 @@ describe("git blame gutter and commit popup", () => {
     });
   });
 
+  async function leaveBlameGutter() {
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "first\nsecond\nthird", extensions: [blameSlot()] }),
+    });
+    await toggleAnnotations(view, "/repo/src/main.py");
+    const firstLine = [...view.dom.querySelectorAll<HTMLElement>(".cm-vcs-blame .cm-gutterElement")].find((el) =>
+      el.querySelector(`[data-commit="${sha}"]`),
+    )!;
+    fireEvent.mouseOver(firstLine);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+    });
+    const popup = screen.getByRole("dialog");
+    vi.spyOn(popup, "getBoundingClientRect").mockReturnValue(new DOMRect(106, 20, 280, 160));
+
+    fireEvent.mouseMove(firstLine, { clientX: 99, clientY: 30 });
+    fireEvent.mouseOut(firstLine, { relatedTarget: document.body });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    return { popup, editor: view.contentDOM };
+  }
+
+  it("keeps the commit popup open while the pointer crosses the gap from the blame gutter", async () => {
+    const { popup, editor } = await leaveBlameGutter();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    // Keep moving toward the popup for longer than the initial close delay.
+    fireEvent.mouseMove(document.body, { clientX: 103, clientY: 32 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(screen.getByRole("dialog")).toBe(popup);
+
+    fireEvent.mouseEnter(popup);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.mouseLeave(popup);
+    fireEvent.mouseOut(editor, { relatedTarget: document.body });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("dismisses the popup if the pointer turns away in the gap", async () => {
+    await leaveBlameGutter();
+    fireEvent.mouseMove(document.body, { clientX: 101, clientY: 5 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it.each([undefined, "/repo/src/original.py"])("shows the line's change from its origin %s", async (originPath) => {
     const origin = originPath ?? "/repo/src/main.py";
     mocks.blame.mockResolvedValue({

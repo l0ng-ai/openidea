@@ -85,8 +85,9 @@ async fn sent_by_curl(dir: &Path, command: &str, listener: &TcpListener) -> Opti
 async fn sent_by_the_client(dir: &Path, text: &str, listener: &TcpListener) -> Option<Received> {
     let file = dir.join("requests.http");
     let cancel = CancellationToken::new();
-    let input = RunInput { text, index: 0, file: Some(&file), root: Some(dir), env: None };
-    let both = async { tokio::join!(ide_http::run(input, &cancel), receive(listener)).1 };
+    let input = RunInput::new(text, 0, Some(&file), Some(dir), None);
+    let globals = Default::default();
+    let both = async { tokio::join!(ide_http::run(input, &globals, &cancel), receive(listener)).1 };
     tokio::time::timeout(Duration::from_secs(5), both).await.ok()
 }
 

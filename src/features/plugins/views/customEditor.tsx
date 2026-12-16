@@ -27,6 +27,7 @@ import { pluginsBackend } from "../backend";
 import { PluginView } from "./PluginView";
 import { WebView, type DocumentState, type FrameDocument } from "./WebView";
 import styles from "./PluginView.module.css";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 
 export const CUSTOM_EDITOR_KIND = "pluginEditor";
 
@@ -44,8 +45,8 @@ export interface CustomEditorDecl {
   title: string;
   patterns: string[];
   priority: "default" | "option";
-  /** `tab`: its own tab; `split` / `preview`: beside the text editor, starting in that layout. */
-  layout?: "tab" | "split" | "preview";
+  /** `tab`: its own tab; `split` / `preview`: beside the text editor; `tabs`: bottom Text / editor tabs. */
+  layout?: "tab" | "split" | "preview" | "tabs";
   web?: string;
   binary?: boolean;
 }
@@ -146,6 +147,7 @@ function session(key: string, path: string): Promise<Session> {
           extensions: [
             attachment.extension,
             history(),
+            imeSyllableSpaces,
             EditorView.updateListener.of((u) => u.docChanged && changed(framing)),
           ],
         }),

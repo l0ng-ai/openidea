@@ -9,6 +9,7 @@
 //! | Rust (`cargo test` / `run` / `nextest`) | `cargo llvm-cov` | lcov |
 //! | JS / TS (vitest, jest scripts) | the runner's `--coverage` | lcov |
 //! | Node.js scripts | `c8` | lcov |
+//! | PHP (PHPUnit, Pest) | Xdebug or PCOV | Cobertura XML |
 //! | Python (pytest, scripts) | coverage.py (`coverage run`, then `coverage lcov`) | lcov |
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
 //! | Go (`go test`) | `-coverprofile` | Go cover profile |
@@ -31,7 +32,7 @@ mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
-pub use plan::prepare;
+pub use plan::{is_php_test, prepare};
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::RunConfig;
@@ -133,11 +134,32 @@ pub enum CoveragePrepared {
     },
 }
 
+// Charge a unit per line or branch across all reports in a run, including duplicates.
+// Allow large multi-module projects while bounding the number of in-memory map entries.
+const MAX_WORK: u64 = 4_000_000;
+// Sources may live on another machine. Bound a single expansion even without the source:
+// a 100k-line Go block or 65k-way generated switch still fits.
+const MAX_BLOCK_LINES: u64 = 100_000;
+const MAX_LINE_BRANCHES: u32 = 65_535;
+/// Go blocks are keyed by their `start,end` text, kept once per covered line; real ones are ~20 bytes.
+const MAX_RANGE_LEN: usize = 64;
+const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
+const TOO_LARGE: &str = "The coverage report is too large to read.";
+const INCOMPLETE: &str = "The coverage report is incomplete or contains invalid counts.";
+const PATH_BYTES_PER_UNIT: u64 = 16;
+
 /// Line data merged from one or more report records.
-#[derive(Default)]
 pub(crate) struct Accumulator {
     files: BTreeMap<PathBuf, BTreeMap<u32, LineAcc>>,
     pub(crate) has_branches: bool,
+    spent: u64,
+    limit: u64,
+}
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Self { files: BTreeMap::new(), has_branches: false, spent: 0, limit: MAX_WORK }
+    }
 }
 
 #[derive(Default)]
@@ -148,6 +170,15 @@ struct LineAcc {
 }
 
 impl Accumulator {
+    pub(crate) fn charge(&mut self, n: u64) -> IdeResult<()> {
+        self.spent = self
+            .spent
+            .checked_add(n)
+            .filter(|&total| total <= self.limit)
+            .ok_or_else(|| IdeError::invalid(TOO_LARGE))?;
+        Ok(())
+    }
+
     pub(crate) fn line(&mut self, file: &Path, line: u32, hits: u64) {
         let acc = self.files.entry(file.to_path_buf()).or_default().entry(line).or_default();
         acc.hits = acc.hits.saturating_add(hits);
@@ -163,6 +194,19 @@ impl Accumulator {
     /// Declares `file` (a report entry without line data still lists the file).
     pub(crate) fn file(&mut self, file: &Path) {
         self.files.entry(file.to_path_buf()).or_default();
+    }
+
+    /// `file` for untrusted readers: charged by path length too, since thousands of distinct long
+    /// paths cost memory even with no line data.
+    pub(crate) fn declare_file(&mut self, file: &Path) -> IdeResult<()> {
+        let bytes = file.as_os_str().len() as u64;
+        // Every line lookup compares this path, and relocation walks its ancestors.
+        if bytes > 4096 {
+            return Err(IdeError::invalid(TOO_LARGE));
+        }
+        self.charge(1 + bytes / PATH_BYTES_PER_UNIT)?;
+        self.files.entry(file.to_path_buf()).or_default();
+        Ok(())
     }
 
     pub(crate) fn finish(self, runner: &str) -> CoverageSuite {
@@ -207,7 +251,9 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
         }
         CoverageReportSpec::GoProfile { path, module, module_dir } => {
             let text = read_report(path)?;
-            Ok(goprofile::parse(&text, module, module_dir).finish("go test -cover"))
+            Ok(goprofile::parse(&text, module, module_dir)
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?
+                .finish("go test -cover"))
         }
         CoverageReportSpec::Jacoco { dir } => {
             let reports = jacoco::find_reports(dir);
@@ -216,10 +262,10 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             }
             let mut acc = Accumulator { has_branches: true, ..Default::default() };
             for report in reports {
-                let xml = std::fs::read_to_string(&report)?;
+                let xml = read_bounded(&report)?;
                 let module = jacoco::module_dir(&report);
                 jacoco::parse_into(&xml, &module, &mut acc)
-                    .map_err(|e| IdeError::invalid(format!("{}: {e}", report.display())))?;
+                    .map_err(|e| IdeError::invalid(format!("{}: {}", report.display(), e.message)))?;
             }
             Ok(acc.finish("JaCoCo"))
         }
@@ -230,18 +276,17 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             }
             let mut acc = Accumulator::default();
             for report in reports {
-                let xml = std::fs::read_to_string(&report)?;
+                let xml = read_bounded(&report)?;
                 cobertura::parse_into(&xml, base, &mut acc)
-                    .map_err(|e| IdeError::invalid(format!("{}: {e}", report.display())))?;
+                    .map_err(|e| IdeError::invalid(format!("{}: {}", report.display(), e.message)))?;
             }
             Ok(acc.finish(runner))
         }
         CoverageReportSpec::Exported { runner, argv, cwd, env, lcov } => {
             let (program, args) =
                 argv.split_first().ok_or_else(|| IdeError::invalid("empty coverage export command"))?;
-            let out = ide_core::process::prepare(Command::new(program).current_dir(cwd))
+            let out = ide_core::process::prepare_tool(Command::new(program).current_dir(cwd).envs(env), None)
                 .args(args)
-                .envs(env)
                 .output()
                 .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
             if !out.status.success() {
@@ -281,8 +326,41 @@ fn xccov_json(args: &[&str], bundle: &Path) -> IdeResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// quick-xml can reach EOF while elements are still open.
+fn report_event<'a>(
+    reader: &mut quick_xml::Reader<&'a [u8]>,
+    depth: &mut usize,
+) -> IdeResult<quick_xml::events::Event<'a>> {
+    use quick_xml::events::Event;
+    let event = reader.read_event().map_err(|e| IdeError::invalid(e.to_string()))?;
+    match event {
+        Event::Start(_) => *depth += 1,
+        Event::End(_) => *depth = depth.checked_sub(1).ok_or_else(|| IdeError::invalid(INCOMPLETE))?,
+        Event::Eof if *depth != 0 => return Err(IdeError::invalid(INCOMPLETE)),
+        _ => {}
+    }
+    Ok(event)
+}
+
+/// Reads a whole report; one too big to hold in memory fails like an over-budget one.
+pub(crate) fn read_bounded(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read};
+    let too_large = || Error::new(ErrorKind::InvalidData, format!("{}: {TOO_LARGE}", path.display()));
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_REPORT_BYTES {
+        return Err(too_large());
+    }
+    let mut text = String::with_capacity(len as usize + 1);
+    file.take(MAX_REPORT_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_REPORT_BYTES {
+        return Err(too_large());
+    }
+    Ok(text)
+}
+
 fn read_report(path: &Path) -> IdeResult<String> {
-    std::fs::read_to_string(path).map_err(|e| match e.kind() {
+    read_bounded(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             IdeError::not_found(format!("the run produced no coverage report ({})", path.display()))
         }
@@ -293,6 +371,34 @@ fn read_report(path: &Path) -> IdeResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ide_core::error::ErrorKind;
+
+    #[test]
+    fn charge_rejects_excess_work_without_changing_data() {
+        let mut acc = Accumulator { limit: 3, ..Default::default() };
+        let f = Path::new("/p/a.rs");
+        acc.charge(2).unwrap();
+        acc.line(f, 0, 1);
+        acc.branch(f, 0, "0:0".into(), true);
+        acc.has_branches = true;
+
+        assert_eq!(acc.charge(2).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(acc.spent, 2);
+        assert!(acc.has_branches);
+        let line = &acc.files[f][&0];
+        assert_eq!(line.hits, 1);
+        assert!(line.branches["0:0"]);
+        acc.charge(1).unwrap();
+        assert_eq!(acc.spent, 3);
+    }
+
+    #[test]
+    fn charge_rejects_overflow() {
+        let mut acc = Accumulator { limit: u64::MAX, ..Default::default() };
+        acc.charge(u64::MAX).unwrap();
+        assert_eq!(acc.charge(1).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(acc.spent, u64::MAX);
+    }
 
     #[test]
     fn accumulator_merges_records_of_the_same_file() {

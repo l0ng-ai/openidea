@@ -1,6 +1,6 @@
-/** "hierarchy" tool window: call hierarchy (⌃⌥H) and type hierarchy (⌃H). */
+/** "hierarchy" tool window: call hierarchy (⌃⌥H), type hierarchy (⌃H) and method hierarchy (⇧⌘H). */
 import { openCodeLocation } from "@/editor/api";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { useOccurrenceNavigator } from "@/workbench/contributions";
@@ -28,17 +28,24 @@ import {
   hierarchyTitle,
   hierarchyTarget,
   loadChildren,
-  prefetchLevels,
+  prefetchLevel,
   refreshHierarchy,
   noneFoundLabel,
   setDirection,
   useHierarchy,
   type HierarchyNode,
+  type HierarchyRoot,
+  type MethodPresence,
 } from "./hierarchy";
+import type { HierarchyDirection } from "@/bindings";
 import styles from "./HierarchyView.module.css";
 import { tx } from "@/platform/i18n";
 
 type Node = { kind: "root"; id: string } | { kind: "item"; id: string; node: HierarchyNode };
+
+/** The name a tab shows: a method hierarchy's root is `Class.method`. */
+const rootLabel = (root: HierarchyRoot) =>
+  root.method ? `${root.name}.${root.method.replace(/\(.*$/, "")}` : root.name;
 
 const OPTIONS_KEY = "openidea.hierarchy.view.v1";
 
@@ -64,7 +71,7 @@ export function HierarchyTabs() {
   const state = useHierarchy();
   const tabs = state.tabs.flatMap((tab) => {
     const h = tabHierarchy(state, tab);
-    return h.root ? [{ tab, label: hierarchyTitle(h.mode, h.direction, h.root.name) }] : [];
+    return h.root ? [{ tab, label: hierarchyTitle(h.mode, h.direction, rootLabel(h.root)) }] : [];
   });
   if (!tabs.length || state.active === null) return null;
   return (
@@ -142,8 +149,20 @@ function HierarchyToolbar() {
   );
 }
 
+/** How a class relates to the method: a subtype without its own inherits it, a supertype without one lacks it. */
+function presenceLabel(presence: MethodPresence, direction: HierarchyDirection, method: string): string {
+  if (presence === "defines") return tx`defines ${method}`;
+  return direction === "outgoing" ? tx`inherits ${method}` : tx`doesn't declare ${method}`;
+}
+
+/** The tree mounts only the rows on screen: each loads its level ahead while it is shown. */
+function PrefetchLevel({ node }: { node: HierarchyNode }) {
+  useEffect(() => prefetchLevel(node), [node]);
+  return null;
+}
+
 export function HierarchyView() {
-  const { mode, direction, root, children, failed, notes, loading, expanded, generation } = useHierarchy();
+  const { mode, direction, root, children, failed, notes, presence, loading, expanded, generation } = useHierarchy();
   const projectRoot = useProject((s) => s.project?.root ?? "");
   const roots = useMemo<Node[]>(() => (root ? [{ kind: "root", id: ROOT_ID }] : []), [root]);
 
@@ -179,7 +198,9 @@ export function HierarchyView() {
   if (!root)
     return (
       <EmptyState>
-        <T>Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here</T>
+        <T>
+          Use Call Hierarchy (⌃⌥H), Type Hierarchy (⌃H) or Method Hierarchy (⇧⌘H) on a symbol to see its hierarchy here
+        </T>
       </EmptyState>
     );
 
@@ -189,6 +210,7 @@ export function HierarchyView() {
         <span className={styles.row} title={`${root.name}\n${relativePath(projectRoot, root.path)}:${root.line + 1}`}>
           <SymbolBadge kind={mode === "call" ? "function" : "class"} />
           <span className={styles.name}>{root.name}</span>
+          {root.method && <span className={styles.muted}>{tx`defines ${root.method}`}</span>}
           {loading && <Spinner size={12} />}
           {failed.has(ROOT_ID) && (
             <span className={styles.error}>
@@ -212,9 +234,13 @@ export function HierarchyView() {
         className={styles.row}
         title={`${item.name}\n${relativePath(projectRoot, item.path)}:${item.selectionRange.start.line + 1}`}
       >
-        <SymbolBadge kind={badgeKind(item.kind)} />
+        <PrefetchLevel node={n.node} />
+        <SymbolBadge kind={badgeKind(item.kind, item.path)} />
         <span className={styles.name}>{item.name}</span>
         {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
+        {mode === "method" && root.method && presence.has(n.id) && (
+          <span className={styles.muted}>{presenceLabel(presence.get(n.id)!, direction, root.method)}</span>
+        )}
         {n.node.recursion && (
           <span className={styles.muted}>
             <T>recursive</T>
@@ -249,7 +275,7 @@ export function HierarchyView() {
       <div className={styles.body}>
         <Tree<Node>
           key={generation}
-          aria-label={mode === "call" ? "Call hierarchy" : "Type hierarchy"}
+          aria-label={mode === "call" ? "Call hierarchy" : mode === "method" ? "Method hierarchy" : "Type hierarchy"}
           horizontalScroll
           roots={roots}
           getKey={(n) => n.id}
@@ -257,11 +283,7 @@ export function HierarchyView() {
           getChildren={getChildren}
           isExpandable={isExpandable}
           loadChildren={(n) => (n.kind === "item" ? loadChildren(n.node) : undefined)}
-          onExpandedChange={(opened, n, open) => {
-            useHierarchy.setState({ expanded: [...opened] });
-            const shown = open ? children.get(n.id) : undefined;
-            if (shown) prefetchLevels(shown);
-          }}
+          onExpandedChange={(opened) => useHierarchy.setState({ expanded: [...opened] })}
           defaultExpanded={expanded}
           handleRef={tree}
           isOccurrence={() => true}

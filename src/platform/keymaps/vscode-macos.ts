@@ -39,6 +39,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.revertSelected": ["Meta+Alt+Z"],
   "db.copyAggregationResult": [],
   "db.exportData": [],
+  "db.goToRelatedRows": [],
   "db.editCell": [],
   "navigate.relatedSymbol": [],
   // vscode-clangd's clangd.switchheadersource.
@@ -282,6 +283,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "window.next": [],
   "window.previous": [],
   "file.reloadFromDisk": [],
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": ["Meta+K P"],
   "navigate.searchText": [],
   "code.splitLine": [],
@@ -346,6 +349,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Alt+C"],
+  "view.jumpToSource": [],
   "project.open": ["Meta+Down"],
   "project.quickPreview": ["Space"],
   // Explorer: Open to the Side.
@@ -454,6 +458,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Commit tool window (change lists) and Git log; keyWhen limits them to those tool windows.
   "vcs.changelist.move": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "vcs.unshelveSilently": [],
   "vcs.changelist.edit": [],
   "vcs.shelf.rename": [],
@@ -462,6 +467,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.log.refresh": [],
   "vcs.log.focusTextFilter": [],
   "vcs.log.copyCommitSubject": [],
+  "vcs.log.copyCommitMessage": [],
   "vcs.log.goToRef": [],
   "vcs.log.editMessage": [],
   "vcs.log.newBranch": [],
@@ -478,6 +484,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.increaseFontSizeAll": [],
   "editor.decreaseFontSizeAll": [],
   // Editing extras, image viewer (keyWhen: image focused) and Markdown editor layouts
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "code.cyclicExpandWord": [],
   "code.cyclicExpandWordBackward": [],
   "editor.copyReference": [],
@@ -498,6 +506,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": ["Meta+K V"],
   "markdown.previewOnly": ["Meta+Shift+V"],
   // Diff editor (VS Code: workbench.action.compareEditor.nextChange / previousChange)

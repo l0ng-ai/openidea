@@ -91,14 +91,23 @@ describe("findUsages", () => {
     expect(lspReferences.mock.lastCall![5]).toBe(false);
     referenceResponse.mockResolvedValueOnce({ locations: [at], incomplete: null });
     project.searchLibraries!();
+    expect(activeUsageSearch(useUsages.getState())).toMatchObject({ loading: true, scope: "libraries" });
     await vi.waitFor(() => expect(activeUsageSearch(useUsages.getState())!.loading).toBe(false));
     expect(lspReferences.mock.lastCall![5]).toBe(true);
     const all = activeUsageSearch(useUsages.getState())!;
     expect(all.scope).toBe("libraries");
+    referenceResponse.mockResolvedValueOnce({ locations: [at], incomplete: null, librariesSkipped: true });
+    all.searchProject!();
+    expect(activeUsageSearch(useUsages.getState())).toMatchObject({ loading: true, scope: "project" });
+    await vi.waitFor(() => expect(activeUsageSearch(useUsages.getState())!.loading).toBe(false));
+    expect(lspReferences.mock.lastCall![5]).toBe(false);
+    referenceResponse.mockResolvedValueOnce({ locations: [at], incomplete: null });
+    activeUsageSearch(useUsages.getState())!.searchLibraries!();
+    await vi.waitFor(() => expect(activeUsageSearch(useUsages.getState())!.loading).toBe(false));
     // Rerun keeps the scope.
     referenceResponse.mockResolvedValueOnce({ locations: [at], incomplete: null });
-    all.rerun!();
-    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalledTimes(3));
+    activeUsageSearch(useUsages.getState())!.rerun!();
+    await vi.waitFor(() => expect(lspReferences).toHaveBeenCalledTimes(5));
     expect(lspReferences.mock.lastCall![5]).toBe(true);
     resetUsages();
   });

@@ -784,3 +784,76 @@ async fn a_window_opening_the_folder_that_is_being_opened_waits_for_it_and_takes
     assert!(f.loaded().is_empty());
     assert_eq!(f.claims("inventory"), 0);
 }
+
+/// New Workspace replaces a workspace that a window or an agent is opening at that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_workspace_waits_for_the_open_of_it_under_way() {
+    use crate::ops::project::{WorkspaceCreated, workspace_create};
+    use ide_workspace::workspace::Workspace;
+    for in_window in [true, false] {
+        let f = Fixture::new();
+        let (root, old, new) = (f.root("shop"), f.root("inventory"), f.root("billing"));
+        Workspace::save(&root, "Shop", vec![old.clone()], true).unwrap();
+        for path in [&root, &old, &new] {
+            f.host.trust.decide(path, true, false).unwrap();
+        }
+        f.list(&["shop"]);
+        let warm_up = f.hold_warm_up();
+        let open = if in_window {
+            let (host, folder) = (f.host.clone(), root.clone());
+            tokio::task::spawn_blocking(move || host.open_project("main", &folder).unwrap())
+        } else {
+            f.open_in_flight("shop")
+        };
+        wait_until("the open reads the workspace", || f.an_open_has_read_its_decisions());
+
+        let (host, folder, projects) = (f.host.clone(), root.clone(), vec![new.clone()]);
+        let (done, created) = std::sync::mpsc::channel();
+        tokio::spawn(async move {
+            // The test may have given up waiting.
+            let _ = done.send(workspace_create(&host, folder, "Shop".into(), projects, Some(true)).await);
+        });
+        let early = created.recv_timeout(A_MOMENT).ok();
+        drop(warm_up);
+        let project = open.await.unwrap();
+        assert!(early.is_none(), "in a window: {in_window}, the replacement waits");
+        let created = created.recv_timeout(30 * SECOND).unwrap().unwrap();
+
+        let kept = if in_window {
+            assert!(matches!(created, WorkspaceCreated::Exists { open: true, .. }), "{created:?}");
+            old
+        } else {
+            assert_eq!(created, WorkspaceCreated::Created(root.clone().into()));
+            new
+        };
+        assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, std::slice::from_ref(&kept));
+        assert!(project.index.wait_idle(30 * SECOND));
+        let found: Vec<_> = project.index.find_files("notes.txt", 10).into_iter().map(|f| f.path).collect();
+        assert_eq!(found, [kept.join("notes.txt")], "in a window: {in_window}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retained_project_never_answers_as_an_editor_window() {
+    use crate::mcp::Registry;
+    use ide_mcp::ToolRegistry;
+
+    let f = Fixture::new();
+    let root = f.root("inventory");
+    let project = f.host.open_project("project-1", &root).unwrap();
+    let holder = f.host.retain_project(&project);
+    let registry = Registry::new(f.host.clone());
+    assert_eq!(registry.window(&root).unwrap().unwrap().0, "project-1");
+    assert_eq!(f.host.windows_for_root(&root), ["project-1"]);
+
+    f.host.close_project("project-1");
+    assert!(registry.window(&root).unwrap().is_none());
+    assert!(registry.projects().is_empty());
+    assert!(f.host.windows_for_root(&root).is_empty());
+    let (key, served, _) = registry.target(&root).unwrap();
+    assert_eq!(key, holder);
+    assert!(Arc::ptr_eq(&served, &project));
+    f.list(&[]);
+    assert!(registry.target(&root).is_err());
+    f.host.close_project(&holder);
+}

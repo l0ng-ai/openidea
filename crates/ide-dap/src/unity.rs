@@ -57,15 +57,10 @@ pub async fn editors(command: Option<String>, cwd: PathBuf) -> IdeResult<Vec<Att
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
         .ok_or_else(|| IdeError::unavailable(NOT_INSTALLED))?;
-    let mut cmd = tokio::process::Command::new(binary);
-    ide_core::process::prepare(cmd.as_std_mut());
-    cmd.arg("list")
-        .current_dir(&cwd)
-        .env("PATH", ide_core::tool_path::search_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    let mut cmd = std::process::Command::new(binary);
+    cmd.current_dir(&cwd).env("PATH", ide_core::tool_path::search_path());
+    let mut cmd = tokio::process::Command::from(ide_core::process::prepare_tool_async(cmd, None).await?);
+    cmd.arg("list").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await
         .map_err(|_| {
@@ -87,12 +82,7 @@ pub async fn editors(command: Option<String>, cwd: PathBuf) -> IdeResult<Vec<Att
         }
     }
     // The Editor of the open project comes first; the user picks which one to attach to.
-    let path = cwd.join("Library/EditorInstance.json");
-    let pid = std::fs::File::open(path).ok().and_then(|file| {
-        use std::io::Read;
-        let json: serde_json::Value = serde_json::from_reader(file.take(4096)).ok()?;
-        json.get("process_id")?.as_u64().and_then(|n| u32::try_from(n).ok())
-    });
+    let pid = editor_instance_pid(&cwd);
     for row in &mut rows {
         if Some(row.pid) == pid {
             row.command_line = cwd.to_string_lossy().into_owned();
@@ -100,6 +90,62 @@ pub async fn editors(command: Option<String>, cwd: PathBuf) -> IdeResult<Vec<Att
     }
     rows.sort_by_key(|p| Some(p.pid) != pid);
     Ok(rows)
+}
+
+fn editor_instance_pid(cwd: &std::path::Path) -> Option<u32> {
+    let path = cwd.join("Library/EditorInstance.json");
+    std::fs::File::open(path).ok().and_then(|file| {
+        use std::io::Read;
+        let json: serde_json::Value = serde_json::from_reader(file.take(4096)).ok()?;
+        json.get("process_id")?.as_u64().and_then(|n| u32::try_from(n).ok())
+    })
+}
+
+/// Discovers a running Unity 7 (CoreCLR) Editor from `Library/EditorInstance.json` so
+/// `netcoredbg` can attach without Mono or `unity-debug` (and before the IDE UDP connection opens).
+pub fn coreclr_editor(cwd: &std::path::Path) -> IdeResult<Vec<AttachableProcess>> {
+    coreclr_editor_if(cwd, is_unity_editor)
+}
+
+/// A crashed Editor leaves `EditorInstance.json` behind, and its process id can be reused.
+#[cfg(windows)]
+fn is_unity_editor(pid: u32) -> bool {
+    match editor_process_ids() {
+        Ok(editors) => editors.contains(&pid),
+        Err(error) => {
+            tracing::warn!(%error, "Unity process filtering failed; trusting EditorInstance.json");
+            true
+        }
+    }
+}
+
+/// A crashed Editor leaves `EditorInstance.json` behind, and its process id can be reused.
+#[cfg(unix)]
+fn is_unity_editor(pid: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    let exe = crate::attach::exe_path(pid).map(PathBuf::from);
+    #[cfg(not(target_os = "macos"))]
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    exe.is_some_and(|path| path.file_name().is_some_and(|name| name == "Unity"))
+}
+
+fn coreclr_editor_if(cwd: &std::path::Path, is_editor: impl Fn(u32) -> bool) -> IdeResult<Vec<AttachableProcess>> {
+    let Some(pid) = editor_instance_pid(cwd) else {
+        return Ok(Vec::new());
+    };
+    if !ide_core::process::process_alive(pid) || !is_editor(pid) {
+        return Ok(Vec::new());
+    }
+    let project_name = cwd.file_name().and_then(|n| n.to_str()).unwrap_or("Unity");
+    Ok(vec![AttachableProcess {
+        pid,
+        name: format!("Unity Editor ({project_name})"),
+        command_line: cwd.to_string_lossy().into_owned(),
+        kind: AttachKind::Unity,
+        adapter: "netcoredbg".into(),
+        host: None,
+        port: None,
+    }])
 }
 
 #[cfg(windows)]
@@ -183,5 +229,29 @@ mod tests {
         assert_eq!((rows[0].pid, rows[0].command_line.as_str()), (42, "Game (Test)"));
         assert_eq!(rows[1].pid, 7);
         assert!(rows.iter().all(|p| p.kind == AttachKind::Unity && p.adapter == "unity"));
+    }
+
+    #[test]
+    fn discovers_coreclr_editor_from_editor_instance_json_with_netcoredbg() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(coreclr_editor(root).unwrap().is_empty());
+
+        std::fs::create_dir_all(root.join("Library")).unwrap();
+        let pid = std::process::id();
+        std::fs::write(
+            root.join("Library/EditorInstance.json"),
+            format!(r#"{{"process_id": {pid}, "version": "7000.0.0a1"}}"#),
+        )
+        .unwrap();
+        // The test process is alive but is not Unity: its id stands for a reused one.
+        assert!(coreclr_editor_if(root, |_| false).unwrap().is_empty());
+        assert!(coreclr_editor(root).unwrap().is_empty());
+
+        let rows = coreclr_editor_if(root, |_| true).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pid, pid);
+        assert_eq!(rows[0].kind, AttachKind::Unity);
+        assert_eq!(rows[0].adapter, "netcoredbg");
     }
 }

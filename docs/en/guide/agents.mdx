@@ -36,7 +36,7 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 
 Agents are unavailable in a project you have not marked as trusted.
 
-Codex keeps its own project trust decision. If it disables the current project's `.codex` configuration, the task asks whether to **Trust Project in Codex** or **Keep Untrusted**. Trusting saves only that project's trust entry through Codex's configuration API before the session loads its configuration, including MCP servers, hooks and exec policies. This confirmation is required even in Full Access mode; declining keeps the configuration disabled and shows the reason without stopping the conversation. Codex configuration and runtime warnings also appear in the task.
+Codex keeps its own project trust decision. If it disables the current project's `.codex` configuration, the task asks whether to **Trust Project in Codex** or **Keep Untrusted**. Trusting saves only that project's trust entry through Codex's configuration API before the session loads its configuration, including MCP servers, hooks and exec policies. This confirmation is required even in Full access mode; declining keeps the configuration disabled and shows the reason without stopping the conversation. Codex configuration and runtime warnings also appear in the task.
 
 ## Start a task
 
@@ -58,7 +58,9 @@ Codex keeps its own project trust decision. If it disables the current project's
   <Step title="Pick the agent and its settings">
     Choose the agent, and its model, mode and other options when it offers them. Cached models appear immediately; the selected agent's catalog refreshes in the background when it is more than 15 minutes old, without sending a prompt or attaching project MCP servers.
 
-    Click the model name to switch models, or click the settings beside it (for example **High · 1M**) to change effort or context size directly. In the model list, use the arrow on a model's row to see its settings without selecting it. Changing a setting selects that model; going back without an edit keeps the previous selection. These controls are also available in an existing chat.
+    OpenIDEA remembers New Task settings on this device for each project, including individual projects in a workspace. A project with no saved choice starts with the last agent and model you picked. Modes, approvals, and tool overrides stay with the project where you chose them.
+
+    Click the model name to switch models, or click the settings beside it (for example **High · 1M**) to change effort or context size directly. Claude Code also offers an **Ultracode** switch there, when the installed Claude Code supports it for the session: it turns on a dynamic workflow for every task. In the model list, use the arrow on a model's row to see its settings without selecting it. Changing a setting selects that model; going back without an edit keeps the previous selection. These controls are also available in an existing chat.
 
     If settings aren't cached, OpenIDEA looks them up when you select or inspect the model. No prompt is sent. Each model keeps its own draft choices, and models that report no effort control do not borrow another model's levels.
 
@@ -78,7 +80,9 @@ Codex keeps its own project trust decision. If it disables the current project's
 
 The task tab shows the conversation: your messages, the agent's replies, its reasoning, plans, the tools it runs and the subagents it starts. While the agent works:
 
-- Messages you send are queued and delivered when the turn ends (**Queued messages**). **Send now** stops the current turn and sends that message next; queued messages can also be edited or removed.
+- Messages you send are queued and delivered when the turn ends (**Queued messages**). Queued messages can be edited or removed.
+- `⌘↵` / `Ctrl+↵` sends a message right away (`⌘⇧↵` / `Ctrl+Shift+↵` when you send with `⌘↵`). For an agent that takes messages mid-turn, the button reads **Steer**: the message joins the running turn and the agent keeps going. For other agents it reads **Send now**: the current turn stops and the message is sent next. Claude Code, Codex and GitHub Copilot can be steered, and so can any ACP agent that advertises `_session/steering`.
+- To steer by default, set **Settings › Agents › General › While the agent works, sending** to **Sends it into the turn**. The shortcut then queues instead.
 - **Stop** ends the current turn.
 - `⌘F` / `Ctrl+F` finds text in the conversation.
 
@@ -87,6 +91,8 @@ On your own messages you can **Edit** (the messages after it are replaced, and t
 In an existing chat, open **Model › Refresh models** to discover newly available models without sending a message or changing the selection. If the agent can't switch in place, the choice stays pending. You can choose an effort level as soon as the provider reports the new model's options. On your next message, OpenIDEA reopens the same session and applies the model and any effort you selected before sending. If the session can't be reopened or rejects either choice, OpenIDEA restores the previous selection and reports the error without sending the message.
 
 The model picker of an existing chat offers the agent's current model list, the same one New Task uses, plus the model the chat runs. It doesn't depend on what that chat's session reported when it started, so a model found by a refresh in any chat or in New Task can be chosen in every chat of that agent.
+
+**Optimize Prompt** (left of Send, also in Find Action) sends the draft text to the displayed agent and model for a rewrite. This uses the agent's quota and may send text to its cloud provider. Attachments stay in the composer. The action is available for a single agent with a read-only mode in a local project. You can **Cancel** while it runs. Review the replacement before sending or choose **Undo** to restore your draft. If you edit the draft while waiting, your edits take precedence.
 
 **Focus Agent Input** defaults to `⌘L` on macOS and `Ctrl+L` on Windows / Linux in every built-in keymap. When focus is inside your writable task conversation, in either an editor tab or the tool window, it returns focus to the message input without changing your draft, caret position or selection—even when pressed repeatedly. It does not send a message or jump through message history.
 
@@ -102,13 +108,13 @@ To continue with another installed agent, use **Choose Agent for Next Message** 
 
 ### Permissions
 
-When an agent wants to run a command or call a tool that needs approval, the task shows the request and is listed as **Needs Input**. Choose one of the options the agent offers, such as **Allow Once**, **Allow for This Session**, **Always Allow**, **Decline**, **Always Decline** or **Decline and Stop**. Many agents also have a mode picker that approves edits or everything automatically; use it with care.
+When an agent wants to run a command or call a tool that needs approval, the task shows the request and is listed as **Needs Input**. Choose one of the options the agent offers, such as **Allow Once**, **Allow for This Session**, **Always Allow**, **Decline**, **Always Decline** or **Decline and Stop**. Many agents also have a mode picker that approves edits or everything automatically; use it with care. Codex's **Auto review** mode keeps the workspace sandbox of **Workspace access**, but Codex's reviewer agent answers its requests to go beyond it instead of asking you.
 
-Once an agent has run a task, new tasks start in its mode that approves everything (Claude Code's bypass permissions, Codex's Full Access), and command permissions don't apply there. To start them in a mode that asks, set **Settings › Agents › Permissions › New tasks start** to **Asking for approval**. Only your own settings choose this, never a project's.
+Once an agent has run a task, new tasks start in its mode that approves everything (Claude Code's bypass permissions, Codex's Full access), and command permissions don't apply there. To start them in a mode that asks, set **Settings › Agents › Permissions › New tasks start** to **Asking for approval**. Only your own settings choose this, never a project's.
 
 ### Review the changes
 
-Click **Show changes** in the task header to list the files the task changed. A task in the project's own checkout lists only the files that changed while the agent was working, not what you or another task changed while it was idle. Click a file to open a diff between the task's starting point and now. Switch the list from **Whole Task** to **Last Turn** to see only what the last turn changed, against the files as that turn started; rolling back then undoes only that turn. For a worktree task, the changes live on its `agent/…` branch: open a terminal there with **Open in Terminal**, and merge or cherry-pick the branch with the Git tools (see [Version control](/en/guide/vcs)) when you are happy with it.
+Click **Show changes** in the task header to list the files the task changed. A task in the project's own checkout lists only the files that changed while the agent was working, not what you or another task changed while it was idle. Click a file to open a diff between the task's starting point and now. Switch the list from **Whole Task** to **Last Turn** to see only what the last turn changed, against the files as that turn started; rolling back then undoes only that turn. A task in a Subversion working copy is listed and rolled back the same way. **Whole Task** compares each file with how the task found it, with any edits you had already made, so a later `svn update` or `svn commit` does not move that starting point. For a worktree task, the changes live on its `agent/…` branch: open a terminal there with **Open in Terminal**, and merge or cherry-pick the branch with the Git tools (see [Version control](/en/guide/vcs)) when you are happy with it.
 
 Drag the pane's left edge to resize it. The width applies to every task and is remembered across restarts.
 
@@ -136,6 +142,22 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 - **ACP Registry**: agents published in the [ACP Registry](https://agentclientprotocol.com). Search, **Install**, **Update** and **Remove**. Installed agents are kept in OpenIDEA's data directory; downloads are checked against the registry's SHA-256 when it provides one.
 
 **Install CLI** shows the npm command for supported built-in agents before running it. The command runs as your user on the project host, which can be your computer, an SSH host, a WSL distribution, or a dev container. Node.js and npm must be available there. OpenIDEA installs the CLI into its own data directory without needing sudo and enables **Sign In…** once it finds the executable. For agents without **Install CLI**, use the agent vendor's installer on the project host.
+
+In **Settings › Agents › Providers**, click **Add Provider** and choose a preset. For New API, paste the channel connection JSON or enter the gateway root and key manually. The preset adds `/v1` for OpenAI requests. For other providers, enter the base URL shown below. Use HTTPS or local HTTP on the project host. **Advanced** sets protocol-specific path prefixes and the timeout for tests.
+
+**Test Connection** lists models without sending a prompt. Pick an ID from the list or enter it manually, then click **Add model**. Choose each model’s protocol to match the provider and CLI. A gateway can serve multiple protocols at one address. **Test model** asks for confirmation before sending a short prompt that may incur charges.
+
+Under **Agents › Coding Agents**, select an agent and choose the provider and model under **Launch**. Only enabled models with compatible protocols appear. Claude Code can also map Opus, Sonnet and Haiku to different IDs from the same provider.
+
+| Agent       | Protocol                                                                        | Example base URL                                 |
+| ----------- | ------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Claude Code | Anthropic Messages with an API key or bearer token                              | `https://api.anthropic.com`                      |
+| Codex       | OpenAI Responses                                                                | `https://api.openai.com/v1`                      |
+| Gemini CLI  | Gemini                                                                          | `https://generativelanguage.googleapis.com`      |
+| Qwen Code   | OpenAI Chat Completions                                                         | `https://api.openai.com/v1`                      |
+| OpenCode    | OpenAI Chat Completions, OpenAI Responses or Anthropic Messages with an API key | `http://localhost:11434/v1` for Chat Completions |
+
+**Apply** saves provider settings with the project host's agent credentials. Only compatible agents and their copies can select a provider. Editing a shared provider changes it for all linked agents. The CLI gets the key when launched, including on a machine you select for a task. Provider settings take precedence over matching launch variables for new sessions. Explicit task model choices can override the default. Choose **Use agent settings** to disconnect one agent, or **Remove Provider** to delete it for all agents.
 
 For a built-in ACP agent launched directly, such as OMP, **Launch › Additional arguments** appends arguments to its existing launch command. Separate arguments with spaces and quote values that contain spaces. **Apply** saves the arguments for the next process launch; the command preview shows the saved result. **Reset additional arguments** clears just this field, leaving the executable, environment and any hand-written `args` in the agent file alone.
 
@@ -291,6 +313,7 @@ How it works:
 
 Open **Automations** from the **Agents** tool window header (or **Settings › Agents › Automations**) to schedule recurring prompts locally or on a remote `openidea-server --daemon` host without any cloud service:
 
+- **Prompt instructions**: switch between **Edit** and **Preview** in the dialog, or choose **Open in Editor** for a Markdown tab. It starts in **Live Preview** and remembers your last prompt layout separately from Markdown files. **Back to Automation** or closing the tab returns to the draft. Only **Create Automation** or **Save Changes** applies it.
 - **Schedules & triggers**: choose **Weekdays**, **Daily**, **Weekly**, **Hourly**, a 5-field **Cron expression** with an IANA time zone, **One-shot**, or **Manual only**, and preview the next firing times live.
 - **Workspace isolation & continuity**: run each tick in an **Isolated Git worktree** (automatically deleting zero-diff worktrees while retaining transcripts), on your **Local checkout**, or as **Chat only**, either starting a **Fresh session** per run or reusing a **Rolling session**.
 - **In-session `/loop` & Send Later**: inside any active conversation, click the clock button next to **Send** or type `/loop 10m <prompt>`, `/after 1h <prompt>`, or `/automate <prompt>` to queue delayed or repeating turns.

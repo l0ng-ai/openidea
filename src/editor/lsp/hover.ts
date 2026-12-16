@@ -3,10 +3,10 @@
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
  * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
  */
-import { EditorSelection, type EditorState, type Text } from "@codemirror/state";
+import { EditorSelection, Text } from "@codemirror/state";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
 import { syntaxTree } from "@codemirror/language";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   closeHoverTooltips,
   hasHoverTooltips,
@@ -23,6 +23,7 @@ import {
   nextRequestId,
   type Hover,
   type Location,
+  type Markup,
   type Pos,
   type Range,
   type RequestId,
@@ -31,7 +32,7 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { diagnosticsAt, type PlacedDiagnostic, type EditorDiagnostic } from "./diagnostics";
-import { isEmptyMarkup, languageForPath } from "./markdown";
+import { isEmptyMarkup, languageForPath, renderMarkup } from "./markdown";
 import { selectableText } from "@/ui/selectableText";
 import { docOf, lspRequest, reportLspError } from "./lsp";
 import { requestNavigation } from "./configurationNavigation";
@@ -41,6 +42,7 @@ import { caretAnchor, focusPopup, openPopup, useLspPopup, type DefinitionTarget,
 import { selectedLookupDoc, showLookupDocs } from "./completion";
 import { readFileLines, targetLabel, withDocument } from "./files";
 import { docWindowVisible, hoverDoc, moveDocPopupToWindow, showInDocWindow } from "./docs";
+import { appendHoverDocumentation } from "./hoverAppend";
 import { mountHoverDoc } from "./DocView";
 import { structure } from "@/editor/structure";
 import { basename } from "@/platform/project";
@@ -128,20 +130,66 @@ function leadingCommentDoc(doc: Text, declaration: SyntaxNode): string | null {
   return blocks.reverse().join("\n").trim() || null;
 }
 
-function addCommentDocs(state: EditorState, language: string, pos: number, hover: Hover): Hover {
+/** The leading comment of the declaration whose name is at `at` in a JavaScript / TypeScript tree. */
+function declarationCommentAt(text: Text, tree: Tree, at: number, active = (_side: -1 | 1) => true): string | null {
+  const find = (side: -1 | 1) => (active(side) ? commentDeclaration(tree.resolveInner(at, side)) : null);
+  const declaration = find(1) ?? find(-1);
+  return declaration && leadingCommentDoc(text, declaration);
+}
+
+/** Files whose declarations the comment fallback reads, by extension: the parser dialect. */
+const COMMENT_DOC_FILES: ReadonlyArray<[RegExp, string]> = [
+  [/\.[mc]?tsx$/i, "ts jsx"],
+  [/\.[mc]?ts$/i, "ts"],
+  [/\.[mc]?jsx$/i, "jsx"],
+  [/\.[mc]?js$/i, ""],
+];
+
+/** Larger files aren't parsed for a hover. */
+const COMMENT_DOC_MAX_FILE = 1 << 20;
+
+/**
+ * A use of the name (another file, or further down this one): the comment above the declaration
+ * the server's definition names (#9066). The server's own JSDoc already came with the hover.
+ */
+async function definitionCommentDoc(view: EditorView, pos: number): Promise<string | null> {
+  const found = await requestNavigation(view, pos, "definition").catch(() => null);
+  if (!Array.isArray(found) || found.length !== 1) return null;
+  const [target] = found as Location[];
+  const own = docOf(view);
+  if (target!.path === own?.path) {
+    const state = view.state;
+    const at = rangeToOffsets(state.doc, target!.range).from;
+    return declarationCommentAt(state.doc, syntaxTree(state), at, (side) =>
+      javascriptLanguage.isActiveAt(state, at, side),
+    );
+  }
+  const dialect = COMMENT_DOC_FILES.find(([ext]) => ext.test(target!.path))?.[1];
+  if (dialect === undefined) return null;
+  const lines = await readFileLines(target!.path);
+  if (!lines || lines.reduce((n, l) => n + l.length + 1, 0) > COMMENT_DOC_MAX_FILE) return null;
+  const text = Text.of(lines);
+  const tree = javascriptLanguage.parser.configure({ dialect }).parse(text.toString());
+  return declarationCommentAt(text, tree, rangeToOffsets(text, target!.range).from);
+}
+
+async function addCommentDocs(view: EditorView, language: string, pos: number, hover: Hover): Promise<Hover> {
   if (!COMMENT_DOC_LANGUAGES.has(language) && !COMMENT_DOC_COMPONENTS.has(language)) return hover;
   if (hover.contents.kind !== "markdown") return hover;
   const markdown = hover.contents.value.trim();
   const signature = /^(`{3,}|~{3,})[\w+#.-]*[ \t]*\r?\n[\s\S]*?^\1[ \t]*$/m.exec(markdown);
   if (signature?.[0] !== markdown || signature.index !== 0) return hover;
-  const doc = state.doc;
-  const at = hover.range ? rangeToOffsets(doc, hover.range).from : pos;
-  const tree = syntaxTree(state);
-  const findDeclaration = (side: -1 | 1) =>
-    javascriptLanguage.isActiveAt(state, at, side) ? commentDeclaration(tree.resolveInner(at, side)) : null;
-  const declaration = findDeclaration(1) ?? findDeclaration(-1);
-  const docs = declaration && leadingCommentDoc(doc, declaration);
-  if (!docs || markdown.includes(docs)) return hover;
+  const state = view.state;
+  const at = hover.range ? rangeToOffsets(state.doc, hover.range).from : pos;
+  const local = (side: -1 | 1) =>
+    javascriptLanguage.isActiveAt(state, at, side) && !!commentDeclaration(syntaxTree(state).resolveInner(at, side));
+  const docs =
+    local(1) || local(-1)
+      ? declarationCommentAt(state.doc, syntaxTree(state), at, (side) => javascriptLanguage.isActiveAt(state, at, side))
+      : javascriptLanguage.isActiveAt(state, at, 1) || javascriptLanguage.isActiveAt(state, at, -1)
+        ? await definitionCommentDoc(view, at)
+        : null;
+  if (!docs || markdown.includes(docs) || view.state.doc !== state.doc) return hover;
   return { ...hover, contents: { kind: "markdown", value: `${hover.contents.value}\n\n---\n\n${docs}` } };
 }
 
@@ -150,7 +198,14 @@ function constructAt(state: EditorView["state"], pos: number, language: string |
   return languageSemantics(language)?.constructAt?.(state, pos) ?? null;
 }
 
-export async function requestHover(view: EditorView, pos: number, includeCommentDocs = false): Promise<Hover | null> {
+type NativeHoverSource = [revision: number, markup: Markup];
+
+export async function requestHover(
+  view: EditorView,
+  pos: number,
+  includeCommentDocs = false,
+  onNativeSource?: (source: NativeHoverSource) => void,
+): Promise<Hover | null> {
   for (const own of contributedAtAll<ContributedHover>(view.state, CONTRIBUTED_HOVER, pos)) {
     const h = own(view.state, pos);
     if (!h) continue;
@@ -172,13 +227,29 @@ export async function requestHover(view: EditorView, pos: number, includeComment
   const id = (hoverRequest = nextRequestId());
   try {
     const state = view.state;
-    const h = await lspRequest(
-      () => commands.lspHover(id, doc.doc, offsetToPos(state.doc, pos)),
-      () => hoverRequest === id,
-    );
+    const at = offsetToPos(state.doc, pos);
+    const wanted = () => hoverRequest === id;
+    const h = onNativeSource
+      ? await lspRequest(() => commands.lspMouseHover(id, doc.doc, at), wanted)
+          .then(([hover, source]) => {
+            if (source) onNativeSource(source);
+            return hover;
+          })
+          .catch((error: unknown) => {
+            // An older remote backend may not expose the mouse-only command.
+            // That must not remove its ordinary quick documentation.
+            if (
+              !(error instanceof Error) ||
+              !error.message.includes("command lsp_mouse_hover is not available remotely")
+            ) {
+              throw error;
+            }
+            return lspRequest(() => commands.lspHover(id, doc.doc, at), wanted);
+          })
+      : await lspRequest(() => commands.lspHover(id, doc.doc, at), wanted);
     if (!h || isEmptyMarkup(h.contents)) return null;
     return includeCommentDocs && view.state.doc === state.doc && docOf(view) === doc
-      ? addCommentDocs(view.state, doc.language, pos, h)
+      ? await addCommentDocs(view, doc.language, pos, h)
       : h;
   } finally {
     if (hoverRequest === id) hoverRequest = null;
@@ -301,15 +372,20 @@ export async function hoverSource(view: EditorView, pos: number) {
     })),
     ...diagnosticsAt(view, pos).map((d) => ({ ...d, contributed: false })),
   ];
+  const documentAtHover = view.state.doc;
+  const contextAtHover = docOf(view);
+  let source: NativeHoverSource | undefined;
   let hover: Hover | null = null;
   if (editorPrefs().codeEditing.quickDocOnHover)
     try {
-      hover = await requestHoverWithCommentDocs(view, pos);
+      hover = await requestHover(view, pos, true, (native) => {
+        source = native;
+      });
     } catch (e) {
       reportLspError(view, e, false);
     }
   // ⌘/Ctrl pressed while the server answered.
-  if (hoverYields()) return null;
+  if (hoverYields() || view.state.doc !== documentAtHover || docOf(view) !== contextAtHover) return null;
   if (!diags.length && !hover) return null;
   let from = pos,
     to = pos;
@@ -345,7 +421,54 @@ export async function hoverSource(view: EditorView, pos: number) {
       // The same documentation view as F1's popup: links open in place, ← / →, Edit Source.
       dom.classList.add("cm-lsp-hover-doc");
       const doc = hoverDoc(entry, () => view.dispatch({ effects: closeHoverTooltips }));
-      tooltip.destroy = mountHoverDoc(dom.appendChild(document.createElement("div")), doc);
+      const unmountDoc = mountHoverDoc(dom.appendChild(document.createElement("div")), doc);
+      tooltip.destroy = unmountDoc;
+      if (source && contextAtHover) {
+        const native = source;
+        const mount = tooltip.mount;
+        let cleanup = () => {};
+        tooltip.mount = (mountedView) => {
+          mount?.(mountedView);
+          const isCurrent = () => {
+            const state = doc.getState();
+            return (
+              dom.isConnected &&
+              view.state.doc === documentAtHover &&
+              docOf(view) === contextAtHover &&
+              state.entries[state.index] === entry
+            );
+          };
+          const close = appendHoverDocumentation(contextAtHover.doc, native, isCurrent, (items) => {
+            for (const markdown of items) {
+              const section = renderMarkup(
+                { kind: "markdown", value: markdown },
+                entry.language,
+                undefined,
+                undefined,
+                true,
+              );
+              section.classList.add("cm-lsp-hover-append");
+              dom.append(section);
+            }
+            repositionTooltips(view);
+          });
+          const off = doc.subscribe((state) => {
+            if (state.entries[state.index] === entry) return;
+            close();
+            const contributions = dom.querySelectorAll(".cm-lsp-hover-append");
+            for (const section of contributions) section.remove();
+            if (contributions.length) repositionTooltips(view);
+          });
+          cleanup = () => {
+            close();
+            off();
+          };
+        };
+        tooltip.destroy = () => {
+          cleanup();
+          unmountDoc();
+        };
+      }
       return tooltip;
     },
   };
@@ -391,7 +514,7 @@ function docPopupFocused(): boolean {
 function definitionOf(doc: number, pos: Pos): () => Promise<Location | null> {
   let found: Promise<Location | null> | null = null;
   return () =>
-    (found ??= lspRequest(() => commands.lspGoto(doc, pos, "definition")).then(
+    (found ??= lspRequest(() => commands.lspGoto(doc, pos, "definition", null)).then(
       (locs) => locs[0] ?? null,
       () => null,
     ));
@@ -534,7 +657,7 @@ export async function quickDefinition(view: EditorView, kind: "definition" | "ty
   const stale = () => !view.dom.isConnected || view.state.doc !== source || docOf(view) !== doc;
   if (kind === "definition" && showPhpConstructDocumentation(view, pos)) return;
   try {
-    const found = await requestNavigation(view, pos, kind);
+    const found = await requestNavigation(view, pos, kind, true);
     if (stale()) return;
     const seen = new Set<string>();
     const locations = found.filter((l) => {

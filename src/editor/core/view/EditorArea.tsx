@@ -1,4 +1,6 @@
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { useFormFactor } from "@/platform/formFactor";
+import { setTouchEditing, useTouchEditing } from "../cm/touchReadMode";
 import { useFilePresentations } from "@/ui/filePresentation";
 /**
  * The editor area: split layout of panes, each with IDEA-style tabs (preview
@@ -41,6 +43,7 @@ import {
   textEditorWrapperFor,
   EditorShownProvider,
   EditorTabIdProvider,
+  editorTabViewTitle,
   useContributions,
   useEditorGroupPanels,
   useFileDecorations,
@@ -56,6 +59,7 @@ import {
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFileColors } from "@/workbench/fileColors";
 import { EmptyEditor } from "@/workbench/EditorArea";
+import { EDITOR_AREA_SELECTOR, onFocusElement } from "@/workbench/focus";
 import {
   acquirePopup,
   EmptyState,
@@ -70,6 +74,7 @@ import {
   registerDropTarget,
   useSelectionVisibility,
   FILES_DRAG,
+  type MenuItem,
   type TabItem,
   type TabsDnd,
 } from "@/ui";
@@ -106,6 +111,25 @@ function droppedFiles(payload: string): string[] {
 export function EditorAreaView() {
   const layout = useTabs((s) => s.layout);
   const empty = useTabs((s) => Object.values(s.panes).every((p) => p.tabs.length === 0));
+
+  // Sandboxed plugin iframes do not bubble `focusin` to their parent `<section data-pane-id>`,
+  // so subscribe to explicit focus reports to keep `activePane` and `editorFocus` in sync.
+  useEffect(
+    () =>
+      onFocusElement((el) => {
+        const paneId = el?.closest?.("[data-pane-id]")?.getAttribute("data-pane-id");
+        const ctrl = editorController();
+        if (!paneId || !useTabs.getState().panes[paneId]) {
+          if (el && !el.closest?.(EDITOR_AREA_SELECTOR)) setContext("editorFocus", false);
+          return;
+        }
+        setContext("editorFocus", true);
+        if (useTabs.getState().activePane !== paneId) ctrl.focusPane(paneId);
+        ctrl.publishContext();
+      }),
+    [],
+  );
+
   if (empty && layout.kind === "pane") return <EmptyEditorArea />;
   return (
     <div className={styles.area}>
@@ -351,7 +375,7 @@ function PaneView({ paneId }: { paneId: string }) {
     // A kind's tab tint comes from its own store (a data source's colour), which the tab
     // state knows nothing about: `tintRevision` says it moved.
     void tintRevision;
-    const names = tabs.map((t) => tabTitle(t.input, kinds));
+    const names = tabs.map((t) => editorTabViewTitle(t.id, t.input) ?? tabTitle(t.input, kinds));
     return tabs.map((t, i) => {
       const origin = t.input.kind === "file" ? origins[i] : null;
       const rawName = names[i]!;
@@ -419,7 +443,7 @@ function PaneView({ paneId }: { paneId: string }) {
           editing?.tabId === t.id ? (
             <TabRenameField
               key={editing.nonce}
-              initial={name}
+              initial={kinds.get(t.input.kind)?.renameInitial?.(t.input) ?? name}
               onCommit={(title) => commitRename(t.id, title)}
               onCancel={() => cancelRename(t.id)}
             />
@@ -528,6 +552,9 @@ function PaneView({ paneId }: { paneId: string }) {
   };
   const onBlur = (e: FocusEvent) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("editorFocus", false);
+    // CodeMirror reports a blur only for a focus it has registered: focus a menu gives back and
+    // another field takes at once would otherwise leave `editorTextFocus` set.
+    ctrl.publishContext();
   };
 
   const hidden = tabPrefs.placement === "none" || distractionFree;
@@ -814,19 +841,66 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const LayoutActions = wrapperForInput(wrappers, tab.input)?.tabActions;
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const touch = useFormFactor((s) => s.touch);
+  const editing = useTouchEditing((s) => s.editing);
+  const text = isTextInput(tab.input);
+  const items: MenuItem[] = [];
+  if (open) {
+    if (phone && text) {
+      if (editing) {
+        const history = (action: string) => {
+          ctrl.focus();
+          void executeAction(action);
+        };
+        items.push(
+          { label: "Undo", run: () => history("edit.undo") },
+          { label: "Redo", run: () => history("edit.redo") },
+        );
+      }
+      items.push(
+        { kind: "action", action: "find.inFile" },
+        { kind: "action", action: "find.replaceInFile" },
+        { kind: "action", action: "find.inPath" },
+        { kind: "action", action: "find.replaceInPath" },
+        { kind: "separator" },
+      );
+    }
+    items.push(...ctrl.tabMenu(paneId, tab));
+  }
   return (
     <div className={styles.tabActions}>
       <ContributedToolbar slot="editor.title" />
       {LayoutActions && <LayoutActions path={tab.input.path!} tabId={tab.id} />}
-      <IconButton
-        icon="split"
-        title="Split Right"
-        size="small"
-        onClick={() => {
-          ctrl.activate(paneId, tab.id, false);
-          ctrl.split(paneId, "row");
-        }}
-      />
+      {phone && text && !LayoutActions && <IconButton icon="search" action="find.inFile" title="Find" size="small" />}
+      {touch && (!phone || text) && (
+        // A touch screen's editors open for reading (`touchReadMode`).
+        <IconButton
+          icon={editing ? "check" : "edit"}
+          title={editing ? "Done" : "Edit"}
+          size="small"
+          pressed={editing}
+          onClick={() => {
+            setTouchEditing(!editing);
+            const content = document.querySelector<HTMLElement>(`[data-pane-id="${CSS.escape(paneId)}"] .cm-content`);
+            // Focused in the tap itself, or iOS keeps the keyboard down.
+            if (!editing) content?.focus();
+            else content?.blur();
+          }}
+        />
+      )}
+      {/* A phone has no room for splits. */}
+      {!phone && (
+        <IconButton
+          icon="split"
+          title="Split Right"
+          size="small"
+          onClick={() => {
+            ctrl.activate(paneId, tab.id, false);
+            ctrl.split(paneId, "row");
+          }}
+        />
+      )}
       <IconButton
         ref={moreRef}
         icon="more"
@@ -842,8 +916,7 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
         anchor={moreRef}
         placement="bottom-end"
         aria-label="Tab actions"
-        // Built when shown: every tab render (each open and switch) would otherwise assemble the whole menu.
-        items={open ? ctrl.tabMenu(paneId, tab) : []}
+        items={items}
       />
     </div>
   );

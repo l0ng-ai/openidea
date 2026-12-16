@@ -38,6 +38,13 @@ const disposeKinds = [
     title: () => "Question",
     rename,
   }),
+  registerEditorKind({
+    kind: "prefixed-renamable",
+    component: () => null,
+    title: () => "Compare: Rate limiter",
+    renameInitial: () => "Rate limiter",
+    rename,
+  }),
   registerEditorKind({ kind: "plain-tab", component: () => null, title: () => "Notes" }),
 ];
 afterAll(() => disposeKinds.forEach((dispose) => dispose()));
@@ -144,5 +151,19 @@ describe("renaming an editor tab", () => {
     fireEvent.doubleClick(screen.getByRole("tab", { name: "Question" }));
     expect(ctrl.keepTab).toHaveBeenCalledWith("p1", "session");
     expect(screen.queryByRole("textbox", { name: "New name" })).toBeNull();
+  });
+
+  it("pre-fills the rename field from renameInitial when provided", () => {
+    show([tab("cmp", "prefixed-renamable")]);
+    render(<EditorAreaView />);
+    act(() => requestTabRename("p1", "cmp"));
+    const input = field();
+    expect(input.value).toBe("Rate limiter");
+    fireEvent.change(input, { target: { value: "Observability plan" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(rename).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "prefixed-renamable", key: "cmp" }),
+      "Observability plan",
+    );
   });
 });

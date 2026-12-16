@@ -24,6 +24,7 @@ import { activeEditor, offsetToPos, posToOffset, whenSynced, type EditorDocConte
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
 import { hoistRefusal } from "@/editor/refactor/introduce";
+import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
 import {
   bodyFromText,
   calledFunctions,
@@ -49,6 +50,7 @@ import { expandEmmetAtCaret } from "./emmet/editor";
 import { hasEmmet, loadEmmet } from "./emmet/model";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
+import { charAround } from "@/platform/codePoints";
 
 export interface TemplateDocInfo {
   path: string;
@@ -239,6 +241,7 @@ type ContextProvider = (state: EditorState, pos: number) => readonly string[];
 export function templatesAt(state: EditorState, pos: number): LiveTemplate[] {
   const { language } = state.facet(templateDoc);
   const contexts = state.languageDataAt<ContextProvider>(TEMPLATE_CONTEXT_KEY, pos).flatMap((f) => f(state, pos));
+  if (language === "csharp" && useProject.getState().project?.unity) contexts.push("unity-csharp");
   return applicableTemplates(liveTemplates(), language, { inCommentOrString: inCommentOrString(state, pos), contexts });
 }
 
@@ -351,6 +354,7 @@ function liveTemplateOptions(
       label: t.abbrev,
       typeText: t.description,
       type: "snippet",
+      preferExact: true,
       boost: word && t.abbrev === word.text ? 5 : -5,
       apply: (view: EditorView, _c: Completion, from: number, to: number) => {
         const current = templateSites(view.state, from, to);
@@ -592,7 +596,10 @@ async function runPostfixAction(
   const after = view.state.doc.sliceString(end, Math.min(view.state.doc.length, end + 80));
   const insert = statement && !/^[ \t]*;/.test(after) ? ";" : "";
   view.dispatch({ changes: { from: dot, to: end, insert }, selection: EditorSelection.range(from, dot) });
+  markPostfixIntroduce(view);
   if (await executeAction(action)) return true;
+  // The action didn't run (unavailable / cancelled): don't leak the marker into a later introduce.
+  consumePostfixIntroduce(view);
   if (insert)
     view.dispatch({ changes: { from: dot, to: dot + insert.length }, selection: EditorSelection.range(from, dot) });
   return false;
@@ -602,7 +609,7 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
   const settings = usePostfixSettings.getState();
   if (!settings.enabled || state.selection.ranges.length > 1) return null;
   const { language } = state.facet(templateDoc);
-  const templates = postfixTemplatesFor(language, new Set(settings.disabled));
+  const templates = postfixTemplatesFor(language, new Set(settings.disabled), settings.custom);
   if (!templates.length || inCommentOrString(state, pos)) return null;
   const target = findPostfixTarget(state, pos, language);
   if (!target) return null;
@@ -616,7 +623,8 @@ export function expandPostfixAtCaret(view: EditorView): boolean {
   const sel = view.state.selection.main;
   if (!sel.empty || !usePostfixSettings.getState().expandWithTab) return false;
   // `obj.var|iant`: the caret is inside a longer name, not after a template key.
-  if (/[\p{L}\p{N}_$]/u.test(view.state.sliceDoc(sel.head, sel.head + 1))) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  if (/[\p{L}\p{N}_$]/u.test(charAround(line.text, sel.head - line.from))) return false;
   const found = postfixAt(view.state, sel.head);
   if (!found || !found.target.key) return false;
   const t = found.templates.find((x) => x.key === found.target.key);
@@ -663,6 +671,7 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
 // Extension
 
 export function templateEditorExtension(ctx: EditorDocContext): Extension {
+  const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language)) void loadEmmet().catch(() => {});
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
@@ -674,6 +683,7 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
     endTemplateLookup,
     EditorState.languageData.of(() => [
       {
+        [TEMPLATE_CONTEXT_KEY]: () => (assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
         [EXTRA_COMPLETION_KEY]: templateCompletionSource,
         [EXCLUSIVE_COMPLETION_KEY]: (state: EditorState) =>
           state.field(templateLookup, false) ? templateLookupSource : null,

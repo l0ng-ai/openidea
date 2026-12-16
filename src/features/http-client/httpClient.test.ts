@@ -34,6 +34,24 @@ describe("response bodies", () => {
     );
   });
 
+  it("preserves text and nested markup in xml:space regions while formatting siblings", () => {
+    const kept = '<code xml:space="preserve">  007  </code>';
+    const nested = "<p xml:space = 'preserve'> one <b>  two  </b> three </p>";
+    expect(prettyBody("xml", `<root>${kept}${nested}<end/></root>`)).toBe(
+      ["<root>", `  ${kept}`, `  ${nested}`, "  <end/>", "</root>"].join("\n"),
+    );
+  });
+
+  it("does not read xml:space in a quoted value as an attribute", () => {
+    const tag = `<p title="xml:space='preserve'">`;
+    expect(prettyMarkup(`${tag}<b>text</b></p>`)).toBe(`${tag}\n  <b>text</b>\n</p>`);
+  });
+
+  it("preserves whitespace-only content and stops at the matching end tag", () => {
+    const kept = '<x xml:space="preserve"><x>  </x><y/><!-- end --><![CDATA[ <b> ]]></x>';
+    expect(prettyMarkup(kept + "<z/>")).toBe(kept + "\n<z/>");
+  });
+
   it("re-indents XML, keeping text-only elements on one line", () => {
     expect(prettyMarkup('<?xml version="1.0"?><a><b>1</b><c/><d><e>x</e></d><f></f></a>')).toBe(
       [
@@ -193,6 +211,14 @@ describe("http highlighting", () => {
     expect(t).toContainEqual(["propertyName", "Accept"]);
   });
 
+  it.each(["<", ">"])("an indented %s script ends URL continuation and preserves headers", (marker) => {
+    const t = tokens(`POST /?\n  ${marker} {%\n\nX: hidden\n%}\nY: visible`);
+    expect(t).toContainEqual(["meta", `  ${marker} {%`]);
+    expect(t).toContainEqual(["comment", "X: hidden"]);
+    expect(t).toContainEqual(["propertyName", "Y"]);
+    expect(t.filter(([name]) => name === "link")).toEqual([["link", "/?"]]);
+  });
+
   it("highlights variables inside JSON strings and unquoted values", () => {
     const t = tokens('POST /items\n\n{"name": "Hello {{name}}!", "count": {{count}}, "escaped": "a\\\"b"}');
     for (const name of ["name", "count"]) expect(t).toContainEqual(["variableName.special", `{{${name}}}`]);
@@ -231,6 +257,50 @@ describe("http highlighting", () => {
       expect(t.filter(([name]) => ["brace", "squareBracket", "separator"].includes(name))).toEqual([]);
     },
   );
+
+  it("highlights directives as keywords", () => {
+    const t = tokens("import ./auth.http\nrun #login\nrun ./orders.http (@host=x)\nGET https://example.test/a\n");
+    expect(t).toContainEqual(["keyword", "import"]);
+    expect(t.filter(([name, text]) => name === "keyword" && text === "run")).toHaveLength(2);
+    expect(t).toContainEqual(["link", "./auth.http"]);
+    expect(t).toContainEqual(["link", "#login"]);
+    expect(t).toContainEqual(["link", "./orders.http"]);
+    expect(t).toContainEqual(["keyword", "GET"]);
+
+    const body = tokens("POST /items\n\nimport ./x.http\nrun #nope\n");
+    expect(body).not.toContainEqual(["keyword", "import"]);
+    expect(body).not.toContainEqual(["keyword", "run"]);
+
+    const script = tokens("< {%\nimport ./a.http\nrun #login\n%}\nGET /a\n");
+    expect(script).toContainEqual(["comment", "import ./a.http"]);
+    expect(script).toContainEqual(["comment", "run #login"]);
+    expect(script).not.toContainEqual(["keyword", "import"]);
+    expect(script).not.toContainEqual(["keyword", "run"]);
+  });
+
+  it("highlights the body of `< {%` in the preamble as a comment", () => {
+    const t = tokens('< {%\nconst path = "/x";\n%}\nGET https://example.test/a\n');
+    expect(t).toContainEqual(["meta", "< {%"]);
+    expect(t).toContainEqual(["comment", 'const path = "/x";']);
+    expect(t).toContainEqual(["meta", "%}"]);
+    expect(t).toContainEqual(["keyword", "GET"]);
+    expect(t).toContainEqual(["link", "https://example.test/a"]);
+  });
+
+  it("does not highlight a `/x` line inside `< {%` as a url", () => {
+    const t = tokens("< {%\n/x\n{{host}}/items\n%}\nGET https://example.test/a\n");
+    expect(t).toContainEqual(["comment", "/x"]);
+    expect(t).toContainEqual(["comment", "{{host}}/items"]);
+    expect(t).not.toContainEqual(["link", "/x"]);
+    expect(t).not.toContainEqual(["link", "{{host}}/items"]);
+    expect(t).toContainEqual(["keyword", "GET"]);
+  });
+
+  it("ends a script at the first `%}` and at a `###` line, as the parser splits", () => {
+    const t = tokens('GET /a\n\n> {% const r = /`/; %}\n### next\nGET /b\n> {%\nx = "`\n### last\nGET /c\n');
+    expect(t.filter(([name]) => name === "heading")).toHaveLength(2);
+    expect(t.filter(([name]) => name === "keyword")).toHaveLength(3);
+  });
 
   it("keeps input files and response scripts out of JSON highlighting", () => {
     const t = tokens(
