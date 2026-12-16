@@ -51,15 +51,15 @@ Under each connection:
 - Compose projects first (`Docker-compose: <project>`, with how many services are running), then **Dev Containers**, **Containers**, **Images**, **Networks** and **Volumes**.
 - **View Options** hides or shows **Stopped Containers** and **Untagged Images** (both shown by default).
 
-| Item            | Context menu                                                                                                                                                                                                                  |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Container       | **Start**, **Stop**, **Restart**, **Pause** / **Unpause**, **Dashboard**, **Show Log**, **Open Log in Editor**, **Show Processes**, **Inspect**, **Create Terminal**, **Copy Container ID**, **Copy Image Name**, **Delete…** |
-| Compose project | **Start**, **Stop**, **Restart**, **Compose Down**                                                                                                                                                                            |
-| Image           | **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                   |
-| Volume, network | **Dashboard**, **Inspect**, **Delete…**                                                                                                                                                                                       |
-| Connection      | **Refresh**, **Pull Image…**, **View Options**, **Prune**                                                                                                                                                                     |
+| Item            | Context menu                                                                                                                                                                                                                                               |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Container       | **Start**, **Stop**, **Restart**, **Pause** / **Unpause**, **Dashboard**, **Show Log**, **Open Log in Editor**, **Show Processes**, **Inspect**, **Create Terminal**, **Create Terminal as Root**, **Copy Container ID**, **Copy Image Name**, **Delete…** |
+| Compose project | **Start**, **Stop**, **Restart**, **Compose Down**                                                                                                                                                                                                         |
+| Image           | **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                                                |
+| Volume, network | **Dashboard**, **Inspect**, **Delete…**                                                                                                                                                                                                                    |
+| Connection      | **Refresh**, **Pull Image…**, **View Options**, **Prune**                                                                                                                                                                                                  |
 
-**Create Terminal** opens a [terminal](/en/guide/terminal) tab inside a running container (`bash` if present, otherwise `sh`).
+**Create Terminal** opens a [terminal](/en/guide/terminal) tab inside a running container (`bash` if present, otherwise `sh`). **Create Terminal as Root** does the same as the root user, whatever user the container runs as.
 
 **Prune** removes, after confirmation, **Stopped Containers**, **Dangling Images**, **Unused Images**, **Unused Volumes**, **Unused Networks** or **Everything Unused (System Prune)**. Each group node also has its own prune entry.
 

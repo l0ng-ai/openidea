@@ -348,6 +348,15 @@ export function activate(): () => void {
         },
       },
       {
+        id: "docker.execRootShell",
+        title: "Create Terminal in Container as Root",
+        category: "Docker",
+        icon: "terminal",
+        keywords: ["exec", "shell", "attach", "sudo"],
+        when: PROJECT,
+        run: () => execShell(selectedTarget(), true),
+      },
+      {
         id: "docker.pullImage",
         title: "Pull Docker Image…",
         category: "Docker",

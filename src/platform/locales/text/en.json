@@ -1665,6 +1665,8 @@
   "Create Library": "Create Library",
   "Create Rectangular Selection on Mouse Drag": "Create Rectangular Selection on Mouse Drag",
   "Create Step Definition": "Create Step Definition",
+  "Create Terminal as Root": "Create Terminal as Root",
+  "Create Terminal in Container as Root": "Create Terminal in Container as Root",
   "Create Test for {file}": "Create Test for {file}",
   "Create a new scheduled or manual agent automation.": "Create a new scheduled or manual agent automation.",
   "Create a persistent scheduled automation from this session": "Create a persistent scheduled automation from this session",
