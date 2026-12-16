@@ -553,22 +553,6 @@ pub struct AgentPrompt {
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,
-    /// The file open in the editor when the message was sent. Only a hint of where the user
-    /// is looking; unlike `files`, its text is never embedded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(optional)]
-    pub editor: Option<EditorContext>,
-}
-
-/// The editor state the user's message was sent from.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct EditorContext {
-    pub path: IpcPath,
-    /// The file's tab was shown; `false` while another tab (this chat) was.
-    pub visible: bool,
-    /// The editor holds changes that are not saved to the file.
-    pub dirty: bool,
 }
 
 /// Provenance carried with a scheduled turn (`SameTask`, `Send Later`, or `/loop`), including
