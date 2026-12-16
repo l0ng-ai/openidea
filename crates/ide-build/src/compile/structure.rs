@@ -19,6 +19,14 @@ pub struct StructureRoots {
     pub resources: Vec<PathBuf>,
     pub test_resources: Vec<PathBuf>,
     pub excluded: Vec<PathBuf>,
+    /// javac's `-encoding` for the sources: the project's file encoding (`None`: UTF-8).
+    pub encoding: Option<String>,
+}
+
+impl StructureRoots {
+    fn encoding(&self) -> &str {
+        self.encoding.as_deref().map(str::trim).filter(|e| !e.is_empty()).unwrap_or("UTF-8")
+    }
 }
 
 /// The JDK compiling the project.
@@ -285,7 +293,7 @@ pub fn structure_plan(
         fs::write(&args_file, text)
             .map_err(|e| IdeError::internal(format!("cannot write {} ({e})", args_file.display())))?;
         let mut step = BuildStep::new(&javac, &[], root, Format::Gradle);
-        step.args.extend(["-encoding".into(), "UTF-8".into(), "-g".into()]);
+        step.args.extend(["-encoding".into(), roots.encoding().to_owned(), "-g".into()]);
         step.args.extend(["-d".into(), out.to_string_lossy().into_owned()]);
         if !cp.is_empty() {
             step.args.extend(["-cp".into(), classpath(cp)]);
@@ -974,6 +982,7 @@ fn structure_javac_options(
     generated: &Path,
     level: Option<u32>,
     jdk_major: u32,
+    encoding: &str,
 ) -> Vec<String> {
     let separator = if cfg!(windows) { ";" } else { ":" };
     let classpath = std::iter::once(out.to_string_lossy().into_owned())
@@ -990,7 +999,7 @@ fn structure_javac_options(
         "-s".into(),
         generated.to_string_lossy().into_owned(),
         "-encoding".into(),
-        "UTF-8".into(),
+        encoding.into(),
         "-g".into(),
     ];
     args.extend(single::release_args(level, Some(jdk_major)));
@@ -1041,7 +1050,7 @@ fn build_structure_set(
     any_work: &mut bool,
 ) -> IdeResult<bool> {
     if !sources.is_empty() || state_file.is_file() {
-        let options = structure_javac_options(out, cp, generated_dir, level, ctx.jdk.major);
+        let options = structure_javac_options(out, cp, generated_dir, level, ctx.jdk.major, ctx.roots.encoding());
         let libraries: Vec<PathBuf> =
             cp.iter().filter(|e| *e != out && !upstream_states.iter().any(|(u, _)| u == *e)).cloned().collect();
         let force = BTreeSet::new();
@@ -1448,6 +1457,12 @@ mod tests {
             .unwrap()
             .unwrap();
         let javac = &plan.steps[0];
+        assert!(javac.args.windows(2).any(|w| w == ["-encoding", "UTF-8"]), "{:?}", javac.args);
+        let gbk = StructureRoots { encoding: Some("GBK".into()), ..roots.clone() };
+        let plan = structure_plan(&root, &ps, &gbk, Some(&jdk), "21", BuildKind::Build, &tmp.path().join("c"))
+            .unwrap()
+            .unwrap();
+        assert!(plan.steps[0].args.windows(2).any(|w| w == ["-encoding", "GBK"]), "{:?}", plan.steps[0].args);
         assert!(!javac.args.iter().any(|a| a == "-cp"), "{:?}", javac.args);
         assert!(javac.args.windows(4).any(|w| w == ["-source", "1.8", "-target", "1.8"]));
         assert!(
@@ -1886,9 +1901,11 @@ mod tests {
     fn structure_javac_options_supports_jdk8_and_modern_jdks() {
         let out = Path::new("/tmp/out");
         let generated = Path::new("/tmp/gen");
-        let opts8 = structure_javac_options(out, &[], generated, Some(8), 8);
+        let opts8 = structure_javac_options(out, &[], generated, Some(8), 8, "UTF-8");
+        let gbk = structure_javac_options(out, &[], generated, Some(8), 8, "GBK");
+        assert!(gbk.windows(2).any(|w| w == ["-encoding", "GBK"]), "{gbk:?}");
         assert!(opts8.windows(4).any(|w| w == ["-source", "1.8", "-target", "1.8"]), "{opts8:?}");
-        let opts21 = structure_javac_options(out, &[], generated, Some(17), 21);
+        let opts21 = structure_javac_options(out, &[], generated, Some(17), 21, "UTF-8");
         assert!(opts21.windows(2).any(|w| w == ["--release", "17"]), "{opts21:?}");
     }
 

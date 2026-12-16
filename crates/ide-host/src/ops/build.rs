@@ -2017,8 +2017,21 @@ pub(crate) fn structure_inputs(
         resources: of(RootKind::Resources),
         test_resources: of(RootKind::TestResources),
         excluded: of(RootKind::Excluded),
+        // One `-encoding` for the whole build: the project's, as Settings › File Encodings sets it.
+        encoding: Some(project_javac_encoding(root, settings)),
     };
     (ps, roots, jdk)
+}
+
+/// The project's file encoding as javac names it.
+fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
+    let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
+    let label = defaults.project_encoding_for(root).label.to_owned();
+    match encoding_rs::Encoding::for_label(label.as_bytes()).map_or("UTF-8", |e| e.name()) {
+        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
+        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 fn cmake_plan(
@@ -3578,5 +3591,21 @@ mod cmake_reset_tests {
         // Nothing left to delete: not an error, and no build type.
         assert_eq!(reset_cmake_cache(build).unwrap(), "");
         assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}
+
+#[cfg(test)]
+mod structure_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_structure_build_compiles_in_the_project_encoding() {
+        let root = Path::new("/project");
+        let mut settings = Settings::default();
+        assert_eq!(project_javac_encoding(root, &settings), "UTF-8");
+        settings.editor.encodings.project = "GBK".into();
+        assert_eq!(project_javac_encoding(root, &settings), "GBK");
+        settings.editor.encodings.project = "windows-1252".into();
+        assert_eq!(project_javac_encoding(root, &settings), "windows-1252");
     }
 }
