@@ -202,7 +202,14 @@ pub fn shorten_as(
     }
     let (cp, mp) = path_options(args);
     let Some(cp) = cp else { return Ok(None) };
-    let how = requested.unwrap_or_else(|| choose(true, java_feature_version(program), &args[cp]));
+    let how = requested.unwrap_or_else(|| {
+        // Both paths go into the same argfile, decoded with the platform charset.
+        if mp.is_some_and(|i| !args[i].is_ascii()) {
+            Shortening::JarManifest
+        } else {
+            choose(true, java_feature_version(program), &args[cp])
+        }
+    });
     std::fs::create_dir_all(temp_dir)?;
     let mut out = args.to_vec();
     let file = match how {
@@ -245,18 +252,30 @@ pub fn shorten_classpath_to_jar(
     windows: bool,
     temp_dir: &Path,
 ) -> std::io::Result<Option<PathBuf>> {
-    if class_paths.is_empty() {
+    if !classpath_too_long(java, class_paths, module_paths, extra_args_len, windows) {
         return Ok(None);
+    }
+    pathing_jar(class_paths, cwd, windows, temp_dir).map(Some)
+}
+
+/// Whether `java -cp <class_paths> [--module-path …]` plus `extra_args_len` characters of other
+/// arguments (at least [`OTHER_ARGS_RESERVE`]) exceeds the platform's command line limit.
+pub fn classpath_too_long(
+    java: &Path,
+    class_paths: &[String],
+    module_paths: &[String],
+    extra_args_len: usize,
+    windows: bool,
+) -> bool {
+    if class_paths.is_empty() {
+        return false;
     }
     let sep = if windows { ";" } else { ":" };
     let (cp, mp) = (class_paths.join(sep), module_paths.join(sep));
     let reserve = extra_args_len.max(OTHER_ARGS_RESERVE);
     let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + reserve;
     let limit = command_line_limit(windows);
-    if !(len > limit || cp.len() > limit || mp.len() > limit) {
-        return Ok(None);
-    }
-    pathing_jar(class_paths, cwd, windows, temp_dir).map(Some)
+    len > limit || cp.len() > limit || mp.len() > limit
 }
 
 /// A temporary manifest-only jar whose `Class-Path` lists `class_paths`.
@@ -560,6 +579,12 @@ mod tests {
         assert_eq!(s.args, ["-Xmx1g".to_owned(), format!("@{}", s.file.display()), "a.Main".into(), "x".into()]);
         let text = std::fs::read_to_string(&s.file).unwrap();
         assert_eq!(text, format!("\"--module-path\"\n\"/r/mods\"\n\"-cp\"\n\"{cp}\"\n"));
+
+        let mut unicode = args;
+        unicode[2] = r"C:\用户\mods".into();
+        let s = shorten(&jdk.join("bin/java"), &unicode, dir.path(), true, dir.path()).unwrap().unwrap();
+        assert_eq!(s.how, Shortening::JarManifest);
+        assert_eq!(s.args[2], unicode[2]);
     }
 
     #[test]
