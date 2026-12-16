@@ -1892,3 +1892,11 @@ async fn as_root_starts_without_bypass_mode() {
         .await;
     assert!(refused.is_err(), "{refused:?}");
 }
+
+#[test]
+fn usage_limits_read_percent_and_iso_reset() {
+    let response = json!({"rate_limits":{"five_hour":{"utilization":23.5,"resets_at":"2026-01-01T00:00:00Z"}}});
+    let limits = crate::config::limits_of(&translate::usage_limits(&response));
+    assert_eq!(limits[0].used_percent, 23.5);
+    assert_eq!(limits[0].resets_ms, Some(1767225600000.));
+}
