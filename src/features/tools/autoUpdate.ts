@@ -17,6 +17,7 @@ import {
   loadToolUpdates,
   refreshTools,
   SETTINGS_PAGE_ID,
+  toolByName,
   useTools,
 } from "./store";
 
@@ -73,7 +74,7 @@ function notifyAvailable(available: readonly ToolUpdate[]) {
 
 /**
  * Downloads `updates` one after another, then offers to install those downloaded (they are
- * installed at the next start otherwise) and offers the others, whose download failed, as available.
+ * installed at the next start otherwise). npm and failed downloads stay available on request.
  */
 async function downloadAndOffer(updates: readonly ToolUpdate[]): Promise<ToolUpdate[]> {
   const downloaded: ToolUpdate[] = [];
@@ -93,8 +94,8 @@ async function downloadAndOffer(updates: readonly ToolUpdate[]): Promise<ToolUpd
       actions: [{ label: "Install All", run: () => installAll(downloaded) }],
     });
   }
-  const failed = updates.filter((u) => !downloaded.some((d) => d.name === u.name));
-  if (failed.length) notifyAvailable(failed);
+  const available = updates.filter((u) => !downloaded.some((d) => d.name === u.name));
+  if (available.length) notifyAvailable(available);
   return downloaded;
 }
 
@@ -110,11 +111,11 @@ export async function announceToolUpdates(found: readonly ToolUpdate[]): Promise
 }
 
 /**
- * Language Servers › Download All Updates: downloads every update found, whatever the automatic
+ * Language Servers › Download Release Updates: downloads release archives regardless of the automatic
  * download setting, then offers to install them all.
  */
 export function downloadAllToolUpdates(): Promise<ToolUpdate[]> {
-  const updates = Object.values(useTools.getState().updates);
+  const updates = Object.values(useTools.getState().updates).filter((u) => toolByName(u.name)?.installMethod !== "npm");
   markAnnounced(updates);
   return downloadAndOffer(updates);
 }

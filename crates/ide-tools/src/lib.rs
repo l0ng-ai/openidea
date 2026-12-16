@@ -1149,17 +1149,9 @@ impl Tools {
                 text: format!("Installing {} via {}…", spec.display, self.method_label(method)),
             });
             // A release download replaces the folder only once it has the new version.
-            // npm packages and their shared dependencies live under a single node_modules.
-            let _npm = if matches!(method, Method::Npm { .. }) {
-                let guard = InstallGuard::acquire(&format!("npm-{}", self.root.display()))?;
-                self.before_replace(&self.root.join("node_modules"));
-                Some(guard)
-            } else {
-                if !matches!(method, Method::Release { .. }) {
-                    self.before_replace(&self.root.join(spec.name));
-                }
-                None
-            };
+            if !matches!(method, Method::Release { .. }) {
+                self.before_replace(&self.root.join(spec.name));
+            }
             match method {
                 Method::Bundled { .. } => {
                     bundled::install(&self.root, spec)?;
@@ -1171,12 +1163,7 @@ impl Tools {
                     run_streamed(c, cancel, emit)?;
                 }
                 Method::Npm { packages } => {
-                    if let Some(update) = &downloaded {
-                        let primary = format!("{}@{}", packages[0], update.version);
-                        let mut packages = packages.to_vec();
-                        packages[0] = &primary;
-                        self.install_npm_into(&self.root, &packages, true, cancel, emit)?;
-                    } else if let Some(release) = &self.vue_version {
+                    if let Some(release) = &self.vue_version {
                         let primary = format!("{}@{release}", vue::PACKAGE);
                         let mut packages = packages.to_vec();
                         packages[0] = &primary;
@@ -1235,8 +1222,8 @@ impl Tools {
         }
     }
 
-    fn ensure_package_json(&self, prefix: &Path) -> IdeResult<()> {
-        let pj = prefix.join("package.json");
+    fn ensure_package_json(&self) -> IdeResult<()> {
+        let pj = self.root.join("package.json");
         if !pj.exists() {
             std::fs::write(pj, "{\n  \"name\": \"openidea-tools\",\n  \"private\": true\n}\n")?;
         }
@@ -1244,39 +1231,22 @@ impl Tools {
     }
 
     fn install_npm(&self, packages: &[&str], cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
-        self.install_npm_into(&self.root, packages, false, cancel, emit)
-    }
-
-    /// Installs `packages` into `prefix`; `offline` prefers what the package manager's cache
-    /// already has (an update downloaded ahead filled it).
-    fn install_npm_into(
-        &self,
-        prefix: &Path,
-        packages: &[&str],
-        offline: bool,
-        cancel: &CancellationToken,
-        emit: Emit,
-    ) -> IdeResult<()> {
         let (manager, pnpm) = self.npm_manager()?;
-        std::fs::create_dir_all(prefix)?;
-        self.ensure_package_json(prefix)?;
+        self.ensure_package_json()?;
         let specs: Vec<String> =
             packages.iter().map(|p| if npm_name(p) == *p { format!("{p}@latest") } else { (*p).to_string() }).collect();
         run_npm_with_public_fallback(
             |extra| {
                 let mut c = self.command(&manager);
                 if pnpm {
-                    c.arg("add").arg("--dir").arg(prefix);
+                    c.arg("add").arg("--dir").arg(&self.root).args(extra).args(&specs);
                 } else {
-                    c.args(["install", "--no-fund", "--no-audit", "--loglevel=http", "--prefix"]).arg(prefix);
+                    c.args(["install", "--no-fund", "--no-audit", "--loglevel=http", "--prefix"])
+                        .arg(&self.root)
+                        .args(extra)
+                        .args(&specs);
                 }
-                if prefix != self.root {
-                    c.arg("--ignore-scripts");
-                }
-                if offline {
-                    c.arg("--prefer-offline");
-                }
-                c.args(extra).args(&specs).current_dir(prefix);
+                c.current_dir(&self.root);
                 c
             },
             &specs,

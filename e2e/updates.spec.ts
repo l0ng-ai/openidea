@@ -137,8 +137,12 @@ test("Updates checks for language server updates daily and downloads them only w
   const download = dialog.getByRole("checkbox", { name: "Download updates automatically" });
   await expect(check).toBeChecked();
   await expect(download).not.toBeChecked();
+  await expect(
+    dialog.getByText(
+      "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+    ),
+  ).toBeVisible();
   await expect(download).toBeEnabled();
-  await expect(dialog.getByText("Downloaded updates are installed the next time OpenIDEA starts.")).toBeVisible();
   for (const width of [1120, 520]) {
     await page.setViewportSize({ width, height: 680 });
     const [checkBox, downloadBox] = await Promise.all([check.boundingBox(), download.boundingBox()]);
@@ -153,7 +157,7 @@ test("Updates checks for language server updates daily and downloads them only w
   await expect(download).toBeDisabled();
 });
 
-test("Language Servers downloads every update, then offers to install them all", async ({ workbench: page }) => {
+test("Language Servers downloads release updates, then offers to install them", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 1120, height: 680 });
   await page.evaluate(async () => {
     const backendPath = "/src/features/tools/backend.ts";
@@ -170,7 +174,7 @@ test("Language Servers downloads every update, then offers to install them all",
     await executeAction("file.settings", "languages.servers");
   });
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const download = dialog.getByRole("button", { name: "Download All Updates", exact: true });
+  const download = dialog.getByRole("button", { name: "Download Release Updates", exact: true });
   await expect(download).toBeEnabled();
   await download.click();
   const balloon = page.getByRole("status").filter({ hasText: "Language server updates are ready to install" });

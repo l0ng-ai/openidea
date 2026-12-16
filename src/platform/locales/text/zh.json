@@ -14363,13 +14363,13 @@
   "Check for language server updates": "检查语言服务器更新",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "每天一次，针对 OpenIDEA 安装的语言服务器和调试器。每个新版本只通知一次。",
   "Download updates automatically": "自动下载更新",
-  "Downloaded updates are installed the next time OpenIDEA starts.": "下载的更新会在 OpenIDEA 下次启动时安装。",
+  "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.": "OpenIDEA 会自动下载发行包，并在下次启动时安装。npm 包需手动更新。",
   "Language server updates are ready to install": "语言服务器更新已可安装",
   "Install All": "全部安装",
   "Downloading the {display} update": "正在下载 {display} 更新",
   "Installing language server updates": "正在安装语言服务器更新",
   "Language servers updated": "语言服务器已更新",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}。它们会在 OpenIDEA 下次启动时安装。",
-  "Download All Updates": "下载全部更新",
+  "Download Release Updates": "下载发行包更新",
   "No updates to download": "没有可下载的更新"
 }

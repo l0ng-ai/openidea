@@ -68,7 +68,7 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
           kind: "toggle",
           key: "toolDownloads.autoDownloadUpdates",
           label: "Download updates automatically",
-          hint: "Downloaded updates are installed the next time OpenIDEA starts.",
+          hint: "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
         },
       ],
     },

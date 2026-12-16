@@ -1867,11 +1867,9 @@ fn a_stale_downloaded_update_is_dropped() {
     assert!(!dir.exists() && !unknown.exists());
 }
 
-/// npm: downloading fills the package manager's cache from a scratch folder; the install then
-/// takes that exact version, preferring the cache.
 #[cfg(unix)]
 #[test]
-fn a_downloaded_npm_update_is_installed_from_the_cache() {
+fn npm_updates_are_reported_but_only_installed_on_request() {
     let env = Env::new();
     let sdk = env._tmp.path().join("node-sdk/bin");
     let modules = env.root.join("node_modules");
@@ -1897,21 +1895,24 @@ echo '{{"version":"1.14.4"}}' > "$prefix/node_modules/intelephense/package.json"
     let tools = || env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
     let cancel = CancellationToken::new();
     let update = ToolUpdate { name: "intelephense".into(), current: "1.12.6".into(), latest: "1.14.4".into() };
-    assert_eq!(tools().download_update("intelephense", &cancel, &|_| {}).unwrap(), Some(update.clone()));
+    assert!(tools().updates(&cancel).unwrap().contains(&update));
+    assert_eq!(tools().download_update("intelephense", &cancel, &|_| {}).unwrap(), None);
+    assert!(!log.exists());
     assert_eq!(tools().npm_package_version("intelephense").as_deref(), Some("1.12.6"));
-    assert!(!env.root.join(".updates/intelephense/npm").exists(), "the scratch install is removed");
-    assert_eq!(tools().downloaded_updates(), vec![update]);
+    let pending = env.root.join(".updates/intelephense");
+    assert!(!pending.exists());
 
-    assert!(fs::read_to_string(&log).unwrap().contains("--ignore-scripts"));
-    let expected = modules.clone();
-    let info = tools()
-        .with_before_replace(move |dir| assert_eq!(dir, expected))
-        .install("intelephense", &langs(), &cancel, &|_| {})
-        .unwrap();
+    // Ignore metadata left by a version that pre-fetched npm packages.
+    fs::create_dir_all(&pending).unwrap();
+    fs::write(pending.join("pending.json"), r#"{"version":"1.14.4","name":"","url":"","sha256":""}"#).unwrap();
+    assert!(tools().downloaded_updates().is_empty());
+    assert!(!pending.exists());
+
+    let info = tools().install("intelephense", &langs(), &cancel, &|_| {}).unwrap();
     assert_eq!(info.version.as_deref(), Some("1.14.4"));
     let args = fs::read_to_string(&log).unwrap();
     let install = args.lines().last().unwrap();
-    assert!(install.contains("intelephense@1.14.4") && install.contains("--prefer-offline"), "{install}");
+    assert!(install.contains("intelephense@latest") && !install.contains("--prefer-offline"), "{install}");
     assert!(install.contains(&env.root.display().to_string()), "{install}");
     assert_eq!(tools().downloaded_updates(), vec![]);
 }

@@ -3113,7 +3113,7 @@ export const commands = {
 	/**
 	 *  Downloads the newer version of the tool `name`, without installing it: it is installed the
 	 *  next time the IDE starts ([`tools_install_downloaded_updates`]), or by the next install.
-	 *  `None` when it is up to date. Cancel with `cancel_request(request)`.
+	 *  `None` when up to date or installed without a release archive. Cancel with `cancel_request(request)`.
 	 */
 	toolsDownloadUpdate: (name: string, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<{
 	name: string,
@@ -21572,10 +21572,7 @@ export type ToolDownloadSettings = {
 	 *  the IDE installed, once a day.
 	 */
 	autoCheckUpdates?: boolean,
-	/**
-	 *  System Settings › Updates: download the updates found, to install them the next time the
-	 *  IDE starts. Off by default, like IntelliJ's automatic plugin updates.
-	 */
+	/**  Download release archives for installation at the next startup. npm updates stay manual. */
 	autoDownloadUpdates?: boolean,
 };
 

@@ -300,7 +300,9 @@ export function installTool(name: string, opts: { notificationKey?: string } = {
  * status-bar task. Resolves with the update downloaded, or null (up to date, failed, cancelled).
  */
 export async function downloadToolUpdate(name: string): Promise<ToolUpdate | null> {
-  const display = toolByName(name)?.displayName ?? name;
+  const tool = toolByName(name);
+  if (tool?.installMethod === "npm") return null;
+  const display = tool?.displayName ?? name;
   const request = nextRequestId();
   const taskId = `tools:download:${name}`;
   const title = tx`Downloading the ${display} update`;

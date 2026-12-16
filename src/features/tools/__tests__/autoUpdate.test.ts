@@ -103,6 +103,27 @@ describe("language server updates (System Settings › Updates)", () => {
     expect(notes[0]!.actions?.map((a) => a.label)).toEqual(["Install All"]);
   });
 
+  it("offers npm updates on request and only pre-downloads the release in a mixed batch", async () => {
+    settings({ autoDownloadUpdates: true });
+    const npm = { name: "vtsls", current: "0.2.0", latest: "0.3.0" };
+    backend.tools = backend.tools.map((t) =>
+      t.name === npm.name ? { ...t, status: "installed", version: npm.current } : t,
+    );
+    backend.available = [npm, update];
+    const download = vi.spyOn(backend, "downloadUpdate");
+    const install = vi.spyOn(backend, "install");
+    await lookForToolUpdates(1_000);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(backend.downloaded).toEqual([update]);
+    expect(install).not.toHaveBeenCalled();
+    const available = notes.find((n) => n.title === "Language server updates are available");
+    expect(available?.body).toBe("vtsls (TypeScript) 0.2.0 → 0.3.0");
+    available!.actions![0]!.run();
+    await vi.waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    expect(install.mock.calls[0]![0]).toBe(npm.name);
+    await vi.waitFor(() => expect(backend.restarted).toContain(npm.name));
+  });
+
   it("offers a failed download for installing instead", async () => {
     settings({ autoDownloadUpdates: true });
     backend.failNext = "rust-analyzer";
@@ -111,7 +132,19 @@ describe("language server updates (System Settings › Updates)", () => {
     expect(notes.map((n) => n.title)).toEqual(["Language server updates are available"]);
   });
 
-  it("downloads every update from Language Servers, then offers to install them all", async () => {
+  it("leaves npm packages out of manual release downloads", async () => {
+    const npm = { name: "vtsls", current: "0.2.0", latest: "0.3.0" };
+    backend.available = [npm];
+    await refreshTools();
+    useTools.setState({ updates: { [npm.name]: npm } });
+    const download = vi.spyOn(backend, "downloadUpdate");
+    expect(await downloadAllToolUpdates()).toEqual([]);
+    expect(download).not.toHaveBeenCalled();
+    expect(useTools.getState().updates[npm.name]).toEqual(npm);
+    expect(notes).toEqual([]);
+  });
+
+  it("downloads release updates from Language Servers, then offers to install them all", async () => {
     const gopls = { name: "gopls", current: "0.16.0", latest: "0.17.0" };
     backend.tools = backend.tools.map((t) =>
       t.name === "gopls" ? { ...t, status: "installed", version: "0.16.0" } : t,

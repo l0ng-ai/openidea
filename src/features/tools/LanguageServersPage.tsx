@@ -669,7 +669,7 @@ function LanguageDetails({
 export function LanguageServersPage() {
   const { tools, loaded, loading, error, checkingUpdates, updates } = useTools();
   const [downloadingUpdates, setDownloadingUpdates] = useState(false);
-  const updateCount = Object.keys(updates).length;
+  const canDownload = tools.some((tool) => updates[tool.name] && tool.installMethod !== "npm");
   const form = useSettingsForm();
   const [query, setQuery] = useState("");
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -822,8 +822,8 @@ export function LanguageServersPage() {
         <IconButton
           icon="download"
           size="small"
-          title={updateCount ? "Download All Updates" : "No updates to download"}
-          disabled={!updateCount || downloadingUpdates}
+          title={canDownload ? "Download Release Updates" : "No updates to download"}
+          disabled={!canDownload || downloadingUpdates}
           onClick={() => {
             setDownloadingUpdates(true);
             void downloadAllToolUpdates().finally(() => setDownloadingUpdates(false));

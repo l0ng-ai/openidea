@@ -157,7 +157,7 @@ pub async fn tools_updates(host: &Host, window: &str, request: RequestId) -> Ide
 
 /// Downloads the newer version of the tool `name`, without installing it: it is installed the
 /// next time the IDE starts ([`tools_install_downloaded_updates`]), or by the next install.
-/// `None` when it is up to date. Cancel with `cancel_request(request)`.
+/// `None` when up to date or installed without a release archive. Cancel with `cancel_request(request)`.
 #[command(trust = outside_restricted)]
 pub async fn tools_download_update(
     host: &Host,

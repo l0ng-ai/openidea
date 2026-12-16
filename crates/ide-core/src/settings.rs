@@ -843,8 +843,7 @@ pub struct ToolDownloadSettings {
     /// System Settings › Updates: look for newer versions of the language servers and debuggers
     /// the IDE installed, once a day.
     pub auto_check_updates: bool,
-    /// System Settings › Updates: download the updates found, to install them the next time the
-    /// IDE starts. Off by default, like IntelliJ's automatic plugin updates.
+    /// Download release archives for installation at the next startup. npm updates stay manual.
     pub auto_download_updates: bool,
 }
 

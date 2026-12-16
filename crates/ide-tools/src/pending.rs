@@ -3,25 +3,20 @@
 //! which then takes them instead of downloading.
 
 use crate::registry::{self, Method, ToolSpec};
-use crate::{Emit, InstallEvent, InstallGuard, ToolUpdate, Tools, fetch_verified, sources, vue};
+use crate::{Emit, InstallEvent, InstallGuard, ToolUpdate, Tools, fetch_verified, sources};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const PENDING: &str = "pending.json";
 
-/// What was downloaded: the release archive (`download` next to this file) or, for npm, the
-/// version whose packages the package manager's cache now holds.
+/// A verified release archive stored alongside this metadata as `download`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct DownloadedUpdate {
     pub version: String,
-    /// The release asset's file name and address; empty for npm.
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub url: String,
     /// Digest of the verified archive, to detect corruption between download and install.
-    #[serde(default)]
     pub sha256: String,
 }
 
@@ -45,17 +40,12 @@ impl Tools {
     /// The update downloaded for `spec`, when it is newer than the installed version and
     /// installing with `method` can take it.
     pub(crate) fn downloaded_update(&self, spec: &ToolSpec, method: Method) -> Option<DownloadedUpdate> {
-        if spec.name == vue::SERVER && self.vue_release() != "latest" {
+        if !matches!(method, Method::Release { .. }) || !self.updates_dir(spec.name).join("download").is_file() {
             return None;
         }
         let update = self.read_downloaded(spec.name)?;
         let current = self.installed_version(spec, method)?;
-        let usable = match method {
-            Method::Release { .. } => self.updates_dir(spec.name).join("download").is_file(),
-            Method::Npm { .. } => true,
-            _ => false,
-        };
-        (usable && ide_core::updates::is_newer(&update.version, &current)).then_some(update)
+        ide_core::updates::is_newer(&update.version, &current).then_some(update)
     }
 
     /// The updates downloaded ahead that installing would take now. Downloads made stale by an
@@ -87,7 +77,7 @@ impl Tools {
 
     /// Downloads the newer version of `name`, without installing it: the next install takes it.
     /// `None` when the installed version is the latest, or `name` was not installed by the IDE
-    /// from a source that can tell (release downloads and npm packages).
+    /// from a release archive.
     pub fn download_update(&self, name: &str, cancel: &CancellationToken, emit: Emit) -> IdeResult<Option<ToolUpdate>> {
         let spec = registry::find(name).ok_or_else(|| IdeError::not_found(format!("unknown tool `{name}`")))?;
         let tools = self.for_tool(spec);
@@ -101,10 +91,9 @@ impl Tools {
         cancel: &CancellationToken,
         emit: Emit,
     ) -> IdeResult<Option<ToolUpdate>> {
-        if spec.name == vue::SERVER && self.vue_release() != "latest" {
-            return Ok(None);
-        }
         let method = self.install_method(spec);
+        // npm installs mutate shared node_modules in place. Only an explicit install may run them.
+        let Method::Release { source, assets, .. } = method else { return Ok(None) };
         let Some(current) = self.installed_version(spec, method) else { return Ok(None) };
         let found = |version: String| ToolUpdate { name: spec.name.into(), current: current.clone(), latest: version };
         if let Some(update) = self.downloaded_update(spec, method) {
@@ -115,47 +104,22 @@ impl Tools {
         }
         let dir = self.updates_dir(spec.name);
         let _ = std::fs::remove_dir_all(&dir);
-        let downloaded = match method {
-            Method::Release { source, assets, .. } => {
-                let http = self.http()?;
-                let dl = self.resolve_release(&http, source, assets, cancel)?;
-                if !ide_core::updates::is_newer(&dl.version, &current) {
-                    return Ok(None);
-                }
-                emit(InstallEvent::Line { text: format!("Downloading {} ({})", dl.name, dl.url) });
-                std::fs::create_dir_all(&dir)?;
-                let result = fetch_verified(&self.downloads, &http, &dl, &dir, cancel, emit);
-                result.and_then(|archive| {
-                    Ok(DownloadedUpdate {
-                        version: dl.version,
-                        name: dl.name,
-                        url: dl.url,
-                        sha256: sources::sha256_file(&archive)?,
-                    })
-                })
-            }
-            Method::Npm { packages } => {
-                let Some(latest) = self.latest_version(method, cancel)? else { return Ok(None) };
-                if !ide_core::updates::is_newer(&latest, &current) {
-                    return Ok(None);
-                }
-                // Installing into a scratch folder fills the package manager's cache with the
-                // package and its dependencies; the install then takes them from there.
-                let scratch = dir.join("npm");
-                let primary = format!("{}@{latest}", packages[0]);
-                let mut packages = packages.to_vec();
-                packages[0] = &primary;
-                let result = self.install_npm_into(&scratch, &packages, false, cancel, emit);
-                let _ = std::fs::remove_dir_all(&scratch);
-                result.map(|()| DownloadedUpdate {
-                    version: latest,
-                    name: String::new(),
-                    url: String::new(),
-                    sha256: String::new(),
-                })
-            }
-            _ => return Ok(None),
-        };
+        let http = self.http()?;
+        let dl = self.resolve_release(&http, source, assets, cancel)?;
+        if !ide_core::updates::is_newer(&dl.version, &current) {
+            return Ok(None);
+        }
+        emit(InstallEvent::Line { text: format!("Downloading {} ({})", dl.name, dl.url) });
+        std::fs::create_dir_all(&dir)?;
+        let result = fetch_verified(&self.downloads, &http, &dl, &dir, cancel, emit);
+        let downloaded = result.and_then(|archive| {
+            Ok(DownloadedUpdate {
+                version: dl.version,
+                name: dl.name,
+                url: dl.url,
+                sha256: sources::sha256_file(&archive)?,
+            })
+        });
         match downloaded {
             Ok(update) => {
                 std::fs::write(dir.join(PENDING), serde_json::to_vec_pretty(&update).unwrap_or_default())?;
