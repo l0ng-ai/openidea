@@ -699,6 +699,21 @@ pub fn linked_project_key(root: &Path, dir: &str) -> String {
     }
 }
 
+/// Directories of Gradle builds inside `root` (canonical): the linked ones when builds are
+/// linked, the discovered ones otherwise. The root build itself (`""`) and builds outside
+/// `root` are not listed.
+pub fn internal_build_dirs(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<PathBuf> {
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut out = Vec::new();
+    for dir in linked_dirs_cached(root, settings) {
+        let Ok(path) = dunce::canonicalize(base.join(dir)) else { continue };
+        if path != base && path.starts_with(&base) && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// Linked build identities without reading their scripts, as of now (a sync, a build).
 pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
     linked_dirs_from(root, settings, build_dirs)
@@ -1496,6 +1511,35 @@ mod tests {
         let models = super::load_linked(root, &Default::default());
         assert_eq!(models.len(), 1);
         assert!(models[0].dir.is_empty());
+    }
+
+    #[test]
+    fn internal_build_dirs_lists_sibling_builds_inside_the_root_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        for name in ["repo-a", "repo-b"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("settings.gradle"), "").unwrap();
+        }
+        let external = base.join("external");
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(external.join("build.gradle"), "").unwrap();
+        // Discovered: sibling builds come back; a build at the root itself would not (below).
+        assert_eq!(
+            super::internal_build_dirs(&root, &Default::default()),
+            vec![root.join("repo-a"), root.join("repo-b")]
+        );
+        // Linked: explicit linkage yields the same set; entries outside `root` stay out.
+        let linked = ide_core::settings::GradleSettings {
+            linked_projects: Some(vec!["repo-a".into(), "repo-b".into(), "../external".into()]),
+            ..Default::default()
+        };
+        assert_eq!(super::internal_build_dirs(&root, &linked), vec![root.join("repo-a"), root.join("repo-b")]);
+        // A build at the root itself (`""`) is not listed, leaving nothing inside `root`.
+        std::fs::write(root.join("build.gradle.kts"), "").unwrap();
+        super::forget_build_dirs(&root);
+        assert_eq!(super::internal_build_dirs(&root, &Default::default()), Vec::<PathBuf>::new());
     }
 
     #[cfg(unix)]

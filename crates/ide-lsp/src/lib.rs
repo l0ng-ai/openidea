@@ -428,8 +428,8 @@ pub struct LspManager {
     /// workspace folders; `projectConfigurations` stays unset so the opened root is
     /// still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
-    /// Folders of the Maven projects linked inside `project_root` (canonical). Two or more
-    /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
+    /// Folders of Maven or Gradle builds inside `project_root` (canonical). Two or more
+    /// independent builds share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
     java_build_exclusions: RwLock<ide_vfs::ExcludeMatcher>,
@@ -892,7 +892,7 @@ impl LspManager {
         *self.java_build_exclusions.write() = ide_vfs::ExcludeMatcher::new(globs);
     }
 
-    /// The Maven projects linked inside the opened root ([`Self::linked_build_roots`]).
+    /// The Maven and Gradle builds inside the opened root ([`Self::linked_build_roots`]).
     pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
         roots.sort();
         roots.dedup();
@@ -1003,8 +1003,8 @@ impl LspManager {
     }
 
     /// The Java server root for a build marker, including the case of one java-analyzer
-    /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
-    /// imports one workspace: with several Maven projects linked side by side in the opened
+    /// shared by several Maven or Gradle builds; `project` is the root holding the file. java-analyzer
+    /// imports one workspace: with several builds side by side in the opened
     /// folder, their files are served from the opened root (which the server scans for every
     /// project), and in a workspace window the members' files are served from the window's
     /// root, which imports every member (#8224).

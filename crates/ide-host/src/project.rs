@@ -416,10 +416,7 @@ impl Host {
             &settings.effective().languages.java.maven,
             trusted.load(Ordering::Acquire),
         ));
-        lsp.set_linked_build_roots(ide_build::maven::internal_pom_dirs(
-            &root,
-            &settings.effective().languages.java.maven.linked_projects,
-        ));
+        lsp.set_linked_build_roots(linked_java_builds(&root, &settings.effective().languages.java, &excludes));
         lsp.set_java_workspace_projects(workspace_projects(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
@@ -2856,12 +2853,9 @@ impl Project {
             &self.settings.effective().languages.java.maven,
             self.is_trusted(),
         ));
-        self.lsp.set_linked_build_roots(ide_build::maven::internal_pom_dirs(
-            &self.root,
-            &self.settings.effective().languages.java.maven.linked_projects,
-        ));
-        self.lsp.set_java_workspace_projects(workspace_projects(&self.root));
         let settings = self.settings.effective();
+        self.lsp.set_linked_build_roots(linked_java_builds(&self.root, &settings.languages.java, &excludes));
+        self.lsp.set_java_workspace_projects(workspace_projects(&self.root));
         self.index.set_scope(
             index_roots(&self.root, roots.clone(), &settings, &self.member_excludes.read()),
             excludes.clone(),
@@ -3118,6 +3112,18 @@ fn content_roots(
         return roots;
     }
     extra_content_roots(settings, root, build_cache, trusted)
+}
+
+fn linked_java_builds(root: &Path, java: &ide_core::settings::JavaSettings, excludes: &[String]) -> Vec<PathBuf> {
+    let mut linked = ide_build::maven::internal_pom_dirs(root, &java.maven.linked_projects);
+    let mut gradle = ide_build::gradle::internal_build_dirs(root, &java.gradle);
+    // As in Gradle model loading, exclusions apply to discovery, not explicit links.
+    if java.gradle.linked_projects.is_none() && !gradle.is_empty() {
+        let matcher = ide_vfs::ExcludeMatcher::new(excludes);
+        gradle.retain(|dir| dir.strip_prefix(root).is_ok_and(|rel| !matcher.is_excluded(rel)));
+    }
+    linked.extend(gradle);
+    linked
 }
 
 /// The projects of the workspace window at `root`, whether it is a container or the opened
@@ -4519,6 +4525,22 @@ fn vcs_path_changed(path: &Path) -> bool {
 #[cfg(test)]
 mod gradle_roots_tests {
     use super::*;
+
+    #[test]
+    fn excluded_gradle_build_does_not_trigger_a_shared_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        for dir in ["app", "scratch/other"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("settings.gradle.kts"), "").unwrap();
+        }
+        let mut java = ide_core::settings::JavaSettings::default();
+        let excluded = ["/scratch".into()];
+        assert_eq!(linked_java_builds(&root, &java, &excluded), [root.join("app")]);
+        assert_eq!(linked_java_builds(&root, &java, &[]).len(), 2);
+        java.gradle.linked_projects = Some(vec![]);
+        assert!(linked_java_builds(&root, &java, &[]).is_empty());
+    }
 
     #[test]
     fn workspace_projects_of_a_container_and_an_attached_workspace() {
