@@ -156,19 +156,21 @@ impl Clients {
         Arc::new(WindowSink { clients: self.clone(), window })
     }
 
-    /// Runs the cleanup after client `kind` left (or was replaced), serialized with the others.
-    pub fn left(&self, host: &Host, kind: &ClientKind) {
+    /// Forgets connection `generation` and cleans up its windows under `transitions`,
+    /// unless a replacement connection already removed and cleaned up after it.
+    pub fn leave(&self, host: &Host, generation: u64) {
         let _one = self.transitions.lock();
+        let Some(kind) = self.remove(generation) else { return };
         let last = self.is_empty();
         host.clients_left(&|w| kind.own_window(w).is_some(), &|w| self.connected(w), last);
     }
 
-    /// Holds off client cleanups while a client replaces another (see [`Self::left`]).
+    /// Holds off client cleanups while a client replaces another (see [`Self::leave`]).
     pub fn transition(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.transitions.lock()
     }
 
-    /// Like [`Self::left`] for a caller already holding [`Self::transition`]: `kind` is being
+    /// Like [`Self::leave`] for a caller already holding [`Self::transition`]: `kind` is being
     /// replaced by a connection of the same name, which has opened nothing yet.
     pub fn left_during_transition(&self, host: &Host, kind: &ClientKind) {
         let mine = |w: &str| kind.own_window(w).is_some();
