@@ -306,6 +306,14 @@ export function activate(): () => void {
         () => import("./mybatis").then((m) => m.mapperExtension),
       ),
     }),
+    registerEditorContribution({
+      id: "database.javaSql",
+      order: 58,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "java" && !ctx.virtual,
+        () => import("./javaSql").then((m) => m.javaSqlExtension),
+      ),
+    }),
     // A reopened project starts with a fresh backend: forget the old one's state.
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;
