@@ -215,11 +215,15 @@
 .location {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-0-5) var(--space-1-5);
+  gap: var(--space-1);
+  --icon-color: var(--fg-muted);
 }
-.location b {
-  font-weight: 500;
+.location svg {
+  flex: none;
+}
+.location .ellipsis,
+.host .ellipsis {
+  min-width: 0;
 }
 .path {
   /* Keep the checkout directory visible when the parent path is long. */
@@ -310,10 +314,6 @@
 }
 .host .line {
   font-weight: 560;
-  flex-wrap: wrap;
-}
-.hostName {
-  overflow-wrap: anywhere;
 }
 .children {
   padding-inline: 24px var(--space-3);
@@ -355,6 +355,18 @@
 }
 .sheet [data-dialog-titlebar] > [aria-hidden] {
   display: none;
+}
+/* The tab bar already includes the home indicator inset. */
+.sheet[data-phone-sheet]:has(> [data-dialog-footer]) {
+  padding-bottom: 0;
+}
+.sheet[data-phone-sheet] > [data-dialog-footer] {
+  border-top: 1px solid var(--border-popup);
+  padding: 0;
+}
+.sheet [data-dialog-footer] .nav {
+  width: 100%;
+  background: var(--bg-frame);
 }
 .description {
   padding: var(--space-2) var(--space-3);

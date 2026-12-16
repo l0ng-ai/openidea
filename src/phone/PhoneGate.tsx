@@ -48,7 +48,7 @@ import {
 import { usePhoneRecovery } from "./session";
 import { detachView, isWindow, PhoneWindows, sameRoute, type PhoneWindow } from "./windows";
 import { useActiveWorkspace, type PhoneHost, type TaskTarget, type Workspace } from "@/platform/phoneWorkspace";
-import { badgeLocation, WorkspaceHome, WorkspacePicker } from "./WorkspaceViews";
+import { badgeLocation, WorkspaceHome, workspaceLabel, WorkspacePicker } from "./WorkspaceViews";
 import styles from "./PhoneGate.module.css";
 
 type HostScreen = {
@@ -134,11 +134,22 @@ export function PhoneGate({
     void cancelPhoneConnect().catch((e: unknown) => setWarning(phoneError(e)));
   };
   const report = (error: unknown) => setWarning(phoneError(error));
+  function updateNames(catalog: Catalog) {
+    const next = update(catalog);
+    const updated = (w: Workspace | null) => {
+      if (!w) return null;
+      const entry = next.entries.find((e) => sameRoute(e, w));
+      if (!entry || (entry.hostName === w.hostName && entry.via === w.via)) return w;
+      return { ...w, hostName: entry.hostName, via: entry.via };
+    };
+    for (const view of windows.live.values()) view.workspace = updated(view.workspace) ?? view.workspace;
+    useActiveWorkspace.setState((s) => ({ current: updated(s.current), previous: updated(s.previous) }));
+  }
   const refresh = async (session: PhoneSession, host: PhoneHost) => {
     const id = ++refreshId.current;
     const projects = await listProjects(host, session);
     if (id === refreshId.current && history.current.hosts.some((h) => h.id === session.id)) {
-      update(refreshProjects(history.current, session, projects, new Set(windows.live.keys())));
+      updateNames(refreshProjects(history.current, session, projects, new Set(windows.live.keys())));
     }
   };
   const hostFor = (id: string) => history.current.hosts.find((host) => host.id === id);
@@ -282,6 +293,10 @@ export function PhoneGate({
       if (split && !nextCatalog.entries.some((entry) => entry.key === w.key)) forgetInboxWorkspace(w.key);
       setScreen({ kind: "home" });
       focus(target ?? (page === "agents" && candidate.task ? { task: candidate.task } : undefined));
+      // Resume skips the host picker, so cached names may predate the desktop's name lookup.
+      const host = hostFor(session.id);
+      if (host && !host.connected && session.commands.includes("mobile_host_names"))
+        void refresh(session, host).catch(report);
       void syncStatus().catch(report);
       return true;
     } catch (e) {
@@ -411,10 +426,7 @@ export function PhoneGate({
     if (remove && !windows.live.has(w.key)) forgetInboxWorkspace(w.key);
   };
   const rename = (host: PhoneHost, name: string) => {
-    const next = update(renameHost(history.current, host, name));
-    const updated = (w: Workspace | null) => (w ? (next.entries.find((e) => sameRoute(e, w)) ?? w) : null);
-    for (const view of windows.live.values()) view.workspace = updated(view.workspace) ?? view.workspace;
-    useActiveWorkspace.setState((s) => ({ current: updated(s.current), previous: updated(s.previous) }));
+    updateNames(renameHost(history.current, host, name));
   };
 
   const disconnected = useEffectEvent((connection?: number, takenOver = false, view?: number) => {
@@ -738,7 +750,7 @@ export function PhoneGate({
             <span>{current.name}</span>
             <Icon name="chevron-down" size={14} />
           </strong>
-          <small>{current.hostName}</small>
+          <small>{workspaceLabel(current)}</small>
         </span>
       </button>
     );
@@ -843,8 +855,9 @@ export function PhoneGate({
           workspaces={workspaces}
           current={current}
           previous={previous ?? undefined}
+          inboxCount={count}
           onSelect={open}
-          onHome={() => home()}
+          onHome={home}
           onCloseProject={() => void executeAction("phone.closeProject")}
           onDismiss={() => setPicker(false)}
         />

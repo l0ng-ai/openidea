@@ -3,7 +3,7 @@ import { tx, useTx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
 import { Button, IconButton, SearchField, T } from "@/ui";
 import { PageBar, TransportTag } from "./connections";
-import { ProjectRow } from "./WorkspaceViews";
+import { projectLabels, ProjectRow } from "./WorkspaceViews";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
 import type { PhoneSession } from "./route";
 import styles from "./PhoneGate.module.css";
@@ -43,9 +43,8 @@ export function HostProjects({
 }) {
   const t = useTx();
   const [query, setQuery] = useState("");
-  const rows = projects.filter((w) =>
-    [w.name, w.hostName, w.path, w.displayPath].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const names = projectLabels(projects);
+  const rows = projects.filter((w) => names.matches(w, query));
   const folders = !via && session.commands.includes("host_list_dir");
   const allow = session.commands.includes("mobile_host_allow");
   const transport = host.transport === "ssh" ? "SSH" : "P2P";
@@ -110,6 +109,7 @@ export function HostProjects({
                       <ProjectRow
                         key={w.path}
                         workspace={w}
+                        {...names.row(w)}
                         onOpen={() => onOpen(w)}
                         pending={pending(w.key)}
                         onPending={() => onOpen(w, "pending")}

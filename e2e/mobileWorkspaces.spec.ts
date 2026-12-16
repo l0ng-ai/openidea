@@ -382,6 +382,64 @@ test("choose a desktop as the intermediary and keep the second hop explicit", as
   expect(await ipcCalls(page, "phone_ssh_pair")).toHaveLength(0);
 });
 
+test("keeps the home tabs within reach and filters a long list by the named destination", async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 667 });
+  await boot(page);
+  await page.evaluate(() => {
+    const { handlers } = window.__ipc;
+    const invoke = handlers.remote_invoke!;
+    const peer = "ab".repeat(32);
+    const paths = [
+      "/work/site",
+      `iroh://${peer}/work/site`,
+      ...Array.from({ length: 16 }, (_, i) => `ssh://ssh-mw123abc-1/work/api-${i}`),
+    ];
+    handlers.remote_invoke = (args) => {
+      if (args.cmd === "recent_projects") {
+        return JSON.stringify(
+          paths.map((path) => ({ path, name: path.split("/").pop(), branch: null, openedAtMs: 1 })),
+        );
+      }
+      if (args.cmd === "mobile_host_names")
+        return JSON.stringify({ ssh: { "ssh-mw123abc-1": "Build VM" }, iroh: { [peer]: "lab-dell" } });
+      return invoke(args);
+    };
+  });
+  await connect(page, /Studio Mac/);
+  await button(page, /Open site on Studio Mac/).tap();
+  const project = widget(page, /site.*Studio Mac/);
+  await project.tap();
+  const sheet = page.getByRole("dialog", { name: "Switch Project" });
+  const list = sheet.locator("[data-dialog-body]");
+  await expect(sheet.getByRole("button", { name: /Open api-15/ })).toBeAttached();
+  await photo(page, info, "switch-long-list");
+  await button(page, "All Hosts").tap();
+  const menu = page.getByRole("menu", { name: "Filter hosts" });
+  await photo(page, info, "switch-filter-hosts");
+  await expect(menu).not.toContainText(/via Studio Mac|ssh-mw123abc|abababab/);
+  await menu.getByRole("menuitemcheckbox", { name: "SSH · Build VM" }).tap();
+  await expect(sheet.getByRole("button", { name: /Open site/ })).toHaveCount(0);
+  const row = sheet.getByRole("button", { name: /Open api-0 on Build VM via Studio Mac/ });
+  await expect(row.getByText("SSH · Build VM", { exact: true })).toBeVisible();
+  await expect(row).not.toContainText(/via Studio Mac|\/work\/api-0/);
+  const tabs = sheet.getByRole("navigation", { name: "OpenIDEA" });
+  await expect(tabs).toBeInViewport({ ratio: 1 });
+  const before = (await tabs.boundingBox())!;
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(button(page, "Close Project…")).toBeInViewport();
+  expect((await tabs.boundingBox())!.y).toBe(before.y);
+  await tabs.getByRole("button", { name: "Hosts" }).tap();
+  await expect(page.getByRole("heading", { name: "Paired Computers" })).toBeVisible();
+  await expect(button(page, /Open site on lab-dell/)).toContainText("P2P · lab-dell");
+  await photo(page, info, "switch-to-hosts");
+  await button(page, "Back to Project").tap();
+  await project.tap();
+  await tabs.getByRole("button", { name: "Inbox, 1 needs input" }).tap();
+  await expect(page.getByText("Review checkout copy")).toBeVisible();
+  expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "close_project")).toHaveLength(0);
+});
+
 test("a desktop grant and a direct route to the same verified checkout share a project and a request", async ({
   page,
 }) => {
@@ -390,7 +448,7 @@ test("a desktop grant and a direct route to the same verified checkout share a p
   await button(page, /Open release-kit on Orbit VM via Studio Mac/).tap();
   await expect(button(page, "Inbox, 1 needs input")).toBeVisible();
   await widget(page, /release-kit.*via Studio Mac/).tap();
-  await button(page, "Workspaces and Hosts").tap();
+  await button(page, "Workspaces").tap();
   await button(page, /Actions for release-kit on Orbit VM via Studio Mac/).tap();
   await page.getByRole("menuitem", { name: "Connect without Studio Mac" }).tap();
   await button(page, /Open release-kit on Orbit VM/).tap();
@@ -424,7 +482,7 @@ test("Resume stays inset when a pending request adds a second action", async ({ 
     .first()
     .tap();
   await widget(page, /checkout-api.*Studio Mac/).tap();
-  await button(page, "Workspaces and Hosts").tap();
+  await button(page, "Workspaces").tap();
   const resume = button(page, "Resume");
   const pending = button(page, "1 needs you");
   await expect(pending).toBeVisible();
@@ -465,9 +523,7 @@ test("resume and switch same-named projects in two taps without disconnecting on
   await project.tap();
   await expect(page.getByRole("dialog", { name: "Switch Project" })).toBeVisible();
   await photo(page, info, "08-switch-project");
-  const homeIcon = await button(page, "Workspaces and Hosts").locator("svg").first().boundingBox();
-  const closeIcon = await button(page, "Close Project…").locator("svg").boundingBox();
-  expect(closeIcon!.x).toBe(homeIcon!.x);
+  await expect(button(page, "Workspaces")).toBeInViewport({ ratio: 1 });
   await page.evaluate(() => {
     const { handlers } = window.__ipc;
     const connect = handlers.phone_connect!;

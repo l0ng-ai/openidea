@@ -9,6 +9,7 @@ import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
 import { SshSetup } from "./SshSetup";
 import { cancelPhoneConnect, invokeOn, phoneError, phonePair, previewPairing, type PhoneSession } from "./route";
+import { projectLabels } from "./WorkspaceViews";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
 import styles from "./PhoneGate.module.css";
 
@@ -607,6 +608,7 @@ export function ThroughDesktop({
   onBack: () => void;
 }) {
   const t = useTx();
+  const names = projectLabels(projects);
   const remotes = new Map<string, { workspace: Workspace; paths: string[] }>();
   for (const w of projects) {
     const target = parseRemoteLocation(w.path)?.target;
@@ -634,7 +636,7 @@ export function ThroughDesktop({
             {[...remotes].map(([key, { workspace, paths }]) => (
               <Choice
                 key={key}
-                title={workspace.hostName}
+                title={names.route(workspace).name}
                 selected={key === id}
                 onClick={() => setId(key)}
                 icon={workspace.transport === "iroh" ? "p2p" : "remote"}
@@ -662,7 +664,7 @@ export function ThroughDesktop({
                 </span>
                 <span>
                   <Icon name="chevron-right" />
-                  {selected.hostName}
+                  {names.route(selected).name}
                   <TransportTag transport={selected.transport} />
                 </span>
               </div>

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useFormFactor } from "@/platform/formFactor";
+import { projectAt } from "./catalog";
 import { ProjectRow, WorkspaceHome, WorkspacePicker } from "./WorkspaceViews";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
 
@@ -193,6 +194,34 @@ it("marks a closed Previous copy as recent and disambiguates matching host and p
   expect(onSelect).toHaveBeenCalledExactlyOnceWith(recent);
 });
 
+it("distinguishes unnamed destinations and only shows paths for same-named checkouts on the same one", () => {
+  const first = projectAt(desktop, "ssh://ssh-mxph1hzy-1/work/app");
+  const copy = projectAt(desktop, "ssh://ssh-mxph1hzy-1/other/app");
+  const second = projectAt(desktop, "ssh://ssh-mxph1hzy-2/work/app");
+  const onSelect = vi.fn();
+  render(
+    <WorkspacePicker
+      workspaces={[second, first, copy]}
+      current={studio}
+      onSelect={onSelect}
+      onHome={vi.fn()}
+      onCloseProject={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+  const sheet = within(screen.getByRole("dialog"));
+  expect(sheet.getByText("/work/app")).toBeVisible();
+  expect(sheet.getByText("/other/app")).toBeVisible();
+  fireEvent.click(sheet.getByRole("button", { name: "All Hosts" }));
+  expect(screen.getByRole("menu")).not.toHaveTextContent("ssh-mxph1hzy");
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "SSH · Remote Server (2)" }));
+  expect(sheet.queryByText("/work/app")).toBeNull();
+  const row = sheet.getByRole("button", { name: /Open app on Remote Server \(2\) via Studio/ });
+  expect(row).toHaveTextContent("SSH · Remote Server (2)");
+  fireEvent.click(row);
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(second);
+});
+
 it("filters the switch sheet by host and path, selects Previous by keyboard, and returns focus on Escape", async () => {
   const user = userEvent.setup();
   const onSelect = vi.fn();
@@ -224,9 +253,9 @@ it("filters the switch sheet by host and path, selects Previous by keyboard, and
   expect(screen.getByRole("button", { name: /Open app on Studio.*Current/ })).toHaveAttribute("aria-current", "true");
   expect(screen.getByText("Recent Projects")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "All Hosts" }));
-  expect(screen.getByRole("menuitemcheckbox", { name: "Lab via Studio" })).toBeVisible();
-  await user.click(screen.getByRole("menuitemcheckbox", { name: "Orbit" }));
-  expect(screen.getByRole("button", { name: "Orbit" })).toHaveFocus();
+  expect(screen.getByRole("menuitemcheckbox", { name: "SSH · Lab" })).toBeVisible();
+  await user.click(screen.getByRole("menuitemcheckbox", { name: "SSH · Orbit" }));
+  expect(screen.getByRole("button", { name: "SSH · Orbit" })).toHaveFocus();
   expect(screen.queryByText("Current")).toBeNull();
   const search = screen.getByRole("textbox");
   await user.type(search, "/users/dev");

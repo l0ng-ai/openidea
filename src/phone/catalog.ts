@@ -1,5 +1,6 @@
-import { groupProjects } from "@/platform/projectList";
+import { tx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
+import { groupProjects } from "@/platform/projectList";
 import { parseRemoteLocation, targetName } from "@/platform/remote";
 import type { OpenProject, ProjectInfo, RecentProject } from "@/platform/ipc";
 import type { MobilePage } from "@/workbench/mobile/store";
@@ -28,6 +29,15 @@ export interface Catalog {
 }
 
 export const emptyCatalog = (): Catalog => ({ hosts: [], entries: [], names: {} });
+
+/** Older desktops sent the endpoint key or newRemoteId("ssh") in place of a display name. */
+function displayName(value: string, path?: string) {
+  const name = value.trim();
+  if (!name) return tx("Remote Server");
+  if (!/^(?:[a-f0-9]{64}|ssh-[a-z0-9]{8,}-\d+)$/i.test(name)) return name;
+  const remote = path && parseRemoteLocation(path);
+  return remote && targetName(remote.target) !== name ? name : tx("Remote Server");
+}
 
 function validEntry(value: unknown): value is Saved {
   if (!value || typeof value !== "object") return false;
@@ -59,7 +69,15 @@ export function loadCatalog(): Catalog {
   ) {
     throw new Error("Invalid saved workspace history");
   }
-  return { entries: saved.entries.map((entry) => ({ ...entry, open: false })), names: saved.names, hosts: [] };
+  return {
+    entries: saved.entries.map((entry) => ({
+      ...entry,
+      hostName: displayName(entry.hostName, entry.path),
+      open: false,
+    })),
+    names: saved.names,
+    hosts: [],
+  };
 }
 
 export function saveCatalog({ entries, names }: Catalog) {
@@ -74,7 +92,7 @@ export function withHosts(catalog: Catalog, status: PhoneStatus): Catalog {
       const synced = known?.synced ?? catalog.entries.find((e) => e.hostId === entry.id)?.synced;
       return {
         id: entry.id,
-        name: catalog.names[entry.id] || entry.name,
+        name: catalog.names[entry.id] || displayName(entry.name),
         host: index === 1,
         transport: entry.transport,
         home: known?.home,
@@ -139,7 +157,7 @@ export function projectAt(host: PhoneHost, path: string, project?: RecentProject
     path,
     displayPath,
     name: project?.name || basename(path) || path,
-    hostName: label || id || host.name,
+    hostName: remote ? displayName(label?.trim() || id || "", path) : host.name,
     via: remote ? host.name : undefined,
     transport: target?.kind === "ssh" || target?.kind === "iroh" ? target.kind : host.transport,
     pinned: false,
@@ -178,7 +196,18 @@ export function refreshProjects(
     if (!project)
       return entry.pinned || entry.used || live.has(entry.key) ? [{ ...entry, open: live.has(entry.key) }] : [];
     matches.delete(entry.path);
-    return [{ ...entry, ...project, key: entry.key, pinned: entry.pinned, open: project.open || live.has(entry.key) }];
+    // A desktop without the name lookup must not erase a previously resolved alias.
+    const hostName = project.via && !session.commands.includes("mobile_host_names") ? entry.hostName : project.hostName;
+    return [
+      {
+        ...entry,
+        ...project,
+        hostName,
+        key: entry.key,
+        pinned: entry.pinned,
+        open: project.open || live.has(entry.key),
+      },
+    ];
   });
   const hosts = catalog.hosts.map((h) =>
     h.id === session.id ? { ...h, connected: true, home: session.home, synced: Date.now() } : h,

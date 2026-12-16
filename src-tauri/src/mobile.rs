@@ -279,24 +279,6 @@ async fn serve(
 }
 
 fn add_workspace_commands(dispatcher: &mut Dispatcher, app: &AppHandle) {
-    let naming = app.clone();
-    dispatcher.add("mobile_host_names", TrustClass::Always, move |_| {
-        let app = naming.clone();
-        async move {
-            let state = app.state::<AppState>();
-            let ssh: HashMap<_, _> = state
-                .ssh
-                .configs()
-                .into_iter()
-                .map(|c| {
-                    let name = if c.name.trim().is_empty() { c.host } else { c.name };
-                    (c.id, name)
-                })
-                .collect();
-            let iroh: HashMap<_, _> = state.iroh.hosts().into_iter().map(|h| (h.id, h.name)).collect();
-            Ok(serde_json::json!({ "ssh": ssh, "iroh": iroh }))
-        }
-    });
     #[cfg(unix)]
     dispatcher.add("host_list_dir", TrustClass::Always, |c| async move {
         let path: String = c.arg("path")?;

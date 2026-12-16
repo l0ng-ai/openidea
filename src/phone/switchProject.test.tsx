@@ -10,6 +10,7 @@ import {
   emptyCatalog,
   loadCatalog,
   projectAt,
+  refreshProjects,
   rememberOpen,
   routeEntry,
   saveCatalog,
@@ -150,6 +151,34 @@ it("shows cached destinations during refresh and separates identical paths befor
   expect(projectLocation(path)).toBe(original);
   expect(reopenOnPhone).toHaveBeenCalledTimes(2);
   expect(invokeOn).toHaveBeenCalledWith(expect.objectContaining({ connection: 1 }), "project_current");
+});
+
+it("hides legacy endpoint IDs offline and picks up the desktop alias on Resume without changing routes", async () => {
+  const peer = "ab".repeat(32);
+  const remote = `iroh://${peer}${path}`;
+  const cached = { ...projectAt(studio, remote), hostName: peer };
+  saveCatalog(rememberOpen(emptyCatalog(), cached));
+  const desktop = session(studio.id);
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [studio], hosts: [], connected: false });
+  vi.mocked(phoneConnect).mockResolvedValue({ ...desktop, commands: [...desktop.commands, "mobile_host_names"] });
+  vi.mocked(reopenOnPhone).mockResolvedValue(data);
+  vi.mocked(invokeOn).mockImplementation(async (_, cmd) => {
+    if (cmd === "recent_projects") return [{ name: "app", path: remote, openedAtMs: 1, branch: null }];
+    if (cmd === "mobile_host_names") return { ssh: {}, iroh: { [peer]: "lab-dell" } };
+    throw new Error(`Unexpected command: ${cmd}`);
+  });
+  bootPhone();
+  const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
+  render(<App />);
+  expect(await screen.findByText("P2P · Remote Server")).toBeVisible();
+  expect(phoneConnect).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  expect(await screen.findByText("P2P · lab-dell")).toBeVisible();
+  expect(reopenOnPhone).toHaveBeenCalledWith(expect.objectContaining({ id: studio.id }), remote);
+  const saved = loadCatalog();
+  expect(saved.entries[0]).toMatchObject({ hostName: "lab-dell", key: cached.key, path: remote });
+  const older = refreshProjects(saved, desktop, [projectAt(studio, remote)], new Set());
+  expect(older.entries[0]?.hostName).toBe("lab-dell");
 });
 
 it("allows retry after workbench startup fails without treating a partially opened view as the current one", async () => {
