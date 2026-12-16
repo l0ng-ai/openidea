@@ -115,21 +115,33 @@ function joinedLiterals(node: SyntaxNode, host: CommentHost, out: SyntaxNode[] =
   return out;
 }
 
+/** The `language=` comment right before a node: its id and the literals of the fragment that follows. */
+export function commentFragment(
+  ref: SyntaxNodeRef,
+  input: Input,
+  host: CommentHost,
+): { id: string; literals: SyntaxNode[] } | null {
+  // Called for every node on each parse: rule out the rest before materializing the node.
+  if (!host.targets.has(ref.name)) return null;
+  const node = ref.node;
+  const comment = node.prevSibling;
+  if (!comment || !COMMENTS.has(comment.name)) return null;
+  const id = commentLanguageId(comment, input);
+  if (!id) return null;
+  let literal = firstLiteral(node, host);
+  if (!literal) return null;
+  while (literal.parent && literal.parent.from >= node.from && host.joins.has(literal.parent.name))
+    literal = literal.parent;
+  return { id, literals: joinedLiterals(literal, host) };
+}
+
 /** The nested parse for a node right after a `language=` comment, mounted on that node. */
 export function commentInjection(host: CommentHost, resolve: LanguageResolver) {
   return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
-    // Called for every node on each parse: rule out the rest before materializing the node.
-    if (!host.targets.has(ref.name)) return null;
-    const node = ref.node;
-    const comment = node.prevSibling;
-    if (!comment || !COMMENTS.has(comment.name)) return null;
-    const id = commentLanguageId(comment, input);
-    if (!id) return null;
-    let literal = firstLiteral(node, host);
-    if (!literal) return null;
-    while (literal.parent && literal.parent.from >= node.from && host.joins.has(literal.parent.name))
-      literal = literal.parent;
-    const overlay = joinedLiterals(literal, host).flatMap((l) => host.content(l, input));
+    const fragment = commentFragment(ref, input, host);
+    if (!fragment) return null;
+    const { id } = fragment;
+    const overlay = fragment.literals.flatMap((l) => host.content(l, input));
     if (!overlay.length) return null;
     const lower = id.toLowerCase();
     const own = host.own?.(lower);
