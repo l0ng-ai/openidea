@@ -31,6 +31,16 @@ const HTML_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
     connect-src openidea-plugin: http://openidea-plugin.localhost data: blob:; \
     form-action 'none'";
 
+/// CSP for JavaScript assets (including Dedicated Workers spawned by plugin views):
+/// no external network access.
+const WORKER_SCRIPT_CSP: &str = "default-src 'none'; \
+    script-src openidea-plugin: http://openidea-plugin.localhost 'wasm-unsafe-eval'; \
+    connect-src openidea-plugin: http://openidea-plugin.localhost data: blob:";
+
+/// CSP for non-HTML, non-script assets (including SVG): prevents direct frame navigation
+/// to a bundled `.svg` from executing scripts or making network requests.
+const ASSET_CSP: &str = "sandbox; default-src 'none'";
+
 /// [`HTML_CSP`], with a `frame-src` of `frames` when the page declares some.
 fn html_csp(frames: Option<&[String]>) -> String {
     match frames {
@@ -56,10 +66,29 @@ pub const MDX_FRAME_HOST_PATH: &str = ".mdx-frame";
 const MDX_FRAME_HOST_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
     style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
+#[cfg(not(debug_assertions))]
 const FRAME_HOST: &str = r#"<!doctype html><meta charset="utf-8"><script>
+const allowedOrigin = (o) => o === "tauri://localhost" || o === "https://tauri.localhost" || o === "http://tauri.localhost";
 addEventListener("message", (e) => {
   const d = e.data;
-  if (e.source !== parent || !d || d.tag !== "openidea-view" || typeof d.document !== "string") return;
+  if (e.source !== parent || !allowedOrigin(e.origin) || !d || d.tag !== "openidea-view" || typeof d.document !== "string") return;
+  document.open();
+  document.write(d.document);
+  document.close();
+});
+parent.postMessage({ tag: "openidea-view", ready: true }, "*");
+</script>"#;
+
+#[cfg(debug_assertions)]
+const FRAME_HOST: &str = r#"<!doctype html><meta charset="utf-8"><script>
+const allowedOrigin = (o) =>
+  o === "tauri://localhost" ||
+  o === "https://tauri.localhost" ||
+  o === "http://tauri.localhost" ||
+  /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o);
+addEventListener("message", (e) => {
+  const d = e.data;
+  if (e.source !== parent || !allowedOrigin(e.origin) || !d || d.tag !== "openidea-view" || typeof d.document !== "string") return;
   document.open();
   document.write(d.document);
   document.close();
@@ -135,6 +164,10 @@ fn serve(plugins: &ide_host::plugins::PluginHost, path: &str) -> Response<Vec<u8
             if file.mime.starts_with("text/html") {
                 response = response.header(header::CONTENT_SECURITY_POLICY, html_csp(file.frames.as_deref()));
                 body = with_bridge(&body);
+            } else if file.mime.starts_with("text/javascript") || file.mime.starts_with("application/javascript") {
+                response = response.header(header::CONTENT_SECURITY_POLICY, WORKER_SCRIPT_CSP);
+            } else {
+                response = response.header(header::CONTENT_SECURITY_POLICY, ASSET_CSP);
             }
             response.body(body).unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR))
         }
@@ -211,5 +244,14 @@ mod tests {
         let tag = sandbox.split("SANDBOX_FRAME_TAG =").nth(1).and_then(|s| s.split('"').nth(1)).unwrap();
         assert!(FRAME_HOST.contains(&format!("d.tag !== \"{tag}\"")), "{FRAME_HOST}");
         assert!(sandbox.contains(&format!("MDX_FRAME_HOST_PATH = \"{MDX_FRAME_HOST_PATH}\"")));
+        assert!(FRAME_HOST.contains("allowedOrigin(e.origin)"), "FRAME_HOST must validate e.origin");
+    }
+
+    #[test]
+    fn non_html_assets_and_scripts_have_network_free_csp() {
+        assert!(ASSET_CSP.contains("sandbox") && !ASSET_CSP.contains("allow-scripts"));
+        assert!(ASSET_CSP.contains("default-src 'none'"));
+        assert!(WORKER_SCRIPT_CSP.contains("default-src 'none'"));
+        assert!(!WORKER_SCRIPT_CSP.contains("https:"));
     }
 }

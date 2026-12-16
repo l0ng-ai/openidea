@@ -2273,6 +2273,22 @@ impl PluginHost {
         let pending = plugin.meta.lock().pending.clone();
         if !pending.is_empty() {
             // Migrated from 0.1: ask for what was not granted automatically, on first use.
+            // Include declared optional capabilities with their current grant status so
+            // confirming required capabilities preserves the user's optional choices.
+            let subject = plugin.subject();
+            let optional_caps: Vec<CapabilityInfo> = {
+                let ledger = self.ledger.lock();
+                plugin
+                    .manifest()
+                    .capabilities
+                    .optional
+                    .iter()
+                    .map(|c| {
+                        let granted = ledger.get(&subject).is_some_and(|g| g.has(c));
+                        CapabilityInfo::new(c, true, granted)
+                    })
+                    .collect()
+            };
             self.emit(
                 client.as_deref(),
                 PluginEvent::ConsentRequested {
@@ -2280,6 +2296,7 @@ impl PluginHost {
                     capabilities: {
                         let mut caps: Vec<CapabilityInfo> =
                             pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect();
+                        caps.extend(optional_caps);
                         explain_capabilities(&mut caps, &plugin.pkg);
                         caps
                     },

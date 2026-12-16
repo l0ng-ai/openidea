@@ -2165,3 +2165,11 @@ fn task_complete_named_mcp_tool_keeps_its_timeline_entry() {
         tr.translate("s", &json!({"type":"tool.execution_complete","data":{"toolCallId":"ext","success":true}}), None);
     assert_eq!(end.updates[0].1["sessionUpdate"], "tool_call_update");
 }
+
+#[test]
+fn usage_limits_read_remaining_and_iso_reset() {
+    let data = json!({"premium_interactions":{"remainingPercentage":73,"resetDate":"2026-01-01T00:00:00Z"}});
+    let limits = crate::config::limits_of(&translate::quota_limits(Some(&data)).unwrap());
+    assert_eq!(limits[0].used_percent, 27.);
+    assert_eq!(limits[0].resets_ms, Some(1767225600000.));
+}

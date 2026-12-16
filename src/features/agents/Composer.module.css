@@ -278,7 +278,7 @@
   flex: none;
 }
 @container agent-composer (max-width: 420px) {
-  .actions [data-composer-meters] {
+  .actions [data-composer-meters]:not([data-has-limits]) {
     display: none;
   }
 }

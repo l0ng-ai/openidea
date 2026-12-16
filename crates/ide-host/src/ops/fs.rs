@@ -235,9 +235,10 @@ fn notify_vcs_of_created_file(project: &Project, path: &Path) {
 /// Creates an empty file; inside a project, honours the EditorConfig
 /// `charset` (writes the BOM for `utf-8-bom` / UTF-16).
 #[command(trust = always)]
-pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
-    match host.project(window) {
-        Ok(p) => {
+pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
+    let project = host.project(window).ok();
+    host.blocking(move || match project {
+        Some(p) => {
             let defaults = p.documents.file_defaults();
             if defaults.editorconfig {
                 ide_workspace::editorconfig::create_file(p.documents.editorconfig(), &path)?;
@@ -253,8 +254,9 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
             notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
-        Err(_) => ide_vfs::create_file(&path),
-    }
+        None => ide_vfs::create_file(&path),
+    })
+    .await
 }
 
 #[command(trust = always)]

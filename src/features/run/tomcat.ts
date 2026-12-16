@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId, type BuildEvent, type RunConfig } from "@/platform/ipc";
+import { isOpenable } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
@@ -368,7 +369,7 @@ export function tomcatDeploymentUrl(
       ?.replace(/\.war$/i, "") ||
     "";
   const explicit = index === 0 ? config.params?.browserUrl?.trim() : undefined;
-  if (explicit) return explicit;
+  if (explicit && isOpenable(explicit)) return explicit;
   const context = contextPath || p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
   return `http://localhost:${port}${context === "/" ? "/" : `/${context.replace(/^\/+|\/+$/g, "")}/`}`;
 }

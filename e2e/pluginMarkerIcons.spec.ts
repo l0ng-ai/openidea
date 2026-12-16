@@ -113,3 +113,52 @@ test("plugin markers render names and package SVG variants and keep the indexed 
     )
     .toBe("/dev/acme-api/target-a.txt");
 });
+
+test("plugin gutter action button updates icon and tooltip after running its command", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    const source = "/dev/acme-api/review.rs";
+    const files = docBackend().files;
+    files.set(source, "fn review() {}\n");
+    let reviewed = false;
+    window.__ipc.handlers.plugin_language_visuals = () => ({
+      version: 1,
+      injections: [],
+      colors: [],
+      gutterActions: [
+        [
+          "review",
+          {
+            line: 0,
+            icon: reviewed ? "implemented" : "run",
+            tooltip: reviewed ? "Reviewed" : "Mark reviewed",
+            command: "toggle",
+            argument: null,
+          },
+        ],
+      ],
+    });
+    window.__ipc.handlers.lsp_execute_command = () => {
+      reviewed = true;
+      return null;
+    };
+    window.__ipc.handlers.fs_read_text = (args) => files.get(String(args.path)) ?? "";
+    window.__ipc.handlers.fs_probe = () => ({ size: 32, binary: false, tooLarge: false });
+    window.__ipc.handlers.window_is_fullscreen = () => false;
+    await editorService().openFile(source);
+  });
+  const button = page.locator(".cm-openidea-iconArea .cm-plugin-gutter-action");
+  await expect(button).toHaveAttribute("aria-label", "Mark reviewed");
+  await expect(button).toHaveAttribute("title", "Mark reviewed");
+  await expect(button.locator("svg")).toHaveAttribute("data-icon", "gutter-run");
+  await page.screenshot({ path: test.info().outputPath("gutter-action-before.png"), animations: "disabled" });
+  await button.click();
+  await expect(button).toHaveAttribute("aria-label", "Reviewed");
+  await expect(button).toHaveAttribute("title", "Reviewed");
+  await expect(button.locator("svg")).toHaveAttribute("data-icon", "gutter-implemented");
+  await page.screenshot({ path: test.info().outputPath("gutter-action-after.png"), animations: "disabled" });
+});
