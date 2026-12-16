@@ -277,6 +277,13 @@ function SshConfigForm({
           label={config.auth === "password" ? "Save password" : "Save passphrase"}
         />
       )}
+      <Field
+        label="Start directory"
+        value={config.startDirectory}
+        onChange={(startDirectory) => update({ startDirectory })}
+        placeholder="Home directory"
+        mono
+      />
       <TestConnection config={config} secret={secret} focusSecret={() => secretInput.current?.focus()} />
     </Section>
   );

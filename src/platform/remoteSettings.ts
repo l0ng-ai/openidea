@@ -14,6 +14,8 @@ export interface SshConfigValid {
   auth: SshAuthValid;
   keyFile: string;
   saveSecret: boolean;
+  /** Folder a new SSH session starts in; empty: the home directory. */
+  startDirectory: string;
 }
 
 export interface DeploymentMappingValid {
@@ -102,6 +104,7 @@ export const DEFAULT_SSH_CONFIG: SshConfigValid = {
   auth: "openSsh",
   keyFile: "",
   saveSecret: false,
+  startDirectory: "",
 };
 
 export const DEFAULT_DEPLOYMENT_SERVER: DeploymentServerValid = {
@@ -191,6 +194,7 @@ export function validateSshConfigs(raw: unknown): SshConfigValid[] {
     auth: oneOf(o.auth, ["password", "keyPair", "openSsh"] as const, d.auth),
     keyFile: text(o.keyFile, ""),
     saveSecret: bool(o.saveSecret, d.saveSecret),
+    startDirectory: text(o.startDirectory, ""),
   }));
 }
 

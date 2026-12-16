@@ -20378,6 +20378,8 @@ export type SshConfiguration = {
 	keyFile?: string,
 	/**  Keep the password / key passphrase in the saved passwords. */
 	saveSecret?: boolean,
+	/**  Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory. */
+	startDirectory?: string,
 };
 
 /**  Tools › SSH Configurations. */
