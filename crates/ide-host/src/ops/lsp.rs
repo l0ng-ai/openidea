@@ -779,6 +779,65 @@ fn identifier_col(line: &str, word: &str, near: u32) -> Option<u32> {
     best.map(|(_, col)| col)
 }
 
+/// A single whole identifier in a changed segment. Repeated occurrences
+/// (even on one line) do not establish a correspondence.
+fn unique_identifier<'a>(lines: impl Iterator<Item = &'a str>, word: &str) -> Option<Pos> {
+    let mut found = None;
+    let ident = |c| is_ident(c) || c == '$';
+    for (line, text) in lines.enumerate() {
+        for (at, _) in text.match_indices(word) {
+            if text[..at].chars().next_back().is_some_and(ident)
+                || text[at + word.len()..].chars().next().is_some_and(ident)
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(Pos::new(line as u32, text[..at].encode_utf16().count() as u32));
+        }
+    }
+    found
+}
+
+impl LineMap {
+    /// Refine only nearby, unambiguous replacements. A deletion has no
+    /// replacement rows, so the following equal row is never a candidate.
+    fn replacement(&self, revision: &str, range: Range, anchor: u32) -> Option<Pos> {
+        let pos = range.start;
+        let op = self.ops.iter().find(|op| op.old_range().contains(&(pos.line as usize)))?;
+        if op.tag() != similar::DiffTag::Replace || range.end.line != pos.line {
+            return None;
+        }
+        let word = word_at(revision, pos)?;
+        if range.end.col != pos.col + word.encode_utf16().count() as u32 {
+            return None;
+        }
+        let old = op.old_range();
+        let source = unique_identifier(revision.lines().skip(old.start).take(old.len()), &word)?;
+        if source.line + old.start as u32 != pos.line || source.col != pos.col {
+            return None;
+        }
+        let new = op.new_range();
+        let mut target = unique_identifier(self.to[new.clone()].iter().map(String::as_str), &word)?;
+        target.line += new.start as u32;
+        // A large rewrite can contain an unrelated occurrence far from this hit.
+        (target.line.abs_diff(anchor) <= 3).then_some(target)
+    }
+
+    fn map_range(&self, revision: &str, range: &mut Range) {
+        let anchor = self.map(range.start.line);
+        if let Some(pos) = self.replacement(revision, *range, anchor) {
+            let width = range.end.col - range.start.col;
+            *range = Range::new(pos, Pos::new(pos.line, pos.col + width));
+            return;
+        }
+        let delta = i64::from(anchor) - i64::from(range.start.line);
+        range.start.line = anchor;
+        range.end.line = (i64::from(range.end.line) + delta).max(0) as u32;
+    }
+}
+
 /// The editor opens the working copy of every target, while a server answers
 /// in the text it holds for that file — its revision's when a diff panel's
 /// session swapped it (this click's or another panel's). Each target checks
@@ -791,11 +850,7 @@ fn reconcile_targets(project: &crate::Project, targets: &mut [Location]) {
             continue;
         }
         let Some((held, working)) = project.lsp.swapped_texts(path) else { continue };
-        let map = LineMap::new(&held, &working);
-        let line = map.map(target.range.start.line);
-        let delta = i64::from(line) - i64::from(target.range.start.line);
-        target.range.start.line = line;
-        target.range.end.line = (i64::from(target.range.end.line) + delta).max(0) as u32;
+        LineMap::new(&held, &working).map_range(&held, &mut target.range);
     }
 }
 
@@ -918,21 +973,21 @@ fn map_revision_references(refs: &mut References, revision: &str, working: &str,
     // One diff of the file's two texts, shared by every hit: re-running it per
     // location would diff the whole file again for each result.
     let lines = LineMap::new(revision, working);
-    fn one(location: &mut Location, lines: &LineMap, path: &Path) {
+    let revision_lines = lines.ops.last().map_or(0, |op| op.old_range().end);
+    let map = |location: &mut Location| {
         if location.path.as_ref() != path {
-            return;
+            return true;
         }
-        let line = lines.map(location.range.start.line);
-        let delta = i64::from(line) - i64::from(location.range.start.line);
-        location.range.start.line = line;
-        location.range.end.line = (i64::from(location.range.end.line) + delta).max(0) as u32;
-    }
-    for location in &mut refs.locations {
-        one(location, &lines, path);
-    }
-    for hit in &mut refs.classified {
-        one(&mut hit.location, &lines, path);
-    }
+        // A server can also return hits from the on-disk file. A row beyond
+        // the blob cannot be a revision hit. Clamping it invents a usage.
+        if location.range.start.line as usize >= revision_lines {
+            return false;
+        }
+        lines.map_range(revision, &mut location.range);
+        true
+    };
+    refs.locations.retain_mut(map);
+    refs.classified.retain_mut(|hit| map(&mut hit.location));
 }
 
 /// Find Usages inside a Git revision's blob. A line both texts share is asked
@@ -4595,6 +4650,94 @@ mod revision_tests {
         assert_eq!(refs.locations[0].range.start.line, 2);
         assert_eq!(refs.locations[0].range.end.line, 2);
         assert_eq!(refs.locations[1].range.start.line, 1);
+    }
+
+    #[test]
+    fn a_changed_line_lands_on_the_line_that_still_holds_the_word() {
+        use super::*;
+        let revision = "head\n_ = b.Handle(request)\ntail\n";
+        let working = "head\nstarted := clock()\nif err := b.Handle(request); err != nil {\n}\ntail\n";
+        let path = std::path::PathBuf::from("C:/repo/src/service.go");
+        let mut refs = References::default();
+        refs.locations.push(Location {
+            path: path.clone().into(),
+            range: Range { start: Pos::new(1, 6), end: Pos::new(1, 12) },
+            uri: None,
+        });
+        refs.classified.push(ClassifiedReference {
+            location: refs.locations[0].clone(),
+            kind: ReferenceKind::Unknown,
+            access: None,
+            text: None,
+        });
+        map_revision_references(&mut refs, revision, working, &path);
+        assert_eq!(refs.classified[0].location.range, refs.locations[0].range);
+        // The segment's first line is a pure insertion without the word; the
+        // rewrite below it still calls `b.Handle`.
+        assert_eq!(refs.locations.len(), 1);
+        assert_eq!(refs.locations[0].range.start.line, 2);
+        assert_eq!(refs.locations[0].range, Range::new(Pos::new(2, 12), Pos::new(2, 18)));
+    }
+
+    #[test]
+    fn a_hit_beyond_the_revision_cannot_be_mapped_to_its_last_row() {
+        use super::*;
+        let revision = "b.Handle()\n";
+        let working = "intro\nstart()\nreturn b.Handle()\nend\n";
+        let path = Path::new("service.go");
+        let mut refs = References::default();
+        for line in [0, 1, 4] {
+            let location = Location {
+                path: path.to_path_buf().into(),
+                range: Range::new(Pos::new(line, 2), Pos::new(line, 8)),
+                uri: None,
+            };
+            refs.locations.push(location.clone());
+            refs.classified.push(ClassifiedReference {
+                location,
+                kind: ReferenceKind::Unknown,
+                access: None,
+                text: None,
+            });
+        }
+        map_revision_references(&mut refs, revision, working, path);
+        assert_eq!(refs.locations.len(), 1);
+        assert_eq!(refs.classified.len(), 1);
+        assert_eq!(refs.locations[0].range, Range::new(Pos::new(2, 9), Pos::new(2, 15)));
+        assert_eq!(refs.classified[0].location.range, refs.locations[0].range);
+    }
+
+    #[test]
+    fn ambiguous_or_missing_words_keep_the_previous_landing() {
+        use super::*;
+        let revision = "head\n_ = b.Handle(request)\ntail\n";
+        for segment in [
+            "new()\nother()\n",
+            "new()\nHandleMore()\n$Handle()\n",
+            "new()\nb.Handle(request)\nc.Handle(other)\n",
+            "new()\nb.Handle(Handle())\n",
+            "new()\na()\nb()\nc()\nd.Handle()\n",
+            "",
+        ] {
+            let working = format!("head\n{segment}tail\nHandle()\n");
+            let original = Range::new(Pos::new(1, 6), Pos::new(1, 12));
+            let mut range = original;
+            LineMap::new(revision, &working).map_range(revision, &mut range);
+            assert_eq!(range, original, "{segment:?}");
+        }
+    }
+
+    #[test]
+    fn a_unique_match_preserves_utf16_width_and_a_repeated_source_stays_put() {
+        use super::*;
+        let working = "intro\nlog()\n/*𐐀*/ Handle()\nend\n";
+        for (revision, expected) in
+            [("intro\nb.Handle()\nend\n", Pos::new(2, 7)), ("intro\nb.Handle()\nc.Handle()\nend\n", Pos::new(1, 2))]
+        {
+            let mut range = Range::new(Pos::new(1, 2), Pos::new(1, 8));
+            LineMap::new(revision, working).map_range(revision, &mut range);
+            assert_eq!(range, Range::new(expected, Pos::new(expected.line, expected.col + 6)));
+        }
     }
 }
 
