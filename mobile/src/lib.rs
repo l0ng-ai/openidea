@@ -193,6 +193,34 @@ impl Phone {
         write_json(&self.hosts_file, hosts)
     }
 
+    fn remember_allowed_host(&self, name: String, addr: iroh::EndpointAddr) -> Reply<()> {
+        let mut hosts = self.hosts();
+        hosts.retain(|h| h.name != name && h.addr.id != addr.id);
+        hosts.push(PairedDesktop { name, addr });
+        self.save_hosts(&hosts)
+    }
+
+    /// Keep an existing SSH alias, and never replace a different host with the same name.
+    fn remember_paired_host(&self, mut paired: PairedDesktop) -> Reply<String> {
+        let mut hosts = self.hosts();
+        if let Some(saved) = hosts.iter_mut().find(|h| h.addr.id == paired.addr.id) {
+            saved.addr = paired.addr;
+            let name = saved.name.clone();
+            self.save_hosts(&hosts)?;
+            return Ok(name);
+        }
+        let base = paired.name.clone();
+        let mut suffix = 2;
+        while hosts.iter().any(|h| h.name == paired.name) {
+            paired.name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        let name = paired.name.clone();
+        hosts.push(paired);
+        self.save_hosts(&hosts)?;
+        Ok(name)
+    }
+
     fn current(&self) -> Option<Arc<Connection>> {
         self.connection.lock().clone()
     }
@@ -377,28 +405,38 @@ async fn establish(
     let (info, commands): (ServerInfo, Vec<String>) =
         tokio::try_join!(peer.request("initialize", json!({}), None), peer.request("commands", json!({}), None),)
             .map_err(|e| failure("unavailable", e))?;
-    // A host goes by the name the desktop gave it; a desktop by its own.
-    let name = if host { desktop.name.clone() } else { welcome.desktop.clone() };
-    let session = PhoneSession { id: desktop.id(), desktop: name, host, commands, os: info.os, home: info.home };
-    let current = Arc::new(Connection {
-        link: connection,
-        peer: peer.clone(),
-        scope,
-        session: session.clone(),
-        channels,
-        next_channel: AtomicU64::new(1),
-    });
-    {
+    // A scanned code can come from openidea-server itself, without a paired desktop.
+    let name = if host { desktop.name.clone() } else { welcome.desktop };
+    let host = host || (code.is_some() && commands.iter().any(|cmd| cmd == "host_instance"));
+    let mut session = PhoneSession { id: desktop.id(), desktop: name, host, commands, os: info.os, home: info.home };
+    let current = {
         let mut slot = phone.connection.lock();
         // A cancellation can race the last poll of the handshake.
         if attempt.has_changed().unwrap_or(true) {
-            current.link.close(0u32.into(), b"cancelled");
+            connection.close(0u32.into(), b"cancelled");
             return Err(failure("cancelled", "connection cancelled"));
         }
+        if code.is_some() {
+            let paired = PairedDesktop { name: session.desktop.clone(), addr: addr.clone() };
+            if host {
+                session.desktop = phone.remember_paired_host(paired)?;
+            } else {
+                phone.remember_desktop(paired)?;
+            }
+        }
+        let current = Arc::new(Connection {
+            link: connection,
+            peer: peer.clone(),
+            scope,
+            session: session.clone(),
+            channels,
+            next_channel: AtomicU64::new(1),
+        });
         if let Some(old) = slot.replace(current.clone()) {
             old.link.close(0u32.into(), b"replaced");
         }
-    }
+        current
+    };
     let watching = app.clone();
     tauri::async_runtime::spawn(async move {
         peer.closed().await;
@@ -470,15 +508,13 @@ fn phone_link(phone: State<'_, Phone>) -> Option<PhoneLink> {
     })
 }
 
-/// Pairs with the desktop whose pairing code (`openidea-pair:…`) the user scanned or pasted.
+/// Pairs with the desktop or remote host whose code the user scanned or pasted.
 #[tauri::command]
 async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String) -> Reply<PhoneSession> {
     let ticket = ide_pair::Ticket::decode(code.trim())
         .map_err(|_| failure("invalidInput", "this is not an OpenIDEA pairing code"))?;
     let desktop = PairedDesktop { name: ticket.desktop.clone(), addr: ticket.addr.clone() };
-    let session = connect(&app, &phone, &desktop, Some(&ticket.code), false).await?;
-    phone.remember_desktop(PairedDesktop { name: session.desktop.clone(), addr: desktop.addr })?;
-    Ok(session)
+    connect(&app, &phone, &desktop, Some(&ticket.code), false).await
 }
 
 /// Connects to the paired desktop `desktop` (an id of `phone_status`) again.
@@ -496,10 +532,7 @@ async fn phone_connect(app: AppHandle, phone: State<'_, Phone>, desktop: String)
 #[tauri::command]
 fn phone_host_save(phone: State<'_, Phone>, name: String, addr: Value) -> Reply<()> {
     let addr: iroh::EndpointAddr = serde_json::from_value(addr).map_err(|e| failure("invalidInput", e))?;
-    let mut hosts = phone.hosts();
-    hosts.retain(|h| h.name != name);
-    hosts.push(PairedDesktop { name, addr });
-    phone.save_hosts(&hosts)
+    phone.remember_allowed_host(name, addr)
 }
 
 /// Connects to a saved host directly (again).
@@ -694,6 +727,36 @@ mod tests {
 
     fn desktop(name: &str) -> PairedDesktop {
         PairedDesktop { name: name.into(), addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()) }
+    }
+
+    #[test]
+    fn allowing_a_scanned_host_keeps_one_entry_under_its_ssh_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        let host = desktop("box");
+        phone.remember_paired_host(host.clone()).unwrap();
+        phone.remember_allowed_host("ssh-123".into(), host.addr.clone()).unwrap();
+        assert_eq!(phone.hosts().len(), 1);
+        assert_eq!(phone.host("ssh-123").unwrap().id(), host.id());
+    }
+
+    #[test]
+    fn scanned_hosts_keep_ssh_aliases_and_do_not_replace_namesakes() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        let original = desktop("box");
+        phone.save_hosts(std::slice::from_ref(&original)).unwrap();
+        let other = desktop("box");
+        let name = phone.remember_paired_host(other.clone()).unwrap();
+        assert_ne!(name, "box");
+        assert_eq!(phone.host(&name).unwrap().id(), other.id());
+        assert_eq!(
+            phone.remember_paired_host(PairedDesktop { name: "new".into(), ..original.clone() }).unwrap(),
+            "box"
+        );
+        assert_eq!(phone.host("box").unwrap().id(), original.id());
+        assert_eq!(phone.hosts().len(), 2);
+        assert!(phone.desktops().is_empty());
     }
 
     #[test]

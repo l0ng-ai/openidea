@@ -81,6 +81,7 @@ agent_prompt                                 trusted            project_host bin
 agent_providers                              trusted            project_host bindings async
 agent_reconcile_interrupted                  trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
+agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
 agent_registry_remove                        always             project_host bindings async
@@ -900,6 +901,7 @@ settings_set                                 always             project_host bin
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
 settings_sync_test_connection                always             desktop      bindings async
+settings_take_warnings                       always             project_host bindings sync
 show_system_notification                     trusted            desktop      bindings sync
 spell_check                                  always             project_host bindings async
 spell_save_to_dictionary                     always             project_host bindings async

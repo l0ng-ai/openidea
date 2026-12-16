@@ -6,6 +6,14 @@ const isName = (w: string) => NAMES.has(w.toLowerCase());
 const texts = (line: string, language: string) => findColors(line, language, isName).map((c) => c.text);
 
 describe("findColors", () => {
+  it("recognizes CSS color functions regardless of case and preserves the spelling when edited", () => {
+    const line = "color: RGB(255, 0, 0); background: HsL(120deg 100% 50%);";
+    const colors = findColors(line, "css", isName);
+    expect(colors.map((c) => c.format)).toEqual(["rgb", "hsl"]);
+    expect(formatColor([0, 0, 255, 1], colors[0]!)).toBe("RGB(0, 0, 255)");
+    expect(formatColor([0, 0, 255, 1], colors[1]!)).toBe("HsL(240 100% 50%)");
+  });
+
   it("finds every format in style sheets", () => {
     expect(texts("  background-color: #1b766c;", "css")).toEqual(["#1b766c"]);
     expect(texts("  border: 1px solid #FFF8;", "scss")).toEqual(["#FFF8"]);

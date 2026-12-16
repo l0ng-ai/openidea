@@ -59,6 +59,8 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
 export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", but even digit-only labels are strings.
+  if (/^enum(?:8|16)?\b/i.test(type)) return false;
   if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
   const values = sample.filter((v): v is string => v !== null);
   return values.length > 0 && values.every((v) => NUMBER.test(v));

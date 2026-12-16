@@ -505,6 +505,7 @@ impl Host {
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
+                ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &effective.project_structure.libraries);
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,

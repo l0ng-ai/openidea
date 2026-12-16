@@ -46,14 +46,16 @@ pub fn initialize_global_locale(config_dir: &Path, system_language: impl FnOnce(
 /// Writes go through `toml_edit` so user comments survive.
 ///
 /// TOML keys use the camelCase names of the serde [`Settings`] struct, e.g.
-/// `[editor]` / `fontSize = 14`. A layer that fails to parse or holds values of
-/// the wrong type is logged and ignored as a whole.
+/// `[editor]` / `fontSize = 14`. A layer that fails to parse is logged and
+/// ignored as a whole; a value of the wrong type only falls back that key to
+/// the default, and is logged with its key path.
 const PROJECT_FILE: &str = "settings.toml";
 
 pub struct SettingsStore {
     global_file: PathBuf,
     project_file: Option<PathBuf>,
     effective: RwLock<Settings>,
+    warnings: RwLock<Vec<SettingsWarning>>,
     /// `effective` without `contributions`: what the Settings dialog shows and writes from.
     own: RwLock<Settings>,
     /// The Project Structure plugins contribute (`project-structure.set`), by plugin id: kept in
@@ -196,19 +198,19 @@ fn defaults_json() -> Json {
     serde_json::to_value(Settings::default()).expect("settings serialize")
 }
 
-fn deep_merge(base: &mut Json, layer: Json) {
+fn deep_merge(base: &mut Json, layer: &Json) {
     match (base, layer) {
         (Json::Object(base), Json::Object(layer)) => {
             for (k, v) in layer {
-                match base.get_mut(&k) {
+                match base.get_mut(k) {
                     Some(existing) => deep_merge(existing, v),
                     None => {
-                        base.insert(k, v);
+                        base.insert(k.clone(), v.clone());
                     }
                 }
             }
         }
-        (base, layer) => *base = layer,
+        (base, layer) => *base = layer.clone(),
     }
 }
 
@@ -225,7 +227,7 @@ fn normalize_navigation_bar(mut layer: Json) -> Json {
         return layer;
     };
     if appearance.contains_key("navigationBar") {
-        // Already migrated; leave invalid values alone so the layer is rejected as a whole.
+        // Already migrated; leave invalid values for validation.
         return layer;
     }
     let Some(legacy) = appearance.remove("showNavigationBar") else {
@@ -282,16 +284,13 @@ fn removed_theme_in(file: &Path) -> Option<String> {
 
 /// Merges `layer` onto `merged` if the result still deserializes, into the returned settings.
 fn try_merge(merged: &mut Json, layer: Json) -> Result<Settings, String> {
-    let (candidate, settings) = merged_onto(merged, layer)?;
+    let (candidate, settings) = merged_onto(merged, &normalize_navigation_bar(layer))?;
     *merged = candidate;
     Ok(settings)
 }
 
 /// `layer` merged onto a copy of `below`, and its settings; an error when they don't deserialize.
-fn merged_onto(below: &Json, layer: Json) -> Result<(Json, Settings), String> {
-    // Migrate the legacy boolean every layer carries it, before it can clobber
-    // the three-state key coming from a lower-priority layer.
-    let layer = normalize_navigation_bar(layer);
+fn merged_onto(below: &Json, layer: &Json) -> Result<(Json, Settings), String> {
     let mut candidate = below.clone();
     // Each named MCP server in a higher layer replaces a server of the same name in a lower layer as a whole.
     if let (Some(base_servers), Some(layer_servers)) = (
@@ -307,18 +306,130 @@ fn merged_onto(below: &Json, layer: Json) -> Result<(Json, Settings), String> {
     Ok((candidate, settings))
 }
 
+/// A value of a settings layer that doesn't deserialize: its key path and serde's message.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub struct InvalidSetting {
+    /// Empty when the entire layer was ignored.
+    pub path: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+pub struct SettingsWarning {
+    pub file: ide_core::IpcPath,
+    pub scope: SettingsScope,
+    pub invalid: Vec<InvalidSetting>,
+}
+
+/// The layer at `path` holding `value`, so probing a nested value merges onto the defaults like
+/// the whole layer would.
+fn nested_layer(path: &[String], value: Json) -> Json {
+    path.iter().rev().fold(value, |inner, key| {
+        let mut map = serde_json::Map::new();
+        map.insert(key.clone(), inner);
+        Json::Object(map)
+    })
+}
+
+/// Appends every value in `node` that on its own makes the layer merged onto `below` fail.
+/// A subtree that deserializes is skipped; one that doesn't is split until the offending keys.
+fn find_invalid_values(below: &Json, node: &Json, path: &mut Vec<String>, out: &mut Vec<InvalidSetting>) {
+    let Some(map) = node.as_object() else { return };
+    for (key, value) in map {
+        path.push(key.clone());
+        if let Err(message) = merged_onto(below, &nested_layer(path, value.clone())) {
+            // A table supplied for a scalar or array is itself wrong, regardless of its children.
+            if value.is_object() && merged_onto(below, &nested_layer(path, Json::Object(Default::default()))).is_ok() {
+                find_invalid_values(below, value, path, out);
+            } else {
+                out.push(InvalidSetting { path: path.clone(), message });
+            }
+        }
+        path.pop();
+    }
+}
+
+fn remove_nested(node: &mut Json, path: &[String]) {
+    let Some((key, rest)) = path.split_first() else { return };
+    let Some(map) = node.as_object_mut() else { return };
+    if rest.is_empty() {
+        map.remove(key);
+        return;
+    }
+    let empty = match map.get_mut(key) {
+        Some(child) => {
+            remove_nested(child, rest);
+            child.as_object().is_some_and(|m| m.is_empty())
+        }
+        None => false,
+    };
+    if empty {
+        map.remove(key);
+    }
+}
+
+/// Reuse the successful merge on the normal path. Only probe individual settings on failure.
+/// If removing the identifiable bad values isn't sufficient, ignore the entire layer.
+fn sanitize_layer(below: &Json, layer: Json) -> (Option<(Json, Settings)>, Vec<InvalidSetting>) {
+    let mut layer = normalize_navigation_bar(layer);
+    let mut invalid = Vec::new();
+    let mut result = merged_onto(below, &layer);
+    if result.is_err() {
+        find_invalid_values(below, &layer, &mut Vec::new(), &mut invalid);
+        if !invalid.is_empty() {
+            for setting in &invalid {
+                remove_nested(&mut layer, &setting.path);
+            }
+            result = merged_onto(below, &layer);
+        }
+    }
+    match result {
+        Ok(merged) => (Some(merged), invalid),
+        Err(message) => {
+            invalid.push(InvalidSetting { path: Vec::new(), message });
+            (None, invalid)
+        }
+    }
+}
+
+fn warn_invalid(file: &Path, invalid: &[InvalidSetting]) {
+    for setting in invalid {
+        if setting.path.is_empty() {
+            tracing::warn!("{} has invalid settings, ignoring it: {}", file.display(), setting.message);
+        } else {
+            tracing::warn!("{}: ignoring {}: {}", file.display(), setting.path.join("."), setting.message);
+        }
+    }
+}
+
+fn load_layer(
+    file: &Path,
+    scope: SettingsScope,
+    below: &Json,
+    mut layer: Json,
+    warnings: &mut Vec<SettingsWarning>,
+) -> Option<(Json, Settings)> {
+    restrict_layer(scope, below, &mut layer);
+    let (result, invalid) = sanitize_layer(below, layer);
+    if !invalid.is_empty() {
+        warn_invalid(file, &invalid);
+        warnings.push(SettingsWarning { file: file.to_path_buf().into(), scope, invalid });
+    }
+    result
+}
+
 /// The defaults with the user settings file merged: the JSON the project layer merges onto, and
 /// its settings when the merge happened (none for defaults alone).
 type UserLayer = (Json, Option<Settings>);
 
-fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
+fn user_layer(file: &Path, text: Option<&str>, warnings: &mut Vec<SettingsWarning>) -> UserLayer {
     let mut merged = defaults_json();
     let mut settings = None;
-    if let Some(mut layer) = text.and_then(|text| parse_layer_text(file, text)) {
-        restrict_layer(SettingsScope::Global, &merged, &mut layer);
-        match try_merge(&mut merged, layer) {
-            Ok(s) => settings = Some(s),
-            Err(e) => tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()),
+    if let Some(layer) = text.and_then(|text| parse_layer_text(file, text)) {
+        let result = load_layer(file, SettingsScope::Global, &merged, layer, warnings);
+        if let Some((candidate, s)) = result {
+            merged = candidate;
+            settings = Some(s);
         }
     }
     (merged, settings)
@@ -326,15 +437,14 @@ fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
 
 /// The effective settings of the project whose settings file is `project_file` (none: the user's
 /// alone), merged onto `user`.
-fn project_settings(user: std::borrow::Cow<'_, UserLayer>, project_file: Option<&Path>) -> Settings {
+fn project_settings(
+    user: std::borrow::Cow<'_, UserLayer>,
+    project_file: Option<&Path>,
+    warnings: &mut Vec<SettingsWarning>,
+) -> Settings {
     let below = &user.0;
     let layer = project_file.and_then(|file| Some((file, read_layer(file)?)));
-    let merged = layer.and_then(|(file, mut layer)| {
-        restrict_layer(SettingsScope::Project, below, &mut layer);
-        merged_onto(below, layer)
-            .inspect_err(|e| tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()))
-            .ok()
-    });
+    let merged = layer.and_then(|(file, layer)| load_layer(file, SettingsScope::Project, below, layer, warnings));
     let mut settings = match (merged, user) {
         (Some((_, settings)), _) => settings,
         (None, std::borrow::Cow::Owned((_, Some(settings)))) => settings,
@@ -422,11 +532,14 @@ impl ProjectSettingsReader {
                 {
                     self.user_merges += 1;
                 }
-                user_layer(&self.global_file, text.as_deref())
+                user_layer(&self.global_file, text.as_deref(), &mut Vec::new())
             }
         };
-        let settings =
-            project_settings(std::borrow::Cow::Borrowed(&user), Some(&project_dir::path(root, PROJECT_FILE)));
+        let settings = project_settings(
+            std::borrow::Cow::Borrowed(&user),
+            Some(&project_dir::path(root, PROJECT_FILE)),
+            &mut Vec::new(),
+        );
         self.user = Some((text, user));
         settings
     }
@@ -509,6 +622,7 @@ impl SettingsStore {
             global_file: config_dir.join(PROJECT_FILE),
             project_file: project_root.map(|r| project_dir::path(r, PROJECT_FILE)),
             effective: RwLock::new(Settings::default()),
+            warnings: RwLock::default(),
             own: RwLock::new(Settings::default()),
             contributions: RwLock::default(),
         };
@@ -543,8 +657,16 @@ impl SettingsStore {
     }
 
     fn compute(&self) -> Settings {
-        let user = user_layer(&self.global_file, read_layer_text(&self.global_file).as_deref());
-        project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref())
+        let mut warnings = Vec::new();
+        let user = user_layer(&self.global_file, read_layer_text(&self.global_file).as_deref(), &mut warnings);
+        let settings = project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref(), &mut warnings);
+        *self.warnings.write() = warnings;
+        settings
+    }
+
+    /// Values ignored in the most recent load, grouped by the file they came from.
+    pub fn warnings(&self) -> Vec<SettingsWarning> {
+        self.warnings.read().clone()
     }
 
     /// Reads the settings of other projects under the same user settings ([`Self::for_project`]).
@@ -564,16 +686,18 @@ impl SettingsStore {
 
     /// Settings defined in `scope`'s file alone (without merging the other layer).
     pub fn layer(&self, scope: SettingsScope) -> Settings {
-        let mut merged = defaults_json();
         if let Some(file) = self.file(scope)
             && let Some(mut layer) = read_layer(file)
         {
-            restrict_layer(scope, &merged, &mut layer);
-            if let Err(e) = try_merge(&mut merged, layer) {
-                tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
+            let below = defaults_json();
+            restrict_layer(scope, &below, &mut layer);
+            let (result, invalid) = sanitize_layer(&below, layer);
+            warn_invalid(file, &invalid);
+            if let Some((_, settings)) = result {
+                return settings;
             }
         }
-        serde_json::from_value(merged).unwrap_or_default()
+        Settings::default()
     }
 
     /// Sets one dotted key, e.g. `editor.fontSize`, to a JSON value in `scope`.
@@ -637,17 +761,30 @@ impl SettingsStore {
         set_in_document(&mut doc, segments, new_value, map_entry);
         let new_text = doc.to_string();
 
-        // Validate the resulting stack before touching the disk.
-        let mut merged = defaults_json();
+        // Validate the resulting stack before touching the disk. Values already invalid in a
+        // layer are dropped as reads drop them; the key being written must hold.
+        let mut merged = defaults;
         for (layer_scope, layer_file) in self.layers() {
             let is_target = layer_scope == scope;
-            let layer = if is_target { parse_layer(&new_text).ok() } else { read_layer(&layer_file) };
-            let Some(mut layer) = layer else { continue };
+            let mut layer = if is_target {
+                parse_layer(&new_text).map_err(|e| IdeError::invalid(format!("invalid value for {key}: {e}")))?
+            } else if let Some(layer) = read_layer(&layer_file) {
+                layer
+            } else {
+                continue;
+            };
             restrict_layer(layer_scope, &merged, &mut layer);
-            if let Err(e) = try_merge(&mut merged, layer)
-                && is_target
-            {
-                return Err(IdeError::invalid(format!("invalid value for {key}: {e}")));
+            let (result, invalid) = sanitize_layer(&merged, layer);
+            if is_target {
+                // Match by segment (map entries may contain dots), including a rejected parent
+                // or child of the written value. An empty path means the whole layer failed.
+                if let Some(setting) = invalid.iter().find(|s| s.path.iter().zip(segments).all(|(a, b)| a == b)) {
+                    return Err(IdeError::invalid(format!("invalid value for {key}: {}", setting.message)));
+                }
+                break;
+            }
+            if let Some((candidate, _)) = result {
+                merged = candidate;
             }
         }
 
@@ -2451,5 +2588,145 @@ mod tests {
         assert!(store.import_bundle(&bad_bundle).is_err());
         let on_disk = std::fs::read_to_string(config.join("settings.toml")).unwrap();
         assert!(!on_disk.contains("leaked"), "rejected bundle must not overwrite settings.toml");
+    }
+
+    #[test]
+    fn a_bad_value_falls_back_to_its_default_without_discarding_the_settings_file() {
+        let cfg = tempfile::tempdir().unwrap();
+        std::fs::write(
+            cfg.path().join("settings.toml"),
+            "[editor]\nfontSize = 15\n[general]\nlastRunVersion = \"0.1.60\"\n[terminal]\nmaxFps = 30\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let settings = store.effective();
+        assert_eq!(settings.editor.font_size, 15.0);
+        assert_eq!(settings.general.last_run_version, "0.1.60");
+        assert_eq!(settings.terminal.max_fps, Settings::default().terminal.max_fps);
+
+        // Writing an unrelated setting must not fail because of a bad value already in the file.
+        let updated = store.set(SettingsScope::Global, "general.lastRunVersion", json!("0.1.61")).unwrap();
+        assert_eq!(updated.general.last_run_version, "0.1.61");
+        assert_eq!(updated.editor.font_size, 15.0);
+        assert_eq!(updated.terminal.max_fps, Settings::default().terminal.max_fps);
+    }
+
+    #[test]
+    fn a_bad_value_in_a_project_layer_only_falls_back_that_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(cfg.join(".openidea")).unwrap();
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(cfg.join("settings.toml"), "[editor]\ntabSize = 8\n").unwrap();
+        std::fs::write(proj.join(".openidea/settings.toml"), "[editor]\ntabSize = \"wide\"\ninsertSpaces = false\n")
+            .unwrap();
+        let settings = SettingsStore::load(&cfg, Some(&proj)).effective();
+        assert_eq!(settings.editor.tab_size, 8);
+        assert!(!settings.editor.insert_spaces);
+    }
+
+    #[test]
+    fn sanitizing_a_layer_names_each_dropped_key() {
+        let below = defaults_json();
+        let layer = json!({"terminal": {"maxFps": 30}, "editor": {"fontSize": 15}});
+        let (clean, invalid) = sanitize_layer(&below, layer);
+        let (_, settings) = clean.unwrap();
+        assert_eq!(settings.editor.font_size, 15.0);
+        assert_eq!(settings.terminal.max_fps, Settings::default().terminal.max_fps);
+        assert_eq!(invalid.len(), 1, "{invalid:?}");
+        let path: Vec<&str> = invalid[0].path.iter().map(String::as_str).collect();
+        assert_eq!(path, ["terminal", "maxFps"]);
+        assert!(invalid[0].message.contains("invalid type: integer `30`"), "{}", invalid[0].message);
+    }
+
+    #[test]
+    fn every_bad_value_of_a_layer_is_dropped_on_its_own() {
+        let cfg = tempfile::tempdir().unwrap();
+        std::fs::write(
+            cfg.path().join("settings.toml"),
+            "[editor]\nfontSize = \"big\"\ntabSize = 8\n[terminal]\nmaxFps = 30\n[keymapOverrides]\n\"editor.action.x\" = \"Meta+K\"\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(cfg.path(), None).effective();
+        assert_eq!(settings.editor.font_size, Settings::default().editor.font_size);
+        assert_eq!(settings.editor.tab_size, 8);
+        assert_eq!(settings.terminal.max_fps, Settings::default().terminal.max_fps);
+        assert!(settings.keymap_overrides.is_empty());
+    }
+
+    #[test]
+    fn invalid_tables_arrays_and_dotted_map_entries_are_attributed_to_the_setting() {
+        let layer = json!({
+            "terminal": {"maxFps": {"value": 30}},
+            "languageServers": {"dev.local": {"args": ["ok", 1], "command": "test"}},
+            "keymapOverrides": {"editor.action.x": [false], "editor.action.y": ["Meta+K"]},
+        });
+        let (merged, invalid) = sanitize_layer(&defaults_json(), layer);
+        let (_, settings) = merged.unwrap();
+        assert_eq!(settings.language_servers["dev.local"].command, "test");
+        assert_eq!(settings.keymap_overrides["editor.action.y"], ["Meta+K"]);
+        let mut paths: Vec<_> = invalid.iter().map(|s| s.path.iter().map(String::as_str).collect::<Vec<_>>()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                vec!["keymapOverrides", "editor.action.x"],
+                vec!["languageServers", "dev.local", "args"],
+                vec!["terminal", "maxFps"],
+            ]
+        );
+    }
+
+    #[test]
+    fn unrelated_writes_preserve_invalid_lines_and_reject_invalid_replacements() {
+        let cfg = tempfile::tempdir().unwrap();
+        let file = cfg.path().join("settings.toml");
+        let bad = "terminal.maxFps = 30  # keep this\n";
+        std::fs::write(&file, bad).unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        store.set(SettingsScope::Global, "editor.fontSize", json!(16)).unwrap();
+        let updated = std::fs::read_to_string(&file).unwrap();
+        assert!(updated.contains(bad), "{updated}");
+        assert!(store.set(SettingsScope::Global, "terminal.maxFps", json!(42)).is_err());
+        assert!(store.set_map_entry(SettingsScope::Global, "keymapOverrides", "a.b", json!([1])).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), updated);
+    }
+
+    #[test]
+    fn load_warnings_group_invalid_keys_by_file_and_clear_after_correction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = tmp.path().join("settings.toml");
+        let project = tmp.path().join(".openidea/settings.toml");
+        std::fs::create_dir(project.parent().unwrap()).unwrap();
+        std::fs::write(
+            &global,
+            r#"terminal.maxFps = 30
+keymapOverrides."action.id" = [42]
+editor.tabSize = 8"#,
+        )
+        .unwrap();
+        std::fs::write(&project, r#"editor.tabSize = "wide""#).unwrap();
+        let store = SettingsStore::load(tmp.path(), Some(tmp.path()));
+        let warnings = store.warnings();
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0].file.as_ref(), global);
+        assert_eq!(warnings[0].scope, SettingsScope::Global);
+        assert_eq!(warnings[0].invalid.len(), 2);
+        assert!(warnings[0].invalid.iter().any(|s| s.path == ["keymapOverrides", "action.id"]));
+        assert!(
+            warnings[0]
+                .invalid
+                .iter()
+                .any(|s| s.path == ["terminal", "maxFps"] && s.message.contains("expected a string"))
+        );
+        assert_eq!(warnings[1].file.as_ref(), project);
+        assert_eq!(warnings[1].scope, SettingsScope::Project);
+        assert_eq!(warnings[1].invalid[0].path, ["editor", "tabSize"]);
+        assert_eq!(store.effective().editor.tab_size, 8);
+        std::fs::write(global, "").unwrap();
+        std::fs::write(project, "").unwrap();
+        store.reload();
+        assert!(store.warnings().is_empty());
     }
 }

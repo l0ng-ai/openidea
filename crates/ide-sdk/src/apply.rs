@@ -6,7 +6,9 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
+use ide_core::settings::{
+    DependencyScope, InspectionLevel, InspectionSettings, LanguageServerSettings, ProjectLibrary, Settings, TsServerLog,
+};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -1278,6 +1280,61 @@ fn environment_of(python: &Path) -> Option<PathBuf> {
         let env = bin.parent()?;
         matches!(bin.file_name()?.to_str()?, "bin" | "Scripts").then(|| env.to_path_buf())
     })
+}
+
+/// Records the Project Structure libraries in a java-analyzer's configuration, which sends them
+/// with `java-analyzer/replaceLibraries`; jdtls takes them as `referencedLibraries`.
+pub fn configure_java_analyzer_libraries(cfg: &mut LanguageServerConfig, root: &Path, libraries: &[ProjectLibrary]) {
+    if cfg.name != "java-analyzer" {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let entries: Vec<Value> = libraries
+        .iter()
+        .flat_map(|library| {
+            // java-analyzer hides a `test` library from main code, which `provided` ones are for;
+            // runs drop them from the classpath themselves.
+            let test = library.scope == DependencyScope::Test;
+            library
+                .classes
+                .iter()
+                .flat_map(|entry| crate::libraries::library_class_paths(root, entry))
+                .map(move |path| (path, test))
+        })
+        .filter(|entry| seen.insert(entry.clone()))
+        .map(|(path, test)| json!({ "path": path, "test": test }))
+        .collect();
+    // Absent, not empty, without libraries: a server nobody configured is left alone.
+    if !entries.is_empty() {
+        let settings = cfg.settings.get_or_insert_with(|| json!({}));
+        settings["openidea"]["libraries"] = Value::Array(entries);
+        settings["openidea"]["modules"] = json!(build_module_dirs(root));
+    }
+}
+
+/// Folders below `root` with a Maven or Gradle build file. java-analyzer gives a library only to
+/// the module a request names (a parent's submodules don't inherit it), so each one is named.
+fn build_module_dirs(root: &Path) -> Vec<PathBuf> {
+    use ide_core::project_roots::{is_linked_worktree, is_skipped_dir};
+    // Bound wide monorepos as well as deep ones, as for tsconfig plugin discovery.
+    let mut walker = ignore::WalkBuilder::new(root);
+    walker.max_depth(Some(7)).follow_links(false).filter_entry(|entry| {
+        entry.depth() == 0
+            || !entry.file_type().is_some_and(|ty| ty.is_dir())
+            || (entry.file_name() != "src"
+                && !is_skipped_dir(&entry.file_name().to_string_lossy())
+                && !is_linked_worktree(entry.path()))
+    });
+    let mut dirs: Vec<_> = walker
+        .build()
+        .take(50_000)
+        .flatten()
+        .filter(|e| matches!(e.file_name().to_str(), Some("pom.xml" | "build.gradle" | "build.gradle.kts")))
+        .filter_map(|e| e.path().parent().map(Path::to_path_buf))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root: &Path, s: &Settings) {
@@ -2650,6 +2707,25 @@ mod python_user_path_tests {
         assert_eq!(python_server_interpreter(&root, &sub, &s), Some(python));
         s.languages.python.interpreter = "target:docker".into();
         assert_eq!(python_server_interpreter(&root, &root, &s), None);
+    }
+}
+
+#[cfg(test)]
+mod java_library_tests {
+    use super::*;
+
+    #[test]
+    fn project_libraries_skip_build_output_and_nested_worktrees() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        for dir in ["app", "app/sub", "target/output", "out/generated", "copy", "copy/app"] {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("pom.xml"), "").unwrap();
+        }
+        std::fs::write(root.join("copy/.git"), "gitdir: ../.git/worktrees/copy").unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        assert_eq!(build_module_dirs(root), [root.join("app"), root.join("app/sub")]);
     }
 }
 

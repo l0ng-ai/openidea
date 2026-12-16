@@ -1,3 +1,4 @@
+import { limitKey } from "../storeState";
 import type {
   AgentBackgroundTask,
   AgentChange,
@@ -57,6 +58,7 @@ import {
   isPerModelOption,
   queuedPromptText,
   retryParts,
+  untilReset,
   type ComposerDraft,
 } from "../composerModel";
 import { formatDuration } from "../conversation";
@@ -795,7 +797,12 @@ export function SessionComposer({
     changingAgent ? config : task.config,
     setOption,
   );
-  const hasBanners = task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
+  const showLimits = useProject((s) => s.settings?.agents?.showUsageLimits !== false);
+  const now = useNow(30_000);
+  const limited =
+    task.status === "limited" && !changingAgent && showLimits && (task.resetsMs == null || task.resetsMs > now);
+  const hasBanners =
+    limited || task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
   return (
     <div className={styles.composerArea}>
       <ActivityBar
@@ -821,6 +828,14 @@ export function SessionComposer({
                 onClick={() => void executeAction("agents.unarchiveTasks", [task.id])}
               />
             </div>
+          )}
+          {limited && (
+            <LimitBanner
+              now={now}
+              task={task}
+              name={provider?.name ?? replyProvider}
+              canSwitch={agentOptions.some((o) => o.value !== task.provider && !o.disabled)}
+            />
           )}
           {isWaitingForNetwork(task) && <WaitingForNetworkBanner task={task} />}
           {isInterrupted(task) && <InterruptedBanner task={task} />}
@@ -1000,6 +1015,8 @@ export function SessionComposer({
         actions={
           <>
             <ComposerContextMeter
+              now={now}
+              provider={replyProvider}
               task={task}
               onOpenMemory={
                 task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "bottom-end" })
@@ -1205,32 +1222,44 @@ function QueueRow({ task, item, text, sendKey }: { task: string; item: AgentQueu
  * the unified Session Info popover with cost, context breakdown, turn tokens and limits.
  */
 function ComposerContextMeter({
+  now,
+  provider,
   task,
   onOpenMemory,
   onOpenUsageFacet,
 }: {
   task: AgentTask;
+  now: number;
+  provider: string;
   onOpenMemory?: (button: RefObject<HTMLButtonElement | null>) => void;
   onOpenUsageFacet?: (facet: ObservabilityFacet) => void;
 }) {
   const show = useProject((s) => s.settings?.agents);
   const busy = isBusy(task.status);
-  const now = useNow(60_000);
   const usage = show?.showContextUsage !== false ? task.usage : null;
-  const reported = useAgents((s) => s.limits.get(task.provider));
+  const scopedKey = limitKey(provider, task.id, task.model);
+  const key = useAgents((s) => (s.limits.has(scopedKey) ? scopedKey : provider));
+  const reported = useAgents((s) => s.limits.get(key));
+  const canRead =
+    show?.showUsageLimits !== false &&
+    provider === task.provider &&
+    task.capabilities?.usageLimits === true &&
+    task.status !== "archived";
   const limits = show?.showUsageLimits !== false ? (reported ?? []) : [];
   const cost = show?.showCost === true ? (task.usage?.cost ?? null) : null;
   const turnTokens = show?.showContextUsage !== false && !busy ? (task.stats?.tokens ?? null) : null;
 
-  if (!usage && limits.length === 0 && !cost && !turnTokens) return null;
+  if (!usage && !canRead && limits.length === 0 && !cost && !turnTokens) return null;
 
   return (
-    <span className={styles.meters} data-composer-meters="">
+    <span className={styles.meters} data-composer-meters="" data-has-limits={limits.length || canRead ? "" : undefined}>
       <ContextMeter
         key={task.id}
         task={task}
         usage={usage}
         limits={limits}
+        reportKey={limits.length || canRead ? key : undefined}
+        refreshLimits={canRead || (limits.length > 0 && provider === task.provider && task.status !== "archived")}
         cost={cost}
         turnTokens={turnTokens}
         now={now}
@@ -1238,6 +1267,37 @@ function ComposerContextMeter({
         onOpenUsageFacet={onOpenUsageFacet}
       />
     </span>
+  );
+}
+
+function LimitBanner({
+  task,
+  now,
+  name,
+  canSwitch,
+}: {
+  task: AgentTask;
+  now: number;
+  name: string;
+  canSwitch: boolean;
+}) {
+  const tx = useTx();
+  return (
+    <div className={styles.banner} role="status">
+      <Icon name="clock" size={14} className={styles.bannerIcon} />
+      <span className={styles.bannerText}>
+        {tx`${name} usage limit reached.`} {task.resetsMs != null && tx`Resets in ${untilReset(task.resetsMs - now)}`}
+      </span>
+      {canSwitch && (
+        <Button
+          variant="ghost"
+          size="small"
+          onClick={() => void executeAction("agents.chooseReplyAgent", { task: task.id })}
+        >
+          <T>Switch agent</T>
+        </Button>
+      )}
+    </div>
   );
 }
 
