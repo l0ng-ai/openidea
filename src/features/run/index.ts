@@ -38,7 +38,12 @@ import {
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
-import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
+import {
+  onFlutterDevice,
+  restartFlutterDaemon,
+  selectFlutterDevice,
+  useFlutterDevices,
+} from "@/workbench/flutterDevices";
 import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
 import {
   discover,
@@ -150,6 +155,7 @@ import {
   baseConfigOf,
   onRunExited,
   rerunFailed,
+  rerunConfig,
   rerunSession,
   resetRuns,
   runningSessions,
@@ -252,6 +258,7 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
     return;
   }
   if (remoteDebugBlocked(config)) return;
+  config = onFlutterDevice(config);
   await debugSingleInstance(config, () => debugLaunch(config, chain, show));
 }
 
@@ -519,8 +526,7 @@ function configFromArg(arg: unknown): RunConfig | undefined {
       mavenGoal?: boolean;
     };
     // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
-    if (saved)
-      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
+    if (saved) return rerunConfig({ config });
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
     return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }

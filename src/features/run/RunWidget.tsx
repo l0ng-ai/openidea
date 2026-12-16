@@ -9,6 +9,7 @@ import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/
 import { configIcon } from "./configs";
 import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
 import { AndroidVariantChooser } from "./AndroidVariantChooser";
+import { currentFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
 import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
 import { IosSimulatorChooser } from "./IosSimulatorChooser";
@@ -39,7 +40,9 @@ export function RunWidget() {
   const debug = useDebugRunSessions((s) => s.sessions);
   const debugServices = useDebugRunSessions((s) => s.serviceSessions);
   const compoundRunning = compoundTargets(selected, running, debug);
-  const target = selectedTarget(selectedId, running, debug);
+  // A Flutter configuration's target is its instance on the toolbar's device.
+  useFlutterDevices((s) => currentFlutterDevice(s)?.id);
+  const target = selectedTarget(selectedId, running, debug, selected);
   const { active, debugging, showLoading, launch } = useLaunchFeedback(selectedId, target, compoundRunning);
   // A build (Build Project, or a CMake build configuration) runs in the Build window: Stop
   // reaches it too, as in CLion.

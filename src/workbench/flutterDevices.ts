@@ -107,6 +107,18 @@ export function flutterInstanceKey(rc: RunConfig): string | null {
   return rc.kind === "flutter" ? flutterDeviceFor(rc) : null;
 }
 
+/**
+ * `rc` fixed to the device it launches on, so that its session keeps to that device when another
+ * one is chosen in the toolbar. `from` is the configuration of the session being rerun: its device
+ * is used again while connected.
+ */
+export function onFlutterDevice(rc: RunConfig, from?: RunConfig): RunConfig {
+  if (rc.kind !== "flutter" || pinnedFlutterDevice(rc)) return rc;
+  const last = from && pinnedFlutterDevice(from);
+  const device = last && matchFlutterDevice(last, usableFlutterDevices()) ? last : flutterDeviceFor(rc);
+  return device ? { ...rc, args: [...rc.args, "-d", device] } : rc;
+}
+
 /** `a` and `b` would be the same instance of one configuration: one id, and for Flutter one device. */
 export function sameRunInstance(a: RunConfig, b: RunConfig): boolean {
   return a.id === b.id && flutterInstanceKey(a) === flutterInstanceKey(b);

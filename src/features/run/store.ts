@@ -5,7 +5,7 @@
  */
 import { withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
-import { sameRunInstance } from "@/workbench/flutterDevices";
+import { onFlutterDevice, sameRunInstance } from "@/workbench/flutterDevices";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
 import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
@@ -1111,7 +1111,7 @@ async function startRunIn(
 ): Promise<RunSession | null> {
   const check = options.check;
   check?.signal.throwIfAborted();
-  config = withMavenRunnerToggles(withRunTarget(config));
+  config = onFlutterDevice(withMavenRunnerToggles(withRunTarget(config)));
   if (!options.launch && followsVariant(config)) config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);
@@ -1944,7 +1944,8 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
  */
 export function rerunConfig(session: Pick<RunSession, "config" | "baseConfig">): RunConfig {
   if (session.baseConfig || session.config.kind === "maven") return session.config;
-  return useRun.getState().configs.find((c) => c.id === session.config.id) ?? session.config;
+  const saved = useRun.getState().configs.find((c) => c.id === session.config.id);
+  return saved ? onFlutterDevice(saved, session.config) : session.config;
 }
 
 /** The session's original configuration, as saved now (see {@link rerunConfig}). */
