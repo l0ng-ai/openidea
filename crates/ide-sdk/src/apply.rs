@@ -1570,13 +1570,14 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
     let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
     let vue_pkg = vue::server_package(&vue_command, &search_path());
-    let is_vue = vue::used(server_root, root);
+    // Walks the project, so only for the server whose Vue support it decides.
+    let is_vue = name == "vtsls" && vue_pkg.is_some() && vue::used(server_root, root);
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
     // support; elsewhere the native server still wins.
     if matches!(name, "vtsls" | "typescript-language-server")
-        && !(name == "vtsls" && vue_pkg.is_some() && is_vue)
+        && !is_vue
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1590,10 +1591,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         cfg.tsserver_project = false;
         return;
     }
-    if name == "vtsls"
-        && is_vue
-        && let Some(vue) = vue_pkg
-    {
+    if is_vue && let Some(vue) = vue_pkg {
         let plugin = vue::tsserver_plugin(&vue);
         merge_init_options(cfg, json!({ "vtsls": { "tsserver": { "globalPlugins": [plugin] } } }));
         cfg.tsserver_project_extras.extensions = vec![vue::EXTENSION.into()];
