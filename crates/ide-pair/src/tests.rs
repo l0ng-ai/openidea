@@ -241,6 +241,24 @@ async fn a_mobile_invitation_is_independent_of_desktop_pairing_and_cancels_by_re
 }
 
 #[tokio::test]
+async fn concurrent_mobile_dialogs_cancel_and_report_results_independently() {
+    let host = desktop().await;
+    let ttl = Duration::from_secs(60);
+    let (cancelled, _, first) = host.listener.mobile_ticket(ttl).await;
+    let (a, _, second) = host.listener.mobile_ticket(ttl).await;
+    host.listener.cancel_mobile_ticket(first);
+    let phone = endpoint(vec![]).await;
+    assert!(connect(&phone, cancelled.addr, "Pixel", Some(&cancelled.code)).await.is_err());
+    let (b, _, third) = host.listener.mobile_ticket(ttl).await;
+    let (_link, ..) = connect(&phone, a.addr, "Pixel", Some(&a.code)).await.unwrap();
+    let other = endpoint(vec![]).await;
+    let (_other, ..) = connect(&other, b.addr, "Galaxy", Some(&b.code)).await.unwrap();
+    assert!(host.listener.paired_device(first).is_none());
+    assert_eq!(host.listener.paired_device(second).unwrap().name, "Pixel");
+    assert_eq!(host.listener.paired_device(third).unwrap().name, "Galaxy");
+}
+
+#[tokio::test]
 async fn asking_again_while_the_code_works_gives_the_same_code() {
     let desktop = desktop().await;
     let (first, _) = desktop.listener.ticket(Duration::from_secs(60)).await;

@@ -282,12 +282,9 @@ export function PhoneGate({
           <Button onClick={showConnections}>
             <T>Back</T>
           </Button>
-          {/* A computer that is gone for good can only be unpaired from here. */}
-          {!screen.host && (
-            <Button variant="ghost" onClick={() => forget(screen.desktop, false)}>
-              <T>Unpair</T>
-            </Button>
-          )}
+          <Button variant="ghost" onClick={() => forget(screen.desktop, screen.host)}>
+            {screen.host ? <T>Forget This Host</T> : <T>Unpair</T>}
+          </Button>
         </div>
       )}
       {screen.kind === "projects" && (
@@ -313,7 +310,7 @@ export function PhoneGate({
           onForget={() => forget(screen.session.id, false)}
           onConnections={showConnections}
           onForgetHost={() => forget(screen.session.desktop, true)}
-          onAllowed={rememberHost}
+          onAllowed={setHosts}
         />
       )}
     </div>
@@ -452,7 +449,7 @@ function ProjectsScreen({
   initialError?: string;
   reconnect?: (path?: string) => void;
   onHost: (name: string) => void;
-  onAllowed: (name: string) => void;
+  onAllowed: (hosts: string[]) => void;
 }) {
   const t = useTx();
   const [groups, setGroups] = useState<ReturnType<typeof groupProjects> | null>(null);
@@ -500,7 +497,8 @@ function ProjectsScreen({
   const allowAndConnect = async (location: string) => {
     pendingHost.current = location;
     const name = await allowHost(location);
-    onAllowed(name);
+    // An SSH grant can replace a scanned name for the same endpoint.
+    onAllowed((await phoneStatus()).hosts);
     if (pendingHost.current === location) onHost(name);
   };
   const openProject = (path: string) => {

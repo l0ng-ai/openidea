@@ -193,6 +193,13 @@ impl Phone {
         write_json(&self.hosts_file, hosts)
     }
 
+    fn remember_allowed_host(&self, name: String, addr: iroh::EndpointAddr) -> Reply<()> {
+        let mut hosts = self.hosts();
+        hosts.retain(|h| h.name != name && h.addr.id != addr.id);
+        hosts.push(PairedDesktop { name, addr });
+        self.save_hosts(&hosts)
+    }
+
     /// Keep an existing SSH alias, and never replace a different host with the same name.
     fn remember_paired_host(&self, mut paired: PairedDesktop) -> Reply<String> {
         let mut hosts = self.hosts();
@@ -525,10 +532,7 @@ async fn phone_connect(app: AppHandle, phone: State<'_, Phone>, desktop: String)
 #[tauri::command]
 fn phone_host_save(phone: State<'_, Phone>, name: String, addr: Value) -> Reply<()> {
     let addr: iroh::EndpointAddr = serde_json::from_value(addr).map_err(|e| failure("invalidInput", e))?;
-    let mut hosts = phone.hosts();
-    hosts.retain(|h| h.name != name);
-    hosts.push(PairedDesktop { name, addr });
-    phone.save_hosts(&hosts)
+    phone.remember_allowed_host(name, addr)
 }
 
 /// Connects to a saved host directly (again).
@@ -723,6 +727,17 @@ mod tests {
 
     fn desktop(name: &str) -> PairedDesktop {
         PairedDesktop { name: name.into(), addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()) }
+    }
+
+    #[test]
+    fn allowing_a_scanned_host_keeps_one_entry_under_its_ssh_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = phone(dir.path());
+        let host = desktop("box");
+        phone.remember_paired_host(host.clone()).unwrap();
+        phone.remember_allowed_host("ssh-123".into(), host.addr.clone()).unwrap();
+        assert_eq!(phone.hosts().len(), 1);
+        assert_eq!(phone.host("ssh-123").unwrap().id(), host.id());
     }
 
     #[test]

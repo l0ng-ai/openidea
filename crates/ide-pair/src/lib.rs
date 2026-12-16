@@ -432,27 +432,14 @@ struct Pending {
     id: u64,
     code: [u8; 16],
     expires: Instant,
-}
-
-#[derive(Default)]
-struct PairingSlot {
-    pending: Mutex<Option<Pending>>,
-    paired: Mutex<Option<(u64, Device)>>,
-}
-
-impl PairingSlot {
-    fn redeem(&self, given: &[u8]) -> Option<u64> {
-        let mut pending = self.pending.lock();
-        let valid = pending.as_ref().is_some_and(|p| p.expires > Instant::now() && constant_time_eq(&p.code, given));
-        if valid { pending.take().map(|p| p.id) } else { None }
-    }
+    mobile_only: bool,
 }
 
 struct Shared {
     store: DeviceStore,
     desktop: String,
-    pairing: PairingSlot,
-    mobile: PairingSlot,
+    pending: Mutex<Vec<Pending>>,
+    paired: Mutex<HashMap<u64, (Instant, Device)>>,
     /// Connected phones by device id.
     online: Mutex<HashMap<String, Connection>>,
     handler: SessionHandler,
@@ -461,15 +448,15 @@ struct Shared {
 
 impl Shared {
     /// Uses up the pairing code when `code` matches it in time.
-    fn redeem(&self, code: &str, role: PeerRole) -> Option<(&PairingSlot, u64)> {
+    fn redeem(&self, code: &str, role: PeerRole) -> Option<u64> {
         let given = URL_SAFE_NO_PAD.decode(code).ok()?;
-        if let Some(id) = self.pairing.redeem(&given) {
-            return Some((&self.pairing, id));
-        }
-        if role != PeerRole::Mobile {
-            return None;
-        }
-        self.mobile.redeem(&given).map(|id| (&self.mobile, id))
+        let mut pending = self.pending.lock();
+        let index = pending.iter().position(|p| {
+            (!p.mobile_only || role == PeerRole::Mobile)
+                && p.expires > Instant::now()
+                && constant_time_eq(&p.code, &given)
+        })?;
+        Some(pending.swap_remove(index).id)
     }
 }
 
@@ -501,8 +488,8 @@ impl Listener {
         let shared = Arc::new(Shared {
             store,
             desktop,
-            pairing: PairingSlot::default(),
-            mobile: PairingSlot::default(),
+            pending: Mutex::default(),
+            paired: Mutex::default(),
             online: Mutex::new(HashMap::new()),
             handler,
             on_change,
@@ -530,41 +517,40 @@ impl Listener {
     }
 
     pub fn paired_device(&self, id: u64) -> Option<Device> {
-        [&self.shared.pairing, &self.shared.mobile]
-            .iter()
-            .find_map(|slot| slot.paired.lock().as_ref().filter(|(request, _)| *request == id).map(|(_, d)| d.clone()))
+        self.shared.paired.lock().get(&id).map(|(_, device)| device.clone())
     }
 
     pub async fn tracked_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
-        self.issue_ticket(ttl, &self.shared.pairing).await
+        self.issue_ticket(ttl, false).await
     }
 
-    /// A phone-only invitation, independent of the host's CLI and desktop P2P pairing.
+    /// Each remote dialog owns a separate phone-only invitation.
     pub async fn mobile_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
-        self.issue_ticket(ttl, &self.shared.mobile).await
+        self.issue_ticket(ttl, true).await
     }
 
     pub fn cancel_mobile_ticket(&self, request_id: u64) {
-        self.shared.mobile.pending.lock().take_if(|p| p.id == request_id);
+        self.shared.pending.lock().retain(|p| !p.mobile_only || p.id != request_id);
     }
 
-    async fn issue_ticket(&self, ttl: Duration, slot: &PairingSlot) -> (Ticket, Duration, u64) {
+    async fn issue_ticket(&self, ttl: Duration, mobile_only: bool) -> (Ticket, Duration, u64) {
         // Without the relay (offline, or a firewall) the address still has the direct ones.
         let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
         let (code, expires, id) = {
-            let mut pending = slot.pending.lock();
-            match pending.as_ref() {
-                // Asked again while the shown code still works (a second dialog, a re-render): the same code.
-                Some(p) if p.expires > Instant::now() => (p.code, p.expires, p.id),
-                _ => {
-                    let mut code = [0u8; 16];
-                    getrandom::fill(&mut code).expect("system randomness");
-                    let expires = Instant::now() + ttl;
-                    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    *pending = Some(Pending { id, code, expires });
-                    (code, expires, id)
-                }
+            let mut pending = self.shared.pending.lock();
+            let now = Instant::now();
+            pending.retain(|p| p.expires > now);
+            // Only the desktop and CLI reuse their current code.
+            if let Some(p) = pending.iter().find(|p| !mobile_only && !p.mobile_only) {
+                (p.code, p.expires, p.id)
+            } else {
+                let mut code = [0u8; 16];
+                getrandom::fill(&mut code).expect("system randomness");
+                let expires = now + ttl;
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                pending.push(Pending { id, code, expires, mobile_only });
+                (code, expires, id)
             }
         };
         let ticket = Ticket {
@@ -576,9 +562,9 @@ impl Listener {
         (ticket, expires.saturating_duration_since(Instant::now()), id)
     }
 
-    /// Stops the current ticket from pairing anything.
+    /// Cancels the desktop or CLI invitation without affecting mobile dialogs.
     pub fn cancel_pairing(&self) {
-        *self.shared.pairing.pending.lock() = None;
+        self.shared.pending.lock().retain(|p| p.mobile_only);
     }
 
     /// The paired devices, each with whether it is connected now.
@@ -668,8 +654,11 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
     if write_line(&mut send, &welcome).await.is_err() {
         return;
     }
-    if let Some((slot, request)) = receipt {
-        *slot.paired.lock() = Some((request, device.clone()));
+    if let Some(request) = receipt {
+        // Each dialog polls independently, including after another phone has paired.
+        let mut paired = shared.paired.lock();
+        paired.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+        paired.insert(request, (Instant::now(), device.clone()));
     }
     // One connection per device: a reconnect replaces the one it left behind.
     if let Some(old) = shared.online.lock().insert(id.clone(), connection.clone()) {
