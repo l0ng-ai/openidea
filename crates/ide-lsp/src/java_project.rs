@@ -6,6 +6,7 @@ use crate::server::{Running, Server};
 use crate::types::LibrarySourceOrigin;
 use crate::{ErrorKind, LspManager, Target, uri};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
+use ide_language::LanguageServerConfig;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
@@ -18,6 +19,16 @@ const CLASSPATH: &str = "java-analyzer/projectClasspath";
 const CLASS_FILE: &str = "java-analyzer/classFile";
 const SOURCE_ORIGIN: &str = "java-analyzer/sourceOrigin";
 const ATTACH_SOURCES: &str = "java-analyzer/attachSources";
+const REPLACE_LIBRARIES: &str = "java-analyzer/replaceLibraries";
+/// Where java-analyzer's configuration carries the Project Structure libraries: it takes them
+/// through [`REPLACE_LIBRARIES`], not as settings (which it ignores). Written by
+/// `ide_sdk::apply::configure_java_analyzer_libraries`.
+const LIBRARIES_SETTING: &str = "/openidea/libraries";
+const MODULES_SETTING: &str = "/openidea/modules";
+
+pub(crate) fn java_libraries(cfg: &LanguageServerConfig) -> Option<Value> {
+    cfg.settings.as_ref()?.pointer(LIBRARIES_SETTING).cloned()
+}
 /// Asked on every reveal of a cached library file, Autoscroll from Source included.
 const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waiting for the server to start and import the project.
@@ -291,6 +302,39 @@ impl LspManager {
     /// Remembered `java-analyzer/attachSources` bindings (binary jar → sources archive).
     pub fn java_source_attachments(&self) -> HashMap<PathBuf, PathBuf> {
         self.attached_java_sources.lock().clone()
+    }
+
+    /// Sends a java-analyzer the libraries of its configuration when they differ from `previous`
+    /// (`None` for a new instance). The request is a full snapshot, so an empty one withdraws them.
+    pub(crate) fn send_java_libraries(&self, server: &Server, run: &Running, previous: Option<Value>) {
+        let config = server.effective_config();
+        let libraries = java_libraries(&config);
+        if libraries == previous {
+            return;
+        }
+        let projects: Vec<Value> = match libraries {
+            Some(libraries) => {
+                let modules = config.settings.as_ref().and_then(|s| s.pointer(MODULES_SETTING));
+                let modules = modules.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+                let mut roots = self.server_workspace_roots(server);
+                roots.extend(modules.map(PathBuf::from));
+                roots.sort();
+                roots.dedup();
+                roots
+                    .iter()
+                    .map(|root| json!({ "uri": uri::path_to_uri_string(root), "libraries": libraries }))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let (name, peer) = (server.name.clone(), run.peer.clone());
+        // Answered only once the projects are imported: don't hold up startup or reconfiguration.
+        self.runtime.spawn(async move {
+            let params = json!({ "projects": projects });
+            if let Err(e) = peer.request::<_, Value>(REPLACE_LIBRARIES, params, None).await {
+                tracing::warn!("{name}: Project Structure libraries were not applied: {e}");
+            }
+        });
     }
 
     /// Re-attaches remembered custom source archives before a java-analyzer instance is announced

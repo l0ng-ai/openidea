@@ -6,7 +6,9 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
+use ide_core::settings::{
+    DependencyScope, InspectionLevel, InspectionSettings, LanguageServerSettings, ProjectLibrary, Settings, TsServerLog,
+};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -1278,6 +1280,55 @@ fn environment_of(python: &Path) -> Option<PathBuf> {
         let env = bin.parent()?;
         matches!(bin.file_name()?.to_str()?, "bin" | "Scripts").then(|| env.to_path_buf())
     })
+}
+
+/// Records the Project Structure libraries in a java-analyzer's configuration, which sends them
+/// with `java-analyzer/replaceLibraries`; jdtls takes them as `referencedLibraries`.
+pub fn configure_java_analyzer_libraries(cfg: &mut LanguageServerConfig, root: &Path, libraries: &[ProjectLibrary]) {
+    if cfg.name != "java-analyzer" {
+        return;
+    }
+    let entries: Vec<Value> = libraries
+        .iter()
+        .flat_map(|library| {
+            let test = matches!(library.scope, DependencyScope::Test | DependencyScope::Provided);
+            library
+                .classes
+                .iter()
+                .flat_map(|entry| crate::libraries::library_class_paths(root, entry))
+                .map(move |path| json!({ "path": path, "test": test }))
+        })
+        .collect();
+    // Absent, not empty, without libraries: a server nobody configured is left alone.
+    if !entries.is_empty() {
+        let settings = cfg.settings.get_or_insert_with(|| json!({}));
+        settings["openidea"]["libraries"] = Value::Array(entries);
+        settings["openidea"]["modules"] = json!(build_module_dirs(root));
+    }
+}
+
+/// Folders below `root` with a Maven or Gradle build file. java-analyzer gives a library only to
+/// the module a request names (a parent's submodules don't inherit it), so each one is named.
+fn build_module_dirs(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if depth > 0 && !name.starts_with('.') && !matches!(&*name, "target" | "build" | "node_modules" | "src")
+                {
+                    walk(&entry.path(), depth - 1, out);
+                }
+            } else if matches!(&*name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
+                out.push(dir.to_path_buf());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 6, &mut out);
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root: &Path, s: &Settings) {

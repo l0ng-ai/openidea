@@ -13673,3 +13673,70 @@ async fn a_busy_revision_request_keeps_its_text_and_the_next_one_swaps_a_new_tex
     assert!(h.mgr.restore_revision_path(&path, true, None));
     eventually(|| sent() == "let working = 1;\n").await;
 }
+
+/// java-analyzer ignores `referencedLibraries`: Project Structure libraries reach it through
+/// `replaceLibraries`, at startup, after a change, when withdrawn and again after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_receives_project_structure_libraries() {
+    use ide_core::settings::{DependencyScope, ProjectLibrary};
+    const REPLACE: &str = "java-analyzer/replaceLibraries";
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let jar = |name: &str| {
+        let path = h.root.join(name);
+        std::fs::write(&path, b"").unwrap();
+        path
+    };
+    let (app, junit) = (jar("app.jar"), jar("junit.jar"));
+    let library = |name: &str, scope| ProjectLibrary {
+        name: name.into(),
+        classes: vec![name.into()],
+        scope,
+        ..Default::default()
+    };
+    let libraries = Arc::new(std::sync::Mutex::new(vec![
+        library("app.jar", DependencyScope::Compile),
+        library("junit.jar", DependencyScope::Test),
+    ]));
+    let (configured, root) = (libraries.clone(), h.root.clone());
+    h.mgr.set_config_hook(Box::new(move |cfg, _| {
+        ide_sdk::apply::configure_java_analyzer_libraries(cfg, &root, &configured.lock().unwrap());
+    }));
+    let module = h.root.join("app");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let server = h.launcher.state("java-analyzer");
+    eventually(|| server.requested(REPLACE).len() == 1).await;
+    let libraries_json = json!([{ "path": app, "test": false }, { "path": junit, "test": true }]);
+    // The opened folder and every module below it.
+    assert_eq!(
+        server.requested(REPLACE)[0],
+        json!({ "projects": [
+            { "uri": uri_of(&h.root), "libraries": libraries_json },
+            { "uri": uri_of(&module), "libraries": libraries_json },
+        ] })
+    );
+
+    // An unchanged list is not sent again.
+    h.mgr.reconfigure().await;
+    libraries.lock().unwrap().truncate(1);
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 2).await;
+    assert_eq!(server.requested(REPLACE)[1]["projects"][0]["libraries"], json!([{ "path": app, "test": false }]));
+
+    libraries.lock().unwrap().clear();
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 3).await;
+    assert_eq!(server.requested(REPLACE)[2], json!({ "projects": [] }));
+
+    libraries.lock().unwrap().push(library("app.jar", DependencyScope::Compile));
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 4).await;
+    let id = h.mgr.servers()[0].id;
+    h.mgr.restart(id).await.unwrap();
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    eventually(|| server.requested(REPLACE).len() == 5).await;
+    h.mgr.shutdown_all().await;
+}
