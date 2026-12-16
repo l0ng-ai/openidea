@@ -2,8 +2,9 @@
  * Rich, click-to-inspect view for an Agent Automation:
  * renders structured configuration facts, rich Markdown prompt instructions
  * (with Rendered/Raw switch and copy support), and per-automation Run History.
- * Adapts automatically between a right-side floating inspector drawer on wide
- * tabs and a centered, draggable, resizable floating Popup on compact tabs.
+ * Stays inside the Agent Automations editor tab at every width: a resizable
+ * side panel beside the schedule list on wide tabs, or a full-width drill-in
+ * view with a Back button on narrow tabs.
  */
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -21,7 +22,6 @@ import {
   Button,
   Icon,
   IconButton,
-  Popup,
   SegmentedControl,
   Spinner,
   T,
@@ -135,7 +135,7 @@ function formatLimitsSummary(auto: AgentAutomation_Serialize, tx: ReturnType<typ
 
 export interface AutomationInspectorProps {
   automation: AgentAutomation_Serialize;
-  mode: "drawer" | "popup";
+  mode: "split" | "full";
   activeTab: "overview" | "runs";
   onTabChange: (tab: "overview" | "runs") => void;
   snapshotRuns: readonly AutomationRun_Serialize[];
@@ -159,8 +159,6 @@ export interface AutomationInspectorProps {
   onOpenRun: (run: AutomationRun_Serialize) => void;
   onMarkRunRead: (runId: string) => void;
   onMarkAutomationRunsRead: () => void;
-  popupSize: { w: number; h: number } | null;
-  onPopupResized: (size: { w: number; h: number }) => void;
   drawerWidth: number;
   maxDrawerWidth: number;
   onDrawerWidthChange: (width: number) => void;
@@ -193,8 +191,6 @@ export function AutomationInspector(props: AutomationInspectorProps) {
     onOpenRun,
     onMarkRunRead,
     onMarkAutomationRunsRead,
-    popupSize,
-    onPopupResized,
     drawerWidth,
     maxDrawerWidth,
     onDrawerWidthChange,
@@ -270,8 +266,17 @@ export function AutomationInspector(props: AutomationInspectorProps) {
     };
   }, [activeTab, automation.id, fetchKey, backend]);
 
-  // Keyboard navigation while inspector is open: Alt+Up/Down steps between automations;
-  // in docked drawer mode, Escape dismisses when no higher popup/dialog is open.
+  // In narrow full-width mode the list unmounts; keep focus inside the inspector panel so Tab/Escape work cleanly.
+  useEffect(() => {
+    if (mode !== "full") return;
+    const panel = drawerRef.current;
+    const active = document.activeElement;
+    if (!panel || (active && active !== document.body && panel.contains(active))) return;
+    panel.focus({ preventScroll: true });
+  }, [mode]);
+
+  // Keyboard navigation while inspector is open: Alt+Up/Down steps between automations,
+  // and Escape returns to the list when no higher popup/dialog is open.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -286,14 +291,14 @@ export function AutomationInspector(props: AutomationInspectorProps) {
           return;
         }
       }
-      if (mode === "drawer" && e.key === "Escape" && !isPopupOpen()) {
+      if (e.key === "Escape" && !isPopupOpen()) {
         e.preventDefault();
         onClose();
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [mode, hasPrev, hasNext, onPrev, onNext, onClose]);
+  }, [hasPrev, hasNext, onPrev, onNext, onClose]);
 
   const automationRuns = useMemo(() => {
     const fromSnapshot = snapshotRuns.filter((r) => r.automationId === automation.id);
@@ -411,8 +416,19 @@ export function AutomationInspector(props: AutomationInspectorProps) {
 
   const content = (
     <div className={styles.inspectorShell}>
-      <header className={styles.inspectorHeader} data-popup-drag={mode === "popup" ? "" : undefined}>
+      <header className={styles.inspectorHeader}>
         <div className={styles.inspectorTitleGroup}>
+          {mode === "full" && (
+            <Button
+              variant="ghost"
+              size="small"
+              icon="arrow-left"
+              className={styles.inspectorBackBtn}
+              onClick={onClose}
+            >
+              <T>Back</T>
+            </Button>
+          )}
           <span
             className={clsx(styles.statusDot, isActive && styles.statusDotOn)}
             title={isActive ? tx("Active") : automation.enabled ? tx("Idle") : tx("Paused")}
@@ -458,7 +474,7 @@ export function AutomationInspector(props: AutomationInspectorProps) {
             <T>Run Now</T>
           </Button>
           <IconButton icon="edit" size="small" title="Edit Automation" disabled={untrustedProject} onClick={onEdit} />
-          <IconButton icon="close" size="small" title="Close" onClick={onClose} />
+          {mode === "split" && <IconButton icon="close" size="small" title="Close" onClick={onClose} />}
         </div>
       </header>
 
@@ -825,45 +841,26 @@ export function AutomationInspector(props: AutomationInspectorProps) {
     </div>
   );
 
-  if (mode === "popup") {
-    return (
-      <Popup
-        open
-        anchor="center"
-        draggable
-        resizable="both"
-        minWidth={420}
-        minHeight={340}
-        initialSize={popupSize}
-        onResized={onPopupResized}
-        onClose={() => onClose()}
-        aria-label={automation.name}
-        className={styles.inspectorPopup}
-      >
-        <div className={styles.inspectorPopupInner} data-testid="automation-inspector" data-inspector-mode="popup">
-          {content}
-        </div>
-      </Popup>
-    );
-  }
-
   return (
     <aside
       ref={drawerRef}
-      className={styles.inspectorDrawer}
-      style={{ width: drawerWidth }}
+      tabIndex={-1}
+      className={mode === "split" ? styles.inspectorDrawer : styles.inspectorFull}
+      style={mode === "split" ? { width: drawerWidth } : undefined}
       aria-label={automation.name}
       data-testid="automation-inspector"
-      data-inspector-mode="drawer"
+      data-inspector-mode={mode}
     >
-      <div
-        className={styles.inspectorResizeHandle}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={tx("Resize inspector")}
-        onPointerDown={startDrawerResize}
-        onDoubleClick={() => onDrawerWidthChange(DEFAULT_DRAWER_WIDTH)}
-      />
+      {mode === "split" && (
+        <div
+          className={styles.inspectorResizeHandle}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={tx("Resize inspector")}
+          onPointerDown={startDrawerResize}
+          onDoubleClick={() => onDrawerWidthChange(DEFAULT_DRAWER_WIDTH)}
+        />
+      )}
       {content}
     </aside>
   );

@@ -1089,7 +1089,7 @@ describe("Agent Automations model & UI", () => {
     }
   });
 
-  it("suppresses hover tooltips on prompts and opens a rich click-to-inspect floating popup with Markdown, Raw view, stepping, and scoped Recent Runs", async () => {
+  it("suppresses hover tooltips on prompts and opens a rich click-to-inspect drill-in inspector on narrow tabs with Back/Escape returning to the selected row", async () => {
     const now = Date.now();
     const markdownPrompt = [
       "You are reviewing pull requests for this repository.",
@@ -1175,6 +1175,7 @@ describe("Agent Automations model & UI", () => {
       </>,
     );
 
+    const editor = screen.getByTestId("automations-editor");
     const row1 = await screen.findByTestId("automation-row-auto-pr");
     // Prompt snippet opts out of auto-ellipsis hover tooltips.
     const promptEl = row1.querySelector("[data-no-tooltip]");
@@ -1186,10 +1187,11 @@ describe("Agent Automations model & UI", () => {
     await waitFor(() => expect(backend.setEnabled).toHaveBeenCalledWith("auto-pr", false));
     expect(screen.queryByTestId("automation-inspector")).toBeNull();
 
-    // Clicking anywhere on the row (prompt snippet, metadata, or title) opens the floating inspector in popup mode.
+    // Clicking anywhere on the row opens the full-width in-tab inspector on compact tabs.
     fireEvent.click(promptEl!);
-    const inspector = await screen.findByTestId("automation-inspector");
-    expect(inspector).toHaveAttribute("data-inspector-mode", "popup");
+    const inspector = await within(editor).findByTestId("automation-inspector");
+    expect(inspector).toHaveAttribute("data-inspector-mode", "full");
+    expect(screen.queryByTestId("automations-scroll-body")).toBeNull();
     expect(within(inspector).getByRole("heading", { name: "Goal" })).toBeVisible();
     expect(within(inspector).getByText(".openidea/watchdog.json").tagName).toBe("CODE");
     expect(within(inspector).getByRole("button", { name: "Copy Code" })).toBeVisible();
@@ -1209,21 +1211,27 @@ describe("Agent Automations model & UI", () => {
     fireEvent.click(within(inspector).getByRole("button", { name: "Next Automation" }));
     await waitFor(() => expect(within(inspector).getByRole("heading", { name: "Goal" })).toBeVisible());
 
-    // Escape closes the floating inspector.
-    fireEvent.keyDown(document, { key: "Escape" });
+    // Back button returns to the list with the row still selected.
+    fireEvent.click(within(inspector).getByRole("button", { name: "Back" }));
     await waitFor(() => expect(screen.queryByTestId("automation-inspector")).toBeNull());
+    const returnedRow = await screen.findByTestId("automation-row-auto-pr");
+    expect(returnedRow).toHaveAttribute("data-selected", "true");
 
-    // Clicking the unread badge jumps directly into the inspector's Recent Runs tab.
-    fireEvent.click(within(row1).getByRole("button", { name: "1 unread" }));
-    const runsInspector = await screen.findByTestId("automation-inspector");
+    // Clicking the unread badge jumps directly into the inspector's Recent Runs tab; Escape also returns to list.
+    fireEvent.click(within(returnedRow).getByRole("button", { name: "1 unread" }));
+    const runsInspector = await within(editor).findByTestId("automation-inspector");
     expect(within(runsInspector).getByRole("tab", { name: /Recent Runs/ })).toHaveAttribute("aria-selected", "true");
     expect(within(runsInspector).getByTestId("inspector-run-run-pr-1")).toBeVisible();
 
     fireEvent.click(within(runsInspector).getByRole("button", { name: "Mark All as Read" }));
     await waitFor(() => expect(backend.markRead).toHaveBeenCalledWith(null, "auto-pr"));
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("automation-inspector")).toBeNull());
+    expect(screen.getByTestId("automation-row-auto-pr")).toHaveAttribute("data-selected", "true");
   });
 
-  it("switches the inspector into an adaptive right-side floating drawer on wide editor tabs", async () => {
+  it("shows the inspector as a side-by-side split panel inside wide editor tabs", async () => {
     const now = Date.now();
     const auto1: AgentAutomation_Serialize = {
       id: "auto-wide-1",
@@ -1266,7 +1274,7 @@ describe("Agent Automations model & UI", () => {
       fireEvent.click(within(row1).getByRole("button", { name: "Wide Schedule One" }));
 
       const drawer = await screen.findByTestId("automation-inspector");
-      expect(drawer).toHaveAttribute("data-inspector-mode", "drawer");
+      expect(drawer).toHaveAttribute("data-inspector-mode", "split");
       expect(within(drawer).getByRole("heading", { name: "Steps" })).toBeVisible();
 
       // List stays visible and clicking another row swaps the inspected automation in place.
@@ -1274,9 +1282,10 @@ describe("Agent Automations model & UI", () => {
       fireEvent.click(within(row2).getByRole("button", { name: "Wide Schedule Two" }));
       await waitFor(() => expect(within(drawer).getByRole("heading", { name: "Audit" })).toBeVisible());
 
-      // Escape dismisses the wide drawer.
+      // Escape dismisses the split panel while keeping the active row selected.
       fireEvent.keyDown(document, { key: "Escape" });
       await waitFor(() => expect(screen.queryByTestId("automation-inspector")).toBeNull());
+      expect(screen.getByTestId("automation-row-auto-wide-2")).toHaveAttribute("data-selected", "true");
     } finally {
       if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidth);
       else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;

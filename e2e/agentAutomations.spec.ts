@@ -2015,7 +2015,7 @@ test("scrolls overflowing Schedules and Run History lists without clipping while
   expect(focusedBox.y + focusedBox.height).toBeLessThanOrEqual(schedulesRect.y + schedulesRect.height + 1);
 });
 
-test("opens rich click-to-inspect automation inspector without hover tooltip across wide drawer and narrow popup layouts", async ({
+test("opens rich click-to-inspect automation inspector inside the tab without hover tooltip across wide split and narrow full-width layouts", async ({
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 1320, height: 860 });
@@ -2097,11 +2097,11 @@ test("opens rich click-to-inspect automation inspector without hover tooltip acr
   await page.waitForTimeout(750);
   await expect(page.locator('[role="tooltip"][data-placed]')).toHaveCount(0);
 
-  // 2. Clicking anywhere on the row (the prompt snippet) at wide viewport opens the right-side floating inspector drawer.
+  // 2. Clicking anywhere on the row (the prompt snippet) at wide viewport opens the right-side split panel inside the tab.
   await promptPreview.click();
-  const inspector = page.getByTestId("automation-inspector");
+  const inspector = editor.getByTestId("automation-inspector");
   await expect(inspector).toBeVisible();
-  await expect(inspector).toHaveAttribute("data-inspector-mode", "drawer");
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "split");
   await expect(inspector.getByRole("heading", { name: "Goal" })).toBeVisible();
   await expect(inspector.getByRole("heading", { name: "Durable state" })).toBeVisible();
   await expect(inspector.getByRole("button", { name: "Copy Code" })).toBeVisible();
@@ -2112,7 +2112,7 @@ test("opens rich click-to-inspect automation inspector without hover tooltip acr
   await inspector.getByRole("radio", { name: "Rendered" }).click();
   await expect(inspector.getByRole("heading", { name: "Durable state" })).toBeVisible();
 
-  // Click the other row on the left -> drawer swaps inspected automation in place.
+  // Click the other row on the left -> split panel swaps inspected automation in place.
   const sweepRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Nightly Test & Lint Sweep" });
   await sweepRow.getByRole("button", { name: "Nightly Test & Lint Sweep" }).click();
   await expect(inspector.getByRole("heading", { name: "Sweep", exact: true })).toBeVisible();
@@ -2124,17 +2124,39 @@ test("opens rich click-to-inspect automation inspector without hover tooltip acr
   await inspector.getByRole("button", { name: "Mark All as Read" }).click();
   await expect(watchdogRow.getByRole("button", { name: /unread/ })).toHaveCount(0);
 
-  // Escape closes the drawer.
+  // Escape closes the split panel while keeping the row selected.
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);
+  await expect(watchdogRow).toHaveAttribute("data-selected", "true");
 
-  // 3. At narrow viewport (< 900px editor width), clicking a row opens the centered floating Popup window.
+  // 3. At narrow viewport (< 900px editor width), clicking a row opens the inspector at full tab width inside the tab.
   await page.setViewportSize({ width: 880, height: 720 });
   await watchdogRow.getByRole("button", { name: "PR Review Watchdog" }).click();
   await expect(inspector).toBeVisible();
-  await expect(inspector).toHaveAttribute("data-inspector-mode", "popup");
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "full");
+  await expect(editor.getByTestId("automations-scroll-body")).toHaveCount(0);
   await expect(inspector.getByRole("heading", { name: "Goal" })).toBeVisible();
 
+  // Verify the narrow inspector stays strictly inside the Automations editor tab bounds (never covering sidebar/toolbar).
+  const editorBox = (await editor.boundingBox())!;
+  const inspectorBox = (await inspector.boundingBox())!;
+  expect(inspectorBox.x).toBeGreaterThanOrEqual(editorBox.x - 1);
+  expect(inspectorBox.y).toBeGreaterThanOrEqual(editorBox.y - 1);
+  expect(inspectorBox.x + inspectorBox.width).toBeLessThanOrEqual(editorBox.x + editorBox.width + 1);
+  expect(inspectorBox.y + inspectorBox.height).toBeLessThanOrEqual(editorBox.y + editorBox.height + 1);
+
+  // Back button returns to the list with the row still selected and focused.
+  await inspector.getByRole("button", { name: "Back" }).click();
+  await expect(inspector).toHaveCount(0);
+  await expect(watchdogRow).toBeVisible();
+  await expect(watchdogRow).toHaveAttribute("data-selected", "true");
+  await expect(watchdogRow.getByRole("button", { name: "PR Review Watchdog" })).toBeFocused();
+
+  // Reopen in narrow mode and confirm Escape also returns to the list with the row still selected.
+  await watchdogRow.getByRole("button", { name: "PR Review Watchdog" }).click();
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "full");
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);
+  await expect(watchdogRow).toHaveAttribute("data-selected", "true");
+  await expect(watchdogRow.getByRole("button", { name: "PR Review Watchdog" })).toBeFocused();
 });

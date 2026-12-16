@@ -934,7 +934,7 @@
   max-width: 760px;
 }
 
-/* Click-to-inspect Automation Inspector (wide floating drawer + narrow centered popup). */
+/* Click-to-inspect Automation Inspector (wide side panel + narrow full-width drill-in, always inside the tab). */
 .inspectorDrawer {
   position: relative;
   flex: none;
@@ -952,7 +952,24 @@
   animation: inspectorSlideIn var(--dur-fast) var(--ease);
 }
 
-:global(:root[data-glass]) .inspectorDrawer {
+.inspectorFull {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-3);
+  border-radius: var(--radius-popup-large, 10px);
+  border: 1px solid var(--border-popup);
+  background: var(--bg-popup);
+  color: var(--fg);
+  overflow: hidden;
+  outline: none;
+}
+
+:global(:root[data-glass]) .inspectorDrawer,
+:global(:root[data-glass]) .inspectorFull {
   background: var(--glass-popup-tint);
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
@@ -992,21 +1009,10 @@
   background: var(--accent);
 }
 
-.inspectorPopup {
-  display: flex;
-  flex-direction: column;
-  width: min(680px, calc(100vw - 32px));
-  height: min(680px, calc(100vh - 64px));
-  overflow: hidden;
-}
-
-.inspectorPopupInner {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
+.inspectorBackBtn {
+  flex-shrink: 0;
+  padding-inline: var(--space-1-5);
+  margin-right: var(--space-0-5);
 }
 
 .inspectorShell {
@@ -1025,6 +1031,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-popup);
