@@ -1504,14 +1504,28 @@ fn safe_cache_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn catalog_dir_names(dir: &Path, prefix: &str) -> Vec<String> {
+const CACHE_SCAN_BUDGET: usize = 512;
+const CACHE_MAX_GROUPS: usize = 8;
+
+fn catalog_dir_names(dir: &Path, prefix: &str, budget: &mut usize, limit: usize) -> Vec<String> {
+    if *budget == 0 || limit == 0 {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<String> = entries
-        .flatten()
-        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with(prefix) && safe_cache_name(name))
-        .collect();
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if *budget == 0 || out.len() >= limit {
+            break;
+        }
+        *budget -= 1;
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if name.starts_with(prefix) && safe_cache_name(&name) {
+            out.push(name);
+        }
+    }
     out.sort();
     out
 }
@@ -1532,10 +1546,12 @@ fn gradle_cache_options(
     target: &ide_workspace::dependencies::gradle::CompletionTarget,
 ) -> Vec<PomCompletionOption> {
     use ide_workspace::dependencies::gradle::CompletionKind;
+    let max = ide_build::maven::completion::MAX_OPTIONS;
     let mut out = Vec::new();
+    let mut budget = CACHE_SCAN_BUDGET;
     match target.kind {
         CompletionKind::Group => {
-            for group in catalog_dir_names(root, &target.typed) {
+            for group in catalog_dir_names(root, &target.typed, &mut budget, max) {
                 out.push(PomCompletionOption { label: group, detail: None });
             }
         }
@@ -1543,28 +1559,35 @@ fn gradle_cache_options(
             if let Some(group) = &target.group
                 && safe_cache_name(group)
             {
-                for artifact in catalog_dir_names(&root.join(group), &target.typed) {
+                for artifact in catalog_dir_names(&root.join(group), &target.typed, &mut budget, max) {
                     out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
                 }
             }
         }
         CompletionKind::Module => {
-            if let Some((group_prefix, artifact_prefix)) = target.typed.split_once(':') {
-                for group in catalog_dir_names(root, group_prefix) {
-                    for artifact in catalog_dir_names(&root.join(&group), artifact_prefix) {
-                        out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
-                    }
-                }
+            let groups = if let Some((group_prefix, _)) = target.typed.split_once(':') {
+                catalog_dir_names(root, group_prefix, &mut budget, CACHE_MAX_GROUPS)
             } else if !target.typed.is_empty() {
-                for group in catalog_dir_names(root, &target.typed) {
-                    for artifact in catalog_dir_names(&root.join(&group), "") {
-                        out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                catalog_dir_names(root, &target.typed, &mut budget, CACHE_MAX_GROUPS)
+            } else {
+                Vec::new()
+            };
+            let artifact_prefix = target.typed.split_once(':').map_or("", |(_, prefix)| prefix);
+            'groups: for group in groups {
+                if out.len() >= max || budget == 0 {
+                    break;
+                }
+                let remaining = max - out.len();
+                for artifact in catalog_dir_names(&root.join(&group), artifact_prefix, &mut budget, remaining) {
+                    out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                    if out.len() >= max {
+                        break 'groups;
                     }
                 }
             }
         }
     }
-    out.truncate(ide_build::maven::completion::MAX_OPTIONS);
+    out.truncate(max);
     out
 }
 
