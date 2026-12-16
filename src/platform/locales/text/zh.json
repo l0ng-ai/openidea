@@ -6,6 +6,7 @@
   "Copies the agent's own id for the session, for resuming it in the agent's CLI.": "复制 agent 自己的会话 ID，用于在 agent 的命令行里恢复该会话。",
   "Copy Agent Session ID": "复制 Agent 会话 ID",
   "Copy Session ID": "复制会话 ID",
+  "Home directory": "用户主目录",
   "Java Compiler": "Java 编译器",
   "Last update: {time}": "上次更新：{time}",
   "Monthly limit": "月限额",
