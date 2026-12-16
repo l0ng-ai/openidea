@@ -254,6 +254,7 @@ async fn restricted_terminal_keeps_user_input_but_ignores_project_startup_comman
             cols: 80,
             rows: 24,
             shell_integration: false,
+            use_project_sdks: false,
         },
         ops::Channel::new(|_| {}),
     )

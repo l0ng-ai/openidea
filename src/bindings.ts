@@ -21450,6 +21450,8 @@ export type TerminalOptions = {
 	rows: number,
 	/**  Make zsh / bash / fish report their working directory (OSC 7) at every prompt. */
 	shellIntegration?: boolean,
+	/**  Only interactive project shells opt into the selected local SDKs. */
+	useProjectSdks?: boolean,
 };
 
 /**  Live terminal session state for reattaching across window reconnects. */
@@ -21492,6 +21494,7 @@ export type TerminalSettings = {
 	rightClickPaste?: boolean,
 	overrideIdeShortcuts?: boolean,
 	shellIntegration?: boolean,
+	useProjectSdks?: boolean,
 	highlightHyperlinks?: boolean,
 	/**  Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it. */
 	runCommandsUsingIde?: boolean,

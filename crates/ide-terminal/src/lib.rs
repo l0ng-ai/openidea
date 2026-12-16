@@ -127,6 +127,10 @@ pub struct TerminalOptions {
     #[serde(default)]
     #[specta(optional)]
     pub shell_integration: bool,
+    /// Only interactive project shells opt into the selected local SDKs.
+    #[serde(default)]
+    #[specta(optional)]
+    pub use_project_sdks: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -1407,6 +1411,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -2138,6 +2143,7 @@ mod windows_sessions {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         }
     }
 
@@ -2242,6 +2248,7 @@ mod windows_environment {
             cols: 120,
             rows: 30,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -2332,6 +2339,7 @@ mod windows_busy {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         };
         let on_output = Box::new(move |s| {
             let _ = tx.send(s);
