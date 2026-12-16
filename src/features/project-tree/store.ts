@@ -428,6 +428,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         ],
         files,
         s.options.foldersFirst,
+        s.options.sortBy,
       );
     else {
       const roots = s.options.showScratches

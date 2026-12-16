@@ -144,6 +144,23 @@ test.describe("compacted folders", () => {
   });
 });
 
+test("sorts Project file names by code point with folders first by default", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const fsModule = "/src/features/project-tree/fs.ts";
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { projectFs } = await import(/* @vite-ignore */ fsModule);
+    const { loadDir, useProjectTree } = await import(/* @vite-ignore */ storeModule);
+    const root = useProjectTree.getState().root;
+    for (const name of ["pyproject.toml", "file2.txt", "file10.txt"])
+      await projectFs(root).createFile(`${root}/${name}`);
+    await loadDir(root, true);
+  });
+  const rows = page.getByRole("tree", { name: "Project" }).getByRole("treeitem", {
+    name: /^(src|README\.md|file10\.txt|file2\.txt|pyproject\.toml)$/,
+  });
+  await expect(rows).toHaveText(["src", "README.md", "file10.txt", "file2.txt", "pyproject.toml"]);
+});
+
 test("keyboard navigation: arrows move, Right/Left expand and collapse, Enter opens", async ({ workbench: page }) => {
   const tree = page.getByRole("tree", { name: "Project" });
   await page.getByRole("treeitem", { name: /acme-api/ }).click();

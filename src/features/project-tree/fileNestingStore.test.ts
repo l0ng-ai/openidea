@@ -67,8 +67,8 @@ describe("file nesting in the Project view", () => {
     expect(demoLabels()).toEqual([
       "Button.test.tsx",
       "Button.tsx",
-      "handler_test.go",
       "handler.go",
+      "handler_test.go",
       "orphan_test.go",
       "theme.css",
       "theme.css.map",

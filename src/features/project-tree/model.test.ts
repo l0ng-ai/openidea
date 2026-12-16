@@ -64,7 +64,7 @@ describe("buildModel", () => {
     const m = buildModel(ROOT, base, DEFAULT_TREE_OPTIONS);
     expect(m.roots).toHaveLength(1);
     expect(m.roots[0]).toMatchObject({ key: "/r", label: "acme", root: true, dir: true });
-    expect(labels(m, "/r")).toEqual(["src", "build", ".gitignore", "README.md"]);
+    expect(labels(m, "/r")).toEqual(["build", "src", ".gitignore", "README.md"]);
     expect(m.children.has("/r/src")).toBe(false);
     expect(m.byKey.get("/r/build")?.ignored).toBe(true);
   });
@@ -73,8 +73,8 @@ describe("buildModel", () => {
     const opts: TreeOptions = { ...DEFAULT_TREE_OPTIONS, showHidden: true, showExcluded: false };
     const withIgnored = listings({ "/r": [...base.get("/r")!, entry("/r/local.sqlite3", "file", { ignored: true })] });
     expect(labels(buildModel(ROOT, withIgnored, opts), "/r")).toEqual([
-      "src",
       ".git",
+      "src",
       ".gitignore",
       "README.md",
       "local.sqlite3",
@@ -111,13 +111,13 @@ describe("buildModel", () => {
     expect(filtered.keyOfPath.has(second.path)).toBe(false);
   });
 
-  it("sorts names naturally, optionally mixing folders and files", () => {
+  it("can mix folders and files in name order", () => {
     const l = listings({
       "/r": [entry("/r/b", "dir"), entry("/r/a10.txt"), entry("/r/a2.txt"), entry("/r/c.txt")],
     });
     expect(labels(buildModel(ROOT, l, DEFAULT_TREE_OPTIONS), "/r")).toEqual(["b", "a10.txt", "a2.txt", "c.txt"]);
     const mixed = buildModel(ROOT, l, { ...DEFAULT_TREE_OPTIONS, foldersFirst: false });
-    expect(labels(mixed, "/r")).toEqual(["a2.txt", "a10.txt", "b", "c.txt"]);
+    expect(labels(mixed, "/r")).toEqual(["a10.txt", "a2.txt", "b", "c.txt"]);
   });
 
   describe("compact middle packages", () => {
@@ -293,6 +293,27 @@ describe("visibleEntries sorting", () => {
   ];
   const names = (sortBy: TreeOptions["sortBy"], foldersFirst = true) =>
     visibleEntries(files, { ...DEFAULT_TREE_OPTIONS, sortBy, foldersFirst }).map((e) => e.name);
+
+  it("sorts names by code point by default, with folders first", () => {
+    const listing = [
+      entry("/r/src", "dir"),
+      ...["file2.txt", "file10.txt", "pyproject.toml", "README.md"].map((name) => entry(`/r/${name}`)),
+    ];
+    const labels = (opts: TreeOptions) => visibleEntries(listing, opts).map((e) => e.name);
+    expect(labels(DEFAULT_TREE_OPTIONS)).toEqual(["src", "README.md", "file10.txt", "file2.txt", "pyproject.toml"]);
+    expect(labels({ ...DEFAULT_TREE_OPTIONS, foldersFirst: false })).toEqual([
+      "README.md",
+      "file10.txt",
+      "file2.txt",
+      "pyproject.toml",
+      "src",
+    ]);
+  });
+
+  it("compares non-BMP names by code point rather than by UTF-16 code unit", () => {
+    const listing = [entry("/r/𐐀.txt"), entry("/r/Ａ.txt")];
+    expect(visibleEntries(listing, DEFAULT_TREE_OPTIONS).map((e) => e.name)).toEqual(["Ａ.txt", "𐐀.txt"]);
+  });
 
   it("sorts by type, then name, folders first", () => {
     expect(names("type")).toEqual(["src", "a.md", "c.md", "b.ts"]);

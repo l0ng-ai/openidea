@@ -88,7 +88,7 @@ import { folderKind } from "./folderKind";
 import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
 import { useHomeDir } from "./home";
 import {
-  compareNames,
+  compareFileNames,
   keyLike,
   fileMemberNodes,
   memberNodes,
@@ -916,7 +916,7 @@ export function ProjectView() {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
         if (!!a.group !== !!b.group) return a.group ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
-        return compareNames(labels.get(a)!, labels.get(b)!);
+        return compareFileNames(labels.get(a)!, labels.get(b)!);
       });
       return rows ? [...sorted, ...rows] : sorted;
     },

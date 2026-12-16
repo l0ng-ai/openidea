@@ -157,6 +157,17 @@ export function isVisible(entry: FileEntry, opts: TreeOptions): boolean {
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
+/** Compare names lexicographically by Unicode code point, without folding case or digits. */
+export function compareFileNames(a: string, b: string): number {
+  for (let i = 0; i < a.length && i < b.length;) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(i)!;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
+}
+
 export function compareNames(a: string, b: string): number {
   return collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
@@ -174,6 +185,7 @@ export function sortEntries(
   foldersFirst: boolean,
   sortBy: SortKey = "name",
 ): FileEntry[] {
+  const compare = sortBy === "name" ? compareFileNames : compareNames;
   return [...entries].sort((a, b) => {
     if (foldersFirst) {
       const d = Number(isDirEntry(b)) - Number(isDirEntry(a));
@@ -186,15 +198,28 @@ export function sortEntries(
       const m = (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0);
       if (m) return m;
     }
-    return compareNames(a.name, b.name);
+    return compare(a.name, b.name);
   });
 }
 
+const nameListings = new WeakMap<readonly FileEntry[], readonly FileEntry[]>();
+
 /** Visible, sorted entries of a loaded folder. */
 export function visibleEntries(listing: readonly FileEntry[], opts: TreeOptions): FileEntry[] {
-  const filtered = listing.filter((e) => isVisible(e, opts));
-  // The backend already sorts folders first (natural order); only re-sort when needed.
-  return opts.foldersFirst && opts.sortBy === "name" ? filtered : sortEntries(filtered, opts.foldersFirst, opts.sortBy);
+  if (opts.foldersFirst && opts.sortBy === "name") {
+    // The backend returns natural order. Sort each immutable listing once for the default view.
+    let sorted = nameListings.get(listing);
+    if (!sorted) {
+      sorted = listing.length < 2 ? listing : sortEntries(listing, true);
+      nameListings.set(listing, sorted);
+    }
+    return sorted.filter((e) => isVisible(e, opts));
+  }
+  return sortEntries(
+    listing.filter((e) => isVisible(e, opts)),
+    opts.foldersFirst,
+    opts.sortBy,
+  );
 }
 
 /** JVM-style source folders join compacted package chains with `.` instead of `/`. */
@@ -726,7 +751,12 @@ export function extraFolders(extras: readonly ExtraRoot[], readOnly = false, bef
  * Files outside every root are grouped under their folder. Roots without
  * files are left out.
  */
-export function buildPathsModel(roots: readonly ExtraRoot[], paths: readonly string[], foldersFirst = true): TreeModel {
+export function buildPathsModel(
+  roots: readonly ExtraRoot[],
+  paths: readonly string[],
+  foldersFirst = true,
+  sortBy: SortKey = "name",
+): TreeModel {
   const children = new Map<string, ProjectNode[]>();
   const byKey = new Map<string, ProjectNode>();
   const keyOfPath = new Map<string, string>();
@@ -784,10 +814,11 @@ export function buildPathsModel(roots: readonly ExtraRoot[], paths: readonly str
     }
     children.get(parent.key)!.push(node(path, nameOf(path), false, { readOnly: root.readOnly }));
   }
+  const compare = sortBy === "name" ? compareFileNames : collator.compare;
   const order = (a: ProjectNode, b: ProjectNode) =>
-    (foldersFirst ? Number(b.dir) - Number(a.dir) : 0) || collator.compare(a.label, b.label);
+    (foldersFirst ? Number(b.dir) - Number(a.dir) : 0) || compare(a.label, b.label);
   for (const kids of children.values()) kids.sort(order);
-  rootNodes.sort((a, b) => a[0] - b[0] || collator.compare(a[1].label, b[1].label));
+  rootNodes.sort((a, b) => a[0] - b[0] || compare(a[1].label, b[1].label));
   return { roots: rootNodes.map(([, n]) => n), children, byKey, keyOfPath };
 }
 
