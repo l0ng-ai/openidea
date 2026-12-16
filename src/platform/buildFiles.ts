@@ -9,3 +9,8 @@ export function isGradleBuildInput(path: string): boolean {
 export function isMavenPom(path: string): boolean {
   return /(^|[\\/])(?:pom\.xml|[^\\/]+\.pom)$/i.test(path);
 }
+
+/** A Gradle version catalog file the editor knows by its conventional name. */
+export function isGradleVersionCatalog(path: string): boolean {
+  return /(?:^|[\\/])[^\\/]+\.versions\.toml$/.test(path);
+}

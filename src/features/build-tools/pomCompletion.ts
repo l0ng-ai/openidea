@@ -15,7 +15,8 @@ import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 
 export function pomCompletionExtension(ctx: EditorDocContext): Extension {
-  if (ctx.virtual || ctx.readOnly || !/(^|\/)pom\.xml$/.test(ctx.path)) return [];
+  if (ctx.virtual || ctx.readOnly || !(/(^|\/)pom\.xml$/.test(ctx.path) || ctx.path.toLowerCase().endsWith(".toml")))
+    return [];
   const completion = async (cm: CompletionContext): Promise<CompletionResult | null> => {
     if (!isTauri()) return null;
     const view = cm.view;

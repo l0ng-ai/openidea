@@ -34,7 +34,7 @@ function editor(path = "/p/app/pom.xml", readOnly = false, source = pom) {
     parent: document.body,
     state: EditorState.create({
       doc: source,
-      selection: { anchor: artifactId + 3 },
+      selection: { anchor: Math.min(artifactId + 3, source.length) },
       extensions: [pomCompletionExtension(ctx)],
     }),
   });
@@ -82,6 +82,32 @@ describe("POM dependency completion", () => {
       { label: "example-api", type: "constant", detail: undefined, apply: "example-api", boost: 98 },
     ]);
     expect(mavenDependencyCompletion).toHaveBeenCalledWith(7, artifactId + 3, expect.any(Number));
+  });
+
+  it("completes coordinates inside a Gradle version catalog", async () => {
+    const source = ["[libraries]", 'lib = { module = "andro", version = "1.0" }', ""].join("\n");
+    const pos = source.indexOf("andro") + 5;
+    const view = editor("/p/gradle/libs.versions.toml", false, source);
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<unknown>>(
+      "openideaCompletion",
+      pos,
+    )[0]!;
+    mavenDependencyCompletion.mockResolvedValue({
+      status: "ok",
+      data: {
+        from: source.indexOf("andro"),
+        to: pos,
+        kind: "artifactId",
+        options: [{ label: "androidx.activity:activity-compose", detail: null }],
+      },
+    });
+    expect(await complete(new CompletionContext(view.state, pos, true, view))).toMatchObject({
+      from: source.indexOf("andro"),
+      to: pos,
+      filter: false,
+      options: [{ label: "androidx.activity:activity-compose" }],
+    });
+    expect(mavenDependencyCompletion).toHaveBeenCalledWith(7, pos, expect.any(Number));
   });
 
   it("offers nothing outside a pom.xml or a read-only one", async () => {

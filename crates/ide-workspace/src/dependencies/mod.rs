@@ -2,6 +2,7 @@
 mod cache;
 pub mod cargo;
 pub mod go;
+pub mod gradle;
 pub mod maven;
 pub mod npm;
 pub mod pypi;
