@@ -1545,6 +1545,47 @@ mod imp {
     pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {
         wit::views::reply_content_tab(request, &content_tab_reply_to(reply)).map_err(error)
     }
+    fn review_to(review: &crate::DiffReview) -> wit::views::DiffReview {
+        wit::views::DiffReview {
+            can_comment: review.can_comment,
+            threads: review
+                .threads
+                .iter()
+                .map(|t| wit::views::ReviewThread {
+                    id: t.id.clone(),
+                    start: t.start,
+                    end: t.end,
+                    side: match t.side {
+                        crate::ReviewSide::Left => wit::views::ReviewSide::Left,
+                        crate::ReviewSide::Right => wit::views::ReviewSide::Right,
+                    },
+                    resolved: t.resolved,
+                    can_reply: t.can_reply,
+                    can_resolve: t.can_resolve,
+                    comments: t
+                        .comments
+                        .iter()
+                        .map(|c| wit::views::ReviewComment {
+                            author: c.author.clone(),
+                            body: c.body.clone(),
+                            date: c.date.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+    pub fn open_review_diff(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+    ) -> Result<(), Error> {
+        wit::views::open_review_diff(&file_diff_to(diff), key, path, &review_to(review)).map_err(error)
+    }
+    pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
+        wit::views::reply_diff_review(request, reply.map(review_to).as_ref().map_err(|s| *s)).map_err(error)
+    }
     pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
         wit::views::open_diff(&content_diff_to(diff), file_name).map_err(error)
     }
@@ -3211,6 +3252,23 @@ pub fn post_tab_message(tab_id: &str, key: &str, message: &str) -> Result<(), Er
 pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {
     imp::reply_content_tab(request, reply)
 }
+/// API 1.24: open an immutable file comparison with inline discussions. Use a key
+/// that identifies the review revision. The path is display data, never read from disk.
+pub fn open_review_diff(
+    diff: &crate::FileDiff,
+    key: &str,
+    path: &str,
+    review: &crate::DiffReview,
+) -> Result<(), Error> {
+    imp::open_review_diff(diff, key, path, review)
+}
+
+/// Answer [Event::diff_review_action](crate::Event::diff_review_action) once, with the
+/// complete new snapshot or a user-facing error that leaves the draft editable.
+pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
+    imp::reply_diff_review(request, reply)
+}
+
 /// API 1.7: opens two texts in the invoking window's diff viewer; `file_name` picks the
 /// syntax highlighting.
 pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {

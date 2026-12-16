@@ -88,6 +88,8 @@ export interface EditorKindContribution {
    * async; both the close confirmation and the eviction await the answer.
    */
   isBusy?(input: EditorInput): boolean | Promise<boolean>;
+  /** Use the editor's own confirmation when closing a busy input would discard work rather than end a process. */
+  confirmBusyClose?(input: EditorInput): Promise<boolean>;
   /**
    * The editor owns a document with unsaved state (a notebook): it takes part in
    * the dirty mark, Save All, autosave and the close prompts. Tabs with equal

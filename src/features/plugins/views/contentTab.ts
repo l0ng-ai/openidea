@@ -1,5 +1,6 @@
-import type { FileDiff } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import type { DiffReview, FileDiff, PluginEvent } from "@/bindings";
+import { closeDiffReview, registerDiffReview } from "@/workbench/review/diffSession";
+import { executeAction, executeActionOrThrow } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
 import { pluginsBackend } from "../backend";
@@ -192,25 +193,64 @@ function validDiff(v: unknown): ContentTabDiff | undefined {
  * A plugin diff's path: the file name only picks the syntax highlighting. It is virtual, so the
  * diff viewer never probes or opens a file of that name (a plugin may lack file system access).
  */
-export function pluginDiffPath(name: string): string {
+export function pluginDiffPath(name: string, session?: string): string {
   const base =
     name
       .split(/[\\/]/)
       .pop()
       ?.replace(/[\u0000-\u001f:]/g, "") || "diff";
-  return `plugin-diff:/${base}`;
+  return session ? `plugin-diff:/discussion/${session}/${base}` : `plugin-diff:/${base}`;
 }
 
-export function pluginDiffData(diff: ContentTabDiff | FileDiff, name: string, title: string) {
+export function pluginDiffData(diff: ContentTabDiff | FileDiff, name: string, title: string, session?: string) {
   // A missing side is the IDE's own added / deleted file side: the diff viewer shows the other one alone.
   const side = (text: string | null, label: string) =>
     text === null ? { type: "text", text: "", label, absent: true } : { type: "text", text, label };
   return {
-    path: pluginDiffPath(name),
+    path: pluginDiffPath(name, session),
     title: diff.title ?? title,
     left: side(diff.left, diff.leftLabel ?? tx("Before")),
     right: side(diff.right, diff.rightLabel ?? tx("After")),
   };
+}
+
+export function reviewDiffPath(path: string, mount: string, comparison: string) {
+  return path.replace(
+    "plugin-diff:/",
+    () => "plugin-diff:/review/" + mount + "/" + encodeURIComponent(comparison) + "/",
+  );
+}
+
+export function openPluginReviewDiff(
+  {
+    session,
+    review,
+    diff,
+    path,
+  }: Pick<Extract<PluginEvent, { type: "openReviewDiff" }>, "session" | "review" | "diff" | "path">,
+  origin?: { mount: string; comparison: string },
+) {
+  const backend = pluginsBackend();
+  // DiffEditor shows a deleted file's original text in its only (right) pane.
+  // The plugin and the host always use the original, left-side coordinates.
+  const deleted = diff.right === null;
+  const forViewer = (snapshot: DiffReview): DiffReview =>
+    deleted ? { ...snapshot, threads: snapshot.threads.map((thread) => ({ ...thread, side: "right" })) } : snapshot;
+  const context = registerDiffReview(
+    session,
+    forViewer(review),
+    async (action) => {
+      const original = deleted && action.kind === "comment" ? { ...action, side: "left" as const } : action;
+      return forViewer(await backend.diffReviewAction(session, original));
+    },
+    () => backend.closeDiffReview(session),
+  );
+  const data = pluginDiffData(diff, path, path, session);
+  if (origin) data.path = reviewDiffPath(data.path, origin.mount, origin.comparison);
+  void executeActionOrThrow("vcs.openDiff", { ...data, context }).catch((error: unknown) => {
+    closeDiffReview(context);
+    console.warn("Could not open review diff", error);
+  });
 }
 
 export function openPluginDiff(diff: ContentTabDiff, name: string, title: string) {

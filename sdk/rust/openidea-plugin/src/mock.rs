@@ -243,6 +243,8 @@ struct State {
     closed_web_tabs: Vec<(String, String)>,
     tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
+    review_diffs: Vec<(crate::FileDiff, String, String, crate::DiffReview)>,
+    review_replies: Vec<(String, Result<crate::DiffReview, String>)>,
     revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
     database_credentials: BTreeSet<(String, String)>,
@@ -1164,6 +1166,13 @@ impl MockHost {
                 .unwrap(),
         })
     }
+    pub fn opened_review_diffs(&self) -> Vec<(crate::FileDiff, String, String, crate::DiffReview)> {
+        self.state.borrow().review_diffs.clone()
+    }
+    pub fn diff_review_replies(&self) -> Vec<(String, Result<crate::DiffReview, String>)> {
+        self.state.borrow().review_replies.clone()
+    }
+
     /// Diffs the plugin opened (`open_diff` sides are always `Some`), with their file names.
     pub fn opened_diffs(&self) -> Vec<(crate::FileDiff, Option<String>)> {
         self.state.borrow().diffs.clone()
@@ -2807,7 +2816,8 @@ pub mod current {
                 | EventKind::RunStarted
                 | EventKind::RunExited
                 | EventKind::TerminalExited
-                | EventKind::ContentTabAction => None,
+                | EventKind::ContentTabAction
+                | EventKind::DiffReviewAction => None,
                 _ => Some("events"),
             };
             if let Some(cap) = cap {
@@ -4221,15 +4231,33 @@ pub mod current {
         with(|s| s.content_replies.push((request.into(), reply.clone())));
         Ok(())
     }
+    pub fn open_review_diff(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+    ) -> Result<(), Error> {
+        validate_diff_sides(diff)?;
+        with(|s| s.review_diffs.push((diff.clone(), key.into(), path.into(), review.clone())));
+        Ok(())
+    }
+    pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
+        with(|s| s.review_replies.push((request.into(), reply.cloned().map_err(String::from))));
+        Ok(())
+    }
     pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
         open_file_diff(&diff.clone().into(), file_name)
     }
     pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
+        validate_diff_sides(diff)?;
+        with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
+        Ok(())
+    }
+    fn validate_diff_sides(diff: &crate::FileDiff) -> Result<(), Error> {
         let sides = [&diff.left, &diff.right];
         if sides.iter().all(|s| s.is_none()) || sides.into_iter().flatten().any(|s| s.contains('\0')) {
             return Err(Error::Invalid("invalid diff".into()));
         }
-        with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
         Ok(())
     }
     fn validate_revision_comparison(s: &State, comparison: &RevisionComparison) -> Result<(), Error> {
