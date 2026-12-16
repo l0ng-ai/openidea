@@ -680,10 +680,18 @@ pub(crate) fn python_library_paths(out: &str, folders: &[PathBuf]) -> Vec<PathBu
 pub fn python_sys_path(python: &Path, cancel: &CancellationToken) -> Option<Vec<PathBuf>> {
     // In a neutral directory and without the IDE's own `PYTHONPATH`: neither belongs to the
     // interpreter. `-c` puts `''` first for the working directory; a hook may add non-strings.
-    let dir = crate::python::neutral_dir()?;
-    let script = "import json,sys;print(json.dumps([p for p in sys.path if isinstance(p,str) and p]))";
-    let out = query_in_cancellable(python, &["-c", script], dir.path(), &[("PYTHONPATH", "")], QUERY_TIMEOUT, cancel)?;
-    Some(parse_python_paths(&out))
+    let dir = crate::python::neutral_dir();
+    // Keep this compatible with legacy interpreters that predate json and sysconfig (including
+    // Python 2.3). Newlines are not valid in a Windows or Unix path, so one path per line is
+    // sufficient here.
+    let script = "import sys;sys.stdout.write('\\n'.join([p for p in sys.path if isinstance(p,str) and p]))";
+    let out = match dir.as_ref() {
+        Some(dir) => {
+            query_in_cancellable(python, &["-c", script], dir.path(), &[("PYTHONPATH", "")], QUERY_TIMEOUT, cancel)?
+        }
+        None => query_in(python, &["-c", script], None, &[("PYTHONPATH", "")], QUERY_TIMEOUT)?,
+    };
+    Some(out.lines().filter(|path| !path.is_empty()).map(PathBuf::from).collect())
 }
 
 pub(crate) fn parse_python_paths(out: &str) -> Vec<PathBuf> {

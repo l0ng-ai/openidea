@@ -17,7 +17,10 @@ use ide_language::{CSS_VARIABLE, FileReference, WebReference};
 use ide_workspace::file_refs::{self, PathCompletion};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// A web reference no language server resolves and where it points: `class="card"` →
 /// `.card` selectors, `id` → `#id` selectors, `href="#top"` → the element, `var(--x)` →
@@ -267,34 +270,162 @@ pub async fn nav_resolve_module(host: &Host, window: &str, name: String, from: I
     // root) nor the definition index resolves a package segment, so ⌘B on the `a.b` of
     // `from a.b import x` needs this.
     let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
+    let local_data_dir = host.local_data_dir.clone();
     blocking(move || {
-        let dots = name.len() - name.trim_start_matches('.').len();
-        let parts: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
-            return Ok(None);
+        let from = PathBuf::from(from);
+        let mut roots = crate::project::navigation_roots(&project, &from);
+        roots = super::python::with_user_paths(roots, &config_dir, &project, None, Some(&from));
+        let settings = project.settings.effective();
+        if let Some(interpreter) = ide_sdk::apply::python_interpreter_near(&project.root, Some(&from), &settings) {
+            roots.extend(python_interpreter_paths(&interpreter));
         }
-        let rel = parts.iter().collect::<PathBuf>();
-        let bases: Vec<PathBuf> = if dots > 0 {
-            let dir = PathBuf::from(from);
-            let dir = dir.parent().map(Path::to_path_buf).unwrap_or(dir);
-            let base = (0..dots.saturating_sub(1)).fold(dir, |p, _| p.parent().map(Path::to_path_buf).unwrap_or(p));
-            vec![base]
-        } else {
-            crate::project::navigation_roots(&project, &from)
-        };
-        for base in bases {
-            let dir = base.join(&rel);
-            for candidate in
-                [dir.with_extension("py"), dir.with_extension("pyi"), dir.join("__init__.py"), dir.join("__init__.pyi")]
-            {
-                if candidate.is_file() {
-                    return Ok(Some(IpcPath::from(candidate)));
-                }
-            }
+        if let Some(paths) = std::env::var_os("PYTHONPATH") {
+            roots.extend(std::env::split_paths(&paths));
         }
-        Ok(None)
+        if let Some(path) = resolve_python_module(&name, &from, &roots) {
+            return Ok(Some(IpcPath::from(path)));
+        }
+        Ok(python_builtin_stub(&name, &local_data_dir).map(IpcPath::from))
     })
     .await
+}
+
+static PYTHON_PATH_CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, Vec<PathBuf>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn python_interpreter_paths(interpreter: &Path) -> Vec<PathBuf> {
+    const TTL: Duration = Duration::from_secs(60);
+    if let Ok(cache) = PYTHON_PATH_CACHE.lock() {
+        if let Some((at, paths)) = cache.get(interpreter)
+            && at.elapsed() < TTL
+        {
+            return paths.clone();
+        }
+    }
+    let paths =
+        ide_sdk::libraries::python_sys_path(interpreter, &ide_core::CancellationToken::new()).unwrap_or_default();
+    if let Ok(mut cache) = PYTHON_PATH_CACHE.lock() {
+        cache.retain(|_, (at, _)| at.elapsed() < TTL);
+        cache.insert(interpreter.to_path_buf(), (Instant::now(), paths.clone()));
+    }
+    paths
+}
+
+fn python_builtin_stub(name: &str, local_data_dir: &Path) -> Option<PathBuf> {
+    let module = name.strip_prefix("__builtin__.").unwrap_or(name);
+    let source = match module {
+        "time" => {
+            r#"# Compatibility declarations for the Python 2.3 built-in time module.
+
+def time():
+    pass
+
+def clock():
+    pass
+
+def sleep(seconds):
+    pass
+
+def strftime(format, tuple=None):
+    pass
+
+def strptime(string, format):
+    pass
+
+def localtime(seconds=None):
+    pass
+
+def gmtime(seconds=None):
+    pass
+
+def mktime(tuple):
+    pass
+
+def asctime(tuple=None):
+    pass
+
+def ctime(seconds=None):
+    pass
+
+def tzset():
+    pass
+"#
+        }
+        _ => return None,
+    };
+    let path = local_data_dir.join("python-stubs").join("2.3").join(format!("{module}.py"));
+    if !path.is_file() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, source).ok()?;
+    }
+    Some(path)
+}
+
+fn resolve_python_module(name: &str, from: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let dots = name.len() - name.trim_start_matches('.').len();
+    let parts: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let relative = parts.iter().collect::<PathBuf>();
+    let bases: Vec<PathBuf> = if dots > 0 {
+        let dir = from.parent().map(Path::to_path_buf).unwrap_or_else(|| from.to_path_buf());
+        let base = (0..dots.saturating_sub(1)).fold(dir, |p, _| p.parent().map(Path::to_path_buf).unwrap_or(p));
+        vec![base]
+    } else {
+        roots.to_vec()
+    };
+    bases.into_iter().find_map(|base| {
+        let dir = base.join(&relative);
+        [dir.with_extension("py"), dir.with_extension("pyi"), dir.join("__init__.py"), dir.join("__init__.pyi")]
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+#[cfg(test)]
+mod python_module_resolution_tests {
+    use super::{python_builtin_stub, resolve_python_module};
+
+    #[test]
+    fn resolves_modules_from_interpreter_and_pythonpath_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let interpreter_path = temp.path().join("interpreter-path");
+        let pythonpath = temp.path().join("pythonpath");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&interpreter_path).unwrap();
+        std::fs::create_dir_all(&pythonpath).unwrap();
+        let imported = pythonpath.join("KcsCursorType.py");
+        std::fs::write(&imported, "class CursorType: pass\n").unwrap();
+
+        assert_eq!(
+            resolve_python_module("KcsCursorType", &project.join("main.py"), &[project, interpreter_path, pythonpath],),
+            Some(imported),
+        );
+    }
+
+    #[test]
+    fn resolves_relative_imports_from_the_importing_module() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("package");
+        std::fs::create_dir_all(&package).unwrap();
+        let imported = package.join("types.py");
+        std::fs::write(&imported, "").unwrap();
+
+        assert_eq!(resolve_python_module(".types", &package.join("main.py"), &[]), Some(imported),);
+    }
+
+    #[test]
+    fn built_in_time_module_has_a_navigable_stub() {
+        let temp = tempfile::tempdir().unwrap();
+        let stub = python_builtin_stub("time", temp.path()).unwrap();
+        assert_eq!(stub, temp.path().join("python-stubs/2.3/time.py"));
+        let source = std::fs::read_to_string(stub).unwrap();
+        assert!(source.contains("def sleep(seconds):"));
+        assert!(source.contains("def strftime(format, tuple=None):"));
+    }
 }
 
 /// Index definitions named `name` within the roots `from` may navigate into (its own root
