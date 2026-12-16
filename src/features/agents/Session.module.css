@@ -1806,7 +1806,20 @@
   color: var(--fg);
   font-size: var(--fs-ui);
 }
+.changes .phoneScope {
+  height: var(--h-field);
+  max-width: 36%;
+}
+.changesBase {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .changesSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3013,7 +3026,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.srOnly {
+.srOnly,
+:global(:root[data-form-factor="phone"]) .userMessage > .messageHead > .role {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -3406,10 +3420,24 @@
   .markdown :global(:is(th, td):first-child) {
     min-width: 4.5em;
   }
+  .userMessage > .messageHead {
+    order: 1;
+    margin-bottom: 0;
+    margin-inline-end: calc(-1 * var(--space-2));
+    gap: 0;
+  }
+  .messageHead > .messageActions {
+    order: 1;
+  }
+  .messageFooter {
+    gap: 0;
+  }
   .messageActions {
     --size-icon-button-small: var(--phone-hit, 44px);
     align-items: center;
-    gap: var(--space-0-5);
+    gap: 0;
+    opacity: 1;
+    pointer-events: auto;
   }
   .activityBar button,
   .question .questionOption,

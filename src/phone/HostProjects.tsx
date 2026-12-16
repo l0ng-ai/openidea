@@ -127,8 +127,9 @@ export function HostProjects({
         </div>
         <div className={styles.hostFooter}>
           <TransportTag transport={host.transport} />
-          <span>{host.name}</span>
-          {host.rttMs != null && !offline && <span>{t`${host.rttMs} ms`}</span>}
+          {host.rttMs != null && !offline && (
+            <span className={styles.latency}>{t`RTT ${host.rttMs === 0 ? "<1" : host.rttMs} ms`}</span>
+          )}
           <Button variant="ghost" onClick={onForget}>
             <T>Forget on This Phone…</T>
           </Button>

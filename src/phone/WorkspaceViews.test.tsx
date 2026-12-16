@@ -83,6 +83,18 @@ it("starts on Hosts with saved peers but no projects and never guesses which sam
   expect(onConnect).toHaveBeenCalledExactlyOnceWith(other);
 });
 
+it("offers projects for a live desktop and Connect for a disconnected host", () => {
+  const peer = { ...desktop, connected: true };
+  const { onConnect } = home({
+    hosts: [peer, server],
+    workspaces: [],
+    resume: undefined,
+  });
+  expect(screen.getByRole("button", { name: "Connect" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Projects", description: /Studio/ }));
+  expect(onConnect).toHaveBeenCalledExactlyOnceWith(peer);
+});
+
 it("keeps Resume, project actions, pending decisions and the Inbox count scoped to the correct copy", () => {
   const { onOpen, onPin, onRemove } = home();
   expect(onOpen).not.toHaveBeenCalled();

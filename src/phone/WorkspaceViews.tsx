@@ -717,7 +717,7 @@ function HostGroup({
           </span>
         </button>
         <Button className={styles.connect} aria-describedby={hostId} onClick={() => actions.onConnect(host)}>
-          Connect
+          {host.connected && online ? t("Projects") : t("Connect")}
         </Button>
         <IconButton
           icon="more"

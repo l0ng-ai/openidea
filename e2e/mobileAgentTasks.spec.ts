@@ -521,3 +521,34 @@ test("a narrow phone keeps translated requests readable and the task picker keyb
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath("translated-question.png"), animations: "disabled" });
 });
+
+test("phone review keeps counts and file navigation visible at narrow widths", async ({ page }) => {
+  await openAgents(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.agent_changes = () =>
+      ["api.ts", "guide.md"].map((name) => ({
+        path: `/dev/acme-api/${name}`,
+        relPath: name,
+        kind: "modified",
+        added: 18,
+        removed: 3,
+        oldPath: null,
+        repo: null,
+      }));
+  });
+  await page.getByRole("button", { name: /Refresh API guide/ }).tap();
+  await page.getByRole("button", { name: "Review", exact: true }).tap();
+  const bar = page.getByRole("toolbar", { name: "Combined Changes Diff" });
+  for (const width of [402, 320]) {
+    await page.setViewportSize({ width, height: 667 });
+    await expect(bar.getByText("+36")).toBeInViewport({ ratio: 1 });
+    await expect(bar.getByText("−6")).toBeInViewport({ ratio: 1 });
+    for (const name of ["Previous File", "Next File", "More Actions"]) {
+      const button = bar.getByRole("button", { name, exact: true });
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(36);
+    }
+  }
+  await bar.getByRole("button", { name: "More Actions" }).tap();
+  await expect(page.getByRole("menuitem", { name: "Rollback All Changes…" })).toBeVisible();
+});

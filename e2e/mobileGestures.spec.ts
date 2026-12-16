@@ -252,6 +252,7 @@ test("agent conversations and New Task hide the tab bar until returning to the l
     const { useAgents } = await import(path);
     const task = {
       id: "mobile-chat",
+      capabilities: { rollback: true },
       title: "Review mobile layout",
       provider: "codex",
       isolation: "local",
@@ -271,7 +272,13 @@ test("agent conversations and New Task hide the tab bar until returning to the l
         [
           task.id,
           [
-            { type: "user", text: "Review this layout.", attachments: [] },
+            {
+              type: "user",
+              text: "Review this layout.",
+              attachments: [],
+              sentMs: Date.now() - 23000,
+              doneMs: Date.now(),
+            },
             { type: "agent", text: "Review complete." },
           ],
         ],
@@ -291,6 +298,32 @@ test("agent conversations and New Task hide the tab bar until returning to the l
   await page.setViewportSize({ width: 320, height: 667 });
   await expect(detail).toBeInViewport({ ratio: 0.99 });
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const messageActions = detail.getByRole("button", { name: "Message Actions", exact: true });
+  const replyActions = detail.getByRole("button", { name: "Reply Actions", exact: true });
+  for (const button of [messageActions, copy, replyActions]) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await expect(detail.getByRole("button", { name: /Roll Back to Here|Quote Reply|View Trace/ })).toHaveCount(0);
+  const messageBottom = await detail.getByText("Review this layout.").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().bottom;
+  });
+  expect((await messageActions.boundingBox())!.y).toBeGreaterThan(messageBottom);
+  expect((await replyActions.boundingBox())!.y).toEqual((await copy.boundingBox())!.y);
+  await messageActions.tap();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Roll Back to Here" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Edit", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await replyActions.tap();
+  await expect(menu.getByRole("menuitem", { name: "Quote Reply" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "View Trace" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
   const back = page.getByRole("button", { name: "Back", exact: true });
   await expect(back).toBeVisible();
   const touch = await finger(page);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { registerActions } from "@/platform/actions";
 import { useSpeechVoices } from "@/platform/speech";
@@ -265,6 +266,29 @@ describe("reply actions", () => {
     fireEvent.click(button);
     expect(spoken.map((u) => u.text)).toEqual(["A short reply."]);
     expect(screen.getByRole("button", { name: "Stop Reading" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("starts speech from the phone menu and keeps Stop Reading one tap away", () => {
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    const off = registerActions([readReplyAloudAction]);
+    const uninstall = installReadAloud();
+    try {
+      render(<ReplyActions text="A short reply." />);
+      expect(screen.queryByRole("button", { name: "Read Aloud" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Reply Actions" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Read Aloud" }));
+      expect(spoken.map((u) => u.text)).toEqual(["A short reply."]);
+      fireEvent.click(screen.getByRole("button", { name: "Stop Reading" }));
+      expect(screen.queryByRole("button", { name: "Stop Reading" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Reply Actions" })).toBeVisible();
+    } finally {
+      act(() => {
+        uninstall();
+        off();
+        useFormFactor.setState(initial);
+      });
+    }
   });
 
   it("has no Read Aloud without voices", () => {

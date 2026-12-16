@@ -164,3 +164,27 @@ test("Language Servers uses the full phone width for the list and the selected l
   await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
   await expect(search).toHaveValue("lsp");
 });
+
+test("a phone theme preview follows the settings draft until cancel", async ({ page }) => {
+  await page.goto("/");
+  const root = page.locator("html");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  const appearance = dialog.getByRole("treeitem", {
+    name: "Appearance",
+    exact: true,
+  });
+  await appearance.tap();
+  await dialog.getByRole("button", { name: "Theme", exact: true }).tap();
+  await page.getByRole("option", { name: "Islands Dark", exact: true }).tap();
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await expect(appearance).toBeVisible();
+  await appearance.tap();
+  await expect(dialog.getByRole("button", { name: "Theme", exact: true })).toContainText("Islands Dark");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await dialog.locator("[data-dialog-titlebar] button").first().tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(root).toHaveAttribute("data-theme", "light");
+});

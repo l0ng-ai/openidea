@@ -8,6 +8,7 @@
 import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -96,6 +97,7 @@ function Indented({ children }: { children: ReactNode }) {
 const showPicked = (id: ConcreteTheme) => previewTheme(id !== currentThemeChoice() ? id : null);
 
 function ThemeRow() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [theme, setTheme] = useSetting<ThemeId>("appearance.theme");
   const [sync, setSync] = useSetting<boolean>("appearance.syncWithOs");
   const [light, setLight] = useSetting<ConcreteTheme>("appearance.preferredLightTheme");
@@ -138,7 +140,7 @@ function ThemeRow() {
         value={shown}
         options={themeSelectOptions(choices, shown)}
         onChange={setTheme}
-        onPreview={preview}
+        onPreview={phone ? undefined : preview}
         aria-label="Theme"
         className={styles.themeSelect}
         disabled={sync}
