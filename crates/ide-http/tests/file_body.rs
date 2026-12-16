@@ -224,6 +224,30 @@ fn a_dangling_body_link_out_of_the_project_is_refused() {
 }
 
 #[cfg(unix)]
+fn assert_outside_body_links_refused(suffix: &str) {
+    assert_refused_through_directory_link(&format!("out{suffix}"));
+    let path = format!("./link.bin{suffix}");
+    for target in ["secret.bin", "missing.bin"] {
+        let (dir, root) = project_with_secret();
+        std::os::unix::fs::symlink(dir.path().join(target), root.join("link.bin")).unwrap();
+        let err = prepare_err(&root, &root, &format!("POST http://h/\n\n< {path}\n"));
+        assert_eq!(err.message, refusal(&path), "link.bin -> {target}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trailing_slash_does_not_reveal_whether_a_body_link_target_exists() {
+    assert_outside_body_links_refused("/");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trailing_slash_dot_does_not_reveal_whether_a_body_link_target_exists() {
+    assert_outside_body_links_refused("/.");
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_body_link_inside_the_project_sends_the_target_bytes() {
     let dir = tempfile::tempdir().unwrap();

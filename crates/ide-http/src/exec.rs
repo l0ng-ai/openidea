@@ -268,7 +268,9 @@ impl BodyFiles {
 }
 
 // Only strip missing names, never a dangling symlink or an unresolved `..`.
-fn missing_inside(mut path: &Path, boundary: &Path) -> bool {
+fn missing_inside(path: &Path, boundary: &Path) -> bool {
+    // A trailing slash or `/.` would make symlink_metadata follow the final link.
+    let mut path = path.components().as_path();
     while path.file_name().is_some() && path.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
         let Some(parent) = path.parent() else { return false };
         path = parent;

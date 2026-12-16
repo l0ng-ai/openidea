@@ -13301,6 +13301,7 @@
   "away from your changes": "不影响你的改动",
   "based on {parent}": "基于 {parent}",
   "binary": "二进制",
+  "body file `{raw}` is outside the project or not found": "请求体文件 `{raw}` 位于项目外或不存在",
   "build failed": "构建失败",
   "bun-dap (Bun)": "bun-dap (Bun)",
   "busy": "忙碌",
