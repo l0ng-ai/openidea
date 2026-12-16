@@ -317,8 +317,9 @@ function leadingSections(head: string): { sections: string[]; rest: string } {
   let i = 0;
   for (;;) {
     while (i < head.length && /\s/.test(head[i]!)) i++;
-    // Doc comments and comments between the attributes.
-    if (head.startsWith("//", i)) {
+    // Doc comments, comments and preprocessor directives: csharp-ls starts the range where the
+    // previous declaration ends, so `#region` or `#pragma` lines may come before the attributes.
+    if (head.startsWith("//", i) || head[i] === "#") {
       const eol = head.indexOf("\n", i);
       i = eol < 0 ? head.length : eol;
       continue;

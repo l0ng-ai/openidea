@@ -511,6 +511,60 @@ class A { } class B { A a; }`;
   });
 });
 
+describe("declarations as csharp-ls reports them", () => {
+  // csharp-ls 0.30: a type's range starts where the previous declaration ends, so blank lines,
+  // comments and preprocessor directives before the attributes are part of it.
+  const lines = [
+    "namespace App;",
+    "",
+    "#region Models",
+    "/// <summary>A [snapshot].</summary>",
+    "[Serializable]",
+    "internal class InRegion { }",
+    "#endregion",
+    "",
+    "#pragma warning disable CS0169",
+    "[DataContract]",
+    "public class AfterPragma { }",
+    "#pragma warning restore CS0169",
+    "",
+    "#nullable enable",
+    "internal class Plain { }",
+  ];
+  const doc = Text.of(lines);
+  const item = (name: string, from: number, to: number): OutlineItem => {
+    const line = lines.findIndex((l) => l.includes(`class ${name} `));
+    const col = lines[line]!.indexOf(name);
+    return {
+      name,
+      detail: null,
+      kind: "class",
+      range: { start: { line: from, col: 0 }, end: { line: to, col: 0 } },
+      selection_range: { start: { line, col }, end: { line, col: col + name.length } },
+      children: [],
+    };
+  };
+  const [inRegion, afterPragma, plain] = typeDeclarations(
+    [item("InRegion", 1, 6), item("AfterPragma", 6, 11), item("Plain", 11, 14)],
+    doc,
+  );
+
+  it("reads the attributes past directives and comments before them", () => {
+    expect(inRegion!.attributes).toEqual(["Serializable"]);
+    expect(afterPragma!.attributes).toEqual(["DataContract"]);
+    expect(usedImplicitly(inRegion!, doc, false)).toBe(true);
+    expect(usedImplicitly(afterPragma!, doc, false)).toBe(true);
+  });
+
+  it("reads the modifiers without the directives", () => {
+    expect(afterPragma!.modifiers.trim()).toBe("public class");
+    expect(afterPragma!.exported).toBe(true);
+    expect(plain!.modifiers.trim()).toBe("internal class");
+    expect(plain!.attributes).toEqual([]);
+    expect(usedImplicitly(plain!, doc, false)).toBe(false);
+  });
+});
+
 describe("far-reaching edits", () => {
   const farReaching = (line: string) => {
     const before = Text.of(["class A", "{", "}"]);
