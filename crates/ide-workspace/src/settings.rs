@@ -46,8 +46,9 @@ pub fn initialize_global_locale(config_dir: &Path, system_language: impl FnOnce(
 /// Writes go through `toml_edit` so user comments survive.
 ///
 /// TOML keys use the camelCase names of the serde [`Settings`] struct, e.g.
-/// `[editor]` / `fontSize = 14`. A layer that fails to parse or holds values of
-/// the wrong type is logged and ignored as a whole.
+/// `[editor]` / `fontSize = 14`. A layer that fails to parse is logged and
+/// ignored as a whole; a value of the wrong type only falls back that key to
+/// the default, and is logged with its key path.
 const PROJECT_FILE: &str = "settings.toml";
 
 pub struct SettingsStore {
@@ -307,6 +308,101 @@ fn merged_onto(below: &Json, layer: Json) -> Result<(Json, Settings), String> {
     Ok((candidate, settings))
 }
 
+/// A value of a settings layer that doesn't deserialize: its key path and serde's message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InvalidSetting {
+    path: Vec<String>,
+    message: String,
+}
+
+/// The layer at `path` holding `value`, so probing a nested value merges onto the defaults like
+/// the whole layer would.
+fn nested_layer(path: &[String], value: Json) -> Json {
+    path.iter().rev().fold(value, |inner, key| {
+        let mut map = serde_json::Map::new();
+        map.insert(key.clone(), inner);
+        Json::Object(map)
+    })
+}
+
+/// Appends every value in `node` that on its own makes the layer merged onto `below` fail.
+/// A subtree that deserializes is skipped; one that doesn't is split until the offending keys.
+fn find_invalid_values(below: &Json, node: &Json, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
+    let Some(map) = node.as_object() else { return };
+    for (key, value) in map {
+        path.push(key.clone());
+        if let Err(message) = merged_onto(below, nested_layer(path, value.clone())) {
+            let before = out.len();
+            if value.is_object() {
+                find_invalid_values(below, value, path, out);
+            }
+            if out.len() == before {
+                out.push((path.clone(), message));
+            }
+        }
+        path.pop();
+    }
+}
+
+fn remove_nested(node: &mut Json, path: &[String]) {
+    let Some((key, rest)) = path.split_first() else { return };
+    let Some(map) = node.as_object_mut() else { return };
+    if rest.is_empty() {
+        map.remove(key);
+        return;
+    }
+    let empty = match map.get_mut(key) {
+        Some(child) => {
+            remove_nested(child, rest);
+            child.as_object().is_some_and(|m| m.is_empty())
+        }
+        None => false,
+    };
+    if empty {
+        map.remove(key);
+    }
+}
+
+/// `layer` without the values that make it fail to deserialize: each bad value is dropped (its
+/// key falls back to what is below) and reported; the rest of the layer is kept. `None` when the
+/// failure can't be pinned to values, in which case the layer has to be ignored as a whole.
+fn sanitize_layer(below: &Json, layer: Json) -> (Option<Json>, Vec<InvalidSetting>) {
+    let mut layer = layer;
+    let mut invalid = Vec::new();
+    loop {
+        match merged_onto(below, layer.clone()) {
+            Ok(_) => return (Some(layer), invalid),
+            Err(message) => {
+                let mut found = Vec::new();
+                find_invalid_values(below, &layer, &mut Vec::new(), &mut found);
+                if found.is_empty() {
+                    invalid.push(InvalidSetting { path: Vec::new(), message });
+                    return (None, invalid);
+                }
+                let before = layer.clone();
+                for (path, message) in found {
+                    remove_nested(&mut layer, &path);
+                    invalid.push(InvalidSetting { path, message });
+                }
+                if layer == before {
+                    invalid.push(InvalidSetting { path: Vec::new(), message });
+                    return (None, invalid);
+                }
+            }
+        }
+    }
+}
+
+fn warn_invalid(file: &Path, invalid: &[InvalidSetting]) {
+    for setting in invalid {
+        if setting.path.is_empty() {
+            tracing::warn!("{} has invalid settings, ignoring it: {}", file.display(), setting.message);
+        } else {
+            tracing::warn!("{}: ignoring {}: {}", file.display(), setting.path.join("."), setting.message);
+        }
+    }
+}
+
 /// The defaults with the user settings file merged: the JSON the project layer merges onto, and
 /// its settings when the merge happened (none for defaults alone).
 type UserLayer = (Json, Option<Settings>);
@@ -316,9 +412,13 @@ fn user_layer(file: &Path, text: Option<&str>) -> UserLayer {
     let mut settings = None;
     if let Some(mut layer) = text.and_then(|text| parse_layer_text(file, text)) {
         restrict_layer(SettingsScope::Global, &merged, &mut layer);
-        match try_merge(&mut merged, layer) {
-            Ok(s) => settings = Some(s),
-            Err(e) => tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()),
+        let (layer, invalid) = sanitize_layer(&merged, layer);
+        warn_invalid(file, &invalid);
+        if let Some(layer) = layer {
+            match try_merge(&mut merged, layer) {
+                Ok(s) => settings = Some(s),
+                Err(e) => tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()),
+            }
         }
     }
     (merged, settings)
@@ -331,6 +431,9 @@ fn project_settings(user: std::borrow::Cow<'_, UserLayer>, project_file: Option<
     let layer = project_file.and_then(|file| Some((file, read_layer(file)?)));
     let merged = layer.and_then(|(file, mut layer)| {
         restrict_layer(SettingsScope::Project, below, &mut layer);
+        let (layer, invalid) = sanitize_layer(below, layer);
+        warn_invalid(file, &invalid);
+        let layer = layer?;
         merged_onto(below, layer)
             .inspect_err(|e| tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display()))
             .ok()
@@ -569,7 +672,11 @@ impl SettingsStore {
             && let Some(mut layer) = read_layer(file)
         {
             restrict_layer(scope, &merged, &mut layer);
-            if let Err(e) = try_merge(&mut merged, layer) {
+            let (layer, invalid) = sanitize_layer(&merged, layer);
+            warn_invalid(file, &invalid);
+            if let Some(layer) = layer
+                && let Err(e) = try_merge(&mut merged, layer)
+            {
                 tracing::warn!("{} has invalid settings, ignoring it: {e}", file.display());
             }
         }
@@ -637,14 +744,29 @@ impl SettingsStore {
         set_in_document(&mut doc, segments, new_value, map_entry);
         let new_text = doc.to_string();
 
-        // Validate the resulting stack before touching the disk.
+        // Validate the resulting stack before touching the disk. Values already invalid in a
+        // layer are dropped as reads drop them; the key being written must hold.
         let mut merged = defaults_json();
         for (layer_scope, layer_file) in self.layers() {
             let is_target = layer_scope == scope;
             let layer = if is_target { parse_layer(&new_text).ok() } else { read_layer(&layer_file) };
             let Some(mut layer) = layer else { continue };
             restrict_layer(layer_scope, &merged, &mut layer);
-            if let Err(e) = try_merge(&mut merged, layer)
+            let (clean, invalid) = sanitize_layer(&merged, layer);
+            if is_target {
+                let written = |s: &InvalidSetting| {
+                    s.path.len() >= segments.len() && s.path.iter().zip(segments).all(|(a, b)| a == b)
+                };
+                if let Some(setting) = invalid.iter().find(|s| written(s)) {
+                    return Err(IdeError::invalid(format!("invalid value for {key}: {}", setting.message)));
+                }
+                if clean.is_none() {
+                    let message = invalid.last().map(|s| s.message.clone()).unwrap_or_default();
+                    return Err(IdeError::invalid(format!("invalid value for {key}: {message}")));
+                }
+            }
+            if let Some(clean) = clean
+                && let Err(e) = try_merge(&mut merged, clean)
                 && is_target
             {
                 return Err(IdeError::invalid(format!("invalid value for {key}: {e}")));
@@ -2487,6 +2609,18 @@ mod tests {
         let settings = SettingsStore::load(&cfg, Some(&proj)).effective();
         assert_eq!(settings.editor.tab_size, 8);
         assert!(!settings.editor.insert_spaces);
+    }
+
+    #[test]
+    fn sanitizing_a_layer_names_each_dropped_key() {
+        let below = defaults_json();
+        let layer = json!({"terminal": {"maxFps": 30}, "editor": {"fontSize": 15}});
+        let (clean, invalid) = sanitize_layer(&below, layer);
+        assert_eq!(clean, Some(json!({"editor": {"fontSize": 15}})));
+        assert_eq!(invalid.len(), 1, "{invalid:?}");
+        let path: Vec<&str> = invalid[0].path.iter().map(String::as_str).collect();
+        assert_eq!(path, ["terminal", "maxFps"]);
+        assert!(invalid[0].message.contains("invalid type: integer `30`"), "{}", invalid[0].message);
     }
 
     #[test]
