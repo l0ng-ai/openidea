@@ -33,6 +33,13 @@ describe("JetBrains import offer", () => {
     expect(notes[0]!.actions?.map((a) => a.label)).toEqual(["Import…"]);
   });
 
+  it("offers the import once per project", async () => {
+    ipc.runImportSources.mockImplementation(async () => ok(["jetbrains"]));
+    await offerJetbrainsImport("/idea-project");
+    await offerJetbrainsImport("/idea-project");
+    expect(notes).toHaveLength(1);
+  });
+
   it("says nothing when the project has no JetBrains configurations", async () => {
     ipc.runImportSources.mockImplementation(async () => ok(["vscode"]));
     await offerJetbrainsImport("/idea-project");

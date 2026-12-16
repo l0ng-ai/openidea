@@ -7,7 +7,31 @@ import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { openImport } from "./importConfigs";
 
+const OFFERED_KEY = "openidea.run.jetbrainsImportOffered";
+
+/** Projects the offer was shown for: once per project, like IDEA's import suggestions. */
+function offered(): string[] {
+  try {
+    const list: unknown = JSON.parse(globalThis.localStorage?.getItem(OFFERED_KEY) ?? "[]");
+    return Array.isArray(list) ? list.filter((r): r is string => typeof r === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function markOffered(root: string) {
+  try {
+    globalThis.localStorage?.setItem(
+      OFFERED_KEY,
+      JSON.stringify([...offered().filter((r) => r !== root), root].slice(-200)),
+    );
+  } catch {
+    // Storage full or unavailable: the offer may show again next time.
+  }
+}
+
 export async function offerJetbrainsImport(root: string): Promise<void> {
+  if (offered().includes(root)) return;
   let sources: RunImportSource[];
   try {
     sources = await call(commands.runImportSources());
@@ -15,6 +39,7 @@ export async function offerJetbrainsImport(root: string): Promise<void> {
     return;
   }
   if (!sources.includes("jetbrains") || useProject.getState().project?.root !== root) return;
+  markOffered(root);
   notifications().notify({
     group: "tools",
     level: "info",
