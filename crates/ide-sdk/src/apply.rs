@@ -1570,12 +1570,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
     let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
     let vue_pkg = vue::server_package(&vue_command, &search_path());
+    let is_vue = vue::used(server_root, root);
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
     // support; elsewhere the native server still wins.
     if matches!(name, "vtsls" | "typescript-language-server")
-        && !(name == "vtsls" && vue_pkg.is_some() && (vue::vue_project(server_root) || vue::vue_project(root)))
+        && !(name == "vtsls" && vue_pkg.is_some() && is_vue)
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1590,6 +1591,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         return;
     }
     if name == "vtsls"
+        && is_vue
         && let Some(vue) = vue_pkg
     {
         let plugin = vue::tsserver_plugin(&vue);
@@ -1602,11 +1604,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
             cfg,
             json!({ "typescript": { "tsserver": { "useSyntaxServer": "never", "maxTsServerMemory": 8192 } } }),
         );
+    }
+    if name == "vtsls"
+        && server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
+    {
         // A configured project resolves its own types; the typings installer only
         // serves inferred projects and keeps scanning npm in the background.
-        if server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file()) {
-            merge_init_options(cfg, json!({ "typescript": { "disableAutomaticTypeAcquisition": true } }));
-        }
+        merge_init_options(cfg, json!({ "typescript": { "disableAutomaticTypeAcquisition": true } }));
     }
     let memory = s.languages.typescript.tsserver_max_memory;
     if name == "vtsls" && memory > 0 {
@@ -2923,6 +2927,7 @@ mod maven_linkage_tests {
         let mut s = Settings::default();
         s.tools
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#).unwrap();
         std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
         let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
@@ -3058,7 +3063,20 @@ mod maven_linkage_tests {
         let mut s = Settings::default();
         s.tools
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
-        // No tsconfig/jsconfig anywhere: inferred projects still want the typings installer.
+        // Non-Vue projects do not receive Vue plugins or the 8 GB hybrid heap cap even when
+        // vue-language-server is installed.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
+        let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+        configure_server(&mut cfg, root, root, &s);
+        let options = serde_json::to_value(cfg.initialization_options).unwrap();
+        assert!(options.pointer("/vtsls/tsserver/globalPlugins").is_none());
+        assert!(options.pointer("/typescript/tsserver/useSyntaxServer").is_none());
+        assert!(options.pointer("/typescript/tsserver/maxTsServerMemory").is_none());
+        assert!(cfg.tsserver_project_extras.extensions.is_empty());
+
+        // Vue project without tsconfig/jsconfig: hybrid mode applies, and inferred projects
+        // still keep automatic type acquisition.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#).unwrap();
         let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
