@@ -2650,9 +2650,15 @@ impl HostApi for PluginApi {
         self.shared.reply_diff_review(self.id(), client, request, reply)
     }
 
-    fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
+    fn open_diff(
+        &self,
+        client: &str,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        at: Option<ide_plugin::DiffPosition>,
+    ) -> Result<(), HostError> {
         ide_plugin::validate_file_diff(&diff, file_name.as_deref())?;
-        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
+        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name, at });
         Ok(())
     }
     fn open_revision_comparison(

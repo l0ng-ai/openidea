@@ -1592,6 +1592,18 @@ mod imp {
     pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
         wit::views::open_file_diff(&file_diff_to(diff), file_name).map_err(error)
     }
+    pub fn open_file_diff_at(
+        diff: &crate::FileDiff,
+        file_name: Option<&str>,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        let side = match side {
+            crate::ReviewSide::Left => wit::views::ReviewSide::Left,
+            crate::ReviewSide::Right => wit::views::ReviewSide::Right,
+        };
+        wit::views::open_file_diff_at(&file_diff_to(diff), file_name, line, side).map_err(error)
+    }
 
     fn revision_comparison_to(comparison: &RevisionComparison) -> wit::views::RevisionComparison {
         wit::views::RevisionComparison {
@@ -3278,6 +3290,16 @@ pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(
 /// diff viewer shows the other side alone. Both sides `None` is `Error::Invalid`.
 pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
     imp::open_file_diff(diff, file_name)
+}
+/// API 1.24: [`open_file_diff`] with the viewer scrolled to zero-based `line` of `side`, as a
+/// review plugin does for a comment on that line. A line past the end shows that side's last line.
+pub fn open_file_diff_at(
+    diff: &crate::FileDiff,
+    file_name: Option<&str>,
+    line: u32,
+    side: crate::ReviewSide,
+) -> Result<(), Error> {
+    imp::open_file_diff_at(diff, file_name, line, side)
 }
 
 /// Opens the IDE's comparison of two full commit IDs (API 1.21): a tab of the Compare tool
