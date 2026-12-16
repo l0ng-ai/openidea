@@ -504,7 +504,7 @@ pub struct LspManager {
     go_mod_queries: Mutex<go_mod::Queries>,
     /// Incremented when project files that Unity assembly definitions depend on change.
     workspace_revision: std::sync::atomic::AtomicU64,
-    /// Cached scan of the project's `.asmdef` files and `.meta` GUIDs, keyed by workspace revision.
+    /// Cached shared Unity project model, keyed by workspace revision and exclusions.
     asmdef_cache: Mutex<unity_asmdef::Cache>,
     /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
     asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
@@ -2582,13 +2582,12 @@ impl LspManager {
         let text = snap.text.as_str();
         let offset = snap.text.byte_offset(pos);
         let asmdef = self.asmdef_completion(&snap.path, text, offset);
-        if snap.servers.is_empty() {
-            if let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
+        if snap.servers.is_empty()
+            && let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
                 .or_else(|| unity_ui::completion(&snap.language, text, offset, pos))
                 .or_else(|| asmdef.clone())
-            {
-                return Ok(list);
-            }
+        {
+            return Ok(list);
         }
         let (snap, targets) = match self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await {
             Ok(found) => found,
@@ -2611,6 +2610,10 @@ impl LspManager {
             }
         });
         let mut out = Outcome::new();
+        let asmdef_labels: HashSet<String> = asmdef
+            .as_ref()
+            .map(|list| list.items.iter().map(|item| item.label.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
         if let Some(list) = asmdef {
             out.value = Some(list);
         }
@@ -2622,6 +2625,9 @@ impl LspManager {
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;
                     list.items.extend(items.into_iter().filter_map(|i| {
+                        if !asmdef_labels.is_empty() && asmdef_labels.contains(&i.label.to_ascii_lowercase()) {
+                            return None;
+                        }
                         let mut item = convert::completion_item(&conv, &snap.path, i, t.server.id);
                         self.bound_completion(doc, &mut item).then_some(item)
                     }));

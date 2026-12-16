@@ -2,13 +2,16 @@
 //!
 //! Unity stores assembly definitions as JSONC. The generic JSON language server validates the
 //! shape from the inline schema, but it cannot see the project's other assemblies. This module
-//! scans the project's `.asmdef` files and their `.meta` GUIDs, completes project assembly names
-//! and Unity platform names, and reports structural and cross-file diagnostics.
+//! reads the shared Unity project model (`ide-unity`) for assembly names, GUIDs and references,
+//! completes project assembly names, `GUID:<guid>` references and Unity platform names, and
+//! reports structural and cross-file diagnostics.
 
 use crate::syntax::lines::LineIndex;
-use ide_core::{Diagnostic, Range, Severity};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use ide_core::{Diagnostic, Pos, Range, Severity, jsonc};
+use ide_unity::model::{UnityAssembly, UnityAssemblyRef, UnityProjectModel};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Component, Path};
+use tree_sitter::{Node, Parser};
 
 /// Diagnostics producer name used for built-in `.asmdef` / `.asmref` checks.
 pub const SOURCE: &str = "unity-asmdef";
@@ -79,169 +82,6 @@ pub fn kind_for_path(path: &Path) -> Option<AsmdefKind> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssemblyDefinition {
-    pub name: String,
-    pub path: PathBuf,
-    pub guid: Option<String>,
-}
-
-/// A cached snapshot of the project's assembly definitions and their GUIDs.
-#[derive(Clone, Debug, Default)]
-pub struct ProjectScan {
-    definitions: Vec<AssemblyDefinition>,
-    by_name: HashMap<String, Vec<usize>>,
-    by_guid: HashMap<String, PathBuf>,
-}
-
-impl ProjectScan {
-    pub fn empty() -> Self {
-        Self::default()
-    }
-
-    /// Scans the Unity project containing `root` (its `Assets`, `Packages` and resolved package
-    /// cache) for `.asmdef`/`.asmref` files and their adjacent `.meta` GUIDs.
-    pub fn scan(root: &Path) -> Self {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let mut files = Vec::new();
-        let mut roots = Vec::new();
-        for dir in ["Assets", "Packages", "Library/PackageCache"] {
-            let path = root.join(dir);
-            if path.is_dir() {
-                roots.push(path);
-            }
-        }
-        if roots.is_empty() {
-            roots.push(root.clone());
-        } else {
-            // A few tiny test or ad-hoc projects place an assembly definition at the project root.
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if entry.file_type().is_ok_and(|t| t.is_file()) && kind_for_path(&path).is_some() {
-                        files.push(path);
-                    }
-                }
-            }
-        }
-        for dir in roots {
-            collect_assembly_files(&dir, &mut files);
-        }
-        files.sort();
-        files.dedup();
-
-        let mut definitions = Vec::new();
-        let mut by_guid = HashMap::new();
-        for path in files {
-            let Some(kind) = kind_for_path(&path) else { continue };
-            let path = dunce::canonicalize(&path).unwrap_or(path);
-            let guid = read_meta_guid(&path);
-            if let Some(guid) = &guid {
-                by_guid.insert(guid.clone(), path.clone());
-            }
-            if kind == AsmdefKind::Definition
-                && let Some(name) = read_assembly_name(&path)
-            {
-                definitions.push(AssemblyDefinition { name, path, guid });
-            }
-        }
-        definitions.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-        for (index, definition) in definitions.iter().enumerate() {
-            by_name.entry(definition.name.clone()).or_default().push(index);
-        }
-        Self { definitions, by_name, by_guid }
-    }
-
-    pub fn definitions(&self) -> &[AssemblyDefinition] {
-        &self.definitions
-    }
-
-    /// Every unique assembly name in the project, in a stable case-insensitive order.
-    pub fn assembly_names(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self.definitions.iter().map(|d| d.name.as_str()).collect();
-        names.sort_by_key(|name| name.to_ascii_lowercase());
-        names.dedup();
-        names
-    }
-
-    pub fn is_known_name(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
-    }
-
-    pub fn definition_paths(&self, name: &str) -> Vec<&Path> {
-        self.by_name.get(name).into_iter().flatten().map(|&index| self.definitions[index].path.as_path()).collect()
-    }
-
-    /// The asset file whose adjacent `.meta` carries `guid`.
-    pub fn guid_path(&self, guid: &str) -> Option<&Path> {
-        self.by_guid.get(&guid.to_ascii_lowercase()).map(PathBuf::as_path)
-    }
-}
-
-fn collect_assembly_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else { continue };
-        if file_type.is_dir() {
-            if skip_dir(&entry.file_name().to_string_lossy()) {
-                continue;
-            }
-            collect_assembly_files(&entry.path(), out);
-        } else if file_type.is_file() && kind_for_path(&entry.path()).is_some() {
-            out.push(entry.path());
-        }
-    }
-}
-
-fn skip_dir(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        ".git"
-            | ".idea"
-            | ".vs"
-            | "build"
-            | "builds"
-            | "library"
-            | "logs"
-            | "node_modules"
-            | "obj"
-            | "target"
-            | "temp"
-            | "usersettings"
-    )
-}
-
-fn read_small_text(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 1024 * 1024;
-    let metadata = std::fs::metadata(path).ok()?;
-    if metadata.len() > LIMIT {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
-}
-
-fn read_assembly_name(path: &Path) -> Option<String> {
-    let text = read_small_text(path)?;
-    let value: serde_json::Value = serde_json::from_str(&ide_core::jsonc::strip(&text)).ok()?;
-    let name = value.get("name")?.as_str()?.trim();
-    (!name.is_empty()).then(|| name.to_owned())
-}
-
-fn read_meta_guid(path: &Path) -> Option<String> {
-    let mut meta = path.as_os_str().to_os_string();
-    meta.push(".meta");
-    let text = read_small_text(Path::new(&meta))?;
-    text.trim_start_matches('\u{feff}').lines().find_map(|line| {
-        let value = line.strip_prefix("guid:")?.trim();
-        is_guid(value).then(|| value.to_ascii_lowercase())
-    })
-}
-
-fn is_guid(value: &str) -> bool {
-    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Assembly,
@@ -262,54 +102,310 @@ pub struct AsmCompletion {
     pub range: Range,
 }
 
+const COMPLETION_SENTINEL: &str = "__OPENCODE_ASMDEF_CURSOR__";
+
+struct TargetString {
+    opening: usize,
+    content_start: usize,
+    content_end: usize,
+    closing_end: Option<usize>,
+}
+
+/// Finds the JSON string token around `offset`, including an unterminated string.
+fn target_string(text: &str, offset: usize) -> Option<TargetString> {
+    let offset = offset.min(text.len());
+    let blanked = jsonc::blank_comments(text);
+    let bytes = blanked.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let opening = i;
+        let content_start = i + 1;
+        let mut j = content_start;
+        let mut closed = false;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'\\' => {
+                    j += 1;
+                    if j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
+                        j += 1;
+                    }
+                }
+                b'"' => {
+                    closed = true;
+                    break;
+                }
+                b'\n' | b'\r' => break,
+                _ => j += 1,
+            }
+        }
+        let content_end = j;
+        let closing_end = closed.then_some(j + 1);
+        if offset >= opening && offset <= content_end {
+            return Some(TargetString { opening, content_start, content_end, closing_end });
+        }
+        if closed || j < bytes.len() {
+            i = j + 1;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+fn closing_delimiters(text: &str, end: usize) -> String {
+    let blanked = jsonc::blank_comments(text);
+    let bytes = &blanked.as_bytes()[..end.min(blanked.len())];
+    let mut stack = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for &byte in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => stack.push(b'}'),
+            b'[' => stack.push(b']'),
+            b'}' | b']' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    stack.iter().rev().map(|&byte| byte as char).collect()
+}
+
+fn repaired_document(text: &str, target: &TargetString) -> Option<serde_json::Value> {
+    let mut repaired = String::with_capacity(text.len() + 64);
+    repaired.push_str(&text[..target.opening]);
+    repaired.push('"');
+    repaired.push_str(COMPLETION_SENTINEL);
+    repaired.push('"');
+    if let Some(end) = target.closing_end {
+        repaired.push_str(&text[end..]);
+    } else if target.content_end < text.len() {
+        repaired.push_str(&text[target.content_end..]);
+    }
+    let stripped = jsonc::strip(&repaired);
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&stripped) {
+        return Some(value);
+    }
+    if target.closing_end.is_none() {
+        let mut fallback = String::with_capacity(text.len() + 64);
+        fallback.push_str(&text[..target.opening]);
+        fallback.push('"');
+        fallback.push_str(COMPLETION_SENTINEL);
+        fallback.push('"');
+        fallback.push_str(&closing_delimiters(text, target.opening));
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&jsonc::strip(&fallback)) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+enum PathStep {
+    Key(String),
+    Index,
+}
+
+fn find_sentinel_path(value: &serde_json::Value, path: &mut Vec<PathStep>) -> bool {
+    match value {
+        serde_json::Value::String(text) if text == COMPLETION_SENTINEL => true,
+        serde_json::Value::Array(items) => {
+            for item in items {
+                path.push(PathStep::Index);
+                if find_sentinel_path(item, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        serde_json::Value::Object(object) => {
+            for (key, item) in object {
+                path.push(PathStep::Key(key.clone()));
+                if find_sentinel_path(item, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompletionField {
+    References,
+    Reference,
+    IncludePlatforms,
+    ExcludePlatforms,
+}
+
+fn completion_field(kind: AsmdefKind, path: &[PathStep]) -> Option<CompletionField> {
+    match (kind, path) {
+        (AsmdefKind::Definition, [PathStep::Key(key), PathStep::Index]) if key == "references" => {
+            Some(CompletionField::References)
+        }
+        (AsmdefKind::Definition, [PathStep::Key(key), PathStep::Index]) if key == "includePlatforms" => {
+            Some(CompletionField::IncludePlatforms)
+        }
+        (AsmdefKind::Definition, [PathStep::Key(key), PathStep::Index]) if key == "excludePlatforms" => {
+            Some(CompletionField::ExcludePlatforms)
+        }
+        (AsmdefKind::Reference, [PathStep::Key(key)]) if key == "reference" => Some(CompletionField::Reference),
+        _ => None,
+    }
+}
+
+fn string_array<'a>(value: &'a serde_json::Value, key: &str) -> Vec<&'a str> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|item| *item != COMPLETION_SENTINEL)
+        .collect()
+}
+
+fn guid_suffix(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let prefix = trimmed.get(..5)?;
+    prefix.eq_ignore_ascii_case("GUID:").then(|| trimmed[5..].trim())
+}
+
+fn is_guid(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_builtin_assembly(value: &str) -> bool {
+    value == "UnityEngine"
+        || value.starts_with("UnityEngine.")
+        || value == "UnityEditor"
+        || value.starts_with("UnityEditor.")
+        || value.starts_with("Assembly-CSharp")
+        || value == "mscorlib"
+        || value == "netstandard"
+        || value == "System"
+        || value.starts_with("System.")
+}
+
+/// The assembly name a raw reference resolves to through the project model, if any.
+fn resolved_target_name<'a>(model: &'a UnityProjectModel, raw: &str) -> Option<&'a str> {
+    if let Some(guid) = guid_suffix(raw) {
+        if !is_guid(guid) {
+            return None;
+        }
+        if let Some(assembly) = model.assembly_by_guid(guid) {
+            return Some(assembly.name.as_str());
+        }
+        return model
+            .asmref_by_guid(guid)
+            .and_then(|asmref| asmref.reference.resolved.then_some(asmref.reference.assembly.as_deref()).flatten());
+    }
+    let name = raw.trim();
+    (!name.is_empty()).then(|| model.assembly_by_name(name).map(|assembly| assembly.name.as_str())).flatten()
+}
+
+fn resolved_target_path<'a>(model: &'a UnityProjectModel, raw: &str) -> Option<&'a str> {
+    if let Some(guid) = guid_suffix(raw) {
+        if !is_guid(guid) {
+            return None;
+        }
+        if let Some(assembly) = model.assembly_by_guid(guid) {
+            return Some(assembly.path.as_str());
+        }
+        return model.asmref_by_guid(guid).map(|asmref: &UnityAssemblyRef| asmref.path.as_str());
+    }
+    model.assembly_by_name(raw).map(|assembly| assembly.path.as_str())
+}
+
 /// Completion inside a string value of an `.asmdef` / `.asmref` document.
 ///
-/// Returns `None` when the document is neither an assembly definition nor reference, and
-/// `Some` with no entries when the cursor is not in a completable field.
-pub fn completion(kind: AsmdefKind, text: &str, offset: usize, project: &ProjectScan) -> Option<AsmCompletion> {
+/// Returns `None` when the cursor is not inside a completable field. Inside a field it returns
+/// `Some`, with no entries when the project has nothing to offer.
+pub fn completion(kind: AsmdefKind, text: &str, offset: usize, model: &UnityProjectModel) -> Option<AsmCompletion> {
     let offset = offset.min(text.len());
     let index = LineIndex::new(text);
-    let empty = || AsmCompletion { entries: Vec::new(), range: index.range(offset, offset) };
-    let lexed = lex(text);
-    let inspection = inspect_tokens(text, &lexed.tokens);
-    let Some((target, content_start, content_end)) = target_string(&lexed.tokens, text, offset) else {
-        return Some(empty());
-    };
-    let Some(field) = completion_field(kind, &lexed.tokens, target, text) else {
-        return Some(empty());
-    };
-    let prefix = text.get(content_start..offset.min(content_end).max(content_start)).unwrap_or_default();
-    let prefix = prefix.to_ascii_lowercase();
-    let range = index.range(content_start, content_end);
+    let target = target_string(text, offset)?;
+    let data = repaired_document(text, &target)?;
+    let mut path = Vec::new();
+    if !find_sentinel_path(&data, &mut path) {
+        return None;
+    }
+    let field = completion_field(kind, &path)?;
+    let content_end = target.content_end;
+    let prefix_end = offset.min(content_end).max(target.content_start);
+    let prefix = text.get(target.content_start..prefix_end).unwrap_or_default().to_ascii_lowercase();
+    let range = index.range(target.content_start, content_end);
     let mut entries = Vec::new();
+
     match field {
         CompletionField::Reference | CompletionField::References => {
-            let own_name = inspection.name.as_deref().map(str::trim);
-            let taken: HashSet<&str> = if field == CompletionField::References {
-                inspection
-                    .arrays
-                    .get("references")
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, index)| *index != target)
-                    .map(|(value, _)| value.as_str())
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            for name in project.assembly_names() {
-                if own_name == Some(name) || taken.contains(name) {
+            let own_name = (kind == AsmdefKind::Definition)
+                .then(|| data.get("name").and_then(serde_json::Value::as_str).map(str::trim))
+                .flatten()
+                .filter(|name| !name.is_empty());
+            let mut excluded: HashSet<String> = HashSet::new();
+            if field == CompletionField::References {
+                for raw in string_array(&data, "references") {
+                    if let Some(target) = resolved_target_name(model, raw) {
+                        excluded.insert(target.to_ascii_lowercase());
+                    }
+                    let raw = raw.trim().to_ascii_lowercase();
+                    if !raw.is_empty() {
+                        excluded.insert(raw);
+                    }
+                }
+            }
+            let mut assemblies: BTreeMap<String, &UnityAssembly> = BTreeMap::new();
+            for assembly in &model.assemblies {
+                let key = assembly.name.to_ascii_lowercase();
+                if own_name.is_some_and(|own| own.eq_ignore_ascii_case(&assembly.name)) {
                     continue;
                 }
-                if !prefix.is_empty() && !name.to_ascii_lowercase().starts_with(&prefix) {
+                if excluded.contains(&key) {
                     continue;
                 }
-                entries.push(CompletionEntry {
-                    label: name.to_owned(),
-                    kind: EntryKind::Assembly,
-                    detail: "Assembly definition",
-                    documentation: "Assembly definition in this project.",
-                });
+                assemblies.entry(key).or_insert(assembly);
+            }
+            let mut guid_labels = HashSet::new();
+            for (key, assembly) in assemblies {
+                if prefix.is_empty() || key.starts_with(&prefix) {
+                    entries.push(CompletionEntry {
+                        label: assembly.name.clone(),
+                        kind: EntryKind::Assembly,
+                        detail: "Assembly definition",
+                        documentation: "Assembly definition in this project.",
+                    });
+                }
+                if let Some(guid) = &assembly.guid {
+                    let label = format!("GUID:{}", guid.to_ascii_lowercase());
+                    let lower = label.to_ascii_lowercase();
+                    if (prefix.is_empty() || lower.starts_with(&prefix)) && guid_labels.insert(lower) {
+                        entries.push(CompletionEntry {
+                            label,
+                            kind: EntryKind::Assembly,
+                            detail: "Assembly definition GUID",
+                            documentation: "GUID reference to an assembly definition in this project.",
+                        });
+                    }
+                }
             }
         }
         CompletionField::IncludePlatforms | CompletionField::ExcludePlatforms => {
@@ -317,14 +413,7 @@ pub fn completion(kind: AsmdefKind, text: &str, offset: usize, project: &Project
                 CompletionField::IncludePlatforms => "includePlatforms",
                 _ => "excludePlatforms",
             };
-            let taken: HashSet<&str> = inspection
-                .arrays
-                .get(owner)
-                .into_iter()
-                .flatten()
-                .filter(|(_, index)| *index != target)
-                .map(|(value, _)| value.as_str())
-                .collect();
+            let taken: HashSet<&str> = string_array(&data, owner).into_iter().collect();
             for platform in PLATFORMS {
                 if taken.contains(platform) {
                     continue;
@@ -341,202 +430,150 @@ pub fn completion(kind: AsmdefKind, text: &str, offset: usize, project: &Project
             }
         }
     }
-    entries.sort_by_key(|entry| entry.label.to_ascii_lowercase());
+    entries.sort_by(|a, b| {
+        a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()).then_with(|| a.label.cmp(&b.label))
+    });
     Some(AsmCompletion { entries, range })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CompletionField {
-    References,
-    Reference,
-    IncludePlatforms,
-    ExcludePlatforms,
+struct Span {
+    start: usize,
+    end: usize,
 }
 
-fn completion_field(kind: AsmdefKind, tokens: &[Token], target: usize, text: &str) -> Option<CompletionField> {
-    let mut stack: Vec<Frame> = Vec::new();
-    for token in &tokens[..target.min(tokens.len())] {
-        advance(&mut stack, token, text);
+fn span_of(node: Node<'_>) -> Span {
+    Span { start: node.start_byte(), end: node.end_byte() }
+}
+
+fn json_tree(text: &str) -> Option<tree_sitter::Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_json::LANGUAGE.into()).ok()?;
+    parser.parse(text, None)
+}
+
+struct PairNode<'a> {
+    key: String,
+    key_span: Span,
+    value: Node<'a>,
+}
+
+fn decode_json_string(text: &str, node: Node<'_>) -> Option<String> {
+    let raw = text.get(node.byte_range())?;
+    serde_json::from_str::<String>(raw).ok()
+}
+
+fn find_object(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() == "object" {
+        return Some(node);
     }
-    let top = stack.last()?;
-    if !top.is_object {
-        if stack.len() != 2 || !stack[0].is_object {
-            return None;
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
         }
-        return match (kind, top.owner_key.as_deref()) {
-            (AsmdefKind::Definition, Some("references")) => Some(CompletionField::References),
-            (AsmdefKind::Definition, Some("includePlatforms")) => Some(CompletionField::IncludePlatforms),
-            (AsmdefKind::Definition, Some("excludePlatforms")) => Some(CompletionField::ExcludePlatforms),
+        if let Some(found) = find_object(child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn object_pairs<'a>(object: Node<'a>, text: &str) -> Vec<PairNode<'a>> {
+    let mut out = Vec::new();
+    let mut cursor = object.walk();
+    for child in object.named_children(&mut cursor) {
+        if child.kind() != "pair" {
+            continue;
+        }
+        let Some(key_node) = child.child_by_field_name("key") else { continue };
+        let Some(value) = child.child_by_field_name("value") else { continue };
+        let Some(key) = decode_json_string(text, key_node) else { continue };
+        out.push(PairNode { key, key_span: span_of(key_node), value });
+    }
+    out
+}
+
+fn member_pair<'a>(pairs: &'a [PairNode<'a>], key: &str) -> Option<&'a PairNode<'a>> {
+    pairs.iter().find(|pair| pair.key == key)
+}
+
+fn array_item_nodes<'a>(value: Node<'a>) -> Vec<Node<'a>> {
+    if value.kind() != "array" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = value.walk();
+    for child in value.named_children(&mut cursor) {
+        if matches!(child.kind(), "comment" | "ERROR") {
+            continue;
+        }
+        out.push(child);
+    }
+    out
+}
+
+fn root_span(tree: Option<&tree_sitter::Tree>) -> Span {
+    let Some(tree) = tree else { return Span { start: 0, end: 0 } };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .find(|child| child.kind() != "comment")
+        .map(span_of)
+        .unwrap_or_else(|| span_of(root))
+}
+
+fn model_path(path: &Path) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
             _ => None,
-        };
+        })
+        .collect();
+    if let Some(start) = parts.iter().rposition(|part| part == "Assets" || part == "Packages") {
+        return parts[start..].join("/");
     }
-    if stack.len() == 1 && top.expecting_value && top.current_key.as_deref() == Some("reference") {
-        return Some(CompletionField::Reference);
-    }
-    None
+    path.to_string_lossy().replace('\\', "/")
 }
 
-#[derive(Clone, Debug, Default)]
-struct Frame {
-    is_object: bool,
-    expecting_key: bool,
-    expecting_value: bool,
-    current_key: Option<String>,
-    owner_key: Option<String>,
-}
-
-#[derive(Default)]
-struct Inspection {
-    name: Option<String>,
-    arrays: HashMap<String, Vec<(String, usize)>>,
-}
-
-fn inspect_tokens(text: &str, tokens: &[Token]) -> Inspection {
-    let mut inspection = Inspection::default();
-    let mut stack: Vec<Frame> = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if let TokenKind::Str { closed } = token.kind
-            && let Some(value) = decode_string(text, token)
-        {
-            if let Some(top) = stack.last() {
-                if top.is_object && top.expecting_value && stack.len() == 1 {
-                    match top.current_key.as_deref() {
-                        Some("name") if inspection.name.is_none() => inspection.name = Some(value.clone()),
-                        Some("reference") => {}
-                        _ => {}
-                    }
-                } else if !top.is_object
-                    && stack.len() == 2
-                    && stack[0].is_object
-                    && let Some(owner) = top.owner_key.clone()
-                    && matches!(owner.as_str(), "references" | "includePlatforms" | "excludePlatforms")
-                {
-                    inspection.arrays.entry(owner).or_default().push((value, index));
-                }
-            }
-            let _ = closed;
-        }
-        advance(&mut stack, token, text);
-    }
-    inspection
-}
-
-fn advance(stack: &mut Vec<Frame>, token: &Token, text: &str) {
-    match token.kind {
-        TokenKind::LBrace => {
-            if let Some(top) = stack.last_mut()
-                && top.is_object
-                && top.expecting_value
-            {
-                top.expecting_value = false;
-            }
-            stack.push(Frame {
-                is_object: true,
-                expecting_key: true,
-                expecting_value: false,
-                current_key: None,
-                owner_key: None,
-            });
-        }
-        TokenKind::LBracket => {
-            let owner = stack.last_mut().and_then(|top| {
-                if top.is_object && top.expecting_value {
-                    top.expecting_value = false;
-                    top.current_key.clone()
-                } else {
-                    None
-                }
-            });
-            stack.push(Frame {
-                is_object: false,
-                expecting_key: false,
-                expecting_value: false,
-                current_key: None,
-                owner_key: owner,
-            });
-        }
-        TokenKind::RBrace | TokenKind::RBracket => {
-            stack.pop();
-        }
-        TokenKind::Colon => {
-            if let Some(top) = stack.last_mut()
-                && top.is_object
-            {
-                top.expecting_value = true;
-            }
-        }
-        TokenKind::Comma => {
-            if let Some(top) = stack.last_mut()
-                && top.is_object
-            {
-                top.expecting_key = true;
-                top.expecting_value = false;
-                top.current_key = None;
-            }
-        }
-        TokenKind::Str { .. } => {
-            let value = decode_string(text, token);
-            if let Some(top) = stack.last_mut() {
-                if top.is_object {
-                    if top.expecting_key {
-                        top.current_key = value;
-                        top.expecting_key = false;
-                        top.expecting_value = false;
-                    } else if top.expecting_value {
-                        top.expecting_value = false;
-                    }
-                }
-            }
-        }
-        TokenKind::Atom => {
-            if let Some(top) = stack.last_mut()
-                && top.is_object
-                && top.expecting_value
-            {
-                top.expecting_value = false;
-            }
-        }
-        TokenKind::Bad => {}
-    }
-}
-
-fn target_string(tokens: &[Token], text: &str, offset: usize) -> Option<(usize, usize, usize)> {
-    for (index, token) in tokens.iter().enumerate() {
-        if let TokenKind::Str { .. } = token.kind {
-            let (start, end) = string_bounds(token, text);
-            if offset >= token.span.start && offset <= end {
-                return Some((index, start, end));
-            }
-        }
-    }
-    None
-}
-
-fn string_bounds(token: &Token, text: &str) -> (usize, usize) {
-    let start = (token.span.start + 1).min(text.len());
-    let end = match token.kind {
-        TokenKind::Str { closed: true } => token.span.end.saturating_sub(1).min(text.len()),
-        _ => token.span.end.min(text.len()),
-    };
-    (start.min(end), end)
+fn same_path(a: &str, b: &str) -> bool {
+    a == b || a.eq_ignore_ascii_case(b)
 }
 
 /// Structural, reference and cross-project diagnostics for an `.asmdef` / `.asmref` document.
-pub fn diagnostics(kind: AsmdefKind, path: &Path, text: &str, project: &ProjectScan) -> Vec<Diagnostic> {
+pub fn diagnostics(kind: AsmdefKind, path: &Path, text: &str, model: &UnityProjectModel) -> Vec<Diagnostic> {
     let index = LineIndex::new(text);
-    let root = match parse_document(text) {
+    let value: serde_json::Value = match serde_json::from_str(&jsonc::strip(text)) {
         Ok(value) => value,
-        Err(failure) => {
-            return vec![diagnostic(
-                &index,
-                failure.span,
-                Severity::Error,
-                format!("Invalid JSON: {}", failure.message),
-            )];
+        Err(error) => {
+            let line = error.line().saturating_sub(1) as u32;
+            let col = error.column().saturating_sub(1) as u32;
+            let pos = Pos::new(line, col);
+            return vec![Diagnostic {
+                range: Range::new(pos, pos),
+                severity: Severity::Error,
+                message: format!("Invalid JSON: {error}"),
+                source: Some(SOURCE.into()),
+                code: None,
+                unnecessary: false,
+                deprecated: false,
+                server: Some(SOURCE.into()),
+            }];
         }
     };
-    let root_span = root.span;
-    let JsonKind::Object(members) = root.kind else {
+    let tree = json_tree(text);
+    let pairs = tree
+        .as_ref()
+        .and_then(|tree| find_object(tree.root_node()))
+        .map(|object| object_pairs(object, text))
+        .unwrap_or_default();
+    let root_span = root_span(tree.as_ref());
+    let missing_span = Span {
+        start: root_span.start,
+        end: (root_span.start + 1).min(root_span.end.max(root_span.start + 1)).min(text.len()),
+    };
+    let serde_json::Value::Object(object) = &value else {
         return vec![diagnostic(
             &index,
             root_span,
@@ -549,110 +586,119 @@ pub fn diagnostics(kind: AsmdefKind, path: &Path, text: &str, project: &ProjectS
         AsmdefKind::Definition => ASMDEF_FIELDS,
         AsmdefKind::Reference => ASMREF_FIELDS,
     };
-    for member in &members {
-        if !known.contains(&member.key.as_str()) {
+    for key in object.keys() {
+        if !known.contains(&key.as_str()) {
+            let span = member_pair(&pairs, key).map(|pair| pair.key_span).unwrap_or(root_span);
             out.push(diagnostic(
                 &index,
-                member.key_span,
+                span,
                 Severity::Warning,
-                format!("Unknown field \"{}\" in {}", member.key, document_name(kind)),
+                format!("Unknown field \"{key}\" in {}", document_name(kind)),
             ));
         }
     }
-    let missing_span = Span { start: root_span.start, end: (root_span.start + 1).min(root_span.end) };
     match kind {
         AsmdefKind::Definition => {
-            validate_definition(&index, &members, missing_span, path, project, &mut out);
+            validate_definition(&index, text, object, &pairs, missing_span, root_span, path, model, &mut out);
         }
         AsmdefKind::Reference => {
-            validate_reference(&index, &members, missing_span, path, project, &mut out);
+            validate_reference(&index, object, &pairs, missing_span, root_span, path, model, &mut out);
         }
     }
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_definition(
     index: &LineIndex,
-    members: &[JsonMember],
+    text: &str,
+    object: &serde_json::Map<String, serde_json::Value>,
+    pairs: &[PairNode<'_>],
     missing_span: Span,
+    root_span: Span,
     path: &Path,
-    project: &ProjectScan,
+    model: &UnityProjectModel,
     out: &mut Vec<Diagnostic>,
 ) {
-    let name_member = member(members, "name");
-    let (own_name, name_value_span) = match name_member {
+    let own_name = match object.get("name") {
         None => {
             out.push(diagnostic(index, missing_span, Severity::Error, "Missing required field \"name\"".into()));
-            (None, missing_span)
+            None
         }
-        Some(member) => {
-            let span = member.value.span;
-            match &member.value.kind {
-                JsonKind::String(name) if !name.trim().is_empty() => (Some(name.clone()), span),
-                JsonKind::String(_) => {
+        Some(value) => {
+            let span = member_pair(pairs, "name").map(|pair| span_of(pair.value)).unwrap_or(root_span);
+            match value {
+                serde_json::Value::String(name) if !name.trim().is_empty() => Some(name.trim().to_owned()),
+                serde_json::Value::String(_) => {
                     out.push(diagnostic(index, span, Severity::Error, "Field \"name\" must not be empty".into()));
-                    (None, span)
+                    None
                 }
                 _ => {
                     out.push(diagnostic(index, span, Severity::Error, "Field \"name\" must be a string".into()));
-                    (None, span)
+                    None
                 }
             }
         }
     };
-    check_string(index, members, "rootNamespace", out);
-    let references = check_string_array(index, members, "references", out);
-    check_string_array(index, members, "includePlatforms", out);
-    check_string_array(index, members, "excludePlatforms", out);
-    check_string_array(index, members, "precompiledReferences", out);
-    check_string_array(index, members, "defineConstraints", out);
+    check_string(index, object, pairs, "rootNamespace", root_span, out);
+    let references = check_string_array(index, object, pairs, "references", root_span, out);
+    check_string_array(index, object, pairs, "includePlatforms", root_span, out);
+    check_string_array(index, object, pairs, "excludePlatforms", root_span, out);
+    check_string_array(index, object, pairs, "precompiledReferences", root_span, out);
+    check_string_array(index, object, pairs, "defineConstraints", root_span, out);
     for field in ["allowUnsafeCode", "overrideReferences", "autoReferenced", "noEngineReferences"] {
-        check_bool(index, members, field, out);
+        check_bool(index, object, pairs, field, root_span, out);
     }
-    check_version_defines(index, members, out);
+    check_version_defines(index, text, object, pairs, root_span, out);
 
+    let current_path = model_path(path);
     let mut seen = HashSet::new();
     for (value, span) in references {
         if !seen.insert(value.clone()) {
             out.push(diagnostic(index, span, Severity::Warning, format!("Duplicate reference \"{value}\"")));
         }
-        check_reference_value(index, &value, span, own_name.as_deref(), path, project, out);
+        check_reference_value(index, &value, span, own_name.as_deref(), &current_path, model, out);
     }
     if let Some(own_name) = &own_name {
-        let others: Vec<&Path> =
-            project.definition_paths(own_name).into_iter().filter(|other| !same_path(other, path)).collect();
+        let others: Vec<&UnityAssembly> = model
+            .assemblies_named(own_name)
+            .into_iter()
+            .filter(|assembly| !same_path(&assembly.path, &current_path))
+            .collect();
         if let Some(other) = others.first() {
+            let span = member_pair(pairs, "name").map(|pair| span_of(pair.value)).unwrap_or(missing_span);
             out.push(diagnostic(
                 index,
-                name_value_span,
+                span,
                 Severity::Error,
-                format!("Duplicate assembly name \"{own_name}\" is also defined in {}", other.display()),
+                format!("Duplicate assembly name \"{own_name}\" is also defined in {}", other.path),
             ));
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_reference(
     index: &LineIndex,
-    members: &[JsonMember],
+    object: &serde_json::Map<String, serde_json::Value>,
+    pairs: &[PairNode<'_>],
     missing_span: Span,
+    root_span: Span,
     path: &Path,
-    project: &ProjectScan,
+    model: &UnityProjectModel,
     out: &mut Vec<Diagnostic>,
 ) {
-    let reference = member(members, "reference");
-    let (value, span) = match reference {
-        None => {
-            out.push(diagnostic(index, missing_span, Severity::Error, "Missing required field \"reference\"".into()));
-            return;
-        }
-        Some(member) => (&member.value.kind, member.value.span),
+    let Some(value) = object.get("reference") else {
+        out.push(diagnostic(index, missing_span, Severity::Error, "Missing required field \"reference\"".into()));
+        return;
     };
+    let span = member_pair(pairs, "reference").map(|pair| span_of(pair.value)).unwrap_or(root_span);
     match value {
-        JsonKind::String(reference) if !reference.trim().is_empty() => {
-            check_reference_value(index, reference, span, None, path, project, out);
+        serde_json::Value::String(reference) if !reference.trim().is_empty() => {
+            let current_path = model_path(path);
+            check_reference_value(index, reference, span, None, &current_path, model, out);
         }
-        JsonKind::String(_) => {
+        serde_json::Value::String(_) => {
             out.push(diagnostic(index, span, Severity::Error, "Field \"reference\" must not be empty".into()));
         }
         _ => {
@@ -661,72 +707,50 @@ fn validate_reference(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_reference_value(
     index: &LineIndex,
     value: &str,
     span: Span,
     own_name: Option<&str>,
-    path: &Path,
-    project: &ProjectScan,
+    current_path: &str,
+    model: &UnityProjectModel,
     out: &mut Vec<Diagnostic>,
 ) {
     if let Some(guid) = guid_suffix(value) {
-        let guid = guid.trim();
         if !is_guid(guid) {
             out.push(diagnostic(index, span, Severity::Error, format!("Invalid GUID reference \"{value}\"")));
             return;
         }
-        match project.guid_path(guid) {
-            Some(target) if same_path(target, path) => {
+        if let Some(target_path) = resolved_target_path(model, value) {
+            if same_path(target_path, current_path) {
                 out.push(diagnostic(
                     index,
                     span,
                     Severity::Error,
                     format!("Self-reference: assembly references itself via \"{value}\""),
                 ));
+                return;
             }
-            Some(_) => {}
-            None => {
+            let resolved = model.assembly_by_guid(guid).is_some()
+                || model.asmref_by_guid(guid).is_some_and(|asmref| asmref.reference.resolved);
+            if !resolved {
                 out.push(diagnostic(index, span, Severity::Warning, format!("Unknown assembly reference \"{value}\"")));
             }
+            return;
         }
+        out.push(diagnostic(index, span, Severity::Warning, format!("Unknown assembly reference \"{value}\"")));
         return;
     }
-    if own_name.is_some_and(|name| name == value) {
+    if own_name.is_some_and(|name| name.eq_ignore_ascii_case(value.trim())) {
         out.push(diagnostic(
             index,
             span,
             Severity::Error,
             format!("Self-reference: assembly \"{value}\" references itself"),
         ));
-    } else if !project.is_known_name(value) && !is_builtin_assembly(value) {
+    } else if model.assembly_by_name(value).is_none() && !is_builtin_assembly(value.trim()) {
         out.push(diagnostic(index, span, Severity::Warning, format!("Unknown assembly reference \"{value}\"")));
-    }
-}
-
-fn guid_suffix(value: &str) -> Option<&str> {
-    value.get(..5).filter(|prefix| prefix.eq_ignore_ascii_case("GUID:")).map(|_| &value[5..])
-}
-
-fn is_builtin_assembly(value: &str) -> bool {
-    value == "UnityEngine"
-        || value.starts_with("UnityEngine.")
-        || value == "UnityEditor"
-        || value.starts_with("UnityEditor.")
-        || value.starts_with("Assembly-CSharp")
-        || value == "mscorlib"
-        || value == "netstandard"
-        || value == "System"
-        || value.starts_with("System.")
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    match (dunce::canonicalize(a), dunce::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
     }
 }
 
@@ -737,95 +761,122 @@ fn document_name(kind: AsmdefKind) -> &'static str {
     }
 }
 
-fn member<'a>(members: &'a [JsonMember], key: &str) -> Option<&'a JsonMember> {
-    members.iter().find(|member| member.key == key)
-}
-
-fn check_string(index: &LineIndex, members: &[JsonMember], key: &str, out: &mut Vec<Diagnostic>) {
-    if let Some(member) = member(members, key)
-        && !matches!(member.value.kind, JsonKind::String(_))
+fn check_string(
+    index: &LineIndex,
+    object: &serde_json::Map<String, serde_json::Value>,
+    pairs: &[PairNode<'_>],
+    key: &str,
+    root_span: Span,
+    out: &mut Vec<Diagnostic>,
+) {
+    if let Some(value) = object.get(key)
+        && !value.is_string()
     {
-        out.push(diagnostic(index, member.value.span, Severity::Error, format!("Field \"{key}\" must be a string")));
+        let span = member_pair(pairs, key).map(|pair| span_of(pair.value)).unwrap_or(root_span);
+        out.push(diagnostic(index, span, Severity::Error, format!("Field \"{key}\" must be a string")));
     }
 }
 
-fn check_bool(index: &LineIndex, members: &[JsonMember], key: &str, out: &mut Vec<Diagnostic>) {
-    if let Some(member) = member(members, key)
-        && !matches!(member.value.kind, JsonKind::Bool)
+fn check_bool(
+    index: &LineIndex,
+    object: &serde_json::Map<String, serde_json::Value>,
+    pairs: &[PairNode<'_>],
+    key: &str,
+    root_span: Span,
+    out: &mut Vec<Diagnostic>,
+) {
+    if let Some(value) = object.get(key)
+        && !value.is_boolean()
     {
-        out.push(diagnostic(index, member.value.span, Severity::Error, format!("Field \"{key}\" must be a boolean")));
+        let span = member_pair(pairs, key).map(|pair| span_of(pair.value)).unwrap_or(root_span);
+        out.push(diagnostic(index, span, Severity::Error, format!("Field \"{key}\" must be a boolean")));
     }
 }
 
 fn check_string_array(
     index: &LineIndex,
-    members: &[JsonMember],
+    object: &serde_json::Map<String, serde_json::Value>,
+    pairs: &[PairNode<'_>],
     key: &str,
+    root_span: Span,
     out: &mut Vec<Diagnostic>,
 ) -> Vec<(String, Span)> {
-    let Some(member) = member(members, key) else { return Vec::new() };
-    let JsonKind::Array(items) = &member.value.kind else {
-        out.push(diagnostic(
-            index,
-            member.value.span,
-            Severity::Error,
-            format!("Field \"{key}\" must be an array of strings"),
-        ));
+    let Some(value) = object.get(key) else { return Vec::new() };
+    let pair = member_pair(pairs, key);
+    let fallback = pair.map(|pair| span_of(pair.value)).unwrap_or(root_span);
+    let serde_json::Value::Array(items) = value else {
+        out.push(diagnostic(index, fallback, Severity::Error, format!("Field \"{key}\" must be an array of strings")));
         return Vec::new();
     };
+    let nodes = pair.map(|pair| array_item_nodes(pair.value)).unwrap_or_default();
     let mut values = Vec::new();
-    for item in items {
-        match &item.kind {
-            JsonKind::String(value) => values.push((value.clone(), item.span)),
-            _ => out.push(diagnostic(
-                index,
-                item.span,
-                Severity::Error,
-                format!("Field \"{key}\" entries must be strings"),
-            )),
+    for (i, item) in items.iter().enumerate() {
+        let span = nodes.get(i).map(|node| span_of(*node)).unwrap_or(fallback);
+        match item {
+            serde_json::Value::String(value) => values.push((value.clone(), span)),
+            _ => out.push(diagnostic(index, span, Severity::Error, format!("Field \"{key}\" entries must be strings"))),
         }
     }
     values
 }
 
-fn check_version_defines(index: &LineIndex, members: &[JsonMember], out: &mut Vec<Diagnostic>) {
-    let Some(member_def) = member(members, "versionDefines") else { return };
-    let JsonKind::Array(items) = &member_def.value.kind else {
+fn check_version_defines(
+    index: &LineIndex,
+    text: &str,
+    object: &serde_json::Map<String, serde_json::Value>,
+    pairs: &[PairNode<'_>],
+    root_span: Span,
+    out: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = object.get("versionDefines") else { return };
+    let pair = member_pair(pairs, "versionDefines");
+    let fallback = pair.map(|pair| span_of(pair.value)).unwrap_or(root_span);
+    let serde_json::Value::Array(items) = value else {
         out.push(diagnostic(
             index,
-            member_def.value.span,
+            fallback,
             Severity::Error,
             "Field \"versionDefines\" must be an array of objects".into(),
         ));
         return;
     };
-    for item in items {
-        let JsonKind::Object(fields) = &item.kind else {
+    let nodes = pair.map(|pair| array_item_nodes(pair.value)).unwrap_or_default();
+    for (i, item) in items.iter().enumerate() {
+        let item_span = nodes.get(i).map(|node| span_of(*node)).unwrap_or(fallback);
+        let serde_json::Value::Object(fields) = item else {
             out.push(diagnostic(
                 index,
-                item.span,
+                item_span,
                 Severity::Error,
                 "Field \"versionDefines\" entries must be objects".into(),
             ));
             continue;
         };
-        for field in fields {
-            if !matches!(field.key.as_str(), "name" | "expression" | "define") {
+        let nested = nodes
+            .get(i)
+            .copied()
+            .filter(|node| node.kind() == "object")
+            .map(|node| object_pairs(node, text))
+            .unwrap_or_default();
+        for key in fields.keys() {
+            if !matches!(key.as_str(), "name" | "expression" | "define") {
+                let span = member_pair(&nested, key).map(|pair| pair.key_span).unwrap_or(item_span);
                 out.push(diagnostic(
                     index,
-                    field.key_span,
+                    span,
                     Severity::Warning,
-                    format!("Unknown field \"{}\" in versionDefine", field.key),
+                    format!("Unknown field \"{key}\" in versionDefine"),
                 ));
             }
         }
         for field in ["name", "expression", "define"] {
-            if let Some(field_member) = member(fields, field)
-                && !matches!(field_member.value.kind, JsonKind::String(_))
+            if let Some(value) = fields.get(field)
+                && !value.is_string()
             {
+                let span = member_pair(&nested, field).map(|pair| span_of(pair.value)).unwrap_or(item_span);
                 out.push(diagnostic(
                     index,
-                    field_member.value.span,
+                    span,
                     Severity::Error,
                     format!("Field \"{field}\" in versionDefine must be a string"),
                 ));
@@ -847,354 +898,40 @@ fn diagnostic(index: &LineIndex, span: Span, severity: Severity, message: String
     }
 }
 
-// ---------------------------------------------------------------- JSONC lexer and parser
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Span {
-    start: usize,
-    end: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokenKind {
-    LBrace,
-    RBrace,
-    LBracket,
-    RBracket,
-    Colon,
-    Comma,
-    Str { closed: bool },
-    Atom,
-    Bad,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Token {
-    kind: TokenKind,
-    span: Span,
-}
-
-struct Lexed {
-    tokens: Vec<Token>,
-    issue: Option<ParseFailure>,
-}
-
-#[derive(Clone, Debug)]
-struct ParseFailure {
-    span: Span,
-    message: String,
-}
-
-fn lex(text: &str) -> Lexed {
-    let bytes = text.as_bytes();
-    let mut tokens = Vec::new();
-    let mut issue = None;
-    let mut i = if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
-    while i < bytes.len() {
-        let b = bytes[i];
-        match b {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                let start = i;
-                i += 2;
-                match find_pair(bytes, i, b'*', b'/') {
-                    Some(end) => i = end + 2,
-                    None => {
-                        set_issue(&mut issue, Span { start, end: bytes.len() }, "Unterminated block comment");
-                        i = bytes.len();
-                    }
-                }
-            }
-            b'{' => push_punct(&mut tokens, TokenKind::LBrace, &mut i, bytes),
-            b'}' => push_punct(&mut tokens, TokenKind::RBrace, &mut i, bytes),
-            b'[' => push_punct(&mut tokens, TokenKind::LBracket, &mut i, bytes),
-            b']' => push_punct(&mut tokens, TokenKind::RBracket, &mut i, bytes),
-            b':' => push_punct(&mut tokens, TokenKind::Colon, &mut i, bytes),
-            b',' => push_punct(&mut tokens, TokenKind::Comma, &mut i, bytes),
-            b'"' => {
-                let start = i;
-                i += 1;
-                let mut closed = false;
-                while i < bytes.len() {
-                    match bytes[i] {
-                        b'\\' => {
-                            i += 1;
-                            if i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
-                                i += 1;
-                            }
-                        }
-                        b'"' => {
-                            i += 1;
-                            closed = true;
-                            break;
-                        }
-                        b'\n' | b'\r' => break,
-                        _ => i += 1,
-                    }
-                }
-                if !closed {
-                    set_issue(&mut issue, Span { start, end: i }, "Unterminated string");
-                }
-                tokens.push(Token { kind: TokenKind::Str { closed }, span: Span { start, end: i } });
-            }
-            b'0'..=b'9' | b'-' | b'a'..=b'z' | b'A'..=b'Z' => {
-                let start = i;
-                while i < bytes.len()
-                    && !matches!(
-                        bytes[i],
-                        b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}' | b'[' | b']' | b':' | b',' | b'"' | b'/'
-                    )
-                {
-                    i += 1;
-                }
-                tokens.push(Token { kind: TokenKind::Atom, span: Span { start, end: i } });
-            }
-            _ => {
-                let start = i;
-                let len = text[i..].chars().next().map_or(1, char::len_utf8);
-                i += len;
-                set_issue(&mut issue, Span { start, end: i }, "Unexpected character");
-                tokens.push(Token { kind: TokenKind::Bad, span: Span { start, end: i } });
-            }
-        }
-    }
-    Lexed { tokens, issue }
-}
-
-fn set_issue(issue: &mut Option<ParseFailure>, span: Span, message: &str) {
-    if issue.is_none() {
-        *issue = Some(ParseFailure { span, message: message.to_owned() });
-    }
-}
-
-fn push_punct(tokens: &mut Vec<Token>, kind: TokenKind, i: &mut usize, _bytes: &[u8]) {
-    let start = *i;
-    *i += 1;
-    tokens.push(Token { kind, span: Span { start, end: *i } });
-}
-
-fn find_pair(bytes: &[u8], from: usize, first: u8, second: u8) -> Option<usize> {
-    bytes
-        .get(from..)?
-        .windows(2)
-        .position(|window| window[0] == first && window[1] == second)
-        .map(|offset| from + offset)
-}
-
-fn decode_string(text: &str, token: &Token) -> Option<String> {
-    if !matches!(token.kind, TokenKind::Str { closed: true }) {
-        return None;
-    }
-    let raw = text.get(token.span.start..token.span.end)?;
-    serde_json::from_str::<String>(raw).ok()
-}
-
-#[derive(Clone, Debug)]
-enum JsonKind {
-    Object(Vec<JsonMember>),
-    Array(Vec<JsonValue>),
-    String(String),
-    Bool,
-    Null,
-    Number,
-}
-
-#[derive(Clone, Debug)]
-struct JsonValue {
-    kind: JsonKind,
-    span: Span,
-}
-
-#[derive(Clone, Debug)]
-struct JsonMember {
-    key: String,
-    key_span: Span,
-    value: JsonValue,
-}
-
-fn parse_document(text: &str) -> Result<JsonValue, ParseFailure> {
-    let lexed = lex(text);
-    if let Some(issue) = lexed.issue {
-        return Err(issue);
-    }
-    let mut parser = Parser { tokens: &lexed.tokens, at: 0, text };
-    if parser.tokens.is_empty() {
-        return Err(ParseFailure { span: Span { start: 0, end: 0 }, message: "Expected a JSON value".into() });
-    }
-    let value = parser.value()?;
-    if let Some(token) = parser.peek() {
-        return Err(ParseFailure { span: token.span, message: "Unexpected content after JSON value".into() });
-    }
-    Ok(value)
-}
-
-struct Parser<'a> {
-    tokens: &'a [Token],
-    at: usize,
-    text: &'a str,
-}
-
-impl Parser<'_> {
-    fn peek(&self) -> Option<Token> {
-        self.tokens.get(self.at).copied()
-    }
-
-    fn bump(&mut self) -> Option<Token> {
-        let token = self.peek();
-        if token.is_some() {
-            self.at += 1;
-        }
-        token
-    }
-
-    fn value(&mut self) -> Result<JsonValue, ParseFailure> {
-        let Some(token) = self.bump() else {
-            return Err(self.eof("Expected a JSON value"));
-        };
-        match token.kind {
-            TokenKind::LBrace => self.object(token.span),
-            TokenKind::LBracket => self.array(token.span),
-            TokenKind::Str { closed: true } => {
-                let raw = self.text.get(token.span.start..token.span.end).unwrap_or_default();
-                let value: String = serde_json::from_str(raw)
-                    .map_err(|error| ParseFailure { span: token.span, message: format!("Invalid string: {error}") })?;
-                Ok(JsonValue { kind: JsonKind::String(value), span: token.span })
-            }
-            TokenKind::Str { closed: false } => {
-                Err(ParseFailure { span: token.span, message: "Unterminated string".into() })
-            }
-            TokenKind::Atom => {
-                let raw = self.text.get(token.span.start..token.span.end).unwrap_or_default();
-                let parsed: serde_json::Value = serde_json::from_str(raw)
-                    .map_err(|_| ParseFailure { span: token.span, message: format!("Invalid value `{raw}`") })?;
-                let kind = match parsed {
-                    serde_json::Value::Bool(_) => JsonKind::Bool,
-                    serde_json::Value::Null => JsonKind::Null,
-                    serde_json::Value::Number(_) => JsonKind::Number,
-                    _ => JsonKind::Number,
-                };
-                Ok(JsonValue { kind, span: token.span })
-            }
-            _ => Err(ParseFailure { span: token.span, message: "Expected a JSON value".into() }),
-        }
-    }
-
-    fn object(&mut self, open: Span) -> Result<JsonValue, ParseFailure> {
-        let mut members = Vec::new();
-        if matches!(self.peek().map(|token| token.kind), Some(TokenKind::RBrace)) {
-            let close = self.bump().expect("peeked token").span;
-            return Ok(JsonValue { kind: JsonKind::Object(members), span: Span { start: open.start, end: close.end } });
-        }
-        loop {
-            let Some(key_token) = self.bump() else {
-                return Err(self.eof("Unterminated object"));
-            };
-            if !matches!(key_token.kind, TokenKind::Str { closed: true }) {
-                return Err(ParseFailure { span: key_token.span, message: "Expected a field name".into() });
-            }
-            let raw = self.text.get(key_token.span.start..key_token.span.end).unwrap_or_default();
-            let key: String = serde_json::from_str(raw)
-                .map_err(|error| ParseFailure { span: key_token.span, message: format!("Invalid string: {error}") })?;
-            let Some(colon) = self.bump() else {
-                return Err(self.eof("Expected ':' after field name"));
-            };
-            if colon.kind != TokenKind::Colon {
-                return Err(ParseFailure { span: colon.span, message: "Expected ':' after field name".into() });
-            }
-            let value = self.value()?;
-            members.push(JsonMember { key, key_span: key_token.span, value });
-            let Some(next) = self.bump() else {
-                return Err(self.eof("Unterminated object"));
-            };
-            match next.kind {
-                TokenKind::RBrace => {
-                    return Ok(JsonValue {
-                        kind: JsonKind::Object(members),
-                        span: Span { start: open.start, end: next.span.end },
-                    });
-                }
-                TokenKind::Comma => {
-                    if matches!(self.peek().map(|token| token.kind), Some(TokenKind::RBrace)) {
-                        let close = self.bump().expect("peeked token").span;
-                        return Ok(JsonValue {
-                            kind: JsonKind::Object(members),
-                            span: Span { start: open.start, end: close.end },
-                        });
-                    }
-                }
-                _ => {
-                    return Err(ParseFailure {
-                        span: next.span,
-                        message: "Expected ',' or '}' after field value".into(),
-                    });
-                }
-            }
-        }
-    }
-
-    fn array(&mut self, open: Span) -> Result<JsonValue, ParseFailure> {
-        let mut items = Vec::new();
-        if matches!(self.peek().map(|token| token.kind), Some(TokenKind::RBracket)) {
-            let close = self.bump().expect("peeked token").span;
-            return Ok(JsonValue { kind: JsonKind::Array(items), span: Span { start: open.start, end: close.end } });
-        }
-        loop {
-            let value = self.value()?;
-            items.push(value);
-            let Some(next) = self.bump() else {
-                return Err(self.eof("Unterminated array"));
-            };
-            match next.kind {
-                TokenKind::RBracket => {
-                    return Ok(JsonValue {
-                        kind: JsonKind::Array(items),
-                        span: Span { start: open.start, end: next.span.end },
-                    });
-                }
-                TokenKind::Comma => {
-                    if matches!(self.peek().map(|token| token.kind), Some(TokenKind::RBracket)) {
-                        let close = self.bump().expect("peeked token").span;
-                        return Ok(JsonValue {
-                            kind: JsonKind::Array(items),
-                            span: Span { start: open.start, end: close.end },
-                        });
-                    }
-                }
-                _ => {
-                    return Err(ParseFailure {
-                        span: next.span,
-                        message: "Expected ',' or ']' after array item".into(),
-                    });
-                }
-            }
-        }
-    }
-
-    fn eof(&self, message: &str) -> ParseFailure {
-        let end = self.text.len();
-        ParseFailure { span: Span { start: end, end }, message: message.to_owned() }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ide_core::CancellationToken;
+    use ide_unity::model::{UnityDiagnostic, load};
+
+    const GAME_GUID: &str = "11111111111111111111111111111111";
+    const KIT_GUID: &str = "22222222222222222222222222222222";
+    const SELF_GUID: &str = "33333333333333333333333333333333";
 
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
-    fn fixture() -> (tempfile::TempDir, ProjectScan) {
+    fn meta(guid: &str) -> String {
+        format!("fileFormatVersion: 2\nguid: {guid}\n")
+    }
+
+    fn project(root: &Path) {
+        write(&root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.1f1\n");
+        std::fs::create_dir_all(root.join("Packages")).unwrap();
+    }
+
+    fn load_model(root: &Path) -> UnityProjectModel {
+        load(root, &[], &CancellationToken::new()).unwrap()
+    }
+
+    fn fixture() -> (tempfile::TempDir, UnityProjectModel) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
+        project(root);
         write(&root.join("Assets/Scripts/Self.asmdef"), r#"{"name":"Self"}"#);
+        write(&root.join("Assets/Scripts/Self.asmdef.meta"), &meta(SELF_GUID));
         write(
             &root.join("Assets/Scripts/Game.asmdef"),
             r#"{
@@ -1204,11 +941,11 @@ mod tests {
                 "includePlatforms": ["Editor", ],
             }"#,
         );
+        write(&root.join("Assets/Scripts/Game.asmdef.meta"), &meta(GAME_GUID));
         write(&root.join("Assets/Scripts/Kit.asmdef"), r#"{"name":"Kit"}"#);
-        let meta = format!("fileFormatVersion: 2\nguid: {}\n", "11111111111111111111111111111111");
-        write(&root.join("Assets/Scripts/Game.asmdef.meta"), &meta);
-        let scan = ProjectScan::scan(root);
-        (temp, scan)
+        write(&root.join("Assets/Scripts/Kit.asmdef.meta"), &meta(KIT_GUID));
+        let model = load_model(root);
+        (temp, model)
     }
 
     fn labels(completion: &AsmCompletion) -> Vec<String> {
@@ -1216,59 +953,80 @@ mod tests {
     }
 
     #[test]
-    fn scans_assembly_names_and_meta_guids() {
-        let (temp, scan) = fixture();
-        assert_eq!(scan.assembly_names(), ["Game", "Kit", "Self"]);
-        assert_eq!(scan.definition_paths("Game"), vec![temp.path().join("Assets/Scripts/Game.asmdef")]);
-        assert_eq!(
-            scan.guid_path("11111111111111111111111111111111"),
-            Some(temp.path().join("Assets/Scripts/Game.asmdef").as_path())
-        );
+    fn model_exposes_assembly_names_and_meta_guids() {
+        let (_temp, model) = fixture();
+        assert_eq!(model.assembly_by_guid(GAME_GUID).map(|a| a.name.as_str()), Some("Game"));
+        assert_eq!(model.assembly_by_guid(KIT_GUID).map(|a| a.name.as_str()), Some("Kit"));
+        assert_eq!(model.assembly_by_name("kit").map(|a| a.name.as_str()), Some("Kit"));
+        assert!(model.assembly_by_name("Missing").is_none());
     }
 
     #[test]
-    fn completes_references_without_self_or_duplicates() {
-        let (_temp, scan) = fixture();
+    fn completes_references_with_names_and_guids_without_self_or_duplicates() {
+        let (_temp, model) = fixture();
         let text = r#"{"name":"Game","references":["Self",""]}"#;
         let offset = text.find(r#"""]}"#).unwrap() + 1;
-        let list = completion(AsmdefKind::Definition, text, offset, &scan).unwrap();
-        assert_eq!(labels(&list), ["Kit"]);
+        let list = completion(AsmdefKind::Definition, text, offset, &model).unwrap();
+        assert_eq!(
+            list.entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
+            [format!("GUID:{KIT_GUID}"), "Kit".into(),]
+        );
         assert_eq!(list.range.start, ide_core::Pos::new(0, 37));
         assert_eq!(list.range.end, ide_core::Pos::new(0, 37));
 
+        // An assembly referenced by GUID is not suggested again by name (or GUID).
+        let text = format!(r#"{{"name":"Game","references":["GUID:{KIT_GUID}",""]}}"#);
+        let offset = text.rfind(r#"""]"#).unwrap() + 1;
+        let list = completion(AsmdefKind::Definition, &text, offset, &model).unwrap();
+        let found = labels(&list);
+        assert!(found.contains(&"Self".to_string()), "{found:?}");
+        assert!(found.contains(&format!("GUID:{SELF_GUID}")), "{found:?}");
+        assert!(!found.contains(&"Kit".to_string()), "{found:?}");
+        assert!(!found.contains(&format!("GUID:{KIT_GUID}")), "{found:?}");
+        assert!(!found.contains(&"Game".to_string()), "{found:?}");
+        assert!(!found.contains(&format!("GUID:{GAME_GUID}")), "{found:?}");
+
         // The scalar reference in an .asmref completes project assemblies (no self name exists).
         let asmref = r#"{"reference":"Ga"}"#;
-        let list = completion(AsmdefKind::Reference, asmref, asmref.len() - 3, &scan).unwrap();
+        let offset = asmref.find("Ga").unwrap() + 2;
+        let list = completion(AsmdefKind::Reference, asmref, offset, &model).unwrap();
         assert_eq!(labels(&list), ["Game"]);
+
+        // Empty prefix in an .asmref offers both names and GUID references.
+        let asmref = r#"{"reference":""}"#;
+        let list = completion(AsmdefKind::Reference, asmref, asmref.len() - 2, &model).unwrap();
+        let found = labels(&list);
+        assert!(found.contains(&"Game".to_string()), "{found:?}");
+        assert!(found.contains(&format!("GUID:{GAME_GUID}")), "{found:?}");
 
         // Prefix filtering is case-insensitive.
         let text = r#"{"name":"Game","references":["k"]}"#;
         let offset = text.find("k").unwrap() + 1;
-        let list = completion(AsmdefKind::Definition, text, offset, &scan).unwrap();
+        let list = completion(AsmdefKind::Definition, text, offset, &model).unwrap();
         assert_eq!(labels(&list), ["Kit"]);
     }
 
     #[test]
     fn completes_platforms_without_repeating_existing_values() {
-        let (_temp, scan) = fixture();
+        let (_temp, model) = fixture();
         let text = r#"{"name":"Game","includePlatforms":["Editor","An"]}"#;
         let offset = text.find("An").unwrap() + 2;
-        let list = completion(AsmdefKind::Definition, text, offset, &scan).unwrap();
+        let list = completion(AsmdefKind::Definition, text, offset, &model).unwrap();
         assert_eq!(labels(&list), ["Android"]);
         assert_eq!(list.entries[0].kind, EntryKind::Platform);
 
         let text = r#"{"name":"Game","excludePlatforms":[""]}"#;
         let offset = text.find(r#"[""]"#).unwrap() + 2;
-        let list = completion(AsmdefKind::Definition, text, offset, &scan).unwrap();
+        let list = completion(AsmdefKind::Definition, text, offset, &model).unwrap();
         assert!(labels(&list).contains(&"iOS".to_string()));
         assert!(labels(&list).contains(&"WebGL".to_string()));
     }
 
     #[test]
     fn completes_unterminated_strings_and_jsonc_with_bom() {
-        let (_temp, scan) = fixture();
+        let (_temp, model) = fixture();
         let text = "\u{feff}{\"name\":\"Game\",\"references\":[\"Ki";
-        let list = completion(AsmdefKind::Definition, text, text.len(), &scan).unwrap();
+        let list = completion(AsmdefKind::Definition, text, text.len(), &model).unwrap();
         assert_eq!(labels(&list), ["Kit"]);
         let range = list.range;
         assert_eq!(range.end, ide_core::Pos::new(0, text.encode_utf16().count() as u32));
@@ -1276,66 +1034,74 @@ mod tests {
 
     #[test]
     fn completion_context_ignores_other_fields_and_nested_values() {
-        let (_temp, scan) = fixture();
+        let (_temp, model) = fixture();
         let text = r#"{"name":"Ga","references":[""]}"#;
         let offset = text.find("\"Ga\"").unwrap() + 3;
-        assert!(completion(AsmdefKind::Definition, text, offset, &scan).unwrap().entries.is_empty());
+        assert!(completion(AsmdefKind::Definition, text, offset, &model).is_none());
 
         let text = r#"{"name":"Game","versionDefines":[{"name":""}]}"#;
         let offset = text.rfind("\"\"").unwrap() + 1;
-        assert!(completion(AsmdefKind::Definition, text, offset, &scan).unwrap().entries.is_empty());
+        assert!(completion(AsmdefKind::Definition, text, offset, &model).is_none());
     }
 
     #[test]
     fn reports_invalid_json_and_root() {
-        let (_temp, scan) = fixture();
+        let (_temp, model) = fixture();
         let path = Path::new("/p/Assets/Bad.asmdef");
-        let items = diagnostics(AsmdefKind::Definition, path, "{\"name\":}", &scan);
+        let items = diagnostics(AsmdefKind::Definition, path, "{\"name\":}", &model);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].severity, Severity::Error);
         assert!(items[0].message.contains("Invalid JSON"));
 
-        let items = diagnostics(AsmdefKind::Definition, path, "[]", &scan);
+        let items = diagnostics(AsmdefKind::Definition, path, "[]", &model);
         assert_eq!(items.len(), 1);
         assert!(items[0].message.contains("JSON object"));
     }
 
     #[test]
     fn reports_missing_name_unknown_fields_and_bad_types() {
-        let (_temp, scan) = fixture();
+        let (_temp, model) = fixture();
         let path = Path::new("/p/Assets/A.asmdef");
-        let items = diagnostics(AsmdefKind::Definition, path, r#"{"rootNamespace": 3, "bogus": true}"#, &scan);
+        let text = r#"{"rootNamespace": 3, "bogus": true, "allowUnsafeCode": "yes", "includePlatforms": "Editor", "versionDefines": [{"name": 1, "extra": "x"}]}"#;
+        let items = diagnostics(AsmdefKind::Definition, path, text, &model);
         let messages: Vec<&str> = items.iter().map(|item| item.message.as_str()).collect();
         assert!(messages.iter().any(|m| m.contains("Missing required field \"name\"")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("Unknown field \"bogus\"")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("\"rootNamespace\" must be a string")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("\"allowUnsafeCode\" must be a boolean")), "{messages:?}");
+        assert!(
+            messages.iter().any(|m| m.contains("\"includePlatforms\" must be an array of strings")),
+            "{messages:?}"
+        );
+        assert!(messages.iter().any(|m| m.contains("Unknown field \"extra\" in versionDefine")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("\"name\" in versionDefine must be a string")), "{messages:?}");
 
-        let items = diagnostics(AsmdefKind::Reference, path, r#"{"reference":"Game","extra":1}"#, &scan);
+        let items = diagnostics(AsmdefKind::Reference, path, r#"{"reference":"Game","extra":1}"#, &model);
         let messages: Vec<&str> = items.iter().map(|item| item.message.as_str()).collect();
         assert!(messages.iter().any(|m| m.contains("Unknown field \"extra\"")), "{messages:?}");
         assert!(!messages.iter().any(|m| m.contains("Unknown assembly reference")), "{messages:?}");
 
-        let items = diagnostics(AsmdefKind::Reference, path, r#"{}"#, &scan);
+        let items = diagnostics(AsmdefKind::Reference, path, r#"{}"#, &model);
         assert!(items.iter().any(|item| item.message.contains("Missing required field \"reference\"")));
     }
 
     #[test]
     fn reports_self_unknown_and_duplicate_references() {
-        let (temp, scan) = fixture();
+        let (temp, model) = fixture();
         let path = &temp.path().join("Assets/Scripts/Self.asmdef");
         let text = r#"{
             "name": "Self",
             "references": ["Self", "Missing", "Kit", "Kit"]
         }"#;
-        let items = diagnostics(AsmdefKind::Definition, path, text, &scan);
+        let items = diagnostics(AsmdefKind::Definition, path, text, &model);
         let messages: Vec<&str> = items.iter().map(|item| item.message.as_str()).collect();
         assert!(messages.iter().any(|m| m.contains("Self-reference") && m.contains("Self")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("Unknown assembly reference \"Missing\"")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("Duplicate reference \"Kit\"")), "{messages:?}");
 
         let game = temp.path().join("Assets/Scripts/Game.asmdef");
-        let text = r#"{"name":"Game","references":["GUID:11111111111111111111111111111111"]}"#;
-        let items = diagnostics(AsmdefKind::Definition, &game, text, &scan);
+        let text = format!(r#"{{"name":"Game","references":["GUID:{GAME_GUID}"]}}"#);
+        let items = diagnostics(AsmdefKind::Definition, &game, &text, &model);
         let messages: Vec<&str> = items.iter().map(|item| item.message.as_str()).collect();
         assert!(
             messages.iter().any(|m| m.contains("Self-reference") && m.contains("GUID:")),
@@ -1343,34 +1109,74 @@ mod tests {
         );
 
         let text = r#"{"name":"Game","references":["GUID:ffffffffffffffffffffffffffffffff"]}"#;
-        let items = diagnostics(AsmdefKind::Definition, &game, text, &scan);
+        let items = diagnostics(AsmdefKind::Definition, &game, text, &model);
         assert!(items.iter().any(|item| item.message.contains("Unknown assembly reference")));
+
+        let text = r#"{"name":"Game","references":["GUID:nope"]}"#;
+        let items = diagnostics(AsmdefKind::Definition, &game, text, &model);
+        assert!(items.iter().any(|item| item.message.contains("Invalid GUID reference")));
+    }
+
+    #[test]
+    fn resolves_asmref_guids_and_rejects_unresolved_chains() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        project(root);
+        let core = "44444444444444444444444444444444";
+        let shared = "55555555555555555555555555555555";
+        let loop_guid = "66666666666666666666666666666666";
+        write(&root.join("Assets/Core/Core.asmdef"), r#"{"name":"Core"}"#);
+        write(&root.join("Assets/Core/Core.asmdef.meta"), &meta(core));
+        write(&root.join("Assets/Shared/Shared.asmref"), &format!(r#"{{"reference":"GUID:{core}"}}"#));
+        write(&root.join("Assets/Shared/Shared.asmref.meta"), &meta(shared));
+        write(&root.join("Assets/Loop/Loop.asmref"), &format!(r#"{{"reference":"GUID:{loop_guid}"}}"#));
+        write(&root.join("Assets/Loop/Loop.asmref.meta"), &meta(loop_guid));
+        write(
+            &root.join("Assets/User/User.asmdef"),
+            &format!(r#"{{"name":"User","references":["GUID:{shared}","GUID:{loop_guid}"]}}"#),
+        );
+        let model = load_model(root);
+        assert!(model.diagnostics.contains(&UnityDiagnostic::UnresolvedReference {
+            path: "Assets/Loop/Loop.asmref".into(),
+            reference: format!("GUID:{loop_guid}"),
+        }));
+        let user = root.join("Assets/User/User.asmdef");
+        let text = format!(r#"{{"name":"User","references":["GUID:{shared}","GUID:{loop_guid}"]}}"#);
+        let items = diagnostics(AsmdefKind::Definition, &user, &text, &model);
+        let messages: Vec<&str> = items.iter().map(|item| item.message.as_str()).collect();
+        let loop_reference = format!("Unknown assembly reference \"GUID:{loop_guid}\"");
+        let shared_reference = format!("Unknown assembly reference \"GUID:{shared}\"");
+        assert!(messages.iter().any(|m| m.contains(&loop_reference)), "{messages:?}");
+        assert!(!messages.iter().any(|m| m.contains(&shared_reference)), "{messages:?}");
+        assert!(!messages.iter().any(|m| m.contains("Self-reference")), "{messages:?}");
     }
 
     #[test]
     fn reports_duplicate_assembly_names_across_the_project() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
+        project(root);
         let first = root.join("Assets/A.asmdef");
         let second = root.join("Assets/B.asmdef");
         write(&first, r#"{"name":"Shared"}"#);
         write(&second, r#"{"name":"Shared"}"#);
-        let scan = ProjectScan::scan(root);
-        let first_items = diagnostics(AsmdefKind::Definition, &first, r#"{"name":"Shared"}"#, &scan);
+        let model = load_model(root);
+        let first_items = diagnostics(AsmdefKind::Definition, &first, r#"{"name":"Shared"}"#, &model);
         assert!(
             first_items.iter().any(|item| item.message.contains("Duplicate assembly name \"Shared\"")),
             "{first_items:?}"
         );
-        let second_items = diagnostics(AsmdefKind::Definition, &second, r#"{"name":"Shared"}"#, &scan);
+        let second_items = diagnostics(AsmdefKind::Definition, &second, r#"{"name":"Shared"}"#, &model);
         assert!(second_items.iter().any(|item| item.message.contains("Duplicate assembly name \"Shared\"")));
+        assert!(model.diagnostics.iter().any(|d| matches!(d, UnityDiagnostic::DuplicateAssemblyName { .. })));
     }
 
     #[test]
     fn accepts_comments_trailing_commas_and_known_fields() {
-        let (temp, scan) = fixture();
+        let (temp, model) = fixture();
         let path = temp.path().join("Assets/Scripts/Game.asmdef");
         let text = std::fs::read_to_string(&path).unwrap();
-        let items = diagnostics(AsmdefKind::Definition, &path, &text, &scan);
+        let items = diagnostics(AsmdefKind::Definition, &path, &text, &model);
         assert!(items.is_empty(), "{items:?}");
     }
 

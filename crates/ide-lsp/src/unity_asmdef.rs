@@ -1,13 +1,15 @@
 //! Built-in completion and diagnostics for Unity `.asmdef` / `.asmref` files.
 //!
 //! The JSON language server handles the schema, but project-aware assembly names,
-//! platform names and cross-file diagnostics come from a scan of the Unity project.
-//! The scan is cached and refreshed whenever the workspace revision changes.
+//! `GUID:<guid>` references, platform names and cross-file diagnostics come from the
+//! shared Unity project model. The model is cached and refreshed when the workspace
+//! revision (or project exclusions) change.
 
 use crate::LspManager;
 use crate::types::{CompletionItem, CompletionKind, CompletionList, Markup};
 use ide_core::ServerId;
 use ide_language::unity_asmdef::{self as language, EntryKind};
+use ide_unity::model::UnityProjectModel;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -19,26 +21,33 @@ const BUILTIN_SERVER: ServerId = ServerId(0);
 pub(crate) struct Cache {
     revision: u64,
     root: Option<PathBuf>,
-    scan: Option<Arc<language::ProjectScan>>,
+    excluded: Vec<String>,
+    model: Option<Arc<UnityProjectModel>>,
 }
 
 impl Cache {
-    fn scan(&mut self, root: &Path, revision: u64) -> Arc<language::ProjectScan> {
+    fn model(&mut self, root: &Path, excluded: Vec<String>, revision: u64) -> Arc<UnityProjectModel> {
         if self.revision == revision
             && self.root.as_deref() == Some(root)
-            && let Some(scan) = &self.scan
+            && self.excluded == excluded
+            && let Some(model) = &self.model
         {
-            return scan.clone();
+            return model.clone();
         }
-        let scan = Arc::new(language::ProjectScan::scan(root));
+        let cancel = ide_core::CancellationToken::new();
+        let Ok(model) = ide_unity::model::load(root, &excluded, &cancel) else {
+            return Arc::new(UnityProjectModel::default());
+        };
+        let model = Arc::new(model);
         self.revision = revision;
         self.root = Some(root.to_path_buf());
-        self.scan = Some(scan.clone());
-        scan
+        self.excluded = excluded;
+        self.model = Some(model.clone());
+        model
     }
 }
 
-/// Whether `path` is a file (or directory) whose change can affect the assembly scan.
+/// Whether `path` is a file (or directory) whose change can affect the assembly model.
 pub(crate) fn is_project_file_change(path: &Path) -> bool {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some(ext) => matches!(ext.to_ascii_lowercase().as_str(), "asmdef" | "asmref" | "meta"),
@@ -56,10 +65,11 @@ impl LspManager {
         self.project_root.clone()
     }
 
-    pub(crate) fn asmdef_scan(&self, path: &Path) -> Arc<language::ProjectScan> {
+    pub(crate) fn asmdef_model(&self, path: &Path) -> Arc<UnityProjectModel> {
         let root = self.asmdef_project_root(path);
+        let excluded = self.excludes_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
         let revision = self.workspace_revision.load(Ordering::Acquire);
-        self.asmdef_cache.lock().scan(&root, revision)
+        self.asmdef_cache.lock().model(&root, excluded, revision)
     }
 
     pub(crate) fn bump_workspace_revision(&self) {
@@ -69,8 +79,8 @@ impl LspManager {
     /// Publishes the built-in diagnostics for an open `.asmdef` / `.asmref` document.
     pub(crate) fn publish_asmdef_diagnostics(&self, path: &Path, text: &str) {
         let Some(kind) = language::kind_for_path(path) else { return };
-        let project = self.asmdef_scan(path);
-        let items = language::diagnostics(kind, path, text, &project);
+        let model = self.asmdef_model(path);
+        let items = language::diagnostics(kind, path, text, &model);
         self.asmdef_diagnostics.lock().insert(path.to_path_buf(), items.clone());
         self.sink.emit(ide_core::IdeEvent::Diagnostics { path: path.into(), source: language::SOURCE.into(), items });
     }
@@ -115,8 +125,8 @@ impl LspManager {
     /// Project-aware completion for `.asmdef` / `.asmref` values, if the file is one.
     pub(crate) fn asmdef_completion(&self, path: &Path, text: &str, offset: usize) -> Option<CompletionList> {
         let kind = language::kind_for_path(path)?;
-        let project = self.asmdef_scan(path);
-        let result = language::completion(kind, text, offset, &project)?;
+        let model = self.asmdef_model(path);
+        let result = language::completion(kind, text, offset, &model)?;
         let items = result
             .entries
             .into_iter()
