@@ -378,6 +378,8 @@ export function runAnythingProviderList(): RunAnythingProvider[] {
 export interface DebugRunSession {
   id: number;
   configId: string | null;
+  /** The configuration as it was launched (for Flutter, on its device). */
+  config?: RunConfig;
   name: string;
   startedAt: number;
   /** Set while the session shuts down after Stop. */
