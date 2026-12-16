@@ -738,8 +738,12 @@ const pathOfDoc = (doc: DocId) =>
 function install() {
   wasEnabled = enabled();
   offGlobal = [
-    // Answers given while the server loaded may have missed usages, never invented them.
-    onServerSettled(usagesMayHaveCome),
+    // Answers given while the server loaded may have missed usages, never invented them; and a pass
+    // that failed with no server ready left no verdict to drop, so every editor is checked again.
+    onServerSettled(() => {
+      usagesMayHaveCome();
+      recheck();
+    }),
     onEditorEvent((e) => {
       switch (e.type) {
         case "docOpened":
