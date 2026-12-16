@@ -316,7 +316,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Type is never used",
     group: "C#",
     description:
-      "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Types a framework finds by itself (controllers, middleware, hosted services, handlers, test classes, entry points), partial and static types, types marked [UsedImplicitly] or [PublicAPI] and names used in Razor or XAML files are left out.",
+      "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Left out, as code may use them without a reference: public and protected types of class libraries, types with attributes (serialization, reflection, [UsedImplicitly], [PublicAPI]), types a framework finds by itself (controllers, middleware, hosted services, handlers, Unity components, test classes, entry points), partial and static types, and names mentioned in string literals or in Razor, XAML, JSON, XML or config files.",
     defaultLevel: "warning",
   },
   {

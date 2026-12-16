@@ -1,4 +1,4 @@
-import { Text } from "@codemirror/state";
+import { ChangeSet, Text } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import type { Location, References } from "@/bindings";
 import {
@@ -10,9 +10,12 @@ import {
 import type { OutlineItem, SymbolKind } from "@/platform/ipc";
 import {
   PathViews,
-  candidates,
+  attributeNames,
+  isApplicationProject,
   outside,
   referencesVerdict,
+  stringMention,
+  touched,
   typeDeclarations,
   unusedDiagnostic,
   usedImplicitly,
@@ -98,6 +101,56 @@ class Plain : IDisposable
 {
     public void Invoke(string name) { }
 }
+
+[Serializable]
+class Snapshot { }
+
+[DataContract, UsedImplicitly]
+class Combined { }
+
+/// <summary>Found by name.</summary>
+[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)]
+class Plugin { }
+
+[Obsolete("Use Color"), DebuggerDisplay("{Name}")]
+class Legacy { }
+
+class Player : MonoBehaviour { }
+
+class GameSettings : ScriptableObject { }
+
+class QualifiedTests
+{
+    [Xunit.Fact]
+    public void Works() { }
+}
+
+class TraitTests
+{
+    [Trait("Category", "Slow"), Fact]
+    public void Works() { }
+}
+
+class Payload
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+}
+
+class Indexed
+{
+    public int First(int[] values) => values[0];
+}
+
+internal class Hidden
+{
+    public class Nested { }
+}
+
+public class Shown
+{
+    private protected class Guarded { }
+}
 `;
 
 const text = Text.of(SOURCE.split("\n"));
@@ -158,6 +211,16 @@ const classes = [
   ["class AuditAttribute", "AuditAttribute"],
   ["class RequestTiming", "RequestTiming"],
   ["class Plain", "Plain"],
+  ["[Serializable]", "Snapshot"],
+  ["[DataContract, UsedImplicitly]", "Combined"],
+  ["/// <summary>Found by name.", "Plugin"],
+  ['[Obsolete("Use Color")', "Legacy"],
+  ["class Player", "Player"],
+  ["class GameSettings", "GameSettings"],
+  ["class QualifiedTests", "QualifiedTests"],
+  ["class TraitTests", "TraitTests"],
+  ["class Payload", "Payload"],
+  ["class Indexed", "Indexed"],
 ] as const;
 
 const declarations = typeDeclarations(
@@ -165,6 +228,8 @@ const declarations = typeDeclarations(
     ...classes.map(([header, name]) => item(header, name, "class")),
     item("public class Outer", "Outer", "class", [item("public sealed class Inner", "Inner", "class")]),
     item("enum Color", "Color", "enum"),
+    item("internal class Hidden", "Hidden", "class", [item("public class Nested", "Nested", "class")]),
+    item("public class Shown", "Shown", "class", [item("private protected class Guarded", "Guarded", "class")]),
   ],
   text,
 );
@@ -179,9 +244,30 @@ function references(locations: Location[], incomplete: References["incomplete"] 
 }
 
 describe("unused C# types", () => {
+  const checked = (library: boolean) =>
+    declarations.filter((d) => !usedImplicitly(d, text, library)).map((d) => d.name);
+
   it("checks an ordinary type, and the types a framework or the author marks as used are left alone", () => {
-    const checked = declarations.filter((d) => !usedImplicitly(d, text)).map((d) => d.name);
-    expect(checked).toEqual(["CouponIssueActionService", "Plain", "Outer", "Inner", "Color"]);
+    expect(checked(false)).toEqual([
+      "CouponIssueActionService",
+      "Plain",
+      "Legacy",
+      "Indexed",
+      "Outer",
+      "Inner",
+      "Color",
+      "Hidden",
+      "Nested",
+      "Shown",
+      "Guarded",
+    ]);
+  });
+
+  it("leaves alone the public and protected types of a class library, which code outside may use", () => {
+    expect(checked(true)).toEqual(["Plain", "Legacy", "Indexed", "Color", "Hidden", "Nested", "Guarded"]);
+    expect(declaration("Inner").exported).toBe(true);
+    expect(declaration("Nested").exported).toBe(false);
+    expect(declaration("Guarded").exported).toBe(false);
   });
 
   it("leaves alone types found by assembly scanning and DI conventions", () => {
@@ -202,24 +288,59 @@ describe("unused C# types", () => {
       "IndexModel",
       "TimingMiddleware",
       "AuditAttribute",
+      "Player",
+      "GameSettings",
     ])
-      expect(usedImplicitly(declaration(name), text), name).toBe(true);
+      expect(usedImplicitly(declaration(name), text, false), name).toBe(true);
   });
 
-  it("checks public and nested types, a class library's included, unless marked [PublicAPI]", () => {
-    expect(candidates(declarations, text).map((d) => d.name)).toEqual([
-      "CouponIssueActionService",
-      "Plain",
-      "Outer",
-      "Inner",
-      "Color",
-    ]);
-    expect(usedImplicitly(declaration("ForOtherSolutions"), text)).toBe(true);
+  it("leaves alone types with serialization, reflection or any attribute that is not just descriptive", () => {
+    for (const name of ["Marked", "ForOtherSolutions", "Orders", "Snapshot", "Combined", "Plugin"])
+      expect(usedImplicitly(declaration(name), text, false), name).toBe(true);
+    expect(usedImplicitly(declaration("Legacy"), text, false)).toBe(false);
+  });
+
+  it("leaves alone test classes and serialized types, whatever form their member attributes take", () => {
+    for (const name of ["OrderTests", "QualifiedTests", "TraitTests", "Payload"])
+      expect(usedImplicitly(declaration(name), text, false), name).toBe(true);
+    // An indexer is no attribute.
+    expect(usedImplicitly(declaration("Indexed"), text, false)).toBe(false);
+  });
+
+  it("reads attribute names in lists, with namespaces, targets, arguments and the Attribute suffix", () => {
+    expect(attributeNames("[Serializable, Xunit.Fact]")).toEqual(["Serializable", "Fact"]);
+    expect(
+      attributeNames("[type: global::JetBrains.Annotations.UsedImplicitlyAttribute(ImplicitUseKindFlags.Access)]"),
+    ).toEqual(["UsedImplicitly"]);
+    expect(attributeNames('[Trait("a, b", "c"), InlineData(new[] { 1, 2 })]')).toEqual(["Trait", "InlineData"]);
+    expect(attributeNames("[Attribute]")).toEqual(["Attribute"]);
+  });
+
+  it("tells applications and test projects from libraries", () => {
+    expect(isApplicationProject("<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>")).toBe(
+      true,
+    );
+    expect(isApplicationProject('<Project Sdk="Microsoft.NET.Sdk.Web"></Project>')).toBe(true);
+    expect(
+      isApplicationProject(
+        '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.0.0" /></ItemGroup>',
+      ),
+    ).toBe(true);
+    expect(isApplicationProject('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup /></Project>')).toBe(false);
+    expect(isApplicationProject('<Project Sdk="Microsoft.NET.Sdk.Razor"></Project>')).toBe(false);
+  });
+
+  it("finds a type named in a C# string literal, not in its own declaration", () => {
+    const mention = new RegExp(stringMention("Plugin"));
+    expect(mention.test('var type = Type.GetType("App.Plugins.Plugin, App");')).toBe(true);
+    expect(mention.test('Activator.CreateInstance("App", "Plugin")')).toBe(true);
+    expect(mention.test("class Plugin { }")).toBe(false);
+    expect(mention.test('var p = "PluginHost";')).toBe(false);
   });
 
   it("treats a class with InvokeAsync(HttpContext) as conventional middleware, not any Invoke", () => {
-    expect(usedImplicitly(declaration("RequestTiming"), text)).toBe(true);
-    expect(usedImplicitly(declaration("Plain"), text)).toBe(false);
+    expect(usedImplicitly(declaration("RequestTiming"), text, false)).toBe(true);
+    expect(usedImplicitly(declaration("Plain"), text, false)).toBe(false);
   });
 
   it("reads the header up to the body, attributes included", () => {
@@ -255,6 +376,36 @@ describe("unused C# types", () => {
     expect(applyProfile({}, CSHARP_UNUSED_TYPES_PRODUCER, items)).toEqual(items);
     const off = { [CSHARP_UNUSED_TYPES_INSPECTION]: { enabled: false } };
     expect(applyProfile(off, CSHARP_UNUSED_TYPES_PRODUCER, items)).toEqual([]);
+  });
+});
+
+describe("incremental checks", () => {
+  const before = Text.of(["class A", "{", "    // a note", "    Order order;", "}"]);
+  const change = (from: number, to: number, insert: string) => {
+    const changes = ChangeSet.of([{ from, to, insert }], before.length);
+    return touched(before, changes.apply(before), changes);
+  };
+  const at = (s: string) => before.toString().indexOf(s);
+
+  it("an edit in a comment touches only the words on its line, which name no type", () => {
+    const t = change(at("note"), at("note") + 4, "remark");
+    expect([...t.names].sort()).toEqual(["a", "note", "remark"]);
+    expect(t.farReaching).toBe(false);
+  });
+
+  it("an edit next to a usage touches its name, before and after", () => {
+    expect(change(at("Order"), at("Order") + 5, "Invoice").names).toEqual(new Set(["Order", "order", "Invoice"]));
+    // Finishing an identifier: the inserted letter alone names nothing.
+    const t = change(at("Order") + 5, at("Order") + 5, "s");
+    expect(t.names.has("Orders")).toBe(true);
+    expect(t.names.has("Order")).toBe(true);
+  });
+
+  it("a block comment, a using or a directive can reveal usages on other lines", () => {
+    expect(change(at("    // a"), at("    // a"), "/*").farReaching).toBe(true);
+    expect(change(0, 0, "using App.Orders;\n").farReaching).toBe(true);
+    expect(change(0, 0, "#if DEBUG\n").farReaching).toBe(true);
+    expect(change(at("note"), at("note"), "x").farReaching).toBe(false);
   });
 });
 
