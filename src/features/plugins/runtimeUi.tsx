@@ -964,10 +964,11 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openDiff":
       try {
-        const { diff, fileName } = e;
+        const { diff, fileName, at } = e;
         openPluginDiffRequest(
           {
             ...diff,
+            at: at ?? undefined,
             leftLabel: diff.leftLabel ?? undefined,
             rightLabel: diff.rightLabel ?? undefined,
             title: diff.title ?? undefined,

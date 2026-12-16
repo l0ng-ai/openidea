@@ -243,6 +243,8 @@ struct State {
     closed_web_tabs: Vec<(String, String)>,
     tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
+    /// `open_file_diff_at`: index into `diffs`, line and side.
+    diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
     review_diffs: Vec<(crate::FileDiff, String, String, crate::DiffReview)>,
     review_replies: Vec<(String, Result<crate::DiffReview, String>)>,
     revision_comparisons: Vec<RevisionComparison>,
@@ -1176,6 +1178,11 @@ impl MockHost {
     /// Diffs the plugin opened (`open_diff` sides are always `Some`), with their file names.
     pub fn opened_diffs(&self) -> Vec<(crate::FileDiff, Option<String>)> {
         self.state.borrow().diffs.clone()
+    }
+
+    /// Where `open_file_diff_at` scrolled each diff: its index in [`opened_diffs`](Self::opened_diffs), the line and side.
+    pub fn opened_diff_positions(&self) -> Vec<(usize, u32, crate::ReviewSide)> {
+        self.state.borrow().diff_positions.clone()
     }
 
     /// Terminals the plugin opened.
@@ -4253,6 +4260,16 @@ pub mod current {
         with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
         Ok(())
     }
+    pub fn open_file_diff_at(
+        diff: &crate::FileDiff,
+        file_name: Option<&str>,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        open_file_diff(diff, file_name)?;
+        with(|s| s.diff_positions.push((s.diffs.len() - 1, line, side)));
+        Ok(())
+    }
     fn validate_diff_sides(diff: &crate::FileDiff) -> Result<(), Error> {
         let sides = [&diff.left, &diff.right];
         if sides.iter().all(|s| s.is_none()) || sides.into_iter().flatten().any(|s| s.contains('\0')) {
@@ -5159,6 +5176,19 @@ mod tests {
         assert_eq!(diffs[0], (added, Some("src/new.rs".into())));
         assert_eq!((diffs[1].0.left.as_deref(), diffs[1].0.right.as_deref()), (Some("a"), Some("b")));
         assert_eq!(diffs.len(), 2);
+    }
+
+    #[test]
+    fn a_file_diff_can_open_at_a_line() {
+        let mock = MockHost::install();
+        let diff = crate::FileDiff { left: Some("a\n".into()), right: Some("b\n".into()), ..Default::default() };
+        host::open_file_diff_at(&diff, Some("src/lib.rs"), 41, crate::ReviewSide::Right).unwrap();
+        assert_eq!(mock.opened_diffs(), vec![(diff, Some("src/lib.rs".into()))]);
+        assert_eq!(mock.opened_diff_positions(), vec![(0, 41, crate::ReviewSide::Right)]);
+        assert!(matches!(
+            host::open_file_diff_at(&crate::FileDiff::default(), None, 0, crate::ReviewSide::Left),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]

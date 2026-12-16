@@ -50,6 +50,14 @@ pub struct FileDiff {
     pub title: Option<String>,
 }
 
+/// Where `open-file-diff-at` scrolls the diff viewer (API 1.24): a zero-based line of one side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffPosition {
+    pub line: u32,
+    pub side: ReviewSide,
+}
+
 /// Validate plugin UI text against the host’s UTF-16 length limit.
 pub fn validate_label(value: &str, max: usize) -> Result<(), HostError> {
     if value.is_empty() || value.encode_utf16().count() > max || value.chars().any(char::is_control) {
