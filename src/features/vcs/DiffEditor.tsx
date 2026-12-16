@@ -819,11 +819,11 @@ function TwoPaneDiff({
   );
 
   // Refresh: the host reads a revision pane's document again (no repository event may have come),
-  // the other sides reload here.
-  const refresh = () => {
+  // then the other sides reload here, through the ref: the diff may have moved on meanwhile.
+  const refresh = async () => {
     if ((left.type === "rev" && attached?.a) || (right.type === "rev" && attached?.b))
-      void call(commands.vcsRefreshRevisionDocuments()).catch(() => {});
-    return reload();
+      await call(commands.vcsRefreshRevisionDocuments()).catch(() => {});
+    await reloadRef.current();
   };
 
   // Initial load and reload whenever repository state changes (staging, commits…).

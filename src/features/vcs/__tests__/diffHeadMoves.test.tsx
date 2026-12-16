@@ -10,6 +10,9 @@ let working = "";
 const textAt = (rev: string) => commits[rev === "HEAD" ? head : rev] ?? "";
 /** The base texts the include-in-commit gutter compared the working copy with. */
 const hunkBases: string[] = [];
+/** The host's answer to a Refresh, while a test holds it back. */
+let hostAnswer: Promise<void> | null = null;
+let probes = 0;
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -18,7 +21,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...real,
     commands: {
       ...real.commands,
-      fsProbe: () => ok({ size: 8, binary: false, tooLarge: false }),
+      fsProbe: () => {
+        probes++;
+        return ok({ size: 8, binary: false, tooLarge: false });
+      },
       vcsFileAt: (_path: string, rev: string) => ok(textAt(rev)),
       vcsFileMode: () => ok("100644"),
       vcsStagedText: () => ok({ text: textAt(":0"), version: textAt(":0") }),
@@ -26,7 +32,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         hunkBases.push(base);
         return Promise.resolve([]);
       },
-      vcsRefreshRevisionDocuments: () => {
+      vcsRefreshRevisionDocuments: async () => {
+        await hostAnswer;
         hostRefresh();
         return ok(null);
       },
@@ -120,6 +127,7 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
   beforeEach(() => {
     localStorage.clear();
     hunkBases.length = 0;
+    hostAnswer = null;
     for (const id of Object.keys(commits)) delete commits[id];
     head = "c1";
     backend = createMemoryBackend();
@@ -251,6 +259,40 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
 
     await waitFor(() => expect(leftText()).toBe("one\ntwo\n"));
     await waitFor(() => expect(counter()).toContain("Contents are identical"));
+  });
+
+  it("Refresh reloads the sides only after a slow host has read the revision", async () => {
+    start("one\n", "one\ntwo\n");
+    render(<DiffEditor input={diff("split")} />);
+    await waitFor(() => expect(leftText()).toBe("one\n"));
+    await waitFor(() => expect(counter()).toContain("1 difference"));
+    let answer = () => {};
+    hostAnswer = new Promise((resolve) => (answer = resolve));
+    const loaded = probes;
+
+    commitOutside("one\ntwo\n");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+    const reloadedEarly = probes - loaded;
+    await act(async () => answer());
+
+    await waitFor(() => expect(leftText()).toBe("one\ntwo\n"));
+    await waitFor(() => expect(counter()).toContain("Contents are identical"));
+    expect(reloadedEarly).toBe(0);
+    await waitFor(() => expect(probes).toBeGreaterThan(loaded));
+  });
+
+  it("Refresh still reloads the sides when the host cannot read the revision", async () => {
+    start("one\n", "one\ntwo\n");
+    render(<DiffEditor input={diff("split")} />);
+    await waitFor(() => expect(counter()).toContain("1 difference"));
+    hostAnswer = Promise.reject(new Error("no project"));
+    const loaded = probes;
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(probes).toBeGreaterThan(loaded));
+    expect(leftText()).toBe("one\n");
   });
 
   it("the include-in-commit gutter compares with the new HEAD", async () => {
