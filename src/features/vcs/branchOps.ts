@@ -40,6 +40,7 @@ import {
 } from "./ops";
 import {
   beginGitWork,
+  freezeLocalChanges,
   conflictedFiles,
   currentRepo,
   currentRepoRoot,
@@ -169,7 +170,12 @@ async function performCheckout(
     choose,
     async (opts) =>
       useProject.getState().project === project
-        ? { checkout: await call(commands.vcsCheckout(repo, rev, false, opts, batch?.id ?? null)), result: true }
+        ? {
+            checkout: await withChangesAside(opts.mode === "smart", () =>
+              call(commands.vcsCheckout(repo, rev, false, opts, batch?.id ?? null)),
+            ),
+            result: true,
+          }
         : undefined,
     !batch,
   );
@@ -668,6 +674,20 @@ export async function openMergeConflicts(root: string | null, project: ProjectIn
   if (conflictedFiles().length) void executeAction("vcs.resolveConflicts", session ? { mergeRepo: root } : undefined);
 }
 
+/**
+ * Runs a Git operation that may put the local changes aside (stash or shelve, then restore them):
+ * the Changes view and the change lists keep them meanwhile, as IDEA freezes its change list, so a
+ * status read mid-operation cannot drop files from their lists before they come back.
+ */
+async function withChangesAside<T>(aside: boolean, fn: () => Promise<T>): Promise<T> {
+  const thaw = aside ? freezeLocalChanges() : null;
+  try {
+    return await fn();
+  } finally {
+    thaw?.();
+  }
+}
+
 /** The full ref of a branch, so a tag of the same name isn't taken instead. */
 export function branchRef(name: string, remote: boolean): string {
   return remote ? `refs/remotes/${name}` : `refs/heads/${name}`;
@@ -679,11 +699,15 @@ async function performMerge(ref: string, title: string, repo: string | null, bat
   let smart = false;
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- merge retries carry the smart flag and batch id decided by earlier attempts
-    const outcome = await runOp(title, () => call(commands.vcsMerge(repo, ref, batch?.id ?? null, smart)), {
-      refresh: false,
-      errorActions: conflictActions,
-      onError: batch ? undefined : openConflictsInstead,
-    });
+    const outcome = await runOp(
+      title,
+      () => withChangesAside(smart, () => call(commands.vcsMerge(repo, ref, batch?.id ?? null, smart))),
+      {
+        refresh: false,
+        errorActions: conflictActions,
+        onError: batch ? undefined : openConflictsInstead,
+      },
+    );
     if (!outcome || outcome.kind !== "localChanges") return outcome?.kind;
     // oxlint-disable-next-line no-await-in-loop -- the local-changes confirmation decides whether the merge is retried
     const mode = await choose(root, outcome.files, !smart);
@@ -772,11 +796,15 @@ export async function rebaseOnto(branch: string, ref = branch) {
   const repo = currentRepo();
   const current = useVcs.getState().branch?.head ?? "HEAD";
   await saveAll();
-  await runOp(tx`Rebase ${current} onto ${branch}`, () => call(commands.vcsRebase(repo, ref, null)), {
-    success: tx`Rebased ${current} onto ${branch}`,
-    errorActions: conflictActions,
-    onError: openConflictsInstead,
-  });
+  await runOp(
+    tx`Rebase ${current} onto ${branch}`,
+    () => withChangesAside(true, () => call(commands.vcsRebase(repo, ref, null))),
+    {
+      success: tx`Rebased ${current} onto ${branch}`,
+      errorActions: conflictActions,
+      onError: openConflictsInstead,
+    },
+  );
 }
 
 /**
@@ -1669,8 +1697,8 @@ function reposNotOn(name: string, roots: readonly string[]): string[] {
 const headRef = (b: BranchInfo) => (b.head ? branchRef(b.head, false) : `${b.headCommit ?? "HEAD"}^{commit}`);
 
 async function checkoutBack(root: string, before: BranchInfo) {
-  const outcome = await call(
-    commands.vcsCheckout(root, headRef(before), false, { mode: "smart", diverged: null }, null),
+  const outcome = await withChangesAside(true, () =>
+    call(commands.vcsCheckout(root, headRef(before), false, { mode: "smart", diverged: null }, null)),
   );
   if (outcome.kind !== "done") throw new Error(tx("Could not check out the previous branch"));
 }

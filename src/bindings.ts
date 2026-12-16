@@ -10468,6 +10468,11 @@ export type DocumentColor = {
 	blue: number | null,
 	alpha: number | null,
 	server: ServerId,
+	/**
+	 *  The color of a resource the range only names (Android's `@color/x`): a gutter icon, which
+	 *  the picker cannot write back.
+	 */
+	resource: boolean,
 };
 
 /**  Encoding and BOM currently applied to an open document. */

@@ -381,6 +381,9 @@ pub struct DocumentColor {
     pub blue: f32,
     pub alpha: f32,
     pub server: ServerId,
+    /// The color of a resource the range only names (Android's `@color/x`): a gutter icon, which
+    /// the picker cannot write back.
+    pub resource: bool,
 }
 
 /// One way to write a picked color (`textDocument/colorPresentation`): `edits` replace the
