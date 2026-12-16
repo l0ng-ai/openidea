@@ -707,8 +707,13 @@ describe("overwrite mode", () => {
     expect(show(v)).toBe("abXYZ|\nx");
   });
 
-  it("overwrites a whole surrogate pair after the caret", () => {
+  it("overwrites one code point per typed character without splitting surrogate pairs", () => {
     for (const [text, typed, after] of [
+      ["|abc", "😀", "😀|bc"],
+      ["|abc", "𠮷", "𠮷|bc"],
+      ["|😀bc", "XY", "XY|c"],
+      ["|a😀bc", "𠮷XY", "𠮷XY|c"],
+      ["|a\nb", "😀X", "😀X|\nb"],
       ["|😀b", "A", "A|b"],
       ["|ab😀c", "XYZ", "XYZ|c"],
       ["|是\u200D全角", "非", "非|\u200D全角"],

@@ -2,7 +2,7 @@
  * Overwrite mode (Insert key, as in IDEA): typed characters replace the ones
  * after the caret (never the line break) and the caret is drawn as a block.
  */
-import { EditorSelection, Prec, StateEffect, StateField, type EditorState } from "@codemirror/state";
+import { codePointSize, EditorSelection, Prec, StateEffect, StateField, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
 export const setOverwrite = StateEffect.define<boolean>();
@@ -23,11 +23,13 @@ const overwriteInput = EditorView.inputHandler.of((view, _from, _to, text) => {
     let to = r.to;
     if (r.empty) {
       const line = state.doc.lineAt(r.head);
-      to = Math.min(line.to, r.head + text.length);
-      // A range that ends between the halves of a surrogate pair takes the low half too, unless the
-      // typed text ends with a high surrogate that pairs with it.
-      const pair = state.doc.sliceString(to - 1, to + 1);
-      if (to > r.head && /^[\ud800-\udbff][\udc00-\udfff]$/.test(pair) && !/[\ud800-\udbff]$/.test(text)) to++;
+      // Match code points, but keep document offsets in UTF-16 units.
+      for (const char of text) {
+        if (to === line.to) break;
+        const size = codePointSize(line.text.codePointAt(to - line.from)!);
+        // A DOM diff may supply just the high surrogate and reuse the existing low one.
+        to += size === 2 && /^[\ud800-\udbff]$/.test(char) ? 1 : size;
+      }
     }
     return { changes: { from: r.from, to, insert: text }, range: EditorSelection.cursor(r.from + text.length) };
   });
