@@ -279,6 +279,14 @@ pub enum PluginEvent {
     /// Open two texts in this window's diff viewer.
     #[serde(rename_all = "camelCase")]
     OpenDiff { plugin_id: String, diff: ide_plugin::FileDiff, file_name: Option<String> },
+    #[serde(rename_all = "camelCase")]
+    OpenReviewDiff {
+        plugin_id: String,
+        session: String,
+        diff: ide_plugin::FileDiff,
+        path: String,
+        review: ide_plugin::DiffReview,
+    },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
     CommandsChanged,
@@ -476,6 +484,7 @@ impl PluginEvent {
             Self::WindowRequest { plugin_id, .. }
             | Self::ContentTabReply { plugin_id, .. }
             | Self::OpenDiff { plugin_id, .. }
+            | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }

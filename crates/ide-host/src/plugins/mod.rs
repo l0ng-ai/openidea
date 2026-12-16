@@ -26,6 +26,7 @@ mod database;
 mod dependencies;
 pub mod devices;
 pub(crate) mod diagnostics;
+mod diff_review;
 pub mod docs;
 mod endpoints;
 mod event_paths;
@@ -2273,6 +2274,22 @@ impl PluginHost {
         let pending = plugin.meta.lock().pending.clone();
         if !pending.is_empty() {
             // Migrated from 0.1: ask for what was not granted automatically, on first use.
+            // Include declared optional capabilities with their current grant status so
+            // confirming required capabilities preserves the user's optional choices.
+            let subject = plugin.subject();
+            let optional_caps: Vec<CapabilityInfo> = {
+                let ledger = self.ledger.lock();
+                plugin
+                    .manifest()
+                    .capabilities
+                    .optional
+                    .iter()
+                    .map(|c| {
+                        let granted = ledger.get(&subject).is_some_and(|g| g.has(c));
+                        CapabilityInfo::new(c, true, granted)
+                    })
+                    .collect()
+            };
             self.emit(
                 client.as_deref(),
                 PluginEvent::ConsentRequested {
@@ -2280,6 +2297,7 @@ impl PluginHost {
                     capabilities: {
                         let mut caps: Vec<CapabilityInfo> =
                             pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect();
+                        caps.extend(optional_caps);
                         explain_capabilities(&mut caps, &plugin.pkg);
                         caps
                     },
@@ -2539,6 +2557,7 @@ impl PluginHost {
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
         self.close_reviews(window);
+        self.shared.diff_reviews.lock().retain(|_, r| r.client != window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -2721,6 +2740,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
                     )
                 })
@@ -2897,6 +2917,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
                             | WorkbenchEvent::Timer(_)
                     )
@@ -3051,6 +3072,9 @@ impl PluginHost {
         Self::filter_path_events(shared, plugin, client, events, subs)
             .into_iter()
             .filter(|event| {
+                if let WorkbenchEvent::DiffReviewAction(action) = event {
+                    return shared.review_request_live(plugin.id(), client, &action.request_id);
+                }
                 !matches!(
                     event,
                     WorkbenchEvent::FileOpened(_) | WorkbenchEvent::FileSaved(_) | WorkbenchEvent::FilesChanged(_)
@@ -3075,6 +3099,7 @@ impl PluginHost {
                         | EventKind::RunExited
                         | EventKind::TerminalExited
                         | EventKind::ContentTabAction
+                        | EventKind::DiffReviewAction
                         | EventKind::AgentLimitsChanged
                         | EventKind::Timer
                 )
@@ -3962,7 +3987,13 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || !actor.try_stop_idle() {
+            // A standalone review can still need its guest's revision state without a tree mount.
+            // Hold the registry through idle admission so an opening session cannot slip between checks.
+            let reviews = self.shared.diff_reviews.lock();
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor))
+                || reviews.values().any(|session| session.plugin == plugin.id())
+                || !actor.try_stop_idle()
+            {
                 return false;
             }
             *runtime = None;

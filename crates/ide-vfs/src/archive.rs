@@ -342,9 +342,13 @@ pub(crate) fn entry_size(archive_path: &Path, entry: &str) -> IdeResult<(u64, f6
 
 /// The contents of a file inside an archive, and the archive's mtime (ms).
 pub fn read_archive_entry(archive_path: &Path, entry: &str) -> IdeResult<(Vec<u8>, f64)> {
+    let max = crate::MAX_OPEN_SIZE;
     let (bytes, mtime) = with_archive_entry(archive_path, entry, |reader, size| {
-        let mut bytes = Vec::with_capacity(size.min(crate::MAX_OPEN_SIZE) as usize);
-        reader.read_to_end(&mut bytes)?;
+        let mut bytes = Vec::with_capacity(size.min(max) as usize);
+        reader.take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
+            return Err(IdeError::invalid(format!("{entry} exceeds maximum size ({max} bytes)")));
+        }
         Ok(bytes)
     })?;
     Ok((bytes, mtime))

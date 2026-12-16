@@ -33,7 +33,24 @@ export async function promptInstall(
   if (!useTools.getState().loaded) await refreshTools();
   const tool = toolByName(name);
   const refactoring = typeof purpose === "object" ? purpose.refactoring : null;
-  if (!tool || !tool.canInstall || tool.status !== "missing" || (tool.companion && !refactoring)) return false;
+  if (!tool || tool.status !== "missing" || (tool.companion && !refactoring)) return false;
+  const key = missingKey(name);
+  if (!tool.canInstall) {
+    // An action the user invoked still says what it needs when the IDE can't install it here.
+    if (!refactoring) return false;
+    notifications().notify({
+      group: "tools",
+      level: "warning",
+      title: tx`${tool.displayName} is not installed`,
+      body: tool.unavailableReason
+        ? tx`${refactoring} needs ${tool.displayName}: ${tool.unavailableReason}`
+        : (tool.installHint ?? undefined),
+      key,
+      sticky,
+      actions: [{ label: "Language Servers…", run: () => void executeAction("file.settings", SETTINGS_PAGE_ID) }],
+    });
+    return true;
+  }
   const position = tool.alternatives.indexOf(name);
   if (position > 0 && tool.alternatives.slice(0, position).some((n) => offered.has(n))) return false;
   const formatter = purpose === "formatter" || tool.kind === "formatter";
@@ -50,7 +67,6 @@ export async function promptInstall(
     );
   // vtsls and linters also handle .vue files, but neither supplies the Vue plugin.
   if (!formatter && !refactoring && name !== VUE_LANGUAGE_SERVER && served) return false;
-  const key = missingKey(name);
   const langs = tool.languages.length ? tool.languages.join(", ") : "these files";
   notifications().notify({
     group: "tools",

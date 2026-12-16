@@ -459,3 +459,39 @@ public class OwnerRestController implements OwnersApi, java.io.Serializable {
     expect(ctrl!.endpoints.map((e) => e.methodName)).toEqual(["count"]);
   });
 });
+
+describe("generic return types", () => {
+  it("marks mappings whose return types have comma-separated type arguments", () => {
+    const [controller] = springControllers(`package demo;
+
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/demo")
+public class DriverConnectionController {
+    @PostMapping("/driver/connect")
+    public ResponseEntity<String> connect() {
+        return ResponseEntity.ok("");
+    }
+
+    @PostMapping("/driver/connect2")
+    public Map<String, Object> connect2() {
+        return ResponseEntity.ok(new HashMap<>());
+    }
+
+    @PostMapping("/driver/connect3")
+    public List<String> list() {
+        return ResponseEntity.ok(Collections.emptyList());
+    }
+}
+`);
+    expect(controller!.endpoints.map((e) => [e.httpMethod, e.paths[0], e.methodName])).toEqual([
+      ["POST", "/demo/driver/connect", "connect"],
+      ["POST", "/demo/driver/connect2", "connect2"],
+      ["POST", "/demo/driver/connect3", "list"],
+    ]);
+  });
+});

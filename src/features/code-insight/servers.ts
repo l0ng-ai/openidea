@@ -5,6 +5,7 @@ import { shallow } from "zustand/shallow";
 import type { ServerId, ServerInfo, ServerStatus } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { notifications } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 
@@ -38,6 +39,18 @@ const removedAt = new Map<ServerId, number>();
  */
 export const BUSY_SHOW_DELAY_MS = 500;
 const pendingBusy = new Map<ServerId, ReturnType<typeof setTimeout>>();
+/** Incremented whenever the project or remote session changes so older snapshots are ignored. */
+let refreshGen = 0;
+
+function resetServers() {
+  refreshGen++;
+  for (const t of pendingBusy.values()) clearTimeout(t);
+  pendingBusy.clear();
+  lastEvent.clear();
+  removedAt.clear();
+  notifiedMissing.clear();
+  useServers.setState({ servers: new Map() });
+}
 
 /** The name shown for a server. */
 export function serverLabel(s: Pick<ServerEntry, "name" | "label">): string {
@@ -80,9 +93,11 @@ export async function refreshServers() {
     return;
   }
   if (!isTauri()) return;
+  const gen = refreshGen;
   try {
     const since = eventSeq;
     const list: ServerInfo[] = await call(commands.lspServers());
+    if (gen !== refreshGen) return;
     const prev = useServers.getState().servers;
     const map = new Map<ServerId, ServerEntry>();
     for (const s of list) {
@@ -192,13 +207,21 @@ export function installServerEvents(): () => void {
     const r = s.project?.root ?? null;
     if (r === root) return;
     root = r;
-    notifiedMissing.clear();
+    resetServers();
     void refreshServers();
+  });
+  const unsubRemote = useRemote.subscribe((s, prev) => {
+    const changedSession = s.session !== prev.session;
+    const lostConnection = s.lost !== null && prev.lost === null;
+    if (!prev.session || (!changedSession && !lostConnection)) return;
+    resetServers();
+    if (changedSession && s.session) void refreshServers();
   });
   return () => {
     off();
     offRemoved();
     unsub();
+    unsubRemote();
     for (const t of pendingBusy.values()) clearTimeout(t);
     pendingBusy.clear();
   };

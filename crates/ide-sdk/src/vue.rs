@@ -19,6 +19,9 @@ const MODULE_RESOLUTION_JS: &str = include_str!("vue-module-resolution.js");
 /// The file extension the plugin adds to tsserver.
 pub(crate) const EXTENSION: &str = "vue";
 const CLI_SERVICE: &str = "@vue/cli-service";
+/// Package dependencies that indicate a Vue project (direct or framework-managed).
+const VUE_PACKAGES: &[&str] =
+    &["vue", CLI_SERVICE, "nuxt", "nuxt3", "vitepress", "quasar", "@quasar/app-vite", "@quasar/app-webpack"];
 const CLI_CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 const ALIASES_MARKER: &str = "openidea-webpack-aliases:";
 /// Prints the `resolve.alias` of the webpack configuration module `argv[1]` (an object, an
@@ -42,14 +45,46 @@ pub(crate) fn server_package(command: &str, path: &OsStr) -> Option<PathBuf> {
     package_dir(&find_command(command, path)?, PACKAGE)
 }
 
-/// Whether `root`'s manifest depends on Vue or `@vue/cli-service`, i.e. it is a Vue project.
-/// The tsserver plugin host that `vtsls` carries cannot be loaded into the native TS7
-/// server, so this decides whether the tsserver route stays for a Vue project.
-pub(crate) fn vue_project(root: &Path) -> bool {
-    let Ok(manifest) = std::fs::read_to_string(root.join("package.json")) else {
+fn manifest_uses_vue(manifest: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(manifest) else {
         return false;
     };
-    package_dependencies(&manifest).iter().any(|d| d == "vue" || d == CLI_SERVICE)
+    package_dependencies(&text).iter().any(|d| VUE_PACKAGES.contains(&d.as_str()))
+}
+
+/// Whether `root`'s manifest depends on Vue or a Vue framework.
+pub(crate) fn vue_project(root: &Path) -> bool {
+    manifest_uses_vue(&root.join("package.json"))
+}
+
+/// Whether `server_root` or `project_root` (an ancestor manifest, a monorepo package below
+/// `server_root`, or a `.vue` source file under `server_root`) uses Vue. Used to keep the
+/// Vue tsserver plugins and 8 GB hybrid-mode heap cap out of non-Vue JS/TS projects.
+pub(crate) fn used(server_root: &Path, project_root: &Path) -> bool {
+    if server_root.ancestors().any(vue_project)
+        || (server_root != project_root && project_root.ancestors().any(vue_project))
+    {
+        return true;
+    }
+    const MAX_DEPTH: usize = 4;
+    const MAX_ENTRIES: usize = 50_000;
+    let mut walker = ignore::WalkBuilder::new(server_root);
+    walker
+        .max_depth(Some(MAX_DEPTH))
+        .require_git(ide_core::ignored::inside_git_repo(server_root))
+        .follow_links(false)
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !matches!(e.file_name().to_str(), Some("node_modules" | ".git" | "dist" | "build" | "target"))
+        });
+    walker.build().take(MAX_ENTRIES).flatten().any(|entry| {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            return false;
+        }
+        let path = entry.path();
+        path.extension().and_then(OsStr::to_str) == Some(EXTENSION)
+            || (entry.file_name() == "package.json" && manifest_uses_vue(path))
+    })
 }
 
 /// vtsls `globalPlugins` entry loading the Vue plugin shipped with `package`.
@@ -376,5 +411,28 @@ module.exports = { resolve: { alias: {
             out.trim_end().ends_with("PASS") && !out.contains("FAIL") && !out.contains("SKIP"),
             "harness output: {out:?}"
         );
+    }
+
+    #[test]
+    fn used_matches_vue_manifests_monorepo_packages_and_sfc_files_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
+        std::fs::write(root.join("apps/web/node_modules/dep/package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#)
+            .unwrap();
+        std::fs::write(root.join("apps/web/node_modules/dep/Comp.vue"), "<template></template>").unwrap();
+        assert!(!used(root, root), "dependencies inside node_modules do not count");
+
+        // Monorepo package below server_root depending on Vue or a Vue framework.
+        std::fs::write(root.join("apps/web/package.json"), r#"{"dependencies":{"nuxt":"^3.15.0"}}"#).unwrap();
+        assert!(used(root, root), "monorepo package using nuxt");
+        assert!(used(&root.join("apps/web/src"), root), "subdir under Vue manifest");
+
+        // Standalone .vue file without any Vue dependency in package.json.
+        std::fs::remove_file(root.join("apps/web/package.json")).unwrap();
+        assert!(!used(root, root));
+        std::fs::write(root.join("apps/web/App.vue"), "<template></template>").unwrap();
+        assert!(used(root, root), "standalone .vue file");
     }
 }

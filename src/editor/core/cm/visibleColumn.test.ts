@@ -6,6 +6,7 @@ import {
   offsetAtVisibleColumn,
   stepVisibleColumn,
   visibleColumn,
+  visibleColumnRange,
   visibleWidth,
 } from "./visibleColumn";
 
@@ -91,5 +92,36 @@ describe("visible columns", () => {
     expect(stepVisibleColumn(t, 3, -1, 4)).toBe(1);
     expect(stepVisibleColumn(t, 2, -1, 4)).toBe(1);
     expect(stepVisibleColumn(t, 1, -1, 4)).toBe(0);
+  });
+
+  it("visibleColumnRange is the exact inverse of offsetAtVisibleColumn across tabs, wide chars and zero-width clusters", () => {
+    const samples = [
+      ...WIDTHS.map(([, text]) => text),
+      "\tx",
+      "a\tx",
+      "ab\tx",
+      "\u200B",
+      "a\u200B",
+      "\u200Ba",
+      "\u200B\tx",
+      "\u200B\u200B\tx",
+      "\t\u200B",
+      "\t\u200B\t",
+    ];
+    for (const tabSize of [2, 4, 8]) {
+      for (const text of samples) {
+        const maxCol = visibleWidth(text, tabSize) + tabSize + 2;
+        for (let offset = 0; offset <= text.length; offset++) {
+          const range = visibleColumnRange(text, offset, tabSize);
+          for (let col = 0; col <= maxCol; col++) {
+            const mapped = offsetAtVisibleColumn(text, col, tabSize);
+            const inRange = range !== null && col >= range[0] && col <= range[1];
+            expect(inRange, `text=${JSON.stringify(text)} tab=${tabSize} offset=${offset} col=${col}`).toBe(
+              mapped === offset,
+            );
+          }
+        }
+      }
+    }
   });
 });

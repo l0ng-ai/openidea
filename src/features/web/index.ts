@@ -35,6 +35,7 @@ import {
   useWebPreview,
 } from "./browsers";
 import { tx } from "@/platform/i18n";
+import { syncWebSettingsFromStorage } from "./settings";
 
 interface OpenArg {
   path?: string;
@@ -82,6 +83,7 @@ function browserMenu(path: string): MenuItem {
 export function activate(): () => void {
   void loadBrowsers();
   const disposers = [
+    syncWebSettingsFromStorage(),
     registerOverlay({ id: "web.fileApiConfirm", component: FileApiConfirmHost }),
     onIdeEvent("fileApiConfirm", (e) =>
       enqueueFileApiConfirm({ id: e.id, source: e.source, path: e.path, line: e.line }),

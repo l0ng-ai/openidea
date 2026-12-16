@@ -11,6 +11,7 @@ import {
   validateProjectStructure,
   type RootFolder,
 } from "@/platform/languageSettings";
+import { registerNativeFolderMenu } from "./nativeFolders";
 import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
@@ -332,6 +333,7 @@ export function activate(): () => void {
 
   const disposers = [
     () => provideProjectItemMenu(undefined),
+    registerNativeFolderMenu(),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },

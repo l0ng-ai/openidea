@@ -27,7 +27,7 @@ import { currentRoots } from "@/platform/projectRoots";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { ipcPath } from "@/platform/paths";
 import { IpcError, isCancelled } from "@/platform/ipc";
-import { MEMBER_PREFIX, type ProjectNode } from "./model";
+import { MEMBER_PREFIX, unityAssetsRoot, type ProjectNode } from "./model";
 import {
   isInside,
   isSameOrInside,
@@ -121,16 +121,19 @@ function assetPaths(paths: string[]): string[] {
 
 function isUnityAssetFolder(path: string): boolean {
   const { root, unity } = get();
-  return !!(root && unity && isSameOrInside(path, joinPath(root, "Assets")));
+  return !!(root && unity && isSameOrInside(path, unityAssetsRoot(root)));
 }
 
 /** Folder that receives new / pasted items: the selected folder or the selected file's parent. */
 export function targetFolder(node: ProjectNode | null = leadNode()): string | null {
   if (node?.virtualFolder) return null;
   if (!node && get().lead?.startsWith(MEMBER_PREFIX)) return null;
-  const { root } = get();
+  const { root, members, mode, unity } = get();
   if (!root) return null;
-  if (!node) return get().members?.[0] ?? (get().members ? null : root);
+  if (!node) {
+    if (members) return members[0] ?? null;
+    return mode === "unity" && unity ? unityAssetsRoot(root) : root;
+  }
   return node.dir ? node.path : parentOf(node.path);
 }
 

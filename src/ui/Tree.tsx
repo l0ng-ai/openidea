@@ -195,6 +195,8 @@ export interface TreeProps<T> {
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
    *  selection containing it) carries, or null when they can't be dragged. */
   getDragData?: (nodes: T[]) => DragData | null;
+  /** Custom ghost node for the drag (e.g. a compact list of names); `null` keeps the row clone. */
+  getDragGhost?: (data: DragData) => HTMLElement | null;
   /** Optional OS drag handoff when a row drag leaves the window viewport; returns true when started. */
   onDragOut?: (nodes: T[]) => boolean;
   /**
@@ -1202,6 +1204,7 @@ export function Tree<T>(props: TreeProps<T>) {
                           if (data)
                             startPointerDrag(e, e.currentTarget, data, {
                               always: true,
+                              ghost: props.getDragGhost ? () => props.getDragGhost!(data) : undefined,
                               onLeaveWindow: props.onDragOut ? () => props.onDragOut!(nodes) : undefined,
                             });
                         }
