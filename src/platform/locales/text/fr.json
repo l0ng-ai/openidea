@@ -6018,5 +6018,12 @@
   "Language servers updated": "Serveurs de langage mis à jour",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. Elles seront installées au prochain démarrage d'OpenIDEA.",
   "Download Release Updates": "Télécharger les mises à jour des archives",
-  "No updates to download": "Aucune mise à jour à télécharger"
+  "No updates to download": "Aucune mise à jour à télécharger",
+  "Check for plugin updates": "Vérifier les mises à jour des plugins",
+  "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.": "Une fois par jour, quand OpenIDEA lit le marketplace. Les plugins révoqués sont désactivés dans tous les cas.",
+  "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.": "Les mises à jour téléchargées sont installées au prochain démarrage d'OpenIDEA. Celles qui demandent de nouvelles permissions attendent votre confirmation.",
+  "Plugin updates are ready to install": "Des mises à jour de plugins sont prêtes à être installées",
+  "Plugins updated": "Plugins mis à jour",
+  "Plugin updates need your confirmation": "Des mises à jour de plugins demandent votre confirmation",
+  "Download plugin updates automatically": "Télécharger automatiquement les mises à jour des plugins"
 }

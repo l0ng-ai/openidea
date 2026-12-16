@@ -7576,5 +7576,12 @@
   "Language servers updated": "Language servers updated",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. They are installed the next time OpenIDEA starts.",
   "Download Release Updates": "Download Release Updates",
-  "No updates to download": "No updates to download"
+  "No updates to download": "No updates to download",
+  "Check for plugin updates": "Check for plugin updates",
+  "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.": "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.",
+  "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.": "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.",
+  "Plugin updates are ready to install": "Plugin updates are ready to install",
+  "Plugins updated": "Plugins updated",
+  "Plugin updates need your confirmation": "Plugin updates need your confirmation",
+  "Download plugin updates automatically": "Download plugin updates automatically"
 }
