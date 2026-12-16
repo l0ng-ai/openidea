@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { deleteCharBackward, indentLess, insertNewlineAndIndent } from "@codemirror/commands";
+import { deleteCharBackward, history, indentLess, insertNewlineAndIndent, undo } from "@codemirror/commands";
 import { codeFolding, foldEffect, foldService, foldedRanges, indentService, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import {
@@ -707,10 +707,40 @@ describe("overwrite mode", () => {
     expect(show(v)).toBe("abXYZ|\nx");
   });
 
+  it.each(["你", "😀", ""])("overwrites only the IME commit %j, leaving previews reversible", async (commit) => {
+    const v = make("|abc", [overwriteField, history()]);
+    toggleOverwrite(v);
+    const composition = (type: string, data: string) =>
+      v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    composition("compositionstart", "");
+    for (const text of ["ni", commit]) {
+      composition("compositionupdate", text);
+      const to = v.state.selection.main.head;
+      const insert = () =>
+        v.state.update({
+          changes: { from: 0, to, insert: text },
+          selection: { anchor: text.length },
+          userEvent: "input.type.compose",
+        });
+      if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, 0, to, text, insert))) v.dispatch(insert());
+    }
+    composition("compositionend", commit);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(show(v)).toBe(commit ? commit + "|bc" : "|abc");
+    if (commit) {
+      undo(v);
+      expect(show(v)).toBe("|abc");
+    }
+  });
+
   it("overwrites one code point per typed character without splitting surrogate pairs", () => {
     for (const [text, typed, after] of [
       ["|abc", "😀", "😀|bc"],
       ["|abc", "𠮷", "𠮷|bc"],
+      ["|abcd", "👩‍💻", "👩‍💻|d"],
+      ["|abc", "🇨🇦", "🇨🇦|c"],
+      ["|abc", "e\u0301", "e\u0301|c"],
+      ["|ab\n|😀c", "😀", "😀|b\n😀|c"],
       ["|😀bc", "XY", "XY|c"],
       ["|a😀bc", "𠮷XY", "𠮷XY|c"],
       ["|a\nb", "😀X", "😀X|\nb"],
