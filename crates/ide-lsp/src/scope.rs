@@ -277,12 +277,30 @@ impl LspManager {
         };
         let (origin, declared) = (snap.path.clone(), declaration.path.to_path_buf());
         let files = tokio::task::spawn_blocking(move || {
+            // In another package the name can only reach this declaration
+            // qualified (`x.Word`): an unqualified one is that package's own.
+            // Such a file cannot hold a usage, so it is skipped before it is
+            // opened — every probe of it would be rejected anyway, and each
+            // opened file outside the build costs gopls a view of its own.
+            let declared_package = std::fs::read_to_string(&declared)
+                .ok()
+                .and_then(|text| crate::go_scope::package_of(&text).map(str::to_owned));
             crate::go_scope::files_beyond_search(&origin, &declared, candidates.files)
                 .into_iter()
                 .filter_map(|f| {
                     let text = std::fs::read_to_string(&f).ok()?;
                     let ranges = crate::go_scope::word_ranges(&text, &word);
-                    (!ranges.is_empty()).then(|| (f, DocText::new(&text), ranges))
+                    if ranges.is_empty() {
+                        return None;
+                    }
+                    if let (Some(declaration), Some(this)) =
+                        (declared_package.as_deref(), crate::go_scope::package_of(&text))
+                        && declaration != this
+                        && !crate::go_scope::names_qualified(&text, &word)
+                    {
+                        return None;
+                    }
+                    Some((f, DocText::new(&text), ranges))
                 })
                 .collect::<Vec<_>>()
         })

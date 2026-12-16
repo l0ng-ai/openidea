@@ -148,16 +148,28 @@ const GOARCH: &[&str] = &[
     "wasm",
 ];
 
+/// Whether the occurrence of `word` at `at` in `code` is a whole word, and
+/// whether a `.` qualifies it. `None` when it is not a whole word at all.
+///
+/// [`word_ranges`] and [`names_qualified`] share this predicate so the two can
+/// never disagree on what counts as an occurrence.
+fn qualified_whole_word(code: &str, at: usize, word: &str) -> Option<bool> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let before = code[..at].chars().next_back();
+    let after = code[at + word.len()..].chars().next();
+    if before.is_some_and(ident) || after.is_some_and(ident) {
+        return None;
+    }
+    Some(before == Some('.'))
+}
+
 /// Whole-word occurrences of `word` in `text`, as ranges in UTF-16 columns.
 pub(crate) fn word_ranges(text: &str, word: &str) -> Vec<Range> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = Vec::new();
     for (line_no, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or(line);
         for (at, _) in code.match_indices(word) {
-            let before = code[..at].chars().next_back();
-            let after = code[at + word.len()..].chars().next();
-            if before.is_some_and(ident) || after.is_some_and(ident) {
+            if qualified_whole_word(code, at, word).is_none() {
                 continue;
             }
             let col = code[..at].encode_utf16().count() as u32;
@@ -166,6 +178,24 @@ pub(crate) fn word_ranges(text: &str, word: &str) -> Vec<Range> {
         }
     }
     out
+}
+
+/// The package clause of Go source: the name after `package`, `None` when the
+/// file has none.
+pub(crate) fn package_of(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.trim().strip_prefix("package ")?.trim().split_whitespace().next())
+}
+
+/// Whether `text` names `word` qualified (as `x.Word`) anywhere.
+///
+/// A name that only ever appears unqualified cannot reach another package's
+/// declaration — an unqualified identifier resolves within its own package —
+/// which lets a search skip such a file without opening it.
+pub(crate) fn names_qualified(text: &str, word: &str) -> bool {
+    text.lines().any(|line| {
+        let code = line.split("//").next().unwrap_or(line);
+        code.match_indices(word).any(|(at, _)| qualified_whole_word(code, at, word) == Some(true))
+    })
 }
 
 /// Nearest enclosing `go.mod` directory, cached per directory.
@@ -350,5 +380,25 @@ mod tests {
                 Range::new(Pos::new(2, 9), Pos::new(2, 12)),
             ]
         );
+    }
+
+    #[test]
+    fn package_of_reads_the_clause_and_ignores_everything_else() {
+        assert_eq!(package_of("package seat\n\ntype T struct{}\n"), Some("seat"));
+        assert_eq!(package_of("// package seat\ntype T struct{}\npackage cursor // c\n"), Some("cursor"));
+        assert_eq!(package_of("type T struct{}\n"), None);
+        assert_eq!(package_of("package\n"), None);
+    }
+
+    #[test]
+    fn names_qualified_is_true_only_for_a_dotted_mention() {
+        // The package's own name, bare: it cannot reach another package's declaration.
+        assert!(!names_qualified("package cursor\nfunc New() CursorListener {\n", "CursorListener"));
+        // A longer identifier holding the word is not a mention of it at all.
+        assert!(!names_qualified("type WinCursorListener struct{}\n", "CursorListener"));
+        // Neither is a mention inside a line comment.
+        assert!(!names_qualified("package cursor\n// CursorListener here\n", "CursorListener"));
+        // Qualified through a value: this one can name another package's field.
+        assert!(names_qualified("package other\nfunc f(h Seat) { h.CursorListener }\n", "CursorListener"));
     }
 }
