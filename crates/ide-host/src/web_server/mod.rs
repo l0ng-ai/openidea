@@ -225,6 +225,7 @@ struct ServerState {
     hub: Arc<WebEventHub>,
     web_dir: PathBuf,
     base_path: Option<String>,
+    listen_addr: SocketAddr,
     auth_token: Option<String>,
     credentials: Option<WebCredentials>,
     login_attempts: LoginAttempts,
@@ -315,6 +316,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         hub,
         web_dir,
         base_path: config.base_path.as_deref().and_then(normalize_base_path),
+        listen_addr: addr,
         auth_token: config.auth_token,
         credentials: config.credentials,
         login_attempts: LoginAttempts::default(),
@@ -322,11 +324,18 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         instance: generate_token()[..16].to_owned(),
     });
 
-    if state.auth_token.is_none() && !addr.ip().is_loopback() {
-        tracing::warn!(
-            "listening on non-loopback address {} without --token authentication; ensure an authenticating reverse proxy sits in front",
-            addr
-        );
+    if state.auth_token.is_none() {
+        if addr.ip().is_loopback() {
+            tracing::warn!(
+                "listening on {} without --token authentication; only loopback Host/Origin headers are accepted",
+                addr
+            );
+        } else {
+            tracing::warn!(
+                "listening on non-loopback address {} without --token authentication; ensure an authenticating reverse proxy sits in front",
+                addr
+            );
+        }
     }
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
@@ -441,7 +450,7 @@ pub fn default_web_dir() -> PathBuf {
 /// Generates a random 24-byte URL-safe hex authentication token.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 24];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).expect("OS randomness unavailable");
     let mut out = String::with_capacity(48);
     for b in bytes {
         use std::fmt::Write;
@@ -747,6 +756,35 @@ fn is_websocket_upgrade(req: &Request<Incoming>) -> bool {
     has_upgrade && has_key
 }
 
+/// Guards a loopback `--no-auth` server against DNS rebinding: requires `Host` (and `Origin`,
+/// if present) to name `localhost` or a loopback IP literal on this server's port, never a
+/// third-party domain name or `X-Forwarded-Host`.
+fn is_loopback_no_auth_request(headers: &hyper::HeaderMap, listen_addr: SocketAddr) -> bool {
+    let port = listen_addr.port();
+    let is_loopback_authority = |authority: &str| {
+        let authority = authority.trim();
+        let expected_localhost = format!("localhost:{port}");
+        authority.eq_ignore_ascii_case(&expected_localhost)
+            || (port == 80 && authority.eq_ignore_ascii_case("localhost"))
+            || authority.parse::<SocketAddr>().is_ok_and(|a| a.port() == port && a.ip().is_loopback())
+            || (port == 80 && authority.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+    };
+    let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(is_loopback_authority);
+    let origin_ok = headers.get(header::ORIGIN).is_none_or(|o| {
+        o.to_str().ok().is_some_and(|origin| {
+            let Some((scheme, rest)) = origin.trim().split_once("://") else {
+                return false;
+            };
+            if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+                return false;
+            }
+            let authority = rest.split('/').next().unwrap_or("");
+            is_loopback_authority(authority)
+        })
+    });
+    host_ok && origin_ok
+}
+
 async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<ServerState>) -> Response<Full<Bytes>> {
     let client = peer_addr.ip();
     let raw_path = req.uri().path().to_owned();
@@ -762,6 +800,18 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
         return text_response(StatusCode::OK, "application/json", body.to_string());
     }
 
+    if state.auth_token.is_none()
+        && state.listen_addr.ip().is_loopback()
+        && !is_loopback_no_auth_request(req.headers(), state.listen_addr)
+    {
+        tracing::warn!(
+            "rejected non-loopback Host/Origin on --no-auth server (host={:?}, origin={:?})",
+            req.headers().get(header::HOST),
+            req.headers().get(header::ORIGIN)
+        );
+        return text_response(StatusCode::FORBIDDEN, "application/json", r#"{"error":"host rejected"}"#);
+    }
+
     // Token login POST endpoint when auth is enabled.
     if req.method() == Method::POST && is_endpoint(&effective_path, "/api/auth") {
         return handle_auth_post(req, &raw_path, client, &state).await;
@@ -771,7 +821,11 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
     if is_endpoint(&effective_path, "/api/ws") && is_websocket_upgrade(&req) {
         let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
         let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
-        let fwd_host = req.headers().get("x-forwarded-host").and_then(|v| v.to_str().ok());
+        let fwd_host = if state.auth_token.is_none() && state.listen_addr.ip().is_loopback() {
+            None
+        } else {
+            req.headers().get("x-forwarded-host").and_then(|v| v.to_str().ok())
+        };
         if !is_same_origin(origin, host, fwd_host) {
             tracing::warn!("rejected cross-origin WebSocket upgrade (origin={origin:?}, host={host:?})");
             return text_response(StatusCode::FORBIDDEN, "application/json", r#"{"error":"cross-origin rejected"}"#);
@@ -811,12 +865,14 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
         AuthStatus::QueryTokenValid => {
             if let Some(ref token) = state.auth_token {
                 let rest = strip_query_param(req.uri().query(), "token");
+                // Collapse leading slashes so `//evil.example/?token=...` cannot become a protocol-relative redirect.
+                let safe_path = format!("/{}", raw_path.trim_start_matches('/'));
                 let target =
-                    if raw_path.ends_with('/') { format!("{raw_path}{rest}") } else { format!("{raw_path}/{rest}") };
+                    if safe_path.ends_with('/') { format!("{safe_path}{rest}") } else { format!("{safe_path}/{rest}") };
                 return Response::builder()
                     .status(StatusCode::FOUND)
                     .header(header::LOCATION, target)
-                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &raw_path, token))
+                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &safe_path, token))
                     .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                     .body(Full::new(Bytes::new()))
                     .unwrap();

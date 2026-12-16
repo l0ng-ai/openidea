@@ -22,7 +22,8 @@ import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands } from "@/platform/ipc";
+import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
@@ -54,8 +55,7 @@ interface MarkdownRichEditorProps {
 }
 
 function openExternalUrl(url: string) {
-  if (isTauri()) void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
-  else window.open(url, "_blank", "noopener");
+  void openPlatformExternalUrl(url).catch(() => {});
 }
 
 function allowedRootsFor(filePath: string): string[] {
