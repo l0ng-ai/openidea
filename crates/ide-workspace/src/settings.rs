@@ -2452,4 +2452,55 @@ mod tests {
         let on_disk = std::fs::read_to_string(config.join("settings.toml")).unwrap();
         assert!(!on_disk.contains("leaked"), "rejected bundle must not overwrite settings.toml");
     }
+
+    #[test]
+    fn a_bad_value_falls_back_to_its_default_without_discarding_the_settings_file() {
+        let cfg = tempfile::tempdir().unwrap();
+        std::fs::write(
+            cfg.path().join("settings.toml"),
+            "[editor]\nfontSize = 15\n[general]\nlastRunVersion = \"0.1.60\"\n[terminal]\nmaxFps = 30\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let settings = store.effective();
+        assert_eq!(settings.editor.font_size, 15.0);
+        assert_eq!(settings.general.last_run_version, "0.1.60");
+        assert_eq!(settings.terminal.max_fps, Settings::default().terminal.max_fps);
+
+        // Writing an unrelated setting must not fail because of a bad value already in the file.
+        let updated = store.set(SettingsScope::Global, "general.lastRunVersion", json!("0.1.61")).unwrap();
+        assert_eq!(updated.general.last_run_version, "0.1.61");
+        assert_eq!(updated.editor.font_size, 15.0);
+        assert_eq!(updated.terminal.max_fps, Settings::default().terminal.max_fps);
+    }
+
+    #[test]
+    fn a_bad_value_in_a_project_layer_only_falls_back_that_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(cfg.join(".openidea")).unwrap();
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(cfg.join("settings.toml"), "[editor]\ntabSize = 8\n").unwrap();
+        std::fs::write(proj.join(".openidea/settings.toml"), "[editor]\ntabSize = \"wide\"\ninsertSpaces = false\n")
+            .unwrap();
+        let settings = SettingsStore::load(&cfg, Some(&proj)).effective();
+        assert_eq!(settings.editor.tab_size, 8);
+        assert!(!settings.editor.insert_spaces);
+    }
+
+    #[test]
+    fn every_bad_value_of_a_layer_is_dropped_on_its_own() {
+        let cfg = tempfile::tempdir().unwrap();
+        std::fs::write(
+            cfg.path().join("settings.toml"),
+            "[editor]\nfontSize = \"big\"\ntabSize = 8\n[terminal]\nmaxFps = 30\n[keymapOverrides]\n\"editor.action.x\" = \"Meta+K\"\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(cfg.path(), None).effective();
+        assert_eq!(settings.editor.font_size, Settings::default().editor.font_size);
+        assert_eq!(settings.editor.tab_size, 8);
+        assert_eq!(settings.terminal.max_fps, Settings::default().terminal.max_fps);
+        assert!(settings.keymap_overrides.is_empty());
+    }
 }
