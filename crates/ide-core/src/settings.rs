@@ -1429,6 +1429,11 @@ pub struct GeneralSettings {
     /// `stable` | `nightly`; defaults to the running build's channel.
     pub update_channel: String,
     pub auto_check_updates: bool,
+    /// System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
+    /// plugins. The daily marketplace read (revocations) happens either way.
+    pub auto_check_plugin_updates: bool,
+    /// Download those updates without asking; they are installed the next time OpenIDEA starts.
+    pub auto_download_plugin_updates: bool,
     /// System Settings › Updates: open the What's New page after the app starts a new version.
     pub show_whats_new_after_update: bool,
     /// The version the app last started with, so the first start after an update is recognisable.
@@ -1457,6 +1462,8 @@ impl Default for GeneralSettings {
             update_source: "auto".into(),
             update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
+            auto_check_plugin_updates: true,
+            auto_download_plugin_updates: false,
             show_whats_new_after_update: true,
             last_run_version: String::new(),
         }

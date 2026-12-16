@@ -57,6 +57,7 @@ mod mcp;
 pub mod navigation;
 mod net_requests;
 mod network_inbox;
+mod pending_updates;
 mod points;
 mod problems_changed;
 mod project_generators;

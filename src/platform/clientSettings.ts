@@ -19,6 +19,8 @@ export const CLIENT_SETTINGS_KEYS = [
   "general.updateSource",
   "general.updateChannel",
   "general.autoCheckUpdates",
+  "general.autoCheckPluginUpdates",
+  "general.autoDownloadPluginUpdates",
   "general.showWhatsNewAfterUpdate",
   "general.lastRunVersion",
   "general.dateFormat",

@@ -725,6 +725,7 @@ plugin_device_prepare                        trusted            project_host bin
 plugin_device_providers                      trusted            project_host bindings async
 plugin_devices                               trusted            project_host bindings async
 plugin_diff_review_action                    trusted            project_host bindings async
+plugin_download_update                       always             desktop      bindings async
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
@@ -789,6 +790,7 @@ plugin_status_items                          trusted            project_host bin
 plugin_subscribe                             always             desktop      bindings sync
 plugin_syntax_decoration_languages           trusted            project_host bindings sync
 plugin_syntax_decorations                    trusted            project_host bindings async
+plugin_take_downloaded_updates               always             desktop      bindings async
 plugin_terminal_session_close                trusted            project_host bindings sync
 plugin_terminal_session_spawn                trusted            project_host bindings async
 plugin_uninstall                             outside_restricted desktop      bindings async

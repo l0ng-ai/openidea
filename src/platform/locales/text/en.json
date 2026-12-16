@@ -8510,5 +8510,12 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
   "Conversation exported": "Conversation exported",
   "Cannot export conversation": "Cannot export conversation",
-  "This task has no messages to export": "This task has no messages to export"
+  "This task has no messages to export": "This task has no messages to export",
+  "Check for plugin updates": "Check for plugin updates",
+  "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.": "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.",
+  "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.": "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.",
+  "Plugin updates are ready to install": "Plugin updates are ready to install",
+  "Plugins updated": "Plugins updated",
+  "Plugin updates need your confirmation": "Plugin updates need your confirmation",
+  "Download plugin updates automatically": "Download plugin updates automatically"
 }
