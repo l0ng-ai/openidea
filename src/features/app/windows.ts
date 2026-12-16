@@ -395,11 +395,23 @@ async function consumePendingLaunch(): Promise<void> {
 
 /**
  * `openidea diff a.txt b.txt [base.txt]`: the two files side by side in the diff viewer (both
- * editable); with a base, the three panes left | base | right.
+ * editable); with a base, the three panes left | base | right. Two folders (or archives) open
+ * Compare Directories, as `idea diff dir1 dir2` does.
  * Without a project or LightEdit session the right file opens one first, like a launched file does.
  */
 async function openCliDiff(diff: { left: string; right: string; base?: string | null }): Promise<void> {
   const s = useProject.getState();
+  const { isArchiveComparisonPath, showDirectoryComparison } = await import("@/features/vcs/directoryCompareKind");
+  const folder = async (path: string) => {
+    const archive = isArchiveComparisonPath(path);
+    const kind = await call(commands.fsEntryKind(archive ? path.split("!")[0]! : path)).catch(() => null);
+    return kind === (archive ? "file" : "dir");
+  };
+  if (!diff.base && (await folder(diff.left)) && (await folder(diff.right))) {
+    if (!s.project && !s.lightEdit) await openLightEditUntitled().catch(() => {});
+    showDirectoryComparison(diff.left, diff.right);
+    return;
+  }
   if (!s.project && !s.lightEdit) await openLightEdit(diff.right).catch(() => {});
   const [{ openVcsDiff }, { compareFilesData }] = await Promise.all([
     import("@/features/vcs/diffInput"),

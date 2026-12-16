@@ -1153,6 +1153,7 @@ pub fn document_color(conv: &Conv, path: &Path, server: ServerId, c: lsp::ColorI
         blue: unit(c.color.blue),
         alpha: unit(c.color.alpha),
         server,
+        resource: false,
     }
 }
 

@@ -470,6 +470,9 @@ export const intellijWindows: Record<string, string[]> = {
   "diff.prevFile": ["Alt+Shift+Left"],
   "diff.showSettings": ["Ctrl+Shift+D"],
   "diff.focusOppositePane": ["Ctrl+Shift+Tab"],
+  // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
+  "diff.dirs.synchronizeAll": ["Ctrl+Enter"],
+  "diff.dirs.showDiff": ["Ctrl+D"],
   // After Show Diff: Ctrl+D is Compare With… in the project view.
   "project.compareWith": ["Ctrl+D"],
   "diff.compareFileWithEditor": [],

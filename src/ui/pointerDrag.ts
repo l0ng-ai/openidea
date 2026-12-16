@@ -172,6 +172,11 @@ export function startPointerDrag(
      */
     ghostContext?: string;
     /**
+     * Builds the ghost node instead of cloning `source` — e.g. a compact list of the dragged names
+     * rather than the full-width row. `null` falls back to the clone. Placed at the press point.
+     */
+    ghost?: () => HTMLElement | null;
+    /**
      * Called when the pointer leaves the viewport while the drag is active; returning `true`
      * hands ownership to an OS drag and tears down the in-window drag ghost.
      */
@@ -192,20 +197,26 @@ export function startPointerDrag(
       // press with no button held would otherwise start a phantom drag.
       if (!(ev.buttons & 1)) return onCancel();
       if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_THRESHOLD) return;
-      const r = source.getBoundingClientRect();
-      ghost = source.cloneNode(true) as HTMLElement;
-      ghost.removeAttribute("id");
-      ghost.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+      const custom = opts.ghost?.() ?? null;
+      ghost = custom ?? (source.cloneNode(true) as HTMLElement);
       ghost.classList.add(styles.ghost!);
       ghost.setAttribute("aria-hidden", "true");
-      Object.assign(ghost.style, {
+      if (custom) {
         // Inline: the copied classes (a tab's `position: relative`) can load after `.ghost`.
-        position: "fixed",
-        left: `${r.left}px`,
-        top: `${r.top}px`,
-        width: `${r.width}px`,
-        height: `${r.height}px`,
-      });
+        Object.assign(ghost.style, { position: "fixed", left: `${start.x}px`, top: `${start.y}px` });
+      } else {
+        ghost.removeAttribute("id");
+        ghost.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+        const r = source.getBoundingClientRect();
+        Object.assign(ghost.style, {
+          // Inline: the copied classes (a tab's `position: relative`) can load after `.ghost`.
+          position: "fixed",
+          left: `${r.left}px`,
+          top: `${r.top}px`,
+          width: `${r.width}px`,
+          height: `${r.height}px`,
+        });
+      }
       if (opts.ghostContext) {
         context = document.createElement("div");
         context.className = opts.ghostContext;

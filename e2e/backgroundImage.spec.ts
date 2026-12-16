@@ -182,3 +182,21 @@ test("a Markdown tab draws the background image fixed to the window, not once pe
   });
   expect(transformed).toEqual([]);
 });
+
+test("the editor gutter paints the background image under its own colour (#10681)", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const appearance = "/src/features/settings/appearanceRuntime.ts";
+    const { applyBackgroundImage } = await import(/* @vite-ignore */ appearance);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    window.__ipc.handlers.fs_read_image = () => canvas.toDataURL();
+    applyBackgroundImage({ path: "/image.png", opacity: 50, fill: "scale", anchor: "top" });
+  });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image")))
+    .toContain("blob:");
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await expect(editor.locator(".cm-gutters")).toHaveCSS("background-image", /url\(/);
+});
