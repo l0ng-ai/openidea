@@ -160,20 +160,23 @@ impl Root {
         Ok(Self::Disk(path.to_path_buf()))
     }
 
-    /// The bytes of the file at `rel`, streamed from disk or read out of the archive.
-    fn open(&self, rel: &str) -> IdeResult<Box<dyn Read>> {
-        Ok(match self {
-            Self::Disk(root) => Box::new(fs::File::open(root.join(rel))?),
+    /// Streams the file at `rel` to `f`, from disk or out of the archive, never whole in memory.
+    fn with_reader<R>(&self, rel: &str, f: impl FnOnce(&mut dyn Read) -> IdeResult<R>) -> IdeResult<R> {
+        match self {
+            Self::Disk(root) => f(&mut fs::File::open(root.join(rel))?),
             Self::Archive { archive, dir } => {
-                Box::new(std::io::Cursor::new(crate::read_archive_entry(archive, &archive_child(dir, rel))?.0))
+                Ok(crate::archive::with_archive_entry(archive, &archive_child(dir, rel), |r, _| f(r))?.0)
             }
-        })
+        }
     }
 
+    /// The whole file, for comparisons capped by [`TEXT_COMPARE_LIMIT`].
     fn read(&self, rel: &str) -> IdeResult<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.open(rel)?.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        self.with_reader(rel, |r| {
+            let mut bytes = Vec::new();
+            r.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
     }
 }
 
@@ -250,7 +253,7 @@ fn scan(
 }
 
 fn hash(
-    mut file: impl Read,
+    file: &mut dyn Read,
     cancel: &CancellationToken,
     progress: &mut DirectoryCompareProgress,
     emit: &impl Fn(DirectoryCompareProgress),
@@ -326,8 +329,8 @@ pub fn compare_directories(
                         EntryKind::File => {
                             let same_bytes = |progress: &mut DirectoryCompareProgress| -> IdeResult<bool> {
                                 Ok(a.size == b.size
-                                    && hash(left.open(&path)?, cancel, progress, &emit)?
-                                        == hash(right.open(&path)?, cancel, progress, &emit)?)
+                                    && left.with_reader(&path, |r| hash(r, cancel, progress, &emit))?
+                                        == right.with_reader(&path, |r| hash(r, cancel, progress, &emit))?)
                             };
                             match mode {
                                 DirectoryCompareMode::Content => same_bytes(&mut progress)?,

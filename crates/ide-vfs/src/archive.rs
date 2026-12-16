@@ -342,38 +342,47 @@ pub(crate) fn entry_size(archive_path: &Path, entry: &str) -> IdeResult<(u64, f6
 
 /// The contents of a file inside an archive, and the archive's mtime (ms).
 pub fn read_archive_entry(archive_path: &Path, entry: &str) -> IdeResult<(Vec<u8>, f64)> {
+    let (bytes, mtime) = with_archive_entry(archive_path, entry, |reader, size| {
+        let mut bytes = Vec::with_capacity(size.min(crate::MAX_OPEN_SIZE) as usize);
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })?;
+    Ok((bytes, mtime))
+}
+
+/// Streams an archive entry's uncompressed bytes to `f` (with the entry's size), without
+/// holding the whole entry in memory; returns `f`'s result and the archive's mtime.
+pub(crate) fn with_archive_entry<R>(
+    archive_path: &Path,
+    entry: &str,
+    f: impl FnOnce(&mut dyn Read, u64) -> IdeResult<R>,
+) -> IdeResult<(R, f64)> {
     let a = archive(archive_path)?;
     let index = match a.nodes.get(entry) {
         Some(Node { dir: false, index: Some(i), .. }) => *i,
         Some(_) => return Err(IdeError::invalid(format!("{entry} is a directory"))),
         None => return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display()))),
     };
-    let bytes = match &a.contents {
+    let result = match &a.contents {
         Contents::Zip(zip) => {
             let mut zip = zip.lock();
             let mut file = zip.by_index(index).map_err(|e| zip_error(archive_path, e))?;
-            let mut bytes = Vec::with_capacity(file.size().min(crate::MAX_OPEN_SIZE) as usize);
-            file.read_to_end(&mut bytes)?;
-            bytes
+            let size = file.size();
+            f(&mut file, size)?
         }
         Contents::Tar(file) => {
             let mut file = file.lock();
             file.seek(std::io::SeekFrom::Start(0))?;
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&mut *file));
-            for (i, entry) in tar.entries()?.enumerate() {
-                if i != index {
-                    continue;
-                }
-                let mut entry = entry.map_err(|e| IdeError::invalid(format!("{}: {e}", archive_path.display())))?;
-                let mut bytes =
-                    Vec::with_capacity(entry.header().size().unwrap_or_default().min(crate::MAX_OPEN_SIZE) as usize);
-                entry.read_to_end(&mut bytes)?;
-                return Ok((bytes, a.mtime_ms));
-            }
-            return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display())));
+            let Some(entry) = tar.entries()?.nth(index) else {
+                return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display())));
+            };
+            let mut entry = entry.map_err(|e| IdeError::invalid(format!("{}: {e}", archive_path.display())))?;
+            let size = entry.header().size().unwrap_or_default();
+            f(&mut entry, size)?
         }
     };
-    Ok((bytes, a.mtime_ms))
+    Ok((result, a.mtime_ms))
 }
 
 #[cfg(test)]

@@ -44,10 +44,12 @@ import { diffInput, openVcsDiff, type DiffData, type DiffSide } from "./diffInpu
 import { compareFilesData } from "./compareData";
 import {
   directoryCompareInput,
+  handOverOperations,
   isArchiveComparisonPath,
   setFocusedDirectoryCompare,
   setWarnWhenDelete,
   focusedDirectoryCompare,
+  takeHandedOverOperations,
   warnWhenDelete,
   type DirectoryCompareController,
   type DirectoryCompareData,
@@ -160,6 +162,61 @@ export function syncOperations(
     ops.push({ path: e.path, action, overwrite: !!target });
   }
   return ops;
+}
+
+/**
+ * The comparison after these operations succeeded, without scanning again (IDEA's
+ * DirDiffTableModel updates its rows the same way): a copied entry, with what was below a copied
+ * folder, becomes identical; a deleted one goes; a folder on both sides is identical once nothing
+ * below it differs. Copied entries take their source's size and date until the next scan.
+ */
+export function applySynchronized(
+  entries: readonly DirectoryCompareEntry[],
+  ops: readonly DirectorySyncOperation[],
+): DirectoryCompareEntry[] {
+  const byPath = new Map(entries.map((e) => [e.path, e]));
+  const within = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+  const side = (e: DirectoryCompareEntry, s: "left" | "right") =>
+    s === "left"
+      ? { kind: e.leftKind, size: e.leftSize, modified: e.leftModified, link: e.leftLink }
+      : { kind: e.rightKind, size: e.rightSize, modified: e.rightModified, link: e.rightLink };
+  const withSide = (e: DirectoryCompareEntry, s: "left" | "right", v: ReturnType<typeof side>) =>
+    s === "left"
+      ? { ...e, leftKind: v.kind, leftSize: v.size, leftModified: v.modified, leftLink: v.link }
+      : { ...e, rightKind: v.kind, rightSize: v.size, rightModified: v.modified, rightLink: v.link };
+  const none = { kind: null, size: null, modified: null, link: null };
+  for (const op of ops) {
+    const root = byPath.get(op.path);
+    if (!root) continue;
+    const affected = [...byPath.values()].filter((e) => within(op.path, e.path));
+    if (op.action === "deleteLeft" || op.action === "deleteRight") {
+      const gone = op.action === "deleteLeft" ? "left" : "right";
+      for (const e of affected) {
+        if (!side(e, gone === "left" ? "right" : "left").kind) byPath.delete(e.path);
+        else byPath.set(e.path, { ...withSide(e, gone, none), status: gone === "left" ? "rightOnly" : "leftOnly" });
+      }
+      continue;
+    }
+    const [from, to] = op.action === "copyToRight" ? (["left", "right"] as const) : (["right", "left"] as const);
+    // A copied file replaces a folder: what was only below that folder goes with it.
+    const replaced = side(root, from).kind !== "dir";
+    for (const e of affected) {
+      const source = side(e, from);
+      if (source.kind) byPath.set(e.path, { ...withSide(e, to, source), status: "equal" });
+      else if (replaced) byPath.delete(e.path);
+    }
+  }
+  const different = new Set<string>();
+  for (const e of byPath.values())
+    if (!bothFolders(e) && e.status !== "equal") for (let p = parentOf(e.path); p; p = parentOf(p)) different.add(p);
+  return entries
+    .filter((e) => byPath.has(e.path))
+    .map((e) => {
+      const next = byPath.get(e.path)!;
+      if (next.leftKind !== "dir" || next.rightKind !== "dir") return next;
+      const status = different.has(next.path) ? "different" : "equal";
+      return next.status === status ? next : { ...next, status };
+    });
 }
 
 const DEFAULT_SHOWN: ReadonlySet<DirectoryCompareStatus> = new Set(["leftOnly", "rightOnly", "different"]);
@@ -533,6 +590,13 @@ export function DirectoryCompare({
   const [cancelled, setCancelled] = useState(false);
   const cancel = useRef<() => void>(() => {});
   const mounted = useRef(true);
+  /** The next scan runs in the background: no progress, and the table and preview stay as they are. */
+  const quietScan = useRef(false);
+  /** After a synchronisation, the row index to select when the selected row is gone. */
+  const reselectAt = useRef<number | null>(null);
+  /** Operations carried over from the comparison this one replaced (Swap Sides), applied once scanned. */
+  const carried = useRef<ReadonlyArray<readonly [string, string]> | null>(null);
+  if (carried.current === null) carried.current = takeHandedOverOperations(left, right);
   /** Archives are compared read-only, like IDEA's `jar://` folders. */
   const readOnly = isArchiveComparisonPath(left) || isArchiveComparisonPath(right);
   useEffect(() => {
@@ -544,6 +608,8 @@ export function DirectoryCompare({
   useEffect(() => {
     let alive = true;
     let pending = true;
+    const quiet = quietScan.current;
+    quietScan.current = false;
     const request = nextRequestId();
     const task = {
       id: `directory-compare-${request}`,
@@ -554,11 +620,13 @@ export function DirectoryCompare({
         void commands.cancelRequest(request);
       },
     };
-    cancel.current = task.cancel;
-    upsertTask({ ...task, done: false });
+    if (!quiet) {
+      cancel.current = task.cancel;
+      upsertTask({ ...task, done: false });
+    }
     const channel = new Channel<DirectoryCompareProgress>();
     channel.onmessage = (p) => {
-      if (!alive) return;
+      if (!alive || quiet) return;
       setProgress(p);
       task.message = p.path;
       task.fraction = p.total ? p.compared / p.total : null;
@@ -568,8 +636,28 @@ export function DirectoryCompare({
       .then((rows) => {
         if (!alive) return;
         setEntries(rows);
-        setActions(new Map());
-        setHistory([]);
+        if (!quiet) {
+          const byPath = new Map(rows.map((e) => [e.path, e]));
+          const kept = new Map<string, SyncAction>();
+          for (const [path, action] of carried.current ?? []) {
+            const e = byPath.get(path);
+            if (e && syncChoices(e).includes(action as SyncAction)) kept.set(path, action as SyncAction);
+          }
+          carried.current = [];
+          setActions(kept);
+          setHistory([]);
+          return;
+        }
+        // A background scan keeps the operations still set on rows that remain.
+        const byPath = new Map(rows.map((e) => [e.path, e]));
+        setActions((current) => {
+          const kept = new Map<string, SyncAction>();
+          for (const [path, action] of current) {
+            const e = byPath.get(path);
+            if (e && syncChoices(e).includes(action)) kept.set(path, action);
+          }
+          return kept;
+        });
       })
       .catch((e) => {
         if (!alive) return;
@@ -578,13 +666,13 @@ export function DirectoryCompare({
       })
       .finally(() => {
         pending = false;
-        upsertTask({ ...task, done: true });
+        if (!quiet) upsertTask({ ...task, done: true });
         if (alive) setBusy(false);
       });
     return () => {
       alive = false;
       if (pending) task.cancel();
-      upsertTask({ ...task, done: true });
+      if (!quiet) upsertTask({ ...task, done: true });
     };
   }, [left, right, mode, generation]);
 
@@ -603,10 +691,25 @@ export function DirectoryCompare({
         ? [lead]
         : [];
   const idle = !busy && !operating;
-  const diff = lead && idle ? directoryDiff(left, right, lead) : null;
+  // The preview stays while a synchronisation runs.
+  const diff = lead && !busy ? directoryDiff(left, right, lead) : null;
   const preview = diff && diffInput(diff);
+  useEffect(() => {
+    const at = reselectAt.current;
+    if (at === null) return;
+    reselectAt.current = null;
+    // The synchronised row became identical (hidden) or was deleted: select the row now in its place.
+    if (keyed.some((k) => k.key === selection.lead)) return;
+    const next = keyed.slice(at).find((k) => "entry" in k.row) ?? keyed.findLast((k) => "entry" in k.row);
+    setSelection({ lead: next?.key ?? null, anchor: next?.key ?? null, keys: null });
+  }, [keyed, selection.lead]);
 
-  const refresh = () => {
+  const refresh = (quiet = false) => {
+    if (quiet) {
+      quietScan.current = true;
+      setGeneration((g) => g + 1);
+      return;
+    }
     setBusy(true);
     setCancelled(false);
     setError(null);
@@ -708,21 +811,32 @@ export function DirectoryCompare({
     setHistory((h) => h.slice(0, -1));
   };
 
-  const synchronize = async (targets: readonly DirectoryCompareEntry[]) => {
+  /** Rows the filters hide that have an operation: Synchronize All, like IDEA's, leaves them alone. */
+  const hiddenPending = () => {
+    const shownPaths = new Set(visible.map((e) => e.path));
+    return directoryRows(entries, ALL_SHOWN, "").filter(
+      (r) => "entry" in r && !r.folder && !shownPaths.has(r.entry.path) && actionOf(r.entry) !== "none",
+    ).length;
+  };
+  const synchronize = async (targets: readonly DirectoryCompareEntry[], scope: "selected" | "all" = "selected") => {
     const ops = syncOperations(targets, actionOf);
     if (!ops.length || !idle || readOnly) return;
     const deletes = ops.filter((o) => o.action === "deleteLeft" || o.action === "deleteRight").length;
     const overwrites = ops.filter((o) => o.overwrite).length;
     const count = ops.length;
+    const hidden = scope === "all" ? hiddenPending() : 0;
+    const risky = warnWhenDelete() && (deletes || overwrites);
+    const message = [
+      risky
+        ? tx`Synchronize ${count} entries? ${deletes} will be deleted and ${overwrites} overwritten.`
+        : tx`Synchronize ${count} shown entries?`,
+      hidden ? tx`${hidden} entries hidden by the filters keep their operations and are not synchronized.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     if (
-      warnWhenDelete() &&
-      (deletes || overwrites) &&
-      !(await confirmDialog({
-        title: "Synchronize",
-        message: tx`Synchronize ${count} entries? ${deletes} will be deleted and ${overwrites} overwritten.`,
-        okLabel: "Synchronize",
-        danger: true,
-      }))
+      (risky || hidden) &&
+      !(await confirmDialog({ title: "Synchronize", message, okLabel: "Synchronize", danger: !!risky }))
     )
       return;
     setOperating(true);
@@ -761,13 +875,27 @@ export function DirectoryCompare({
         emitLocalIdeEvent({ type: "fsChanged", created, modified: created, removed });
       if (failures.length && mounted.current)
         setOperationError(failures.map((f) => `${f.path}: ${tx(f.message)}`).join("\n"));
+      // Update the rows in place, as IDEA does, rather than scanning again in front of the user.
+      const done = ops.filter((o) => !failed.has(o.path));
+      if (done.length && mounted.current) {
+        const within = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
+        reselectAt.current = activeIndex;
+        setEntries((current) => applySynchronized(current, done));
+        setActions((current) => {
+          const kept = new Map(current);
+          for (const path of current.keys()) if (done.some((o) => within(o.path, path))) kept.delete(path);
+          return kept;
+        });
+        setHistory([]);
+      }
     } catch (e) {
       if (mounted.current && !isCancelled(e)) setOperationError(e instanceof Error ? e.message : String(e));
     } finally {
       upsertTask({ ...task, done: true });
       if (mounted.current) {
         setOperating(false);
-        refresh();
+        // Sizes and dates of the copies come from disk without disturbing the table.
+        refresh(true);
       }
     }
   };
@@ -789,7 +917,21 @@ export function DirectoryCompare({
     void openVcsDiff({ ...data, title: `${newFiles.left} ↔ ${newFiles.right}` });
   };
   const swapSides = () => {
-    if (onPathsChange && idle) onPathsChange(right, left);
+    if (!onPathsChange || !idle) return;
+    // The planned operations follow their rows to the other side.
+    const mirrored: Record<SyncAction, SyncAction> = {
+      copyToRight: "copyToLeft",
+      copyToLeft: "copyToRight",
+      deleteLeft: "deleteRight",
+      deleteRight: "deleteLeft",
+      none: "none",
+    };
+    handOverOperations(
+      right,
+      left,
+      [...actions].map(([path, action]) => [path, mirrored[action]] as const),
+    );
+    onPathsChange(right, left);
   };
 
   // Actions and shortcuts reach the comparison that has (or last had) the focus.
@@ -803,7 +945,7 @@ export function DirectoryCompare({
     canJumpToSource: () => !!sourcePath(lead),
     compareNewFiles,
     canCompareNewFiles: () => idle && !!newFiles,
-    synchronize: (scope) => void synchronize(scope === "all" ? visible : selectedTargets()),
+    synchronize: (scope) => void synchronize(scope === "all" ? visible : selectedTargets(), scope),
     canSynchronize,
     setOperation,
     canSetOperation,
@@ -1005,7 +1147,7 @@ export function DirectoryCompare({
     >
       <div className={styles.toolbar}>
         <div className={styles.toolbarGroup}>
-          <IconButton icon="refresh" title="Refresh" size="small" disabled={!idle} onClick={refresh} />
+          <IconButton icon="refresh" title="Refresh" size="small" disabled={!idle} onClick={() => refresh()} />
           <IconButton
             icon="swap-panels"
             title="Swap Sides"
@@ -1065,9 +1207,11 @@ export function DirectoryCompare({
           </Button>
           <Button
             size="small"
-            title={shortcutLabel("diff.dirs.synchronizeAll")}
+            title={[tx("Runs the operations of every row the filters show"), shortcutLabel("diff.dirs.synchronizeAll")]
+              .filter(Boolean)
+              .join(" · ")}
             disabled={!canSynchronize("all")}
-            onClick={() => void synchronize(visible)}
+            onClick={() => void synchronize(visible, "all")}
           >
             Synchronize All
           </Button>

@@ -80,6 +80,21 @@ export function setFocusedDirectoryCompare(controller: DirectoryCompareControlle
   focused = controller;
 }
 
+/** Row operations handed to the comparison a tab is about to open (Swap Sides keeps them). */
+const handedOver = new Map<string, ReadonlyArray<readonly [string, string]>>();
+
+export function handOverOperations(left: string, right: string, operations: ReadonlyArray<readonly [string, string]>) {
+  handedOver.set(directoryCompareInput(left, right).key, operations);
+}
+
+/** The operations handed to this comparison, once. */
+export function takeHandedOverOperations(left: string, right: string): ReadonlyArray<readonly [string, string]> {
+  const key = directoryCompareInput(left, right).key;
+  const operations = handedOver.get(key) ?? [];
+  handedOver.delete(key);
+  return operations;
+}
+
 const WARN_KEY = "openidea.directoryCompare.warnWhenDelete";
 
 /** IDEA's "Warn When Delete": confirm a synchronisation that deletes or overwrites. On by default. */

@@ -42,6 +42,7 @@ vi.mock("../diffInput", async (original) => ({
 }));
 import {
   DirectoryCompare,
+  applySynchronized,
   compileFilter,
   directoryDiff,
   directoryRows,
@@ -58,6 +59,7 @@ import {
   directoryCompareInput,
   directoryCompareTitle,
   focusedDirectoryCompare,
+  handOverOperations,
   isArchiveComparisonPath,
   setWarnWhenDelete,
 } from "../directoryCompareKind";
@@ -468,5 +470,82 @@ describe("disk directory comparison", () => {
     expect(screen.getAllByRole("button", { name: "Only on left: Copy to Right" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Only on right: Do nothing" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Contents differ: Copy to Left" })).toHaveLength(2);
+  });
+
+  it("applies a synchronisation to the rows in place, as IDEA does", () => {
+    const sized = rows.map((e) => ({ ...e, leftSize: e.leftKind === "file" ? 10 : null, leftModified: 1 }));
+    const next = applySynchronized(sized, [
+      { path: "nested/中文.txt", action: "copyToRight", overwrite: true },
+      { path: "only-right.txt", action: "deleteRight", overwrite: false },
+      { path: "empty", action: "copyToRight", overwrite: false },
+    ]);
+    const byPath = new Map(next.map((e) => [e.path, e]));
+    expect(byPath.has("only-right.txt")).toBe(false);
+    expect(byPath.get("nested/中文.txt")).toMatchObject({ status: "equal", rightKind: "file", rightSize: 10 });
+    // Nothing below "nested" differs any more, so the folder is identical too.
+    expect(byPath.get("nested")!.status).toBe("equal");
+    expect(byPath.get("empty")).toMatchObject({ status: "equal", rightKind: "dir" });
+    expect(byPath.get("only-left.txt")!.status).toBe("leftOnly");
+    // A folder still holding a difference stays different; deleting one side of a pair keeps the other.
+    const deep = [row("a", "different", "dir", "dir"), row("a/x", "different"), row("a/y", "leftOnly", "file", null)];
+    const after = applySynchronized(deep, [{ path: "a/x", action: "copyToLeft", overwrite: true }]);
+    expect(after.map((e) => e.status)).toEqual(["different", "equal", "leftOnly"]);
+    const copiedFolder = applySynchronized(
+      [row("d", "rightOnly", null, "dir"), row("d/f", "rightOnly", null, "file")],
+      [{ path: "d", action: "copyToLeft", overwrite: false }],
+    );
+    expect(copiedFolder.map((e) => [e.path, e.status, e.leftKind])).toEqual([
+      ["d", "equal", "dir"],
+      ["d/f", "equal", "file"],
+    ]);
+  });
+
+  it("updates the table after Synchronize without a visible rescan and selects the next row", async () => {
+    setup();
+    fireEvent.click((await screen.findAllByText("中文.txt"))[0]!);
+    expect(await screen.findByTestId("diff")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: " " });
+    // The background scan never answers: what the table shows comes from the synchronisation.
+    mocks.compare.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Synchronize Selected" }));
+    await waitFor(() => expect(mocks.compare).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/^0 different, 2 only on left, 1 only on right, 2 identical/)).toBeInTheDocument();
+    expect(screen.queryByText(/Scanned|Compared \d/)).toBeNull();
+    // The identical file left the view; its place, and the preview, go to the next row.
+    expect(screen.queryAllByText("中文.txt")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  });
+
+  it("keeps the planned operations, mirrored, when the sides are swapped", async () => {
+    handOverOperations("/p/right", "/p/left", [["only-left.txt", "deleteRight"]]);
+    const swapped = rows.map((e) => ({
+      ...e,
+      leftKind: e.rightKind,
+      rightKind: e.leftKind,
+      status: e.status === "leftOnly" ? "rightOnly" : e.status === "rightOnly" ? "leftOnly" : e.status,
+    })) as DirectoryCompareEntry[];
+    mocks.compare.mockResolvedValue(ok(swapped));
+    render(<DirectoryCompare left="/p/right" right="/p/left" />);
+    expect(await screen.findByRole("button", { name: "Only on right: Delete" })).toBeInTheDocument();
+    // Handed over once: another comparison of the same folders starts from the defaults.
+    cleanup();
+    render(<DirectoryCompare left="/p/right" right="/p/left" />);
+    await screen.findAllByText("only-left.txt");
+    expect(screen.queryByRole("button", { name: "Only on right: Delete" })).toBeNull();
+  });
+
+  it("says which rows Synchronize All leaves out when the filters hide some with operations", async () => {
+    setup();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Filter by name" }), { target: { value: "only" } });
+    fireEvent.click(screen.getByRole("button", { name: "Synchronize All" }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(mocks.confirm.mock.calls[0]![0].message).toBe(
+      "Synchronize 2 shown entries? 1 entries hidden by the filters keep their operations and are not synchronized.",
+    );
+    await waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+    expect(mocks.sync.mock.calls[0]![2].map((o: { path: string }) => o.path)).toEqual([
+      "only-left.txt",
+      "only-right.txt",
+    ]);
   });
 });
