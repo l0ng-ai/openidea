@@ -203,8 +203,10 @@
   /* Keep the navigation gutter stable when Jump to Latest appears. */
   padding: var(--space-3);
   padding-right: calc(var(--space-3) + var(--nav-size));
-  display: flex;
-  flex-direction: column;
+  /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
+     scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
+     selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
+  display: block;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 /* Room below the end that keeps the reader's place when the content above it gets shorter
@@ -212,12 +214,11 @@
    the view would make the stream taller than its area. */
 .stream::after {
   content: "";
-  flex: none;
+  display: block;
   height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
-  flex: none;
   min-width: 0;
   width: min(100%, var(--session-content-width));
   /* Centre capped rows across the whole pane, including the navigation gutter. */
@@ -230,7 +231,11 @@
      40 crossings. */
   will-change: transform;
 }
+.stream > svg {
+  display: block;
+}
 .conversationRow {
+  display: flow-root;
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
