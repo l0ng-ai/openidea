@@ -1,8 +1,12 @@
+import { confirmDiscardComments } from "@/workbench/review/confirmDiscard";
+import { closeDiffReview, DIFF_REVIEW_KIND, diffReviewSession } from "@/workbench/review/diffSession";
+import { registerDiffViewerProvider } from "./diffViewerProviders";
+import { InlineDiffReview } from "./InlineDiffReview";
 import { tx } from "@/platform/i18n";
 import { lazyComponent } from "@/ui";
 import { registerEditorKind } from "@/workbench/contributions";
 import { COMBINED_DIFF_KIND, combinedDiffDocumentOwner, type CombinedDiffData } from "./allInOneDiff";
-import { DIFF_KIND, diffInput, diffInputAtCaret, diffTitle, type DiffData } from "./diffInput";
+import { DIFF_KIND, diffInput, diffInputAtCaret, diffTitle, isReviewDiff, type DiffData } from "./diffInput";
 import { stagedDiffPath, stagedDocumentLifecycle } from "./stagedDocument";
 
 /** The diff viewer (editor kind `diff`), also for windows that show diffs without Git (deployment). */
@@ -13,6 +17,13 @@ export function activateDiffViewer(): () => void {
       .filter(stagedDiffPath)
       .map((item) => combinedDiffDocumentOwner(key, diffInput(item).key)),
   );
+  const review = registerDiffViewerProvider({
+    id: DIFF_REVIEW_KIND,
+    create: ({ context }) => {
+      const session = diffReviewSession(context);
+      return session ? new InlineDiffReview(session) : null;
+    },
+  });
   const single = registerEditorKind({
     kind: DIFF_KIND,
     standalone: true,
@@ -24,6 +35,10 @@ export function activateDiffViewer(): () => void {
     title: (input) => diffTitle(input.data as DiffData),
     icon: () => "diff",
     navigationInput: diffInputAtCaret,
+    isBusy: (input) => diffReviewSession((input.data as DiffData).context)?.hasDrafts() ?? false,
+    confirmBusyClose: confirmDiscardComments,
+    onClose: (input) => closeDiffReview((input.data as DiffData).context),
+    canNavigate: (input, open) => open || !isReviewDiff(input.data as DiffData),
     document: (input) => (stagedDiffPath(input.data as DiffData) ? staged : undefined),
   });
   const combined = registerEditorKind({
@@ -37,6 +52,7 @@ export function activateDiffViewer(): () => void {
     icon: () => "diff",
   });
   return () => {
+    review();
     single();
     combined();
   };

@@ -30,6 +30,7 @@ pub use bytes::{
 pub use compare::{
     DirectoryCompareEntry, DirectoryCompareMode, DirectoryCompareProgress, DirectoryCompareStatus, DirectorySyncAction,
     DirectorySyncFailure, DirectorySyncOperation, DirectorySyncProgress, compare_directories, copy_merge,
+    is_archive_comparison_root,
 };
 pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;

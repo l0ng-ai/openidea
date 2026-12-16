@@ -52,6 +52,8 @@ pub struct SshConfiguration {
     pub key_file: String,
     /// Keep the password / key passphrase in the saved passwords.
     pub save_secret: bool,
+    /// Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory.
+    pub start_directory: String,
 }
 
 impl SshConfiguration {

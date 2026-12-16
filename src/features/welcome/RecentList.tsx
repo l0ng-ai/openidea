@@ -1,3 +1,4 @@
+import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import {
   useEffect,
@@ -159,9 +160,33 @@ function moveToGroupMenu(project: RecentProject): MenuItem {
   return { label: "Move to Group", icon: "folder", submenu };
 }
 
+/** Open All Projects in Group: each project whose folder still exists, in its own window. */
+async function openAllInGroup(group: RecentProjectGroup) {
+  const missing = new Set(
+    useRecent
+      .getState()
+      .projects.filter((p) => p.missing)
+      .map((p) => p.path),
+  );
+  for (const path of group.paths.filter((p) => !missing.has(p))) {
+    // oxlint-disable-next-line no-await-in-loop -- windows open one after another, in the group's order
+    await executeAction("file.openInNewWindow", path);
+  }
+}
+
 /** A project group's actions. */
 export function groupMenu(group: RecentProjectGroup): MenuItem[] {
   return [
+    ...(group.paths.length
+      ? ([
+          {
+            label: "Open All Projects in Group",
+            icon: "folder-open",
+            run: () => void openAllInGroup(group),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
     {
       label: "Rename Group…",
       icon: "edit",

@@ -23,7 +23,7 @@ import { onOtherShare } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
 
-export { declaredCatalogs, defaultCatalogName, type DeclaredCatalog } from "@/platform/gradleCatalogs";
+export { declaredCatalogs, defaultCatalogName } from "@/platform/gradleCatalogs";
 
 type Section = "versions" | "libraries" | "bundles" | "plugins";
 
