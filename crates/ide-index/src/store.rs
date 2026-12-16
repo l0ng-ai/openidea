@@ -207,6 +207,13 @@ impl Snapshot {
         &self.filter
     }
 
+    /// Whether a folder or ignore file name was not valid UTF-8 when written: such a snapshot is
+    /// treated as one that cannot pass the folder and ignore-file checks of a warm start, which
+    /// look the lossy name up on disk. (A lossy file name fails the later file check instead.)
+    pub(crate) fn has_lossy_names(&self) -> bool {
+        self.dirs.contains('\u{FFFD}') || self.ignore_paths.contains('\u{FFFD}')
+    }
+
     pub(crate) fn dirs_len(&self) -> usize {
         self.dir_mtimes.len()
     }
@@ -448,6 +455,10 @@ impl Store {
         self.snapshot.is_file()
     }
 
+    pub(crate) fn remove_snapshot(&self) {
+        let _ = std::fs::remove_file(&self.snapshot);
+    }
+
     fn open_db(&self) -> Result<Database> {
         let file = self.snapshot.with_file_name("index.redb");
         let db = match Database::builder().set_cache_size(DB_CACHE_BYTES).create(&file) {
@@ -539,7 +550,16 @@ impl Store {
     /// Writes the current index as one columnar snapshot for fast next start-up.
     /// Only records persisted below `root` are included; content roots outside it
     /// are rescanned, as they are for the per-file records.
-    pub(crate) fn save_snapshot(&self, data: &IndexData, filter: &PathFilter, not_after: SystemTime) -> Result<()> {
+    ///
+    /// Returns the folder or ignore file (relative to the root, `""` for the root) whose change
+    /// after `not_after` would make the snapshot stale; nothing is written then, and the caller
+    /// decides whether a snapshot already on disk stays.
+    pub(crate) fn save_snapshot(
+        &self,
+        data: &IndexData,
+        filter: &PathFilter,
+        not_after: SystemTime,
+    ) -> Result<Option<String>> {
         let guard = not_after.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let root = filter.root();
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
@@ -597,27 +617,27 @@ impl Store {
         // The root changes most often (a file added at the top): checked before any thread starts.
         let root_mtime = stat(root);
         if root_mtime > guard {
-            let _ = std::fs::remove_file(&self.snapshot);
-            return Ok(());
+            return Ok(Some(String::new()));
         }
         // Once one folder changed after the scan the snapshot is dropped: stat no further.
-        let stale = std::sync::atomic::AtomicBool::new(false);
+        let stale = std::sync::atomic::AtomicUsize::new(usize::MAX);
         let mtimes = par_map(&dir_list, |rel| {
             if rel.is_empty() {
                 return root_mtime;
             }
-            if stale.load(std::sync::atomic::Ordering::Relaxed) {
+            if stale.load(std::sync::atomic::Ordering::Relaxed) != usize::MAX {
                 return 0;
             }
             let mtime = stat(&root.join(rel));
             if mtime > guard {
-                stale.store(true, std::sync::atomic::Ordering::Relaxed);
+                let at = dir_list.binary_search(rel).unwrap_or(0);
+                stale.fetch_min(at, std::sync::atomic::Ordering::Relaxed);
             }
             mtime
         });
-        if stale.into_inner() {
-            let _ = std::fs::remove_file(&self.snapshot);
-            return Ok(());
+        let stale = stale.into_inner();
+        if stale != usize::MAX {
+            return Ok(Some(dir_list[stale].clone()));
         }
         for rel in &dir_list {
             let count = if rel.is_empty() {
@@ -641,8 +661,8 @@ impl Store {
             let present = meta.is_some();
             let mtime = meta.as_ref().map_or(0, mtime_of);
             if mtime > guard {
-                let _ = std::fs::remove_file(&self.snapshot);
-                return Ok(());
+                let changed = path.strip_prefix(root).unwrap_or(&path);
+                return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
             }
             snap.ignore_paths.push_str(&path.to_string_lossy());
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
@@ -659,7 +679,8 @@ impl Store {
         let tmp = self.snapshot.with_extension("snapshot.tmp");
         std::fs::write(&tmp, &bytes).map_err(err)?;
         let _ = std::fs::remove_file(&self.snapshot);
-        std::fs::rename(&tmp, &self.snapshot).map_err(err)
+        std::fs::rename(&tmp, &self.snapshot).map_err(err)?;
+        Ok(None)
     }
 
     /// The columnar start-up snapshot, if it was written and still decodes.

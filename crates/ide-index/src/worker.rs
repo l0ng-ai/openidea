@@ -109,6 +109,9 @@ pub(crate) struct Shared {
     idle: Condvar,
     /// Coalesced post-update snapshot refresh.
     snapshot_due: Mutex<Option<Instant>>,
+    /// Set when the warm start rejected the snapshot and the fallback walk had nothing to write:
+    /// the walk's guard, which the next snapshot write keeps.
+    stale_snapshot: Mutex<Option<SystemTime>>,
     /// When the snapshot was last refreshed, and how long the next one waits after it
     /// (see [`snapshot_gap`]).
     snapshot_saved: Mutex<Option<(Instant, Duration)>>,
@@ -145,6 +148,7 @@ impl Shared {
             wake: Condvar::new(),
             idle: Condvar::new(),
             snapshot_due: Mutex::default(),
+            stale_snapshot: Mutex::default(),
             snapshot_saved: Mutex::default(),
             pending_dirs: Mutex::default(),
             miscounted: Mutex::default(),
@@ -253,7 +257,19 @@ impl Shared {
                 let hydration_started = Instant::now();
                 self.load_persisted(&found);
                 let hydration_elapsed = hydration_started.elapsed();
+                let saved = *self.snapshot_saved.lock();
                 self.full_scan(Some(found), snapshot_guard);
+                // A snapshot rejected as stale stays so when nothing indexed changed (a file created
+                // and deleted while the project was closed): replaced after start-up, off its
+                // critical path. "index scope changed" is left alone: an extra content root never starts
+                // warm, and a changed filter is not handled here.
+                if matches!(reason, "directory changed" | "ignore files changed")
+                    && *self.snapshot_saved.lock() == saved
+                    && !self.is_cancelled()
+                {
+                    *self.stale_snapshot.lock() = Some(snapshot_guard);
+                    self.schedule_snapshot();
+                }
                 if !self.is_cancelled() {
                     tracing::info!(
                         mode = "fallback",
@@ -338,6 +354,9 @@ impl Shared {
             return Err("index scope changed");
         }
         let root = filter.root();
+        // A name that was not valid UTF-8 is treated as failing every warm start; telling it apart
+        // keeps the fallback from rewriting such a snapshot at every start.
+        let stale = |reason| if snapshot.has_lossy_names() { "names not valid UTF-8" } else { reason };
         let validation_started = Instant::now();
         // In parallel: on a network share each stat is a round trip.
         let cancelled = &self.cancelled;
@@ -356,7 +375,7 @@ impl Shared {
             return Err("cancelled");
         }
         if !dirs_valid {
-            return Err("directory changed");
+            return Err(stale("directory changed"));
         }
         let external = crate::store::external_ignore_candidates(root);
         let saved_external: Vec<&str> = (0..snapshot.ignore_len())
@@ -366,19 +385,19 @@ impl Shared {
         if external.len() != saved_external.len()
             || external.iter().zip(&saved_external).any(|(path, saved)| path.to_string_lossy() != **saved)
         {
-            return Err("ignore files changed");
+            return Err(stale("ignore files changed"));
         }
         for i in 0..snapshot.ignore_len() {
             let path = Path::new(snapshot.ignore_path(i));
             let meta = std::fs::metadata(path).ok();
             let present = meta.is_some();
             if present != snapshot.ignore_present(i) {
-                return Err("ignore files changed");
+                return Err(stale("ignore files changed"));
             }
             if let Some(meta) = meta
                 && (mtime_of(&meta) != snapshot.ignore_mtime(i) || meta.len() != snapshot.ignore_size(i))
             {
-                return Err("ignore files changed");
+                return Err(stale("ignore files changed"));
             }
         }
         let validation_elapsed = validation_started.elapsed();
@@ -747,7 +766,7 @@ impl Shared {
             // a follow-up reconcile scan can have scheduled=0 and still need to write it.
             // Respect the refresh backoff for both full and subtree scans so rapid
             // rescans don't rewrite a multi-second snapshot back-to-back.
-            if index_changed || !store.snapshot_exists() {
+            if index_changed || !store.snapshot_exists() || self.stale_snapshot.lock().is_some() {
                 if self.snapshot_may_refresh() {
                     self.write_snapshot(store, &filter, guard);
                 } else {
@@ -961,13 +980,26 @@ impl Shared {
     }
 
     fn write_snapshot(&self, store: &Store, filter: &PathFilter, guard: SystemTime) {
+        // A snapshot still on disk means nothing indexed changed since the rejected start: this
+        // write only replaces it and keeps the fallback walk's guard, so a change since the walk
+        // that no watcher event reported is not blessed into it. Discarded, the old one stays to
+        // hydrate the next start, as it would have without the attempt.
+        let replacing = self.stale_snapshot.lock().take().filter(|_| store.snapshot_exists());
+        let guard = replacing.map_or(guard, |walk| walk.min(guard));
         let d = self.data.read();
         let started = Instant::now();
-        if let Err(e) = store.save_snapshot(&d, filter, guard) {
-            tracing::warn!("index snapshot: {e}");
-        }
+        let outcome = store.save_snapshot(&d, filter, guard);
         let cost = started.elapsed();
-        tracing::info!("index snapshot: written in {cost:?}");
+        match outcome {
+            Ok(None) => tracing::info!("index snapshot: written in {cost:?}"),
+            Ok(Some(changed)) => {
+                if replacing.is_none() {
+                    store.remove_snapshot();
+                }
+                tracing::info!("index snapshot: discarded after {cost:?}, {changed:?} changed since the scan")
+            }
+            Err(e) => tracing::warn!("index snapshot: {e}"),
+        }
         *self.snapshot_saved.lock() = Some((Instant::now(), snapshot_gap(cost)));
     }
 
@@ -1691,6 +1723,109 @@ mod metric_tests {
         assert_eq!(shared.data.read().symbol_count, 1);
     }
 
+    /// The write that replaces a rejected snapshot keeps the fallback walk's guard: a file created
+    /// since, which no watcher event may report, is not blessed into it, and the snapshot on disk
+    /// stays for the next start to hydrate from.
+    #[test]
+    fn a_kept_guard_still_discards_later_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        let store = index.store.as_ref().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        *index.stale_snapshot.lock() = Some(SystemTime::now());
+        *index.snapshot_saved.lock() = None;
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
+        index.save_snapshot_now();
+        assert!(index.snapshot_saved.lock().is_some(), "the replacement was not attempted");
+        assert!(store.snapshot_exists(), "the snapshot on disk was dropped");
+        let snapshot = store.load_snapshot().unwrap();
+        let b = (0..snapshot.dirs_len()).find(|&i| snapshot.dir(i) == "b").unwrap();
+        assert_ne!(snapshot.dir_mtime(b), mtime_of(&std::fs::metadata(root.join("b")).unwrap()), "blessed b/");
+        assert!(index.stale_snapshot.lock().is_none(), "kept for one write only");
+    }
+
+    /// Any scan after the rejected start replaces the snapshot, also one that indexes nothing new
+    /// and clears the pending timer.
+    #[test]
+    fn a_scan_replaces_a_rejected_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        *index.stale_snapshot.lock() = Some(SystemTime::now());
+        *index.snapshot_saved.lock() = None;
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(index.snapshot_saved.lock().is_some());
+        assert!(index.stale_snapshot.lock().is_none());
+    }
+
+    /// A snapshot holding a name that was not UTF-8 fails every warm start. It is rejected for that
+    /// reason, which the fallback does not replace: rewriting it at every start would not help.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_snapshot_with_lossy_names_is_rejected_for_that_reason() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
+    }
+
+    /// A snapshot the warm start rejects is stale even when nothing indexed changed: the fallback
+    /// scan replaces it, so the next start is warm again.
+    #[test]
+    fn a_rejected_snapshot_is_rewritten_by_the_fallback_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        // A file created and deleted while the project was closed: only the folder's mtime moved.
+        std::fs::write(root.join("src/main.rs.swp"), "").unwrap();
+        std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
+        let index = open();
+        let (idle, written) = std::thread::scope(|s| {
+            s.spawn(|| index.run(true));
+            let idle = index.wait_idle(Duration::from_secs(30));
+            // Replaced off start-up: the worker writes it once the delay has passed.
+            let store = index.store.as_ref().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let written = store.snapshot_exists();
+            index.cancel();
+            (idle, written)
+        });
+        assert!(idle && written);
+        drop(index);
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
     #[test]
     fn no_change_scan_skips_snapshot_rewrite() {
         let dir = tempfile::tempdir().unwrap();
@@ -1888,6 +2023,85 @@ mod metric_tests {
         // The project is closing: its validation stops instead of statting the rest of a tree.
         assert_eq!(index.data.read().file_count, 0);
         assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    /// Collects the messages logged while it is the default subscriber.
+    struct Messages(Arc<Mutex<Vec<String>>>);
+    impl tracing::Subscriber for Messages {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(Option<String>);
+            impl tracing::field::Visit for Message {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "message" {
+                        self.0 = Some(format!("{value:?}"));
+                    }
+                }
+            }
+            let mut message = Message(None);
+            event.record(&mut message);
+            self.0.lock().extend(message.0);
+        }
+    }
+
+    /// A discarded write is logged as discarded, naming the folder, not as written.
+    #[test]
+    fn a_discarded_snapshot_write_is_logged_as_discarded() {
+        // With a single dispatcher, tracing caches a callsite's interest from whichever thread
+        // registers it first: a second one keeps this test's subscriber from being skipped.
+        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        let store = index.store.as_ref().unwrap();
+        let filter = index.filter();
+        std::thread::sleep(Duration::from_millis(20));
+        let guard = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("out/next.txt"), "").unwrap();
+        let messages: Arc<Mutex<Vec<String>>> = Arc::default();
+        tracing::subscriber::with_default(Messages(messages.clone()), || index.write_snapshot(store, &filter, guard));
+        let logged = std::mem::take(&mut *messages.lock());
+        assert!(logged.iter().all(|m| !m.contains("written")), "{logged:?}");
+        assert!(logged.iter().any(|m| m.contains("discarded") && m.contains("\"out\"")), "{logged:?}");
+    }
+
+    /// A write dropped because a folder changed after the scan names that folder, so its log line
+    /// can say so instead of "written".
+    #[test]
+    fn a_discarded_snapshot_write_names_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        let store = index.store.as_ref().unwrap();
+        let filter = index.filter();
+        std::thread::sleep(Duration::from_millis(20));
+        let guard = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("out/next.txt"), "").unwrap();
+        assert_eq!(store.save_snapshot(&index.data.read(), &filter, guard), Ok(Some("out".to_owned())));
+        let later = SystemTime::now() + Duration::from_secs(2);
+        assert_eq!(store.save_snapshot(&index.data.read(), &filter, later), Ok(None));
+        assert!(store.snapshot_exists());
     }
 
     #[test]
