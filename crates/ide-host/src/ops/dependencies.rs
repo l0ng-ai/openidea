@@ -3,8 +3,8 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, RequestId};
 use ide_workspace::dependencies::{
-    DependencyVersionSource, DependencyVersions, PythonRequirements, UnsatisfiedRequirement, cargo, go, maven, npm,
-    pypi, python,
+    DependencyVersionSource, DependencyVersions, PythonRequirements, UnsatisfiedRequirement, cargo, go, gradle, maven,
+    npm, pypi, python,
 };
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -81,6 +81,51 @@ impl DependencyVersionSource for MavenCentralArtifacts {
     }
 }
 
+/// Google Maven's master index of group ids, cached like a version list.
+pub(crate) struct GoogleMavenGroups;
+impl DependencyVersionSource for GoogleMavenGroups {
+    fn id(&self) -> &'static str {
+        "google-maven-groups"
+    }
+
+    fn cache_key(&self, _: &str) -> Option<String> {
+        Some(hashed_key(self.id(), "groups"))
+    }
+
+    fn fetch(&self, _: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text = ide_tools::Http::new(&search_path)?.https_only().get_text_limited(
+            maven::GOOGLE_MAVEN_GROUPS_URL,
+            Some(1024 * 1024),
+            cancel,
+        )?;
+        Ok(maven::parse_google_groups(&text))
+    }
+}
+
+/// The artifacts of one group in Google Maven's group index.
+pub(crate) struct GoogleMavenArtifacts {
+    pub group: String,
+}
+impl DependencyVersionSource for GoogleMavenArtifacts {
+    fn id(&self) -> &'static str {
+        "google-maven-artifacts"
+    }
+
+    fn cache_key(&self, _: &str) -> Option<String> {
+        Some(hashed_key(self.id(), &self.group))
+    }
+
+    fn fetch(&self, _: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        let url =
+            maven::google_artifacts_url(&self.group).ok_or_else(|| IdeError::internal("invalid Google Maven group"))?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text =
+            ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(2 * 1024 * 1024), cancel)?;
+        Ok(maven::parse_google_artifacts(&text))
+    }
+}
+
 /// Every version published of one `group:artifact` on Central, newest first.
 pub(crate) struct MavenCentralVersions;
 impl DependencyVersionSource for MavenCentralVersions {
@@ -100,6 +145,68 @@ impl DependencyVersionSource for MavenCentralVersions {
             ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(2 * 1024 * 1024), cancel)?;
         Ok(maven::parse_metadata_versions(&text))
     }
+}
+
+/// One Maven repository's version metadata (Google Maven, Maven Central or a plugin portal).
+struct MavenRepository {
+    id: &'static str,
+    base: &'static str,
+}
+impl DependencyVersionSource for MavenRepository {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn cache_key(&self, coordinates: &str) -> Option<String> {
+        Some(hashed_key(self.id(), coordinates))
+    }
+
+    fn fetch(&self, coordinates: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        let (group, artifact) = coordinates.split_once(':').ok_or_else(|| IdeError::internal("invalid coordinates"))?;
+        let url = maven::repository_metadata_url(self.base, group, artifact)
+            .ok_or_else(|| IdeError::internal("invalid coordinates"))?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text =
+            ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(2 * 1024 * 1024), cancel)?;
+        let mut versions = maven::parse_metadata_versions(&text);
+        versions.sort_by(|a, b| maven::compare_versions(b, a));
+        Ok(versions)
+    }
+}
+
+/// Version lookups for Gradle catalogs: Google Maven for Android/Google groups, the plugin
+/// portal for plugin markers, and Maven Central as the general fallback.
+fn gradle_versions(
+    cache: &ide_workspace::dependencies::VersionCache,
+    package: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<String>> {
+    let google = MavenRepository { id: "google-maven", base: maven::GOOGLE_MAVEN };
+    let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
+    let portal = MavenRepository { id: "gradle-plugin-portal", base: maven::GRADLE_PLUGIN_PORTAL };
+    let group = package.split_once(':').map(|(group, _)| group).unwrap_or("");
+    let artifact = package.split_once(':').map(|(_, artifact)| artifact).unwrap_or("");
+    let plugin_marker = !group.is_empty() && artifact == format!("{group}.gradle.plugin");
+    let google_group = group.starts_with("androidx.")
+        || group.starts_with("com.android.")
+        || group.starts_with("android.arch.")
+        || group.starts_with("com.google.android.")
+        || group.starts_with("com.google.firebase")
+        || group.starts_with("com.google.gms");
+    let order: Vec<&MavenRepository> = if plugin_marker {
+        if google_group { vec![&google, &portal, &central] } else { vec![&portal, &google, &central] }
+    } else if google_group {
+        vec![&google, &central]
+    } else {
+        vec![&central, &google]
+    };
+    for source in order {
+        let versions = cache.versions(source, package, cancel)?;
+        if !versions.is_empty() {
+            return Ok(versions);
+        }
+    }
+    Ok(Vec::new())
 }
 
 struct NpmRegistry;
@@ -240,22 +347,38 @@ pub async fn dependency_versions(
                 let versions = cache.versions(&NpmRegistry, &dependency.package, &cancel)?;
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
             }
-            if snap.path.file_name().is_none_or(|name| name != "Cargo.toml") {
-                return Ok(Vec::new());
-            }
-            let mut out = Vec::new();
-            for dependency in cargo::dependencies(&snap.text) {
-                if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
-                    continue;
+            if snap.path.file_name().is_some_and(|name| name == "Cargo.toml") {
+                let mut out = Vec::new();
+                for dependency in cargo::dependencies(&snap.text) {
+                    if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    let versions = cache.versions(&CratesIo, &dependency.package, &cancel)?;
+                    let update = cargo::update(&dependency.requirement, &versions);
+                    out.push(DependencyVersions { dependency, versions, update });
                 }
-                if cancel.is_cancelled() {
-                    return Err(IdeError::cancelled());
-                }
-                let versions = cache.versions(&CratesIo, &dependency.package, &cancel)?;
-                let update = cargo::update(&dependency.requirement, &versions);
-                out.push(DependencyVersions { dependency, versions, update });
+                return Ok(out);
             }
-            Ok(out)
+            if snap.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
+                let mut out = Vec::new();
+                for dependency in gradle::dependencies(&snap.text) {
+                    if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    let versions = gradle_versions(&cache, &dependency.package, &cancel)?;
+                    let versions = gradle::compatible_versions(&dependency.requirement, &versions);
+                    let update = gradle::update(&dependency.requirement, &versions);
+                    out.push(DependencyVersions { dependency, versions, update });
+                }
+                return Ok(out);
+            }
+            Ok(Vec::new())
         })
         .await;
     host.end_request(request);
@@ -414,7 +537,7 @@ mod tests {
         host.cancel_request(RequestId(413));
         assert!(dependency_versions(&host, "main", info.id, None, RequestId(413)).await.is_err());
         let other = root.join("other.toml");
-        std::fs::write(&other, text).unwrap();
+        std::fs::write(&other, "[package]\nname = \"x\"\n").unwrap();
         let info = project.documents.open(&other).unwrap();
         assert!(dependency_versions(&host, "main", info.id, None, RequestId(414)).await.unwrap().is_empty());
         host.close_project("main");
@@ -473,6 +596,69 @@ mod tests {
         fn fetch(&self, _: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
             Ok(vec!["20.11.0".into(), "18.19.3".into()])
         }
+    }
+
+    struct CachedGoogle;
+    impl DependencyVersionSource for CachedGoogle {
+        fn id(&self) -> &'static str {
+            "google-maven"
+        }
+        fn cache_key(&self, coordinates: &str) -> Option<String> {
+            Some(hashed_key(self.id(), coordinates))
+        }
+        fn fetch(&self, _: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
+            Ok(vec!["1.10.0".into(), "1.9.0".into()])
+        }
+    }
+
+    struct CachedMavenCentral;
+    impl DependencyVersionSource for CachedMavenCentral {
+        fn id(&self) -> &'static str {
+            "maven-central-versions"
+        }
+        fn cache_key(&self, coordinates: &str) -> Option<String> {
+            Some(hashed_key(self.id(), coordinates))
+        }
+        fn fetch(&self, _: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
+            Ok(vec!["2.1.0".into(), "2.0.0".into()])
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gradle_catalog_checks_shared_versions_and_filters_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        let text = "[versions]\nandroidx-core = \"1.9.0\"\n\n[libraries]\ncore = { module = \"androidx.core:core-ktx\", version.ref = \"androidx-core\" }\nkotlin = \"org.jetbrains.kotlin:kotlin-stdlib:2.0.0\"\n";
+        let path = root.join("gradle/libs.versions.toml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions.versions(&CachedGoogle, "androidx.core:core-ktx", &CancellationToken::new()).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.jetbrains.kotlin:kotlin-stdlib", &CancellationToken::new())
+            .unwrap();
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(430)).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let core = all.iter().find(|d| d.dependency.package == "androidx.core:core-ktx").unwrap();
+        assert_eq!(core.dependency.requirement, "1.9.0");
+        assert_eq!(core.update.as_ref().unwrap().replacement, "1.10.0");
+        assert_eq!(&text[core.dependency.from as usize..core.dependency.to as usize], "1.9.0");
+        let kotlin = all.iter().find(|d| d.dependency.package == "org.jetbrains.kotlin:kotlin-stdlib").unwrap();
+        assert_eq!(kotlin.update.as_ref().unwrap().latest, "2.1.0");
+        let at_cursor =
+            dependency_versions(&host, "main", info.id, Some(kotlin.dependency.from), RequestId(431)).await.unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "org.jetbrains.kotlin:kotlin-stdlib");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(432)).await.unwrap().is_empty());
+        let other = root.join("deps.toml");
+        std::fs::write(&other, "[package]\nname = \"x\"\n").unwrap();
+        let info = project.documents.open(&other).unwrap();
+        // A TOML file with no catalog tables is not inspected.
+        assert!(dependency_versions(&host, "main", info.id, None, RequestId(433)).await.unwrap().is_empty());
+        host.close_project("main");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

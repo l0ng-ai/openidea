@@ -78,7 +78,7 @@ export interface TabsDnd {
   onDrop: (payload: string, index: number) => void;
   /** Extra drag payloads accepted onto this strip (shown with the cross-strip insertion line). */
   accepts?: (data: DragData) => boolean;
-  onExternalDrop?: (data: DragData, index: number) => void;
+  onExternalDrop?: (data: DragData, index: number, x?: number, y?: number) => void;
   /**
    * A dragged tab released with no accepting target (the pointer left the
    * window): the editor uses it to detach the tab into a new window. Gets the
@@ -281,7 +281,7 @@ export function Tabs({
         const current = dropState.current.dnd;
         const at = indexAt(x, y);
         if (data.type === current?.type) current.onDrop(data.payload, at);
-        else current?.onExternalDrop?.(data, at);
+        else current?.onExternalDrop?.(data, at, x, y);
       },
     });
   }, [dndType]);

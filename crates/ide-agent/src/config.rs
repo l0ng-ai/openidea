@@ -773,6 +773,10 @@ pub(crate) fn tokens_of(result: &Value) -> Option<AgentTokens> {
     (tokens != AgentTokens::default()).then_some(tokens)
 }
 
+pub(crate) fn reset_date_ms(value: &Value) -> Option<f64> {
+    Some(value.as_str()?.parse::<jiff::Timestamp>().ok()?.as_millisecond() as f64)
+}
+
 /// The usage-limit windows a [`crate::LIMITS_UPDATE`] carries; malformed entries are skipped.
 pub(crate) fn limits_of(update: &Value) -> Vec<AgentLimit> {
     let limits = update.get("limits").and_then(Value::as_array).into_iter().flatten();

@@ -1681,29 +1681,10 @@
   align-items: center;
   gap: 5px;
 }
-.meterInlineDivider {
-  flex: none;
-  width: 1px;
-  height: 11px;
-  margin: 0 2px;
-  background: var(--border-strong);
-  opacity: 0.5;
-}
-.meterLimitAlerts {
-  display: inline-flex;
-  align-items: baseline;
-}
-.meterLimitAlert {
-  display: inline-flex;
-  align-items: baseline;
-  font-weight: 500;
-  line-height: 1;
-}
-.meterAlertDot {
-  flex: none;
-  margin: 0 4px;
-  color: var(--fg-faint);
-  opacity: 0.65;
+@container agent-composer (max-width: 420px) {
+  .meterValue {
+    display: none;
+  }
 }
 .meterValue {
   line-height: 1;
@@ -2566,10 +2547,13 @@
   gap: var(--space-2);
 }
 .limitsRowName {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-size: var(--fs-small);
 }
 .limitsRowPercent {
+  flex-shrink: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -2605,6 +2589,7 @@
 }
 .contextPopover {
   max-width: calc(100vw - 24px);
+  max-height: min(65vh, 560px);
 }
 .contextPopover[data-positioned],
 .contextClosing[data-positioned] {
@@ -2630,6 +2615,7 @@
 }
 .contextDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2-5, 10px);
   width: min(296px, 82vw);
   padding: var(--space-3);
@@ -2683,7 +2669,20 @@
   padding-top: var(--space-2-5, 10px);
   border-top: 1px solid var(--border);
 }
+.limitPlan {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
 .sessionInfoSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-small);

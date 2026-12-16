@@ -1,7 +1,7 @@
 /**
- * IntelliJ IDEA's language injection comments: `// language=SQL` or `/* language=JSON *\/` right before a
- * declaration, assignment, return or argument parses the string literal that follows as that language.
- * Literals joined with `+` count as one fragment.
+ * IntelliJ IDEA's language injection comments: `// language=SQL`, `/* language=JSON *\/` or, in hosts that
+ * comment with `#`, `# language=sql` right before a declaration, assignment, return or argument parses the
+ * string literal that follows as that language. Literals joined with `+` count as one fragment.
  *
  * The id is IDEA's (`SQL`, `JSON`, `RegExp`…) or any editor language name or alias, matched loosely.
  */
@@ -27,9 +27,9 @@ export interface CommentHost {
   own?: (id: string) => Parser | null;
 }
 
-const COMMENTS = new Set(["LineComment", "BlockComment"]);
+const COMMENTS = new Set(["LineComment", "BlockComment", "Comment"]);
 
-const LANGUAGE_COMMENT = /^(?:\/\/|\/\*+)\s*language\s*=\s*([\w.+#-]+)/;
+const LANGUAGE_COMMENT = /^(?:\/\/|\/\*+|#)\s*language\s*=\s*([\w.+#-]+)/;
 
 /** IDEA's ids that are not an editor language name or alias. */
 const IDEA_IDS: Record<string, string> = {
@@ -144,7 +144,7 @@ export function languageIdCompletion(ids: readonly string[]): CompletionSource {
   return (ctx) => {
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
     if (!COMMENTS.has(node.name)) return null;
-    const typed = /^(?:\/\/|\/\*+)\s*language\s*=\s*([\w.+#-]*)$/.exec(ctx.state.sliceDoc(node.from, ctx.pos))?.[1];
+    const typed = /^(?:\/\/|\/\*+|#)\s*language\s*=\s*([\w.+#-]*)$/.exec(ctx.state.sliceDoc(node.from, ctx.pos))?.[1];
     if (typed === undefined) return null;
     return {
       from: ctx.pos - typed.length,
