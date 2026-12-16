@@ -408,7 +408,7 @@ fs_canonicalize                              always             project_host bin
 fs_compare_directories                       always             project_host bindings async
 fs_copy                                      always             project_host bindings async
 fs_create_dir                                always             project_host bindings sync
-fs_create_file                               always             project_host bindings sync
+fs_create_file                               always             project_host bindings async
 fs_create_file_bytes                         always             project_host bindings async
 fs_delete                                    always             project_host bindings async
 fs_delete_many                               always             project_host bindings async
