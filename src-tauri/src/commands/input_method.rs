@@ -100,7 +100,7 @@ fn select_layout(layouts: &[usize], current: usize, target: InputLanguage, expli
     // switch: closing the Chinese IME with IMM is still a valid way to type English.
     if let Some(hkl) = explicit.and_then(parse_hkl)
         && hkl != 0
-        && layouts.iter().any(|installed| *installed == hkl)
+        && layouts.contains(&hkl)
     {
         return Ok(hkl);
     }
