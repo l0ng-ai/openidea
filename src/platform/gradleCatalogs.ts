@@ -159,18 +159,24 @@ export async function enclosingBuild(script: string, root: string): Promise<{ di
     : { dir: dirname(script), settings: scanSettings("") };
 }
 
+/** Settings catalog declarations plus the default and computed files Gradle reads by convention. */
+export function catalogDeclarationsForBuild(settings: Settings): DeclaredCatalog[] {
+  const { declared, computed, defaultName } = catalogDeclarations(settings);
+  const add = (name: string, file: string) => {
+    if (!declared.some((entry) => entry.name === name)) declared.push({ name, file });
+  };
+  add(defaultName, "gradle/libs.versions.toml");
+  for (const name of computed) add(name, "gradle/" + name + CATALOG_SUFFIX);
+  return declared;
+}
+
 /** Local catalog files declared by this build's settings (default, computed and explicit paths). */
 export function catalogFiles(settings: Settings, dir: string): string[] {
-  const { declared, computed } = catalogDeclarations(settings);
-  const files = [join(dir, "gradle/libs.versions.toml")];
-  for (const name of computed) files.push(join(dir, "gradle/" + name + CATALOG_SUFFIX));
-  for (const entry of declared) {
-    if ("file" in entry) {
-      const file = join(dir, entry.file);
-      if (!onOtherShare(file, dir)) files.push(file);
-    }
-  }
-  return files;
+  return catalogDeclarationsForBuild(settings).flatMap((entry) => {
+    if (!("file" in entry)) return [];
+    const file = join(dir, entry.file);
+    return onOtherShare(file, dir) ? [] : [file];
+  });
 }
 
 /** Whether path is a local catalog file this project's settings declare, whatever its file name. */

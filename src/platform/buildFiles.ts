@@ -12,5 +12,5 @@ export function isMavenPom(path: string): boolean {
 
 /** A Gradle version catalog file the editor knows by its conventional name. */
 export function isGradleVersionCatalog(path: string): boolean {
-  return /(?:^|[\\/])[^\\/]+\.versions\.toml$/.test(path);
+  return /(?:^|[\\/])gradle[\\/][^\\/]+\.versions\.toml$/i.test(path);
 }

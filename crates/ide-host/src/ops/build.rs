@@ -8,6 +8,7 @@ pub(super) mod workspace;
 
 use super::dependencies::{
     GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions,
+    gradle_project_files, is_declared_gradle_catalog,
 };
 use super::{blocking, blocking_value};
 use crate::ops::Channel;
@@ -1490,11 +1491,8 @@ pub async fn maven_managed_declarations(
     result
 }
 
-fn gradle_modules_cache() -> Option<PathBuf> {
-    let home = std::env::var_os("GRADLE_USER_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".gradle")))?;
-    Some(home.join("caches/modules-2/files-2.1"))
+fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
+    ide_sdk::apply::gradle_user_home(root, settings).map(|home| home.join("caches/modules-2/files-2.1"))
 }
 
 fn safe_cache_name(name: &str) -> bool {
@@ -1802,13 +1800,17 @@ pub async fn maven_dependency_completion(
                 return Ok(None);
             }
             if snap.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
+                let (settings_text, _) = gradle_project_files(&project, &snap.path);
+                if !is_declared_gradle_catalog(&settings_text, &snap.path) {
+                    return Ok(None);
+                }
                 let Some(target) = ide_workspace::dependencies::gradle::completion_target(&snap.text, offset) else {
                     return Ok(None);
                 };
                 let settings = project.settings.effective();
                 let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
                     .or_else(ide_build::maven::default_local_repo);
-                let gradle_cache = gradle_modules_cache();
+                let gradle_cache = gradle_modules_cache(&project.root, &settings);
                 let mut options = local_catalog_options(repo.as_deref(), gradle_cache.as_deref(), &target);
                 let remote = if !central {
                     Vec::new()

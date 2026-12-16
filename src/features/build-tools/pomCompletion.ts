@@ -10,13 +10,10 @@
  * ones.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { ViewPlugin } from "@codemirror/view";
+import { EditorState, type Extension } from "@codemirror/state";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
-import { isGradleVersionCatalog } from "@/platform/buildFiles";
-import { isDeclaredCatalogFile } from "@/platform/gradleCatalogs";
+import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
 
 function completionExtension(ctx: EditorDocContext): Extension {
   const completion = async (cm: CompletionContext): Promise<CompletionResult | null> => {
@@ -57,25 +54,5 @@ export function pomCompletionExtension(ctx: EditorDocContext): Extension {
   if (ctx.virtual || ctx.readOnly) return [];
   if (/(^|\/)pom\.xml$/.test(ctx.path)) return completionExtension(ctx);
   if (!ctx.path.toLowerCase().endsWith(".toml")) return [];
-  if (isGradleVersionCatalog(ctx.path)) return completionExtension(ctx);
-  const slot = new Compartment();
-  return [
-    slot.of([]),
-    ViewPlugin.define((view) => {
-      let disposed = false;
-      const root = useProject.getState().project?.root;
-      if (root) {
-        void isDeclaredCatalogFile(ctx.path, root)
-          .then((yes) => {
-            if (!disposed && yes) view.dispatch({ effects: slot.reconfigure(completionExtension(ctx)) });
-          })
-          .catch(() => {});
-      }
-      return {
-        destroy() {
-          disposed = true;
-        },
-      };
-    }),
-  ];
+  return gatedGradleCatalogExtension(ctx.path, () => completionExtension(ctx));
 }
