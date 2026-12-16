@@ -2211,18 +2211,20 @@ fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
 
 #[test]
 #[cfg(unix)]
-fn virtualenvs_prefer_uv_on_path_and_fall_back_to_pip() {
+fn uv_created_venvs_use_uv_and_others_keep_pip() {
     use crate::python::{Installer, installer_with};
     let tmp = tempfile::tempdir().unwrap();
     let python = fake_venv(tmp.path(), ".venv");
     working_python(&python);
     std::fs::write(&python, "#!/bin/sh\necho pip\n").unwrap();
     let uv = tmp.path().join("uv");
-    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Uv(_))));
+    // uv on PATH does not replace the pip of a venv uv did not create.
+    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Pip)));
     assert!(matches!(installer_with(&python, None, []), Ok(Installer::Pip)));
     std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "uv = 0.9.0\n").unwrap();
     working_python(&uv);
     assert!(matches!(installer_with(&python, None, [tmp.path().to_owned()]), Ok(Installer::Uv(_))));
+    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Uv(_))));
 }
 
 #[test]

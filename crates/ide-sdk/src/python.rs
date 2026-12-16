@@ -520,19 +520,17 @@ pub(crate) fn installer_with(
     install_dirs: impl IntoIterator<Item = PathBuf>,
 ) -> IdeResult<Installer> {
     let venv = venv_of(python);
-    let on_path = uv.is_some();
     let uv = uv.or_else(|| {
         install_dirs.into_iter().filter(|dir| dir.is_absolute()).find_map(|dir| {
             let path = std::env::join_paths([dir]).ok()?;
             ide_core::tool_path::find_command("uv", &path, Path::new(""))
         })
     });
-    // Keep pip first for system and conda interpreters. A uv venv may have been seeded with pip.
+    // A venv uv created is managed with uv even when it was seeded with pip; any other
+    // interpreter keeps its own pip (and pip.conf) first.
     if let (Some(home), Some(uv)) = (venv, &uv)
-        && (on_path
-            || std::fs::read_to_string(home.join("pyvenv.cfg")).is_ok_and(|cfg| {
-                cfg.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "uv"))
-            }))
+        && std::fs::read_to_string(home.join("pyvenv.cfg"))
+            .is_ok_and(|cfg| cfg.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "uv")))
     {
         return Ok(Installer::Uv(uv.clone()));
     }
