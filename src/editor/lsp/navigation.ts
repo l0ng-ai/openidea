@@ -429,6 +429,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
           openPopup({
             kind: "list",
             anchor: caretAnchor(view, offset),
+            targetKind: "implementation",
             title: searchingTitle(name, first.length),
             busy: true,
             items,
@@ -1077,6 +1078,7 @@ async function gotoResolved(
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, offset),
+    targetKind: declaration ? "declaration" : kind,
     title: chooserTitle(kind, name, locs.length, fromSyntax),
     items,
     pin: pinToFind(name ?? "", locs),

@@ -271,10 +271,6 @@
 .hunkGutter {
   min-width: var(--h-row);
 }
-.host :global(.cm-openidea-withOverview .cm-gutters-after):has(> .hunkGutter) {
-  inset-inline-end: var(--space-3);
-  margin-inline-end: var(--space-3);
-}
 .hunkButtons {
   display: inline-flex;
   vertical-align: top;

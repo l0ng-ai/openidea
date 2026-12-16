@@ -901,6 +901,7 @@ settings_set                                 always             project_host bin
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
 settings_sync_test_connection                always             desktop      bindings async
+settings_take_warnings                       always             project_host bindings sync
 show_system_notification                     trusted            desktop      bindings sync
 spell_check                                  always             project_host bindings async
 spell_save_to_dictionary                     always             project_host bindings async
@@ -1091,6 +1092,7 @@ vcs_rebase                                   trusted            project_host bin
 vcs_rebase_editor_reply                      trusted            project_host bindings sync
 vcs_rebase_with                              trusted            project_host bindings async
 vcs_rebase_with_editor                       trusted            project_host bindings async
+vcs_refresh_revision_documents               always             project_host bindings async
 vcs_refresh_roots                            always             project_host bindings async
 vcs_remote                                   trusted            project_host bindings async
 vcs_remotes                                  always             project_host bindings async

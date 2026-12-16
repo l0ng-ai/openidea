@@ -3393,6 +3393,29 @@ async fn configuration_answer_resyncs_open_documents_of_opted_in_servers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn shared_eslint_probes_only_html_for_a_matching_parser() {
+    let servers = [("eslint", incremental_caps())];
+    let h = harness_languages(&[("javascript", "js", &servers), ("html", "html", &servers)], |cfg| {
+        cfg.settings = Some(json!({ "validate": "on" }));
+    });
+    let (_, script) = h.open("app.js", "alert(1)");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+    let template = h.root.join("demo.component.html");
+    h.mgr.did_open(DocId::next(), &template, &LanguageId::new("html"), 1, "<div/>");
+    let items = json!({ "items": [
+        { "scopeUri": uri_of(&template), "section": "" },
+        { "scopeUri": uri_of(&script), "section": "" },
+    ] });
+    let response: Value =
+        h.launcher.state("eslint").peer().request("workspace/configuration", items, None).await.unwrap();
+    assert_eq!(response[0]["validate"], "probe");
+    assert_eq!(response[1]["validate"], "on");
+    let params = json!({ "textDocument": { "uri": uri_of(&template) } });
+    h.launcher.state("eslint").peer().request::<_, Value>("eslint/probeFailed", params, None).await.unwrap();
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn eslint_configuration_includes_workspace_folder() {
     let h = harness_configured("mock", "mk", &[("eslint", incremental_caps()), ("mock", incremental_caps())], |cfg| {
         if cfg.name == "eslint" {
@@ -13373,6 +13396,53 @@ fn folder_uris(init: &Value) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_imports_independent_builds_below_a_maven_root() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "settings.gradle.kts".into()];
+    });
+    let write = |name: &str, text: &str| {
+        let path = h.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "pom.xml",
+        r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><modules><module>./app</module></modules></project>"#,
+    );
+    write("app/pom.xml", "<project><modules><module>core</module></modules></project>");
+    write("app/core/pom.xml", "<project/>");
+    write("tools/pom.xml", "<project><subprojects><subproject>cli</subproject></subprojects></project>");
+    write("tools/cli/pom.xml", "<project/>");
+    write("unlinked/settings.gradle", "");
+    write("sub-project/settings.gradle.kts", "");
+    write("sub-project/lib/build.gradle.kts", "");
+    write("scratch/settings.gradle", "");
+    write("target/pom.xml", "<project/>");
+    write("checkout/.git", "gitdir: ../.git/worktrees/checkout");
+    write("checkout/pom.xml", "<project/>");
+    write(".gitignore", "ignored/\n");
+    write("ignored/pom.xml", "<project/>");
+    h.mgr.set_java_build_exclusions(&["/scratch".into()]);
+    h.mgr.set_linked_build_roots(vec![h.root.join("sub-project")]);
+    for file in ["app/src/Main.java", "sub-project/src/Main.java"] {
+        write(file, "class Main {}");
+        h.mgr.did_open(DocId::next(), &h.root.join(file), &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| !state.requested("initialize").is_empty()).await;
+    let init = &state.requested("initialize")[0];
+    assert_eq!(h.mgr.servers().len(), 1);
+    assert_eq!(init["rootUri"], json!(uri_of(&h.root)));
+    assert_eq!(
+        folder_uris(init),
+        [json!(uri_of(&h.root)), json!(uri_of(&h.root.join("sub-project"))), json!(uri_of(&h.root.join("tools")))]
+    );
+    let folders: Value = state.peer().request("workspace/workspaceFolders", Value::Null, None).await.unwrap();
+    assert_eq!(folders, init["workspaceFolders"]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
     // #8224: a workspace window whose members are Maven projects, here outside the window's
     // folder. Each member would otherwise get its own server, and classes from another member
@@ -13632,5 +13702,124 @@ async fn linked_gradle_builds_side_by_side_share_one_java_analyzer() {
     let roots: Vec<_> = state.requested("initialize").iter().map(|init| init["rootUri"].clone()).collect();
     assert_eq!(roots, vec![json!(uri_of(&h.root))]);
     assert_eq!(h.mgr.servers().len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+/// What a revision pane's document relies on when it is read again while a revision request on it
+/// runs: restoring with `check_busy` leaves that request its text, and the next request with the
+/// pane's new text swaps that text in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_revision_request_keeps_its_text_and_the_next_one_swaps_a_new_text_in() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "let working = 1;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+    s.respond("textDocument/definition", Value::Null);
+    let sent = || {
+        let changes = s.notified("textDocument/didChange");
+        changes.last().unwrap()["contentChanges"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            held.hold();
+        }
+        None
+    }));
+
+    let mgr = h.mgr.clone();
+    let click = tokio::spawn(async move { mgr.revision_definition(doc, "let old = 1;\n", Pos::new(0, 5)).await });
+    eventually(|| gate.entered()).await;
+    assert!(!h.mgr.restore_revision_path(&path, true, None));
+    assert!(h.mgr.is_swapped(&path));
+    assert_eq!(sent(), "let old = 1;\n");
+    gate.open();
+    click.await.unwrap().unwrap();
+
+    h.mgr.revision_definition(doc, "let new = 1;\n", Pos::new(0, 5)).await.unwrap();
+    assert_eq!(sent(), "let new = 1;\n");
+    assert!(h.mgr.restore_revision_path(&path, true, None));
+    eventually(|| sent() == "let working = 1;\n").await;
+}
+
+/// java-analyzer ignores `referencedLibraries`: Project Structure libraries reach it through
+/// `replaceLibraries`, at startup, after a change, when withdrawn and again after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_receives_project_structure_libraries() {
+    use ide_core::settings::{DependencyScope, ProjectLibrary};
+    const REPLACE: &str = "java-analyzer/replaceLibraries";
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let jar = |name: &str| {
+        let path = h.root.join(name);
+        std::fs::write(&path, b"").unwrap();
+        path
+    };
+    let (app, junit, servlet) = (jar("app.jar"), jar("junit.jar"), jar("servlet.jar"));
+    let library = |name: &str, scope| ProjectLibrary {
+        name: name.into(),
+        classes: vec![name.into()],
+        scope,
+        ..Default::default()
+    };
+    let libraries = Arc::new(std::sync::Mutex::new(vec![
+        library("app.jar", DependencyScope::Compile),
+        library("app.jar", DependencyScope::Compile),
+        library("junit.jar", DependencyScope::Test),
+        library("servlet.jar", DependencyScope::Provided),
+    ]));
+    let (configured, root) = (libraries.clone(), h.root.clone());
+    h.mgr.set_config_hook(Box::new(move |cfg, _| {
+        ide_sdk::apply::configure_java_analyzer_libraries(cfg, &root, &configured.lock().unwrap());
+    }));
+    let module = h.root.join("app");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let server = h.launcher.state("java-analyzer");
+    eventually(|| server.requested(REPLACE).len() == 1).await;
+    let libraries_json = json!([
+        { "path": app, "test": false },
+        { "path": junit, "test": true },
+        { "path": servlet, "test": false },
+    ]);
+    // The opened folder and every module below it.
+    assert_eq!(
+        server.requested(REPLACE)[0],
+        json!({ "projects": [
+            { "uri": uri_of(&h.root), "libraries": libraries_json },
+            { "uri": uri_of(&module), "libraries": libraries_json },
+        ] })
+    );
+
+    let settings: Value = server.peer().request("workspace/configuration", json!({"items":[{}]}), None).await.unwrap();
+    assert!(settings[0].pointer("/openidea/libraries").is_none());
+    assert!(settings[0].pointer("/openidea/modules").is_none());
+
+    // An unchanged list is not sent again.
+    h.mgr.reconfigure().await;
+    libraries.lock().unwrap().truncate(1);
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 2).await;
+    assert_eq!(server.requested(REPLACE)[1]["projects"][0]["libraries"], json!([{ "path": app, "test": false }]));
+
+    libraries.lock().unwrap().clear();
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 3).await;
+    assert_eq!(server.requested(REPLACE)[2], json!({ "projects": [] }));
+
+    libraries.lock().unwrap().push(library("app.jar", DependencyScope::Compile));
+    h.mgr.reconfigure().await;
+    eventually(|| server.requested(REPLACE).len() == 4).await;
+    // Pre-0.3.26 analyzers reject the request but still serve the project.
+    server.errors.lock().insert(REPLACE.into(), (-32601, "Method not found".into()));
+    let id = h.mgr.servers()[0].id;
+    h.mgr.restart(id).await.unwrap();
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    eventually(|| server.requested(REPLACE).len() == 5).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
     h.mgr.shutdown_all().await;
 }

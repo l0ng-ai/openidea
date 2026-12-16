@@ -34,6 +34,24 @@ describe("response bodies", () => {
     );
   });
 
+  it("preserves text and nested markup in xml:space regions while formatting siblings", () => {
+    const kept = '<code xml:space="preserve">  007  </code>';
+    const nested = "<p xml:space = 'preserve'> one <b>  two  </b> three </p>";
+    expect(prettyBody("xml", `<root>${kept}${nested}<end/></root>`)).toBe(
+      ["<root>", `  ${kept}`, `  ${nested}`, "  <end/>", "</root>"].join("\n"),
+    );
+  });
+
+  it("does not read xml:space in a quoted value as an attribute", () => {
+    const tag = `<p title="xml:space='preserve'">`;
+    expect(prettyMarkup(`${tag}<b>text</b></p>`)).toBe(`${tag}\n  <b>text</b>\n</p>`);
+  });
+
+  it("preserves whitespace-only content and stops at the matching end tag", () => {
+    const kept = '<x xml:space="preserve"><x>  </x><y/><!-- end --><![CDATA[ <b> ]]></x>';
+    expect(prettyMarkup(kept + "<z/>")).toBe(kept + "\n<z/>");
+  });
+
   it("re-indents XML, keeping text-only elements on one line", () => {
     expect(prettyMarkup('<?xml version="1.0"?><a><b>1</b><c/><d><e>x</e></d><f></f></a>')).toBe(
       [

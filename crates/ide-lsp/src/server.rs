@@ -60,6 +60,7 @@ pub enum Phase {
 }
 
 struct State {
+    nested_java_builds: Vec<PathBuf>,
     generation: u64,
     conn: Conn,
     restarting: bool,
@@ -244,6 +245,7 @@ impl Server {
             resolved_binary: RwLock::new(None),
             languages: Mutex::new(vec![language]),
             state: Mutex::new(State {
+                nested_java_builds: Vec::new(),
                 generation: 0,
                 conn: Conn::Idle,
                 restarting: false,
@@ -309,6 +311,17 @@ impl Server {
     /// The configured server's display name for the current (or last) instance.
     pub fn display_name(&self) -> Option<String> {
         self.effective.lock().as_ref().and_then(|c| c.display_name.clone())
+    }
+
+    pub(crate) fn set_nested_java_builds(&self, generation: u64, builds: Vec<PathBuf>) {
+        let mut st = self.state.lock();
+        if st.generation == generation && matches!(st.conn, Conn::Starting) {
+            st.nested_java_builds = builds;
+        }
+    }
+
+    pub(crate) fn nested_java_builds(&self) -> Vec<PathBuf> {
+        self.state.lock().nested_java_builds.clone()
     }
 
     pub fn set_effective_config(&self, generation: u64, config: LanguageServerConfig) {

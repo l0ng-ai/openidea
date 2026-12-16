@@ -211,6 +211,7 @@ describe("list popup", () => {
       kind: "list",
       anchor: { x: 40, y: 40 },
       title: "Choose Implementation of OrderService (2 found)",
+      targetKind: "implementation",
       items,
     });
     render(<LspPopups />);
@@ -236,14 +237,21 @@ describe("list popup", () => {
     // Right edge changes width only; bottom edge changes height only.
     expect(drag(popup.querySelector(`.${popupStyles.resizeRight}`)!, -40, 90)).toEqual(["800px", "480px"]);
     expect(drag(popup.querySelector(`.${popupStyles.resizeBottom}`)!, 90, -60)).toEqual(["800px", "420px"]);
-    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize")!)).toEqual({ w: 800, h: 420 });
+    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize.implementation")!)).toEqual({
+      w: 800,
+      h: 420,
+    });
 
     // Clamps to minimum bounds when shrunk past them.
     expect(drag(screen.getByRole("separator", { name: "Resize" }), -2000, -2000)).toEqual(["280px", "76px"]);
-    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize")!)).toEqual({ w: 280, h: 76 });
+    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize.implementation")!)).toEqual({ w: 280, h: 76 });
 
-    // Reopening another target chooser uses the remembered size.
-    localStorage.setItem("openidea.lsp.targetPopupSize", JSON.stringify({ w: 860, h: 500 }));
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    expect(items[1]!.run).toHaveBeenCalledOnce();
+
+    // Another chooser has its own remembered size.
+    localStorage.setItem("openidea.lsp.targetPopupSize.declaration", JSON.stringify({ w: 860, h: 500 }));
     act(() =>
       openPopup({
         kind: "list",
@@ -259,7 +267,7 @@ describe("list popup", () => {
 
   it("clamps oversized remembered target chooser sizes to the window and ignores corrupt storage", () => {
     const items = [{ id: "0", label: "A", target: { container: null, path: "src/A.java:1" }, run: vi.fn() }];
-    localStorage.setItem("openidea.lsp.targetPopupSize", JSON.stringify({ w: 9999, h: 9999 }));
+    localStorage.setItem("openidea.lsp.targetPopupSize.declaration", JSON.stringify({ w: 9999, h: 9999 }));
     openPopup({ kind: "list", anchor: { x: 20, y: 20 }, title: "Choose Declaration", items });
     render(<LspPopups />);
     const clamped = screen.getByRole("dialog", { name: "Choose Declaration" });
@@ -269,7 +277,7 @@ describe("list popup", () => {
     ]);
 
     for (const bad of ["{bad json", JSON.stringify({ w: -10, h: 200 }), JSON.stringify({ w: "wide", h: 200 })]) {
-      localStorage.setItem("openidea.lsp.targetPopupSize", bad);
+      localStorage.setItem("openidea.lsp.targetPopupSize.declaration", bad);
       act(() => openPopup({ kind: "list", anchor: { x: 20, y: 20 }, title: "Choose Declaration", items }));
       const popup = screen.getByRole("dialog", { name: "Choose Declaration" });
       expect(popup.hasAttribute("data-resized")).toBe(false);
@@ -278,7 +286,7 @@ describe("list popup", () => {
   });
 
   it("leaves non-target list popups non-resizable and keeps Copy Path independent of target chooser size", () => {
-    localStorage.setItem("openidea.lsp.targetPopupSize", JSON.stringify({ w: 900, h: 500 }));
+    localStorage.setItem("openidea.lsp.targetPopupSize.declaration", JSON.stringify({ w: 900, h: 500 }));
     openPopup({
       kind: "list",
       anchor: { x: 0, y: 0 },
@@ -307,7 +315,7 @@ describe("list popup", () => {
     fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 80, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize")!)).toEqual({ w: 900, h: 500 });
+    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize.declaration")!)).toEqual({ w: 900, h: 500 });
   });
 
   it("pins the results elsewhere from the header button", () => {

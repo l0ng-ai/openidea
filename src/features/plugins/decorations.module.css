@@ -58,18 +58,17 @@
   display: inline-block;
   width: 0;
   position: relative;
-  line-height: 1;
+  height: var(--openidea-editor-line-height, var(--lh-code));
+  vertical-align: top;
   user-select: none;
 }
 .afterInner {
   position: absolute;
   left: var(--openidea-message-offset);
-  bottom: -2px;
+  top: 0;
   white-space: pre;
   color: var(--fg-muted);
-  /* No width cap and no overflow: a descender (g, y, p) would be clipped by a
-     line-height-1 box, and a long message simply runs past the editor's edge,
-     where the scroller clips it — the way IDEA paints line-end inlays. */
+  /* Keep descenders visible on tight lines. The scroller clips long messages at the editor edge. */
   pointer-events: auto;
 }
 

@@ -48,6 +48,15 @@ const VOID_HTML = new Set([
   "wbr",
 ]);
 
+/** Match whole attributes so a quoted example of xml:space is just text. */
+function preservesSpace(tag: string): boolean {
+  if (!tag.includes("xml:space")) return false;
+  for (const attr of tag.matchAll(/\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g)) {
+    if (attr[1] === "xml:space") return attr[2]!.slice(1, -1) === "preserve";
+  }
+  return false;
+}
+
 /**
  * Re-indents XML / HTML by tag nesting. Text-only elements stay on one line;
  * `<script>` / `<style>` / `<pre>` contents and comments are kept as written.
@@ -94,6 +103,18 @@ export function prettyMarkup(body: string, html = false, indent = "  "): string 
     const raw = html && (name === "script" || name === "style" || name === "pre");
     if (raw || tok.endsWith("/>") || (html && VOID_HTML.has(name))) {
       out.push(pad() + tok);
+      continue;
+    }
+    // Keep the entire subtree verbatim: indentation inside it would also change its text.
+    if (!html && preservesSpace(tok)) {
+      const start = i;
+      let open = 1;
+      while (open && i + 1 < tokens.length) {
+        const child = tokens[++i]!;
+        if (child.startsWith("</")) open--;
+        else if (/^<[\w:.-]/.test(child) && !child.endsWith("/>")) open++;
+      }
+      out.push(pad() + tokens.slice(start, i + 1).join(""));
       continue;
     }
     // `<a>text</a>` and `<a></a>` on one line.
