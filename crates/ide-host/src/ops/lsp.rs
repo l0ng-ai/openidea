@@ -683,8 +683,8 @@ struct LineMap {
 
 impl LineMap {
     fn new(from: &str, to: &str) -> Self {
-        let from: Vec<String> = from.split_inclusive('\n').map(str::to_owned).collect();
-        let to: Vec<String> = to.split_inclusive('\n').map(str::to_owned).collect();
+        let from: Vec<String> = from.lines().map(str::to_owned).collect();
+        let to: Vec<String> = to.lines().map(str::to_owned).collect();
         let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &from, &to);
         Self { to, ops }
     }
@@ -799,17 +799,14 @@ fn reconcile_targets(project: &crate::Project, targets: &mut [Location]) {
     }
 }
 
-/// Whether `line` of one side of the diff is byte-identical to the line the
-/// other side maps it to: a line both sides share needs no switch of the text
-/// the servers analyse to answer for it.
-fn shared_line(one: &str, other: &str, line: u32) -> bool {
-    fn strip(s: &str) -> &str {
-        s.trim_end_matches(&['\n', '\r'][..])
-    }
-    let Some(a) = one.split_inclusive('\n').nth(line as usize) else { return false };
-    let map = LineMap::new(one, other);
-    let Some(b) = other.split_inclusive('\n').nth(map.map(line) as usize) else { return false };
-    strip(a) == strip(b)
+/// Only an equal diff run has a counterpart for this line. `str::lines`
+/// excludes LF and CRLF, preserving all other bytes and the UTF-16 column.
+fn shared_position(revision: &str, working: &str, pos: Pos) -> Option<Pos> {
+    let map = LineMap::new(revision, working);
+    let line = pos.line as usize;
+    let op = map.ops.iter().find(|op| op.old_range().contains(&line))?;
+    (op.tag() == similar::DiffTag::Equal)
+        .then(|| Pos::new((op.new_range().start + (line - op.old_range().start)) as u32, pos.col))
 }
 
 /// Navigates inside a Git revision's blob. Exact when the servers already hold
@@ -851,9 +848,11 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
 
     // The servers hold the working copy. A click flips them only when the
     // clicked line differs from the other side's — that difference is what the
-    // working copy cannot answer, and the flip re-analyses the whole file.
-    let shared = working.as_deref().is_some_and(|w| shared_line(&head, w, pos.line));
-    if exact && !shared {
+    // working copy cannot answer, and the flip re-analyses the whole file. A
+    // line both texts share is asked where it already is: in the working copy,
+    // at the position the diff maps it to.
+    let shared = working.as_deref().and_then(|w| shared_position(&head, w, pos));
+    if exact && shared.is_none() {
         let mut targets = project.lsp.revision_definition(working_doc, &head, pos).await?;
         reconcile_targets(&project, &mut targets);
         // The flip exists only to answer this click. With targets in hand the
@@ -866,30 +865,16 @@ async fn revision_targets(host: &Host, window: &str, uri: &str, pos: Pos, exact:
         return Ok(targets);
     }
 
-    // A hover asks only where both sides share the line: on a differing line
-    // the position has no faithful counterpart in the text the servers hold,
-    // so the answer could not be used — it asks nothing.
-    if !exact && !shared {
-        return Ok(Vec::new());
-    }
-
-    // A hover, and a click on a line both sides share: answer from the working
-    // copy the servers already hold, without flipping anything.
-    let Some(working) = working else { return Ok(Vec::new()) };
+    // A hover on a differing line stays silent.
+    let Some(mapped) = shared else { return Ok(Vec::new()) };
     if exact {
-        // Byte-identical lines: the same column is the same place.
-        let mapped_line = LineMap::new(&head, &working).map(pos.line);
-        let mut targets = project
-            .lsp
-            .goto_with(working_doc, Pos { line: mapped_line, col: pos.col }, GotoKind::Definition, false)
-            .await?;
+        let mut targets = project.lsp.goto_with(working_doc, mapped, GotoKind::Definition, false).await?;
         reconcile_targets(&project, &mut targets);
         return Ok(targets);
     }
     let Some(word) = word_at(&head, pos) else { return Ok(Vec::new()) };
-    let map = LineMap::new(&head, &working);
-    let mapped_line = map.map(pos.line);
-    let line = working.split_inclusive('\n').nth(mapped_line as usize).unwrap_or("");
+    let mapped_line = mapped.line;
+    let line = head.lines().nth(pos.line as usize).unwrap_or("");
     let Some(col) = identifier_col(line, &word, pos.col) else {
         // The word is not in the working copy's line: a difference the mapping
         // cannot stand in for. The hover stays silent rather than flipping the
@@ -950,11 +935,13 @@ fn map_revision_references(refs: &mut References, revision: &str, working: &str,
     }
 }
 
-/// Find Usages inside a Git revision's blob: the blob's text is swapped onto
-/// the working document (see [`revision_targets`]), so the servers answer as if
-/// the file already read that way. The working document not being open leaves
-/// nothing to swap and no results; the ordinary path would only ask the servers
-/// with a URI they reject.
+/// Find Usages inside a Git revision's blob. A line both texts share is asked
+/// in the working copy the servers already hold, exactly as a click on it is
+/// (see [`revision_targets`]) — nothing to swap, nothing to translate. Any
+/// other line needs the blob's text swapped onto the working document, so the
+/// servers answer as if the file already read that way, and every hit mapped
+/// back. The working document not being open leaves nothing to swap and no
+/// results; the ordinary path would only ask the servers with a URI they reject.
 #[allow(clippy::too_many_arguments)]
 async fn revision_references(
     host: &Host,
@@ -979,6 +966,31 @@ async fn revision_references(
         return Ok(References::default());
     };
     let working = working_text(&project, &path);
+
+    // A line both texts share is the working copy's line too, and the working
+    // copy is the text the servers already hold: ask it there, at the position
+    // the diff maps this one to, and the answer is already in working-copy
+    // coordinates. A held revision (another pane's session) leaves the servers
+    // on a text this position does not belong to, so that case still swaps.
+    if !project.lsp.is_swapped(&path)
+        && let Some(shared) = working.as_deref().and_then(|working| shared_position(&revision, working, pos))
+    {
+        return project
+            .lsp
+            .references_streaming(
+                target,
+                shared,
+                include_declaration,
+                project_wide,
+                libraries,
+                cancel,
+                Some(&|refs| {
+                    let _ = on_partial.send(refs);
+                }),
+            )
+            .await;
+    }
+
     let partial = |mut refs: References| {
         if let Some(working) = &working {
             map_revision_references(&mut refs, &revision, working, &path);
@@ -4529,16 +4541,36 @@ mod revision_tests {
 
     #[test]
     fn shared_lines_need_no_switch() {
-        let head = "a\nb\nc\n";
-        assert!(super::shared_line(head, "a\nb\nc\n", 1));
-        // A line ending differs, not the line.
-        assert!(super::shared_line("a\r\nb\r\n", "a\nb\n", 0));
-        // Both sides changed the line differently.
-        assert!(!super::shared_line(head, "a\nb\nc2\n", 2));
-        // The line the other side maps it to carries different bytes.
-        assert!(!super::shared_line(head, "a\nc\n", 1));
-        // Beyond either end: not shared — the switch is the safe answer.
-        assert!(!super::shared_line(head, "a\nb\n", 9));
+        use super::*;
+        let pos = Pos::new(1, 1);
+        let head = "a\r\nb\r\nc\r\n";
+        assert_eq!(shared_position(head, "a\nb\nc", pos), Some(pos));
+        assert_eq!(shared_position(head, "new\na\nb\nc", pos), Some(Pos::new(2, 1)));
+        assert_eq!(shared_position(head, "a\nb\nc", Pos::new(2, 0)), Some(Pos::new(2, 0)));
+        for other in ["a\nb \nc", "a\n b\nc", "a\nb\t\nc", "a\nb\r\r\nc", "a\nB\nc", "a\nc", ""] {
+            assert_eq!(shared_position(head, other, pos), None, "{other:?}");
+        }
+        assert_eq!(shared_position(head, head, Pos::new(9, 0)), None);
+        // A deleted duplicate must not borrow the identical surviving row.
+        let duplicate = "b\nb\n";
+        let matches = (0..2).filter(|&line| shared_position(duplicate, "b\n", Pos::new(line, 0)).is_some()).count();
+        assert_eq!(matches, 1);
+    }
+
+    #[test]
+    fn a_shared_line_is_asked_in_the_working_copy() {
+        let revision = "head\nb.do(work)\ntail\n";
+        let working = "head\nnow := clock()\nb.do(work)\ntail\n";
+        // `b.do(work)` sits on line 1 of the revision and line 2 of the working
+        // copy; the same bytes, so the same column answers for it there.
+        assert_eq!(super::shared_position(revision, working, super::Pos::new(1, 2)), Some(super::Pos::new(2, 2)));
+        assert_eq!(super::shared_position(revision, working, super::Pos::new(2, 0)), Some(super::Pos::new(3, 0)));
+        // Lines only one side has stay on the revision's text: the working copy
+        // has no identifier there to ask about.
+        assert_eq!(
+            super::shared_position("head\nb.do(work)\ntail\n", "head\nb.speak(work)\ntail\n", super::Pos::new(1, 2)),
+            None
+        );
     }
 
     #[test]
