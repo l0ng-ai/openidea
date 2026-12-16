@@ -202,6 +202,7 @@ interface Views {
   merge: MergeView | null;
   /** The panes' scroll machinery: unpadded panes sync through the changes, padded ones copy their scroll. */
   panes: DiffPanes | null;
+  setIncludable?(enabled: boolean): void;
   applyIndexChange?(chunk: Chunk, source: Side): boolean;
   destroy(): void;
 }
@@ -1040,6 +1041,10 @@ function TwoPaneDiff({
       contribs.map((c) => c.extensions?.({ side: notes, unified: viewMode !== "split" }) ?? []),
     ];
     let views: Views;
+    // Committing the last hunk removes the file from status. Swap just the gutter so the
+    // panes keep their selections, expanded lines and scroll positions.
+    const gutterSlot = new Compartment();
+    let gutterControls: (enabled: boolean) => Extension;
     const applyIndexChange = (chunk: Chunk, from: Side): boolean => {
       if (!stage || (!canStageIndex && !canUnstage) || (canUnstage && from === "b")) return false;
       const revert = indexSide === "a" && from === "a";
@@ -1134,6 +1139,12 @@ function TwoPaneDiff({
         highlightChanges ? diffWords : [],
         opts.highlight !== "none" ? movedCodeHighlights(highlightChanges) : [],
       ];
+      gutterControls = (enabled) =>
+        enabled
+          ? inclusionGutter(path, () => merge?.a.state.doc ?? diffDocument(textA), setFileInclusion)
+          : canRevert
+            ? hoverRevert((_v, i) => apply(i, "a"))
+            : [];
       const mv = new MergeView({
         a: {
           doc: textA,
@@ -1164,8 +1175,7 @@ function TwoPaneDiff({
             focusTracker("b"),
             findWatch("b"),
             keepEdits("b"),
-            includable ? inclusionGutter(path, () => merge?.a.state.doc ?? diffDocument(textA), setFileInclusion) : [],
-            canRevert && !includable ? hoverRevert((_v, i) => apply(i, "a")) : [],
+            gutterSlot.of(gutterControls(includable)),
           ],
         },
         parent: host,
@@ -1220,6 +1230,12 @@ function TwoPaneDiff({
             else revertUnifiedChunk(view, chunk);
           }
         : undefined;
+      gutterControls = (enabled) =>
+        enabled
+          ? [inclusionGutter(path, (v) => getOriginalDoc(v.state), setFileInclusion, revert), unifiedCommitSelection]
+          : revert
+            ? unifiedRevertGutter(revert)
+            : [];
       const view: EditorView = new EditorView({
         doc: unifiedOnLeft ? textA : textB,
         parent: host,
@@ -1237,12 +1253,7 @@ function TwoPaneDiff({
           keepEdits(main),
           single ? [] : unifiedLineNumbers(unifiedOnLeft),
           indexControls("b"),
-          includable
-            ? inclusionGutter(path, (v) => getOriginalDoc(v.state), setFileInclusion, revert)
-            : revert
-              ? unifiedRevertGutter(revert)
-              : [],
-          includable ? unifiedCommitSelection : [],
+          gutterSlot.of(gutterControls(includable)),
           highlightChanges ? diffWords : [],
           unifiedChunkRows(unifiedOnLeft, highlightChanges),
           unifiedMergeView({
@@ -1280,18 +1291,25 @@ function TwoPaneDiff({
       };
       if (scrollTop != null) requestAnimationFrame(() => (view.scrollDOM.scrollTop = scrollTop));
     }
-    // The labels and the find bar above side-by-side panes start the right side where its pane
-    // does, wherever the divider (dragged, see UnalignedPanes) and the window put it.
-    const root = rootRef.current;
+    let showingInclusion = includable;
+    views.setIncludable = (enabled) => {
+      if (enabled === showingInclusion) return;
+      showingInclusion = enabled;
+      views.b.dispatch({ effects: gutterSlot.reconfigure(gutterControls(enabled)) });
+      exposeHunkButtons(views.b);
+    };
     if (indexSide) views.applyIndexChange = applyIndexChange;
     if (indexButton || includable || (viewMode === "unified" && canRevert)) {
       if (views.a) exposeHunkButtons(views.a);
       exposeHunkButtons(views.b);
     }
+    // The labels and the find bar above side-by-side panes start the right side where its pane
+    // does, wherever the divider (dragged, see UnalignedPanes) and the window put it.
+    const root = rootRef.current;
     if (root && typeof ResizeObserver !== "undefined") {
       const paneB = views.b.dom;
-      const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
       const align = () => {
+        const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
         const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
         const paneLeft = paneB.getBoundingClientRect().left;
         if (views.a)
@@ -1302,7 +1320,8 @@ function TwoPaneDiff({
       const observer = new ResizeObserver(align);
       observer.observe(root);
       observer.observe(paneB);
-      if (icons?.parentElement) observer.observe(icons.parentElement);
+      const gutters = paneB.querySelector(".cm-gutters");
+      if (gutters) observer.observe(gutters);
       align();
       const destroyPanes = views.destroy;
       views.destroy = () => {
@@ -1361,7 +1380,6 @@ function TwoPaneDiff({
     canUnstage,
     updateChunkInfo,
     annotationsKey,
-    includable,
     indexSide,
     indexDoc,
     indexReady,
@@ -1371,6 +1389,8 @@ function TwoPaneDiff({
     viewState,
     fontZoomKey,
   ]);
+
+  useEffect(() => viewsRef.current?.setIncludable?.(includable), [includable]);
 
   useEffect(() => {
     const views = viewsRef.current;

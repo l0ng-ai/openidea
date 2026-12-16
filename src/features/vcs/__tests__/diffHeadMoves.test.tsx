@@ -295,6 +295,27 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
     expect(leftText()).toBe("one\n");
   });
 
+  it.each(["split", "unified"] as const)("keeps the %s caret when the last change is committed", async (mode) => {
+    const status = [
+      { path: "/p/a.ts", relPath: "a.ts", staged: null, unstaged: "modified", renamedFrom: null },
+    ] as const;
+    useVcs.setState({ status: [...status] });
+    start("one\n", "one\ntwo\n");
+    render(<DiffEditor input={diff(mode)} />);
+    await waitFor(() => expect(counter()).toContain("1 difference"));
+    const pane = editors().at(-1)!;
+    act(() => pane.dispatch({ selection: { anchor: 5 } }));
+
+    commitOutside("one\ntwo\n");
+    repositoryChanged();
+    act(() => useVcs.setState({ status: [] }));
+    await waitFor(() => expect(counter()).toContain("Contents are identical"));
+    expect(editors().at(-1) === pane).toBe(true);
+    expect(pane.state.selection.main.head).toBe(5);
+    act(() => useVcs.setState({ status: [...status] }));
+    expect(editors().at(-1) === pane).toBe(true);
+  });
+
   it("the include-in-commit gutter compares with the new HEAD", async () => {
     useVcs.setState({
       kinds: { "/p": "git" },
