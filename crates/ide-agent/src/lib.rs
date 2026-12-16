@@ -7503,7 +7503,6 @@ impl Task {
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
-    #[allow(clippy::result_large_err)] // The prompt comes back whole when the agent can't take it.
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
@@ -7718,38 +7717,7 @@ impl Task {
         } else {
             Vec::new()
         };
-        blocks(prompt, &contents, self.editor_note(prompt).await)
-    }
-
-    async fn editor_note(&self, prompt: &AgentPrompt) -> Option<String> {
-        let editor = prompt_editor(prompt)?;
-        // Tasks saved before per-task roots have none: they ran in the backend's project.
-        let (cwd, root) = {
-            let s = self.state.lock();
-            if s.active_scheduled_turn.is_some() || s.task.automation.is_some() {
-                return None;
-            }
-            (
-                s.task.cwd.0.clone(),
-                s.task
-                    .project_root
-                    .as_ref()
-                    .map(|r| r.0.clone())
-                    .unwrap_or_else(|| self.shared.paths.project_root.clone()),
-            )
-        };
-        // Looking up attached projects and checking a worktree can both touch the filesystem.
-        let roots = self.shared.workspace_roots.read().clone();
-        tokio::task::spawn_blocking(move || {
-            let path = &editor.path.0;
-            let known = path.starts_with(&cwd)
-                || path.starts_with(&root)
-                || roots.is_some_and(|hook| hook().iter().any(|r| path.starts_with(r)));
-            known.then(|| editor_context_text(&editor, &cwd, Some(&root)))
-        })
-        .await
-        .ok()
-        .flatten()
+        blocks(prompt, &contents)
     }
 
     /// What a failed request means for the user: signed out, out of quota, or the agent's message.
@@ -9586,7 +9554,7 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
 
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<String>) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -9614,14 +9582,6 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
     if start < prompt.text.len() {
         out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
-    // After the message, so the agent reads the question first and the hint as its setting.
-    if let Some(text) = editor {
-        out.push(json!({
-            "type": "text",
-            "text": format!("<ide-context>\n{text}\n</ide-context>"),
-            "_meta": { "openidea": { "editorContext": true } },
-        }));
-    }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
         out.push(match contents.get(i).cloned().flatten() {
@@ -9631,53 +9591,6 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
-}
-
-/// Leave slash commands alone. A path such as `/tmp/x.rs` is not a command.
-fn prompt_editor(prompt: &AgentPrompt) -> Option<EditorContext> {
-    let editor = prompt.editor.as_ref()?;
-    if editor.path.0.components().any(|c| c == std::path::Component::ParentDir) {
-        return None;
-    }
-    let first = prompt.text.split_whitespace().next().unwrap_or_default();
-    let command = first.strip_prefix('/').is_some_and(|word| {
-        word.starts_with(|c: char| c.is_ascii_alphabetic())
-            && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
-    });
-    (!command).then(|| editor.clone())
-}
-
-/// What the `<ide-context>` block says about the open file. The path is the one the agent
-/// can use from its working folder: a task in a worktree works on a copy of the project, so
-/// the file is named by its place in that copy, and when the copy lacks it the project's
-/// file is named with a note, so the agent doesn't look for it in the worktree.
-fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<&Path>) -> String {
-    let shown = |p: &Path| ide_core::ipc_path::to_ipc(p);
-    let path = &editor.path.0;
-    let place = if let Ok(rel) = path.strip_prefix(cwd) {
-        shown(rel)
-    } else if let Some(rel) = project_root.and_then(|root| path.strip_prefix(root).ok()) {
-        if cwd.join(rel).is_file() { shown(rel) } else { format!("{} (in the main checkout)", shown(rel)) }
-    } else {
-        shown(path)
-    };
-    // The path is text a repository's author chose: it must not end the block or start a line.
-    let place: String = place
-        .chars()
-        .flat_map(|c| match c {
-            '<' => "&lt;".chars().collect::<Vec<_>>(),
-            '>' => "&gt;".chars().collect(),
-            '&' => "&amp;".chars().collect(),
-            c if c.is_control() => vec!['\u{FFFD}'],
-            c => vec![c],
-        })
-        .collect();
-    let dirty = if editor.dirty { " (unsaved changes)" } else { "" };
-    if editor.visible {
-        format!("The user has {place} open in the editor{dirty}.")
-    } else {
-        format!("The user last had {place} open in the editor{dirty}; another tab is shown now.")
-    }
 }
 
 /// The text of a referenced file, when it is a small UTF-8 file.
@@ -9888,7 +9801,6 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
         ),
         files: Vec::new(),
         images: Vec::new(),
-        editor: None,
     }
 }
 
@@ -10178,7 +10090,6 @@ fn title_of_text(text: &str) -> String {
         text: text.to_owned(),
         files: Vec::new(),
         images: Vec::new(),
-        editor: None,
     })
 }
 
@@ -10583,7 +10494,6 @@ async fn start_judge_task(
         images: Vec::new(),
         target_provider: None,
         target_config: Vec::new(),
-        editor: None,
     };
     let file = TaskFile {
         task: task.clone(),
