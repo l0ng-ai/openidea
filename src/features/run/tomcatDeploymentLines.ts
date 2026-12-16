@@ -7,15 +7,6 @@
 
 const XML_DESCRIPTOR = String.raw`(?:.*?[/\\])?([^/\\]+?)\.xml`;
 
-/** `hostConfig.deployDescriptor` — `Deploying deployment descriptor [<path><name>.xml]` */
-const TOMCAT_DEPLOYING_PATTERNS = [
-  /Deploying deployment descriptor \[/,
-  /正在部署部署描述符\[/,
-  /配備記述子 \[/,
-  /배치 descriptor \[/,
-  /Déploiement du descripteur de configuration \[/,
-];
-
 /** `hostConfig.deployDescriptor` — captures the descriptor XML file name. */
 const TOMCAT_DEPLOYING_DESCRIPTOR = [
   new RegExp(`Deploying deployment descriptor \\[${XML_DESCRIPTOR}\\]`),
@@ -60,11 +51,6 @@ const TOMCAT_UNDEPLOYING = [
   /컨텍스트 \[([^\]]*)\]의 배치를 제거합니다/,
   /Retrait de l'application web ayant pour chemin de contexte \[([^\]]*)\]/,
 ];
-
-/** Whether `line` announces that Tomcat started deploying a deployment descriptor (any JVM locale). */
-export function isTomcatDeployingLine(line: string): boolean {
-  return TOMCAT_DEPLOYING_PATTERNS.some((re) => re.test(line));
-}
 
 /** The descriptor XML file name of a localized deploying line, if any. */
 export function tomcatDeployingDescriptor(line: string): string | undefined {

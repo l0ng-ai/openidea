@@ -4,7 +4,6 @@ import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { ConsoleModel } from "./console";
 import { buildTomcatArtifact, isTomcatStartupLine, tomcatDeploymentConfigs, tomcatDeploymentUrl } from "./tomcat";
 import {
-  isTomcatDeployingLine,
   tomcatDeployErrorDescriptor,
   tomcatDeployingDescriptor,
   tomcatFailedContext,
@@ -226,7 +225,7 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     lines.push(line);
     earlyDeploymentLines.set(sessionId, lines);
   };
-  const deploying = isTomcatDeployingLine(line) ? tomcatDeployingDescriptor(line) : undefined;
+  const deploying = tomcatDeployingDescriptor(line);
   if (deploying !== undefined) {
     const descriptor = deploying;
     rememberEarlyLine(descriptor);
