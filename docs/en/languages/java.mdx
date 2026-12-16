@@ -104,19 +104,21 @@ In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the b
 
 ## Run and test
 
-| What                              | How it runs                                                                                                                      |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `main` method                     | **Application** configuration on the module's runtime or test classpath. Java 25 instance `main` methods are recognized.         |
-| `@SpringBootApplication` class    | **Spring Boot** configuration, with active profiles and update actions                                                           |
-| Executable jar                    | **JAR Application** configuration                                                                                                |
-| WAR                               | **Tomcat Server** configuration on a local Tomcat installation (the IDE never writes into it)                                    |
-| JUnit 4, JUnit 5 and TestNG tests | Maven (Surefire `-Dtest=…`) or Gradle (`--tests …`) test configurations; JUnit 5 in a Maven module runs on jdtls' test classpath |
+| What                              | How it runs                                                                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main` method                     | **Application** configuration on the module's runtime or test classpath. Java 25 instance `main` methods are recognized.                                                            |
+| `@SpringBootApplication` class    | **Spring Boot** configuration, with active profiles and update actions                                                                                                              |
+| Executable jar                    | **JAR Application** configuration                                                                                                                                                   |
+| WAR                               | **Tomcat Server** configuration on a local Tomcat installation (the IDE never writes into it)                                                                                       |
+| JUnit 4, JUnit 5 and TestNG tests | Maven (Surefire `-Dtest=…`) or Gradle (`--tests …`) test configurations; JUnit 5 in a Maven module, and every test of a project without a build tool, runs on jdtls' test classpath |
 
 Gutter icons on main methods, test classes and test methods create these configurations, and Maven and Gradle run configurations are detected from the build files. For Gradle, **Build and run using** decides whether an Application runs as a Gradle `JavaExec` task (the default) or is launched by OpenIDEA on the classpath reported by jdtls.
 
 An Application configuration can also use a Maven module with `packaging=pom`, such as a distribution or assembly module without sources. Its dependencies supply the launch classpath, including reactor modules and external libraries; the POM does not need to be imported as a Java project by jdtls.
 
 A JUnit 5 test class or method run from the gutter of a Maven module starts on jdtls' test classpath with OpenIDEA's JUnit Platform runner, without Maven, like IDEA (**Settings › Build, Execution, Deployment › Maven › Run tests using**). The runner adds `junit-platform-launcher` of the engine's version when the project has none (from the local repository, else downloaded once from Maven Central). As in IDEA, the test JVM gets the module's Surefire configuration: `argLine` (with `@{…}` late replacement), `systemPropertyVariables`, `environmentVariables`, `workingDirectory`, `additionalClasspathElements` and `classpathDependencyExcludes`, read from the effective POM of the last Maven sync (before a sync, from the module's own `pom.xml`). Resource filtering and Surefire's other settings (forking, includes, groups) don't apply; choose **Maven** to run through Surefire.
+
+In a project without Maven, Gradle or sbt, JUnit 4, JUnit 5 and TestNG test classes and methods have the same gutter icons, and a **JUnit** run configuration can run all tests, a package, a class, a method or a pattern. Put the test framework's jars in `lib/` or in **Project Structure** libraries; a `junit-platform-console-standalone` jar is enough for JUnit 5. jdtls builds the project and OpenIDEA's runner starts the tests; TestNG runs through its own API (no `testng.xml`). Sources in `src` with tests in a `test` or `tests` folder beside it are found by themselves; mark other layouts in **Project Structure**. When `lib/` has `junit-platform-engine` but no launcher, the launcher of its version is downloaded once from Maven Central. Kotlin tests need Gradle or Maven.
 
 Test results are read from the JUnit XML reports Maven and Gradle write, so passed tests are listed as well. The test tree supports rerunning failed tests. VM options of a Gradle run configuration are applied to the JVMs Gradle forks (`run`, `bootRun`, `test`). When a classpath is too long for the command line (common on Windows), it is moved into an argument file or a manifest-only jar.
 
@@ -157,7 +159,7 @@ Navigation between MyBatis mapper interfaces and their XML statements is not par
 
 - One jdtls runs per project window. With several large projects open at once, memory adds up. Lower `-Xmx` in **JVM options** or close windows you are not using. **Share JDT LS across builds** helps only within one window.
 - With `kmp-lsp` only (no jdtls or java-analyzer), Application configurations, classpath-based features and Java debugging are not available.
-- Java tests run through Maven or Gradle. A project without either build tool has no test runner.
+- Projects without Maven, Gradle or sbt run Java tests only (not Kotlin, Groovy or Scala), TestNG without `testng.xml`, and without Run with Coverage.
 - The jdtls compiler (ECJ) is stricter than javac in some places. Known case: a generic method call used directly as an `if`, `while`, `for` or `do` condition or a ternary condition — for example `if (getCacheObject(key))` with a `<T> T getCacheObject(String key)` method — compiles with javac but ECJ reports `Type mismatch: cannot convert from Object to boolean`. Assigning the call to a `boolean` variable first compiles on both (see [#2624](https://github.com/l0ng-ai/openidea/issues/2624)).
 - The Kotlin bridge is Maven only and exposes compiled Kotlin classes to Java. It does not give Java-to-Kotlin source navigation or refactoring.
 - Groovy needs a `groovy-language-server` you build yourself, and JSP has syntax highlighting only.

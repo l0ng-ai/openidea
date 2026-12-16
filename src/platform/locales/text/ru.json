@@ -712,7 +712,6 @@
   "Rollback Selected Changes…": "Откатить выбранные изменения…",
   "Rollback All Changes…": "Откатить все изменения…",
   "JUnit": "JUnit",
-  "Run JUnit tests through the module's Maven or Gradle build": "Запуск тестов JUnit через сборку Maven или Gradle модуля",
   "Test kind": "Тип теста",
   "All in module": "Все в модуле",
   "All in package": "Все в пакете",

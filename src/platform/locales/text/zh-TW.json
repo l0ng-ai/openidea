@@ -382,7 +382,6 @@
   "Rollback Selected Changes…": "回滾所選更改…",
   "Rollback All Changes…": "回滾全部更改…",
   "JUnit": "JUnit",
-  "Run JUnit tests through the module's Maven or Gradle build": "透過模組的 Maven 或 Gradle 建置執行 JUnit 測試",
   "Test kind": "測試型別",
   "All in module": "模組中的全部",
   "All in package": "包中的全部",

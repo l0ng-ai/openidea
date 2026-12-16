@@ -1,12 +1,9 @@
 package ai.openidea.junit;
 
-import java.io.ByteArrayOutputStream;
-import java.io.OutputStream;
 import java.io.PrintStream;
 import java.io.UnsupportedEncodingException;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -33,20 +30,7 @@ final class Junit4Runner extends RunListener {
         this.report = report;
     }
 
-    /** Whether every argument names a JUnit 4 or JUnit 3 test class. */
-    static boolean handlesAll(String[] args, ClassLoader loader) {
-        if (args.length == 0) return false;
-        for (String arg : args) {
-            try {
-                if (!isJunit4(Class.forName(className(arg), false, loader))) return false;
-            } catch (ClassNotFoundException | LinkageError e) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isJunit4(Class<?> type) {
+    static boolean isJunit4(Class<?> type) {
         for (Annotation a : type.getAnnotations()) {
             if (a.annotationType().getName().equals("org.junit.runner.RunWith")) return true;
         }
@@ -67,8 +51,8 @@ final class Junit4Runner extends RunListener {
         core.addListener(listener);
         PrintStream stdout = System.out;
         PrintStream stderr = System.err;
-        Capture out = listener.new Capture("testStdOut");
-        Capture err = listener.new Capture("testStdErr");
+        Capture out = listener.capture("testStdOut");
+        Capture err = listener.capture("testStdErr");
         System.setOut(new PrintStream(out, true, "UTF-8"));
         System.setErr(new PrintStream(err, true, "UTF-8"));
         try {
@@ -81,16 +65,11 @@ final class Junit4Runner extends RunListener {
         }
     }
 
-    private static String className(String arg) {
-        int hash = arg.indexOf('#');
-        return hash < 0 ? arg : arg.substring(0, hash);
-    }
-
     /** The class, or only the methods named after {@code #} (a parameterized method's runs are {@code name[0]}…). */
     static Request request(String arg, ClassLoader loader) {
         Class<?> type;
         try {
-            type = Class.forName(className(arg), false, loader);
+            type = Class.forName(Runner.className(arg), false, loader);
         } catch (ClassNotFoundException | LinkageError e) {
             return Request.errorReport(Junit4Runner.class, e);
         }
@@ -185,45 +164,16 @@ final class Junit4Runner extends RunListener {
         return out;
     }
 
-    private void flushCaptured() {
-        for (Capture c : captures) c.drain();
+    private Capture capture(String kind) {
+        Capture capture = new Capture(report, kind, () -> {
+            Description test = current;
+            return test == null ? null : id(test);
+        });
+        captures.add(capture);
+        return capture;
     }
 
-    /**
-     * System.out / System.err: reported with the running test, or printed outside one, on every
-     * flush (each print of the auto-flushing streams), so the console follows a running test.
-     */
-    final class Capture extends OutputStream {
-        private final String kind;
-        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-
-        Capture(String kind) {
-            this.kind = kind;
-            captures.add(this);
-        }
-
-        @Override
-        public synchronized void write(int b) {
-            buffer.write(b);
-        }
-
-        @Override
-        public synchronized void write(byte[] b, int off, int len) {
-            buffer.write(b, off, len);
-        }
-
-        @Override
-        public void flush() {
-            drain();
-        }
-
-        synchronized void drain() {
-            if (buffer.size() == 0) return;
-            String text = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
-            buffer.reset();
-            Description test = current;
-            if (test != null) report.message(kind, id(test) + Reporter.attr("out", text));
-            else report.print(text);
-        }
+    private void flushCaptured() {
+        for (Capture c : captures) c.drain();
     }
 }

@@ -6,6 +6,7 @@ repository (MAVEN_REPO, default ~/.m2/repository; `mvn dependency:get` fetches a
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,7 @@ for line in (root / "build-dependencies.sha256").read_text().splitlines():
         sys.exit(f"{jar}: SHA-256 mismatch")
     jars.append(str(jar))
     # Select by the pinned Maven path, independent of the local repository and OS.
-    if path.startswith(("org/junit/platform/", "org/apiguardian/", "junit/junit/")):
+    if path.startswith(("org/junit/platform/", "org/apiguardian/", "junit/junit/", "org/testng/")):
         api.append(str(jar))
     if path.startswith(("junit/junit/", "org/hamcrest/")):
         junit4.append(str(jar))
@@ -46,7 +47,8 @@ with tempfile.TemporaryDirectory() as scratch:
         cp = os.pathsep.join(jars)
         subprocess.run([tool("javac"), "-encoding", "UTF-8", "-cp", cp, "-d", str(sample),
                         *(str(root / "tests" / t) for t in ("SampleTest.java", "Junit4SampleTest.java", "ParallelSampleTest.java",
-                                                                 "Junit4LiveTest.java", "PlatformLiveTest.java"))], check=True)
+                                                                 "Junit4LiveTest.java", "PlatformLiveTest.java",
+                                                                 "TestngSampleTest.java"))], check=True)
         run = subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), cp]),
                               "ai.openidea.junit.Runner", "sample.SampleTest"], capture_output=True)
         out = run.stdout.decode("utf-8")
@@ -113,6 +115,50 @@ with tempfile.TemporaryDirectory() as scratch:
             assert f"##teamcity[testStdOut name='printsWhileRunning' className='sample.Junit4LiveTest' out='step 1: started{message_eol}']" in live, live
             single = run4("sample.Junit4SampleTest#passes")
             assert single.returncode == 0 and "1 test completed" in single.stdout.decode(), single.stdout
+        testng_cp = os.pathsep.join(j for j in jars if "testng" in j or "jcommander" in j)
+        def scan(classpath, *args):
+            return subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), classpath]),
+                                   "ai.openidea.junit.Runner", *args], capture_output=True, cwd=scratch)
+        # TestNG alone: data providers per invocation, a failed set-up reported, output with its test.
+        ng = scan(testng_cp, "sample.TestngSampleTest", "sample.TestngSampleTest$BrokenSetUp")
+        out = ng.stdout.decode("utf-8")
+        print(out)
+        expected = [
+            "##teamcity[testStarted name='passes' className='sample.TestngSampleTest']",
+            f"##teamcity[testStdOut name='passes' className='sample.TestngSampleTest' out='hello testng{message_eol}']",
+            "##teamcity[testFailed name='fails' className='sample.TestngSampleTest' message='java.lang.AssertionError: boom",
+            "##teamcity[testStarted name='provided' className='sample.TestngSampleTest' invocation='|[1|] a']",
+            "##teamcity[testFailed name='provided' className='sample.TestngSampleTest' invocation='|[2|] b'",
+            "##teamcity[testFailed name='setUp' className='sample.TestngSampleTest$BrokenSetUp'",
+            "##teamcity[testIgnored name='never' className='sample.TestngSampleTest$BrokenSetUp'",
+        ]
+        missing = [e for e in expected if e not in out]
+        assert not missing, missing
+        assert ng.returncode == 1, ng.returncode
+        assert not (Path(scratch) / "test-output").exists()
+        one = scan(testng_cp, "sample.TestngSampleTest#passes")
+        assert one.returncode == 0 and "1 test completed" in one.stdout.decode(), one.stdout
+        gone = scan(testng_cp, "sample.Missing")
+        assert gone.returncode == 1 and "initializationError" in gone.stdout.decode(), gone.stdout
+        # --package / --pattern / --all scan the class folders, never the libraries, and run each framework's own classes.
+        everything = os.pathsep.join([cp, testng_cp])
+        def classes_run(*args):
+            out = scan(everything, *args).stdout.decode("utf-8")
+            return sorted(set(re.findall(r"className='sample\.(\w+)", out))), out
+        ran, out = classes_run("--pattern=*SampleTest")
+        assert ran == ["Junit4SampleTest", "ParallelSampleTest", "SampleTest", "TestngSampleTest"], (ran, out[-2000:])
+        ran, _ = classes_run("--pattern=sample.Junit4S*,sample.TestngSample?est")
+        assert ran == ["Junit4SampleTest", "TestngSampleTest"], ran
+        for classpath in (os.pathsep.join(junit4), testng_cp):
+            out = scan(classpath, "--package=nothing.here").stdout.decode()
+            assert out.splitlines()[-1] == "0 tests completed", out
+        for live in (sample / "sample").glob("*LiveTest.class"):
+            live.unlink()  # they stop the JVM on purpose
+        ran, out = classes_run("--package=sample")
+        assert "ParallelSampleTest" in ran and "TestngSampleTest" in ran and "initializationError' className='sample.SampleTest" not in out, (ran, out[-2000:])
+        # A scan with JUnit 4 alone runs only JUnit 4 classes, not every class as a test.
+        only4 = scan(os.pathsep.join(junit4), "--pattern=*Junit4S*").stdout.decode()
+        assert "No runnable methods" not in only4, only4
         print("ok")
         sys.exit(0)
     with zipfile.ZipFile(root / "openidea-junit-runner.jar", "w") as jar:

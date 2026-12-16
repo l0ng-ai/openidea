@@ -28,6 +28,7 @@ import {
   findJavaModule,
   isJvmApplication,
   JavaBuildFailedError,
+  JUNIT_RUNNER_MAIN,
   parseJavaArgs,
   prepareJavaLaunch,
   remoteJavaAgentNote,
@@ -604,6 +605,8 @@ export function persistTemporary() {
 function sameApplication(a: RunConfig, b: RunConfig): boolean {
   if (!isJvmApplication(a) || !isJvmApplication(b)) return false;
   const main = parseJavaArgs(a.args).mainClass;
+  // The test runner is one main class for every test: its arguments tell the runs apart.
+  if (main === JUNIT_RUNNER_MAIN && a.args.join("\0") !== b.args.join("\0")) return false;
   return main !== null && main === parseJavaArgs(b.args).mainClass && (a.module ?? a.cwd) === (b.module ?? b.cwd);
 }
 

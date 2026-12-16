@@ -1342,7 +1342,7 @@ export const commands = {
 	/**
 	 *  The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 	 *  the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
-	 *  classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
+	 *  classpath has one, or has JUnit 4 or TestNG alone; from the engine's repository, else downloaded once from
 	 *  Maven Central unless only the configured package registries are allowed), and,
 	 *  for a Maven module, what its Surefire configuration gives the forked test JVM.
 	 */

@@ -24,6 +24,7 @@ import {
   waitForExit,
 } from "@/features/run/store";
 import { produceResolved, projectContext } from "@/features/run/contextRun";
+import { junitCommandLine } from "@/features/run/junitType";
 import { nodeStatus } from "@/features/run/testing/results";
 import { connectDesktop } from "./desktop";
 import { repoRoot, Server } from "./server";
@@ -35,7 +36,7 @@ interface Case {
   /** A configuration that runs to completion printing this, or a server stopped once it prints it. */
   run?: { config: string; prints: string; stop?: boolean };
   tests: {
-    config: string;
+    config: string | (() => RunConfig);
     /** The configuration with the fixture's intentionally failing test switched on. */
     failing: (config: RunConfig) => RunConfig;
     passed: number;
@@ -53,6 +54,32 @@ const args = (config: RunConfig, extra: string[]): RunConfig => ({ ...config, ar
 
 const npmInstall = (root: string) =>
   execFileSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: root, stdio: "ignore" });
+
+const PLAIN_JAVA_LIBRARIES = [
+  "org.junit.platform:junit-platform-console-standalone:1.11.4",
+  "junit:junit:4.13.2",
+  "org.hamcrest:hamcrest-core:1.3",
+  "org.testng:testng:7.5.1",
+  "com.beust:jcommander:1.78",
+];
+
+/** The "All in module" JUnit configuration, as saved from Edit Configurations. */
+function allPlainJavaTests(): RunConfig {
+  const line = junitCommandLine({ module: ".", testKind: "all" }, useRun.getState().configs);
+  const config: RunConfig = {
+    id: "junit:all-plain",
+    name: "All tests",
+    kind: "junit",
+    ...line,
+    env: {},
+    params: { module: ".", testKind: "all" },
+    detected: false,
+    isTest: true,
+    debugAdapter: "java-debug",
+  };
+  useRun.setState((s) => ({ configs: [...s.configs, config] }));
+  return config;
+}
 
 /** Each language's fixtures, run one after the other (the JavaScript test runners' in the TypeScript job). */
 const CASES: Record<string, Case | Case[]> = {
@@ -165,13 +192,14 @@ const CASES: Record<string, Case | Case[]> = {
       file: "store_test.go",
     },
   },
-  java: {
-    fixture: "java-app",
-    setup: (root) => {
-      // The rerun should leave this suite's prior report alone without including its results.
-      writeFileSync(
-        join(root, "src/test/java/com/example/orders/PassingOrderBookTest.java"),
-        `package com.example.orders;
+  java: [
+    {
+      fixture: "java-app",
+      setup: (root) => {
+        // The rerun should leave this suite's prior report alone without including its results.
+        writeFileSync(
+          join(root, "src/test/java/com/example/orders/PassingOrderBookTest.java"),
+          `package com.example.orders;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -182,16 +210,36 @@ class PassingOrderBookTest {
     }
 }
 `,
-      );
+        );
+      },
+      tests: {
+        config: "maven:test",
+        failing: (c) => args(c, ["-DopenideaFail=true"]),
+        passed: 3,
+        failed: "intentionallyFails",
+        file: "OrderBookTest.java",
+      },
     },
-    tests: {
-      config: "maven:test",
-      failing: (c) => args(c, ["-DopenideaFail=true"]),
-      passed: 3,
-      failed: "intentionallyFails",
-      file: "OrderBookTest.java",
+    // No Maven or Gradle: a JUnit configuration for every test (JUnit 5, JUnit 4 and TestNG jars in `lib`).
+    {
+      fixture: "java-plain",
+      setup: (root) => {
+        for (const artifact of PLAIN_JAVA_LIBRARIES)
+          execFileSync(
+            "mvn",
+            ["-q", "-B", "dependency:copy", `-Dartifact=${artifact}`, `-DoutputDirectory=${join(root, "lib")}`],
+            { cwd: root, stdio: "inherit" },
+          );
+      },
+      tests: {
+        config: allPlainJavaTests,
+        failing: (c) => ({ ...c, args: ["-DopenideaFail=true", ...c.args] }),
+        passed: 5,
+        failed: "intentionallyFails",
+        file: "CartTest.java",
+      },
     },
-  },
+  ],
   kotlin: {
     fixture: "kotlin-gradle",
     run: { config: "gradle:run", prints: "Lent 'Kotlin in Action' until 2024-01-15" },
@@ -314,7 +362,8 @@ async function smoke(c: Case) {
 
   // Tests, with the intentionally failing one switched on: one failure, located, the rest passed.
   // Switched on in the saved configuration, as reruns launch the configuration as it is saved now.
-  const failing = c.tests.failing(config(c.tests.config));
+  const configured = typeof c.tests.config === "string" ? config(c.tests.config) : c.tests.config();
+  const failing = c.tests.failing(configured);
   useRun.setState((s) => ({ configs: s.configs.map((x) => (x.id === failing.id ? failing : x)) }));
   const { id, output } = await runToEnd(failing);
   const tests = runtime(id)!.tests!;

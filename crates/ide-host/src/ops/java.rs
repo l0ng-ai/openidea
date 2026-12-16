@@ -93,6 +93,11 @@ pub(crate) async fn resolve_launch(
             .await
             .map_err(|e| IdeError::internal(e.to_string()))??
     });
+    // Before a Java file is opened, the server preferred over jdtls may not be known to be missing yet:
+    // in a project without a build tool only jdtls can resolve the classpath then.
+    if !project.lsp.java_served_by_jdtls(&module) {
+        project.lsp.java_debug_uses_analyzer(&module).await?;
+    }
     if !project.lsp.java_served_by_jdtls(&module) {
         return resolve_launch_without_jdtls(
             host,
@@ -1078,7 +1083,7 @@ pub async fn java_build_workspace(
 
 /// The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 /// the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
-/// classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
+/// classpath has one, or has JUnit 4 or TestNG alone; from the engine's repository, else downloaded once from
 /// Maven Central unless only the configured package registries are allowed), and,
 /// for a Maven module, what its Surefire configuration gives the forked test JVM.
 #[command(trust = trusted)]
@@ -1104,15 +1109,18 @@ pub async fn java_junit_runner(
         let runner = ide_sdk::java::junit_runner_jar(&data_dir)
             .ok_or_else(|| IdeError::internal("Cannot install the JUnit runner"))?;
         let launcher = match ide_sdk::java::junit_launcher(&class_paths) {
-            ide_sdk::java::JunitLauncher::OnClasspath | ide_sdk::java::JunitLauncher::Junit4 => None,
+            ide_sdk::java::JunitLauncher::OnClasspath
+            | ide_sdk::java::JunitLauncher::Junit4
+            | ide_sdk::java::JunitLauncher::Testng => None,
             ide_sdk::java::JunitLauncher::Found(path) => Some(path),
             ide_sdk::java::JunitLauncher::Missing(version) => {
                 Some(download_junit_launcher(&data_dir, &version, registries_only)?)
             }
             ide_sdk::java::JunitLauncher::NoPlatform => {
                 return Err(IdeError::unavailable(
-                    "Neither JUnit 5 (junit-platform-engine) nor JUnit 4 is on the test classpath. To run these tests \
-                     through Maven, set Settings › Build Tools › Maven › Run tests using to Maven.",
+                    "Neither JUnit 5 (junit-platform-engine), JUnit 4 nor TestNG is on the test classpath. Add the jars \
+                     to the project's lib folder or its Project Structure libraries; a Maven module can also set \
+                     Settings › Build Tools › Maven › Run tests using to Maven.",
                 ));
             }
         };

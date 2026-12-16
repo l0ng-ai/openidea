@@ -11,7 +11,7 @@ import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
 import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
-import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
+import { applicationConfig, isPlainJava, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
 import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
@@ -673,7 +673,11 @@ export function targetConfig(
   }
   if (target.doctest) return doctestConfig(relPath, configs, target.path.join("."));
   const file = testConfigFor(relPath, configs, base, content);
-  if (!file) return null;
+  if (!file) {
+    if (!target.className || !isPlainJava(relPath, configs)) return null;
+    const method = target.kind === "test" ? target.path[target.path.length - 1] : undefined;
+    return junitRunnerConfig(target.className, method, relPath, configs);
+  }
   if (target.className && file.kind === "sbt") {
     // The file configuration ends in the file's suite glob: the class itself takes its place.
     // One test needs the framework's filter after sbt's `--`; without one the whole suite would
