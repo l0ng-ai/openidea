@@ -86,6 +86,8 @@ export interface ConsentRequest {
   capabilities: CapabilityInfo[];
   /** Unsigned package (from disk or a project folder). */
   unsigned: boolean;
+  /** Version of the installed copy this install replaces, if updating. */
+  replaces?: string | null;
   /** Replaces an installed copy signed with another key that didn't vouch for this one. */
   signerChanged?: boolean;
   warnings: string[];
@@ -451,6 +453,7 @@ export async function installFromDisk(
           kind: "install",
           capabilities: preview.capabilities,
           unsigned: preview.unsigned,
+          replaces: preview.replaces,
           signerChanged: preview.signerChanged,
           warnings: preview.warnings,
         })
