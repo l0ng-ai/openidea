@@ -642,7 +642,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               }))}
               onChange={(path) => {
                 setSelected(path);
-                updateDraft({ base: null, worktreePath: null });
+                updateDraft({ projectRoot: path });
               }}
             />
           ) : projectLabel ? (

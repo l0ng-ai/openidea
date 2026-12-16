@@ -2,6 +2,8 @@ import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
+import { useRemote } from "@/platform/remote";
+import { DRAFT_KEY, savedDraft } from "./storePersistence";
 import { useProject } from "@/platform/project";
 import { loadOrganize, saveOrganize } from "./organize";
 import { pinTasks } from "./storeOrganize";
@@ -155,6 +157,99 @@ it("restores every task field from the phone subscription without a second subsc
   } finally {
     served.mockRestore();
   }
+});
+
+it("keeps the agent chosen in each project", async () => {
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus" } });
+
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  // Nothing chosen here yet: the last choice carries over.
+  expect(useAgents.getState().draft.provider).toBe("claude");
+  updateDraft({ provider: "codex", config: { model: "gpt" } });
+
+  disconnect();
+  setProject("/project-a");
+  const connecting = connect();
+  expect(useAgents.getState().draft).toMatchObject({ provider: "claude", config: { model: "opus" } });
+  await connecting;
+
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ provider: "codex", config: { model: "gpt" } });
+});
+
+it("migrates the global agent and model without copying permissions or tool access", async () => {
+  localStorage.setItem(
+    DRAFT_KEY,
+    JSON.stringify({
+      provider: "codex",
+      config: { model: "gpt", mode: "danger-full-access", "openidea.approval": "bypass", allow_all: "true" },
+      mcpOverrides: { private: true },
+      skillOverrides: { private: "on" },
+      base: "private",
+      worktreePath: "/old",
+    }),
+  );
+  await connect();
+  expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "codex", config: { model: "gpt" } }));
+});
+
+it("loads the last choice on first use without copying another project's mode or approvals", async () => {
+  await connect();
+  const config = { model: "opus", mode: "bypassPermissions", customPermission: "on" };
+  updateDraft({ provider: "claude", config, base: "private", mcpOverrides: { private: true } });
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "claude", config: { model: "opus" } }));
+  updateDraft({ provider: "codex", config: { model: "gpt", approval: "bypass" } });
+  disconnect();
+  setProject("/project-a");
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ config, base: "private", mcpOverrides: { private: true } });
+  disconnect();
+  setProject("/project-c");
+  await connect();
+  expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "codex", config: { model: "gpt" } }));
+});
+
+it("isolates approval choices between members of a workspace", async () => {
+  useProject.setState({
+    project: { root: "/ws", trusted: true, workspace: { projects: ["/a", "/b"] } } as ProjectInfo,
+  });
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus", mode: "bypassPermissions" } });
+  updateDraft({ projectRoot: "/b" });
+  expect(useAgents.getState().draft.config).toEqual({ model: "opus" });
+  updateDraft({ provider: "codex", config: { model: "gpt" } });
+  disconnect();
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ projectRoot: "/b", provider: "codex", config: { model: "gpt" } });
+  updateDraft({ projectRoot: "/a" });
+  expect(useAgents.getState().draft.config).toEqual({ model: "opus", mode: "bypassPermissions" });
+});
+
+it("separates local and remote projects at the same path", async () => {
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus", mode: "bypassPermissions" } });
+  disconnect();
+  useRemote.setState({
+    session: { root: "/project-a", target: { kind: "ssh", config: "work" }, host: "work", os: "linux", commands: [] },
+  });
+  try {
+    await connect();
+    expect(useAgents.getState().draft.config).toEqual({ model: "opus" });
+    updateDraft({ provider: "codex", config: { model: "gpt" } });
+  } finally {
+    disconnect();
+    useRemote.setState({ session: null });
+  }
+  await connect();
+  expect(useAgents.getState().draft.config).toEqual({ model: "opus", mode: "bypassPermissions" });
 });
 
 const layout = {
