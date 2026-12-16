@@ -468,6 +468,10 @@ http_variable_definitions                    trusted            project_host bin
 index_file_extensions                        always             project_host bindings sync
 index_set_paused                             always             project_host bindings sync
 index_status                                 always             project_host bindings sync
+input_method_layouts                         always             desktop      bindings async
+input_method_set                             always             desktop      bindings async
+input_method_state                           always             desktop      bindings async
+input_method_toggle                          always             desktop      bindings async
 inspect_code                                 trusted            project_host bindings async
 ios_booted_simulators                        trusted            desktop      bindings async
 ios_simulator_boot                           trusted            project_host bindings async
