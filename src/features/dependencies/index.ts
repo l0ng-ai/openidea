@@ -1,5 +1,5 @@
-import { Compartment, EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
+import { EditorState, StateEffect, StateField, type Extension } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import {
   intentionProviders,
@@ -13,8 +13,8 @@ import {
 } from "@/editor/api";
 import { call, commands, isTauri, nextRequestId, type DependencyVersions } from "@/platform/ipc";
 import { DEPENDENCY_INSPECTION, DEPENDENCY_PRODUCER } from "@/platform/inspections";
+import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
 import { isGradleVersionCatalog } from "@/platform/buildFiles";
-import { isDeclaredCatalogFile } from "@/platform/gradleCatalogs";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { checkEnabled, manifestCheck, type ManifestCheck } from "./manifestCheck";
@@ -117,26 +117,7 @@ function extension(doc: EditorDocContext, check: ManifestCheck<DependencyVersion
 function gradleCatalogExtension(doc: EditorDocContext): Extension {
   if (isGradleVersionCatalog(doc.path)) return extension(doc, gradleCheck);
   if (!doc.path.toLowerCase().endsWith(".toml")) return [];
-  const slot = new Compartment();
-  return [
-    slot.of([]),
-    ViewPlugin.define((view) => {
-      let disposed = false;
-      const root = useProject.getState().project?.root;
-      if (root) {
-        void isDeclaredCatalogFile(doc.path, root)
-          .then((yes) => {
-            if (!disposed && yes) view.dispatch({ effects: slot.reconfigure(extension(doc, gradleCheck)) });
-          })
-          .catch(() => {});
-      }
-      return {
-        destroy() {
-          disposed = true;
-        },
-      };
-    }),
-  ];
+  return gatedGradleCatalogExtension(doc.path, () => extension(doc, gradleCheck));
 }
 
 function versionCompletion(doc: EditorDocContext): Extension {

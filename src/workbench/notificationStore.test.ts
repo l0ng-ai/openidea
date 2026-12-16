@@ -69,10 +69,19 @@ describe("system toast coalescing", () => {
   });
 
   it("keeps a notification with `system: false` inside the IDE", () => {
-    const id = notify({ level: "warning", title: "Dependencies changed since the last install", system: false });
+    const id = notify({
+      level: "warning",
+      icon: "ext:pluginIcon/dengliu.slack/abcd",
+      title: "Dependencies changed since the last install",
+      system: false,
+    });
     vi.advanceTimersByTime(3000);
     expect(showSystemNotification).not.toHaveBeenCalled();
-    expect(useNotifications.getState().items.find((x) => x.id === id)).toMatchObject({ balloon: true, read: false });
+    expect(useNotifications.getState().items.find((x) => x.id === id)).toMatchObject({
+      balloon: true,
+      read: false,
+      icon: "ext:pluginIcon/dengliu.slack/abcd",
+    });
   });
 
   it("falls back to the count alone when a balloon has no body", () => {
