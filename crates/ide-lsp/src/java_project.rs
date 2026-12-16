@@ -8,7 +8,7 @@ use crate::{ErrorKind, LspManager, Target, uri};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use ide_language::LanguageServerConfig;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,6 +46,75 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct ServerClasspath {
     pub classpath: JavaClasspath,
     pub jdk_home: Option<PathBuf>,
+}
+
+/// With a root POM java-analyzer only follows that reactor. Keep the other builds
+/// as separate workspace folders on the same server.
+pub(crate) fn nested_builds(
+    root: &Path,
+    linked: &[PathBuf],
+    excludes: ide_vfs::ExcludeMatcher,
+    cancel: &CancellationToken,
+) -> Vec<PathBuf> {
+    use ide_core::project_roots::{SEARCH_DEPTH, is_linked_worktree, is_skipped_dir};
+
+    if !root.join("pom.xml").is_file() {
+        return Vec::new();
+    }
+    let mut walker = ignore::WalkBuilder::new(root);
+    let base = root.to_owned();
+    walker.max_depth(Some(SEARCH_DEPTH + 1)).require_git(false).filter_entry(move |entry| {
+        entry.depth() == 0
+            || !entry.file_type().is_some_and(|ty| ty.is_dir())
+            || (entry.file_name() != "src"
+                && !is_skipped_dir(&entry.file_name().to_string_lossy())
+                && !entry.path().strip_prefix(&base).is_ok_and(|rel| excludes.is_excluded(rel))
+                && !is_linked_worktree(entry.path()))
+    });
+    let mut modules = HashSet::new();
+    let mut builds = Vec::new();
+    for entry in walker.build().take(50_000).flatten() {
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
+        if !entry.file_type().is_some_and(|ty| ty.is_file()) {
+            continue;
+        }
+        let Some(dir) = entry.path().parent() else { continue };
+        match entry.file_name().to_str() {
+            Some("pom.xml") => collect_modules(dir, &mut modules),
+            // Respect the host's Gradle discovery and explicit unlinking.
+            Some("settings.gradle" | "settings.gradle.kts") if linked.iter().any(|path| path == dir) => {}
+            _ => continue,
+        }
+        if dir != root {
+            builds.push(dir.to_owned());
+        }
+    }
+    builds.retain(|dir| !modules.contains(dir));
+    builds.sort();
+    builds.dedup();
+    builds
+}
+
+fn collect_modules(dir: &Path, modules: &mut HashSet<PathBuf>) {
+    let pom = dir.join("pom.xml");
+    if !pom.metadata().is_ok_and(|m| m.len() <= 2 * 1024 * 1024) {
+        return;
+    }
+    let Ok(xml) = std::fs::read_to_string(pom) else { return };
+    let Ok(doc) = roxmltree::Document::parse(&xml) else { return };
+    for group in doc.descendants().filter(|n| n.has_tag_name("modules") || n.has_tag_name("subprojects")) {
+        if !group.parent().is_some_and(|p| p.has_tag_name("project") || p.has_tag_name("profile")) {
+            continue;
+        }
+        for node in group.children().filter(|n| n.has_tag_name("module") || n.has_tag_name("subproject")) {
+            if let Some(name) = node.text() {
+                let path = ide_core::project_roots::resolve(dir, Path::new(name.trim()));
+                modules.insert(if path.ends_with("pom.xml") { path.parent().unwrap().to_owned() } else { path });
+            }
+        }
+    }
 }
 
 impl LspManager {

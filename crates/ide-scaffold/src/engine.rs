@@ -458,7 +458,7 @@ fn download_service(
     emit(ScaffoldEvent::Line { text: url.clone() });
     let zip = staging.join("project.zip");
     let sink = line_sink(emit);
-    Http::new(&search_path())?.download(&url, &zip, None, cancel, &sink)?;
+    providers::for_server(Http::new(&search_path())?, &url).download(&url, &zip, None, cancel, &sink)?;
     emit(ScaffoldEvent::Step { text: "Extracting".into() });
     extract(&zip, ArchiveKind::Zip, project, "", cancel)?;
     let _ = std::fs::remove_file(&zip);

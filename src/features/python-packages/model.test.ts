@@ -147,6 +147,7 @@ describe("withoutMedia", () => {
     const { markdownToSafeHtml } = await import("@/editor/lsp/markdownParser");
     const safe = markdownToSafeHtml(
       '<input type="image" src="https://t/x.png"><table><tr><td background="https://t/y.png">c</td></tr></table>',
+      false,
     );
     expect(safe).toContain("https://t/");
     const { html, count } = withoutMedia(safe);
