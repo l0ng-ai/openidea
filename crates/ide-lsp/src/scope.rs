@@ -276,27 +276,35 @@ impl LspManager {
             return GoMentions::default();
         };
         let (origin, declared) = (snap.path.clone(), declaration.path.to_path_buf());
+        let single = declarations.len() == 1;
+        let open: std::collections::HashMap<_, _> =
+            self.docs.lock().values().map(|d| (d.canonical.clone(), d.text.clone())).collect();
+        let stop = cancel.clone();
         let files = tokio::task::spawn_blocking(move || {
-            // In another package the name can only reach this declaration
-            // qualified (`x.Word`): an unqualified one is that package's own.
-            // Such a file cannot hold a usage, so it is skipped before it is
-            // opened — every probe of it would be rejected anyway, and each
-            // opened file outside the build costs gopls a view of its own.
-            let declared_package = std::fs::read_to_string(&declared)
-                .ok()
-                .and_then(|text| crate::go_scope::package_of(&text).map(str::to_owned));
+            let cancelled = || stop.is_cancelled();
+            let read = |path: &Path| {
+                if let Some(text) = dunce::canonicalize(path).ok().and_then(|key| open.get(&key)) {
+                    return Some(text.as_str().to_owned());
+                }
+                std::fs::read_to_string(path).ok()
+            };
+            let declared_package = std::cell::OnceCell::new();
             crate::go_scope::files_beyond_search(&origin, &declared, candidates.files)
                 .into_iter()
+                .take_while(|_| !cancelled())
                 .filter_map(|f| {
-                    let text = std::fs::read_to_string(&f).ok()?;
+                    let text = read(&f)?;
                     let ranges = crate::go_scope::word_ranges(&text, &word);
                     if ranges.is_empty() {
                         return None;
                     }
-                    if let (Some(declaration), Some(this)) =
-                        (declared_package.as_deref(), crate::go_scope::package_of(&text))
-                        && declaration != this
-                        && !crate::go_scope::names_qualified(&text, &word)
+                    // Each transient file can cost gopls a new view. Only skip it
+                    // when all mentions resolve locally in a different package.
+                    if single
+                        && let Some(declaration) = declared_package
+                            .get_or_init(|| crate::go_scope::local_package(&read(&declared)?, "", &cancelled))
+                        && let Some(this) = crate::go_scope::local_package(&text, &word, &cancelled)
+                        && declaration != &this
                     {
                         return None;
                     }

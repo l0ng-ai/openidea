@@ -148,28 +148,16 @@ const GOARCH: &[&str] = &[
     "wasm",
 ];
 
-/// Whether the occurrence of `word` at `at` in `code` is a whole word, and
-/// whether a `.` qualifies it. `None` when it is not a whole word at all.
-///
-/// [`word_ranges`] and [`names_qualified`] share this predicate so the two can
-/// never disagree on what counts as an occurrence.
-fn qualified_whole_word(code: &str, at: usize, word: &str) -> Option<bool> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let before = code[..at].chars().next_back();
-    let after = code[at + word.len()..].chars().next();
-    if before.is_some_and(ident) || after.is_some_and(ident) {
-        return None;
-    }
-    Some(before == Some('.'))
-}
-
 /// Whole-word occurrences of `word` in `text`, as ranges in UTF-16 columns.
 pub(crate) fn word_ranges(text: &str, word: &str) -> Vec<Range> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = Vec::new();
     for (line_no, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or(line);
         for (at, _) in code.match_indices(word) {
-            if qualified_whole_word(code, at, word).is_none() {
+            let before = code[..at].chars().next_back();
+            let after = code[at + word.len()..].chars().next();
+            if before.is_some_and(ident) || after.is_some_and(ident) {
                 continue;
             }
             let col = code[..at].encode_utf16().count() as u32;
@@ -180,22 +168,63 @@ pub(crate) fn word_ranges(text: &str, word: &str) -> Vec<Range> {
     out
 }
 
-/// The package clause of Go source: the name after `package`, `None` when the
-/// file has none.
-pub(crate) fn package_of(text: &str) -> Option<&str> {
-    text.lines().find_map(|line| line.trim().strip_prefix("package ")?.split_whitespace().next())
-}
-
-/// Whether `text` names `word` qualified (as `x.Word`) anywhere.
-///
-/// A name that only ever appears unqualified cannot reach another package's
-/// declaration — an unqualified identifier resolves within its own package —
-/// which lets a search skip such a file without opening it.
-pub(crate) fn names_qualified(text: &str, word: &str) -> bool {
-    text.lines().any(|line| {
-        let code = line.split("//").next().unwrap_or(line);
-        code.match_indices(word).any(|(at, _)| qualified_whole_word(code, at, word) == Some(true))
-    })
+/// The file's package, but only if all mentions of `word` are local names.
+/// In particular a selector may be promoted, and a keyed literal may use a
+/// type alias from another file. Neither requires a direct import here.
+pub(crate) fn local_package(text: &str, word: &str, cancelled: &dyn Fn() -> bool) -> Option<String> {
+    static SYNTAX: std::sync::LazyLock<ide_language::Syntax> =
+        std::sync::LazyLock::new(|| ide_language::Syntax::with_languages(&[]));
+    SYNTAX
+        .with_parsed(&ide_core::LanguageId::new("go"), text, cancelled, |parsed| {
+            let root = parsed.tree.root_node();
+            if root.has_error() {
+                return None;
+            }
+            let mut package = None;
+            let mut cursor = root.walk();
+            loop {
+                let node = cursor.node();
+                match node.kind() {
+                    "package_clause" => {
+                        let name = node.named_children(&mut node.walk()).find(|n| n.kind() == "package_identifier")?;
+                        if package.replace(text[name.byte_range()].to_owned()).is_some() {
+                            return None;
+                        }
+                        if word.is_empty() {
+                            return package;
+                        }
+                    }
+                    "dot" => return None,
+                    "import_spec" => {
+                        let path = node.child_by_field_name("path")?;
+                        if matches!(&text[path.byte_range()], "\"C\"" | "`C`") {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+                if node.child_count() == 0
+                    && &text[node.byte_range()] == word
+                    && (!matches!(node.kind(), "identifier" | "type_identifier")
+                        || matches!(
+                            node.parent()?.kind(),
+                            "qualified_type" | "selector_expression" | "literal_element"
+                        ))
+                {
+                    return None;
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        return package;
+                    }
+                }
+            }
+        })
+        .ok()
+        .flatten()
 }
 
 /// Nearest enclosing `go.mod` directory, cached per directory.
@@ -383,22 +412,25 @@ mod tests {
     }
 
     #[test]
-    fn package_of_reads_the_clause_and_ignores_everything_else() {
-        assert_eq!(package_of("package alpha\n\ntype T struct{}\n"), Some("alpha"));
-        assert_eq!(package_of("// package alpha\ntype T struct{}\npackage beta // c\n"), Some("beta"));
-        assert_eq!(package_of("type T struct{}\n"), None);
-        assert_eq!(package_of("package\n"), None);
+    fn only_plain_local_mentions_can_skip_a_foreign_view() {
+        let code = "/*\npackage bogus\n*/\n//go:build custom\npackage beta\nfunc New() Emitter { panic(0) }\n";
+        assert_eq!(local_package(code, "Emitter", &|| false).as_deref(), Some("beta"));
+        assert_eq!(local_package("package beta\n", "", &|| false).as_deref(), Some("beta"));
+        assert_eq!(local_package("package beta\nfunc (", "Emitter", &|| false), None);
+        assert_eq!(local_package("var _ Emitter\n", "Emitter", &|| false), None);
     }
 
     #[test]
-    fn names_qualified_is_true_only_for_a_dotted_mention() {
-        // The package's own name, bare: it cannot reach another package's declaration.
-        assert!(!names_qualified("package beta\nfunc New() Emitter {\n", "Emitter"));
-        // A longer identifier holding the word is not a mention of it at all.
-        assert!(!names_qualified("type WinEmitter struct{}\n", "Emitter"));
-        // Neither is a mention inside a line comment.
-        assert!(!names_qualified("package beta\n// Emitter here\n", "Emitter"));
-        // Qualified through a value: this one can name another package's field.
-        assert!(names_qualified("package other\nfunc f(c Controller) { c.Emitter }\n", "Emitter"));
+    fn cross_package_mentions_are_not_always_dotted() {
+        for code in [
+            "package beta\nimport \"C\"\nvar _ Emitter\n",
+            "package beta\nimport (\n. \"example/alpha\"\n)\nvar _ Emitter\n",
+            "package alpha_test\nimport . \"example/alpha\"\nvar _ Emitter\n",
+            "package beta\nvar _ = Alias{Emitter: nil}\n",
+            "package beta\nfunc f(x Wrapper) { x. /* promoted */ Emitter() }\n",
+            "package beta\nimport a \"example/alpha\"\nvar _ a.\nEmitter\n",
+        ] {
+            assert_eq!(local_package(code, "Emitter", &|| false), None, "{code}");
+        }
     }
 }
