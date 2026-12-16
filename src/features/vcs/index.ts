@@ -349,6 +349,8 @@ export function installUnavailableReposNotice(): () => void {
             label: tx("Retry"),
             run: () => {
               void refreshNow();
+              // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+              void call(commands.vcsRefreshRoots()).catch(() => undefined);
               void executeAction("project.refresh");
             },
           },

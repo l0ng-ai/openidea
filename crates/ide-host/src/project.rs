@@ -93,6 +93,8 @@ pub struct Project {
     /// Held for a whole scan of `backends`, so overlapping scans (project open, trust change)
     /// finish in turn and the last one reads the current trust.
     backend_scan: Arc<Mutex<()>>,
+    /// Set by a Retry that dropped repositories, until a scan updates the metadata watches.
+    repos_retried: Arc<AtomicBool>,
     /// Folders with a working-copy marker that a scan did not make roots (svn missing, a format
     /// it cannot read), with the marker's time then: saving files there does not scan again
     /// until the marker or the svn settings change.
@@ -763,6 +765,7 @@ impl Host {
         }
         let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = providers.into();
         let backend_scan: Arc<Mutex<()>> = Arc::default();
+        let repos_retried: Arc<AtomicBool> = Arc::default();
         let unresolved_markers: Arc<Mutex<HashMap<PathBuf, Option<std::time::SystemTime>>>> = Arc::default();
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
@@ -817,6 +820,7 @@ impl Host {
             let watcher_weak = watcher_weak.clone();
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
+            let repos_retried = repos_retried.clone();
             let markers: Vec<String> = vcs_providers.iter().filter_map(|p| p.marker().map(str::to_owned)).collect();
             Watcher::start(
                 &root.clone(),
@@ -1006,6 +1010,7 @@ impl Host {
                             &sink,
                             &build_cache,
                             trusted.load(Ordering::Acquire),
+                            &repos_retried,
                         );
                     }
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
@@ -1165,10 +1170,19 @@ impl Host {
             let (root, repos, settings, sink) = (root.clone(), repos.clone(), settings.clone(), sink.clone());
             let (build_cache, git_metadata) = (build_cache.clone(), git_metadata.clone());
             let (backends, providers, trust) = (backends.clone(), vcs_providers.clone(), trusted.clone());
-            let scan = backend_scan.clone();
+            let (scan, retried) = (backend_scan.clone(), repos_retried.clone());
             let trusted = trusted.load(Ordering::Acquire);
             if let Err(error) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
-                scan_repositories(&root, &repos, git_metadata.as_deref(), &settings, &sink, &build_cache, trusted);
+                scan_repositories(
+                    &root,
+                    &repos,
+                    git_metadata.as_deref(),
+                    &settings,
+                    &sink,
+                    &build_cache,
+                    trusted,
+                    &retried,
+                );
                 let backend_scan =
                     BackendScan { backends: &backends, providers: &providers, lock: &scan, trusted: &trust };
                 backend_scan.run(&root, &settings, &sink, &build_cache);
@@ -1223,6 +1237,7 @@ impl Host {
             backends,
             vcs_providers,
             backend_scan,
+            repos_retried,
             unresolved_markers,
             svn,
             external_log_repos: RwLock::default(),
@@ -1726,6 +1741,7 @@ impl Host {
             backends: Arc::default(),
             vcs_providers: Arc::new([]),
             backend_scan: Arc::default(),
+            repos_retried: Arc::default(),
             unresolved_markers: Arc::default(),
             svn: None,
             external_log_repos: RwLock::default(),
@@ -1967,7 +1983,8 @@ fn flutter_tool(root: &Path, settings: &Arc<SettingsStore>, command: &'static st
 }
 
 /// Looks for repositories nested below the project (and the one containing it);
-/// emits `VcsChanged` when the set of roots changed.
+/// emits `VcsChanged` when the set of roots changed, or once after `retried` was set.
+#[allow(clippy::too_many_arguments)]
 fn scan_repositories(
     root: &Path,
     repos: &RwLock<Repos>,
@@ -1976,10 +1993,13 @@ fn scan_repositories(
     sink: &SharedSink,
     build_cache: &Path,
     trusted: bool,
+    retried: &AtomicBool,
 ) {
     match discover_repositories(root, settings, build_cache, trusted) {
         Ok(found) => {
-            if found.roots() != repos.read().roots() {
+            // A Retry dropped repositories without updating the metadata watches.
+            let retried = retried.swap(false, Ordering::AcqRel);
+            if retried || found.roots() != repos.read().roots() {
                 if let Some(watch) = git_metadata {
                     // Restricted Mode decides which mailmaps the watch follows.
                     for repo in found.all() {
@@ -2195,8 +2215,36 @@ impl Project {
             &self.sink,
             &self.build_cache_dir(),
             self.is_trusted(),
+            &self.repos_retried,
         );
         self.refresh_backends();
+    }
+
+    /// Retry for unavailable repositories: drops the linked worktrees Git removed and keeps every
+    /// other known repository (one that is only unreachable comes back by itself). The roots dropped.
+    pub fn retry_repositories(&self) -> Vec<PathBuf> {
+        // Bound first: the read lock must not last through the disk checks.
+        let snapshot = self.repos.read().clone();
+        let removed = snapshot.unregistered_worktrees();
+        if removed.is_empty() {
+            return Vec::new();
+        }
+        // As in `discover_repositories`: a set with Directory Mappings went through `Repos::mapped`.
+        let mapped = !self.settings.effective().vcs.mappings.is_empty();
+        // Removed from the current set, so a set a scan published meanwhile only loses these.
+        let mut repos = self.repos.write();
+        let Some(kept) = repos.without(&removed, mapped.then_some(self.root.as_path())) else {
+            return Vec::new();
+        };
+        let roots = kept.roots();
+        let dropped = repos.roots().into_iter().filter(|r| !roots.contains(r)).collect();
+        *repos = kept;
+        drop(repos);
+        // The metadata watches stay until the next scan (a kept repository that is away can't
+        // list its git directories now); that scan publishes even though the roots are the same.
+        self.repos_retried.store(true, Ordering::Release);
+        self.sink.emit(IdeEvent::VcsChanged { root: self.root.clone().into() });
+        dropped
     }
 
     /// Looks for the non-Git working copies again: they are found in a trusted project only,
@@ -5214,6 +5262,57 @@ mod external_git_metadata_tests {
             assert!(*seen.lock() > 0, "no VcsChanged for a commit in {}", repo.display());
             host.close_project("main");
         }
+    }
+
+    /// Retry drops a worktree Git removed without unwatching another mapped repository that is
+    /// away (nothing would watch it again once back); the next scan stops watching the dropped
+    /// worktree's main repository though the roots are the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retry_keeps_watching_a_repository_that_is_away() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let project_dir = base.join("project");
+        std::fs::create_dir(&project_dir).unwrap();
+        git(&project_dir, &["init", "-q", "-b", "main"]);
+        git(&project_dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let mut worktrees = Vec::new();
+        for name in ["a", "b"] {
+            let main = base.join(format!("main-{name}"));
+            std::fs::create_dir(&main).unwrap();
+            git(&main, &["init", "-q", "-b", "main"]);
+            git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            let wt = base.join(format!("wt-{name}"));
+            git(&main, &["worktree", "add", "-q", "-b", name, wt.to_str().unwrap()]);
+            worktrees.push((main, wt));
+        }
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &project_dir).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let project = host.project("main").unwrap();
+        let [(main_a, wt_a), (main_b, wt_b)] = &worktrees[..] else { unreachable!() };
+        project
+            .settings
+            .set(ide_workspace::settings::SettingsScope::Project, "vcs.mappings.added", serde_json::json!([wt_a, wt_b]))
+            .unwrap();
+        project.refresh_repositories();
+        let watch = project.git_metadata.clone().unwrap();
+        let b_git_dir = dunce::canonicalize(main_b.join(".git/worktrees/wt-b")).unwrap();
+        let a_common = dunce::canonicalize(main_a.join(".git")).unwrap();
+        assert!(watch.watched_dirs().contains(&b_git_dir));
+        assert!(watch.watched_dirs().contains(&a_common));
+
+        git(main_a, &["worktree", "remove", wt_a.to_str().unwrap()]);
+        std::fs::rename(wt_b, base.join("away")).unwrap();
+        assert_eq!(project.retry_repositories(), std::slice::from_ref(wt_a));
+        assert_eq!(project.repos().roots(), [project_dir.clone(), wt_b.clone()]);
+        assert!(watch.watched_dirs().contains(&b_git_dir));
+
+        // The next scan (a Directory Mappings change, say) stops watching A's main repository.
+        std::fs::rename(base.join("away"), wt_b).unwrap();
+        project.refresh_repositories();
+        assert!(!watch.watched_dirs().iter().any(|d| d.starts_with(&a_common)));
+        assert!(watch.watched_dirs().contains(&b_git_dir));
+        host.close_project("main");
     }
 
     #[test]
