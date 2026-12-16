@@ -1188,6 +1188,15 @@ pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()>
     }
 }
 
+/// The agent's own session id for `task`, for resuming it in the agent's CLI.
+#[command(trust = always)]
+pub fn agent_session_id(host: &Host, window: &str, task: String) -> IdeResult<Option<String>> {
+    match host.automations.authorized_local_manager(host, window, &task, false)? {
+        Some(mgr) => mgr.session_id(&task),
+        None => host.project(window)?.agents.session_id(&task),
+    }
+}
+
 #[command(trust = trusted)]
 pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
@@ -3998,6 +4007,7 @@ ide_command::domain!(
     agent_swarm_resume,
     agent_swarm_stop,
     agent_unarchive,
+    agent_session_id,
     agent_unqueue,
     agent_unsubscribe,
     agent_workspace_observability,

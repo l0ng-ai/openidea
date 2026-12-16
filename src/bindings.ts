@@ -294,6 +294,8 @@ export const commands = {
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
+	/**  The agent's own session id for `task`, for resuming it in the agent's CLI. */
+	agentSessionId: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_session_id", { task })),
 	/**
 	 *  Returns the per-session / per-turn / per-subagent observability report for `task`.
 	 *  Reuses the project's short-lived catalog cache (invalidated on settings/asset mutations or TTL)
