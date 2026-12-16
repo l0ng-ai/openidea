@@ -155,6 +155,18 @@ impl ProjectViews {
         has_others
     }
 
+    /// Sends `window` the event `current` builds from live state, if any. Lifecycle delivery is
+    /// held meanwhile, so a transition that changes that state after it was read cannot reach the
+    /// window first and leave it showing a state that already ended.
+    pub fn replay(&self, window: &str, current: impl FnOnce() -> Option<IdeEvent>) {
+        let _delivery = self.lifecycle_delivery.lock();
+        let Some(event) = current() else { return };
+        let sink = self.windows.read().list.iter().find(|(w, _)| w == window).map(|(_, s)| s.clone());
+        if let Some(sink) = sink {
+            sink.emit(event);
+        }
+    }
+
     pub fn windows(&self) -> Vec<String> {
         self.windows.read().list.iter().map(|(w, _)| w.clone()).collect()
     }
@@ -239,6 +251,29 @@ mod tests {
     fn each_open_has_its_own_key() {
         let (sink, _) = recorder();
         assert_ne!(ProjectViews::new("main", sink.clone()).key(), ProjectViews::new("main", sink).key());
+    }
+
+    #[test]
+    fn a_replayed_state_reaches_the_window_before_the_transition_that_ends_it() {
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = seen.clone();
+        let sink: SharedSink = Arc::new(move |event: IdeEvent| {
+            if let IdeEvent::IndexState { indexing, .. } = event {
+                into.lock().unwrap().push(indexing);
+            }
+        });
+        let views = Arc::new(ProjectViews::new("main", sink));
+        let indexing = |indexing| IdeEvent::IndexState { scan: None, indexing, files: 0, symbols: 0 };
+        let mut finishing = None;
+        views.replay("main", || {
+            // The scan ends right after its state was read; its event must wait for the replay.
+            let views = views.clone();
+            finishing = Some(std::thread::spawn(move || views.emit(indexing(false))));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            Some(indexing(true))
+        });
+        finishing.unwrap().join().unwrap();
+        assert_eq!(*seen.lock().unwrap(), [true, false]);
     }
 
     #[test]
