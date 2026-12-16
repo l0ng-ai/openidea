@@ -34,6 +34,7 @@ const STAGE_START = /[\p{L}_~%"]/u;
 const STAGE_END = /[\s(),;']/;
 const PATH_OWNER = /[\p{L}\p{N}_$)\]"']/u;
 const TWO_CHAR = new Set(["::", "<=", ">=", "<>", "!=", "||", "->", "=>", ":="]);
+const POSTGRES_TWO_CHAR = new Set(["&&", "@>", "<@", "?|", "?&"]);
 
 const ORACLE_QUOTE_PAIRS: Record<string, string> = { "[": "]", "(": ")", "{": "}", "<": ">" };
 
@@ -203,7 +204,8 @@ export function lex(text: string, driver: SqlDriver = "sqlite"): Lexed {
       i = j;
     } else {
       const two = text.slice(i, i + 2);
-      const len = two === "->" && text[i + 2] === ">" ? 3 : TWO_CHAR.has(two) || (duckdb && two === "//") ? 2 : 1;
+      const pair = TWO_CHAR.has(two) || (postgres && POSTGRES_TWO_CHAR.has(two)) || (duckdb && two === "//");
+      const len = two === "->" && text[i + 2] === ">" ? 3 : pair ? 2 : 1;
       push("punct", i, i + len);
       i += len;
     }

@@ -420,6 +420,7 @@ pub enum EventKind {
     RunExited,
     TerminalExited,
     ContentTabAction,
+    DiffReviewAction,
     /// Contributions to a point this plugin declares changed: JSON array of point ids (`Event::Other`).
     ExtensionsChanged,
     FileOpened,
@@ -467,6 +468,7 @@ impl EventKind {
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
+            Self::DiffReviewAction => "diff-review-action",
             Self::ExtensionsChanged => "extensions-changed",
             Self::FileOpened => "file-opened",
             Self::FileSaved => "file-saved",
