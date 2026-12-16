@@ -160,8 +160,17 @@ export interface ValidSettings extends WorkflowSettings {
     port: number | null;
     host: string | null;
   };
-  /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
+  /**
+   * Tools › Download sources: a mirror prefix for the installer's release downloads. System
+   * Settings › Updates: the daily check for language server updates and their automatic download.
+   */
+  toolDownloads: {
+    githubMirror: string;
+    configuredRegistriesOnly: boolean;
+    vueLanguageServerVersion: string;
+    autoCheckUpdates: boolean;
+    autoDownloadUpdates: boolean;
+  };
   /** Tools › Mobile Pairing: the relay servers phones pair through. */
   mobile: { relayUrls: string };
   /** Settings Sync (global): the repository and the categories that sync. */
@@ -302,7 +311,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
+  toolDownloads: {
+    githubMirror: "",
+    configuredRegistriesOnly: false,
+    vueLanguageServerVersion: "",
+    autoCheckUpdates: true,
+    autoDownloadUpdates: false,
+  },
   mobile: { relayUrls: "https://122.51.164.233" },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
@@ -615,6 +630,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
           : "",
+      autoCheckUpdates: obj(root.toolDownloads).autoCheckUpdates !== false,
+      autoDownloadUpdates: obj(root.toolDownloads).autoDownloadUpdates === true,
     },
     mobile: {
       relayUrls:

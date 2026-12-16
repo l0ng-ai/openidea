@@ -118,6 +118,8 @@ export type LspPopup =
       items: ListPopupItem[];
       /** The resizable Copy Path/Reference chooser with trailing path previews. */
       layout?: "copyPath";
+      /** Stable size key for navigation targets, independent of the localized title and symbol. Defaults to declaration. */
+      targetKind?: string;
       /** Rows 1-9 get a number; typing it runs the row (IDEA's numbered popups). */
       numbered?: boolean;
       /** Compact action list, with room for icons only when a row has one. */

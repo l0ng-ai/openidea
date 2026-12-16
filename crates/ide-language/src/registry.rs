@@ -812,9 +812,22 @@ mod tests {
         let reg = reg();
         let language = reg.get(&LanguageId::new("unity-yaml")).unwrap();
         assert_eq!(language.ui_mode.as_deref(), Some("YAML"));
+        assert!(language.tree_sitter.is_none());
         assert!(language.language_servers.is_empty(), "Unity YAML must not start the generic YAML server");
-        assert_eq!(detect(&reg, "Assets/Scenes/Main.unity"), "unity-yaml");
-        assert_eq!(detect(&reg, "Assets/Data/Hero.asset"), "unity-yaml");
+        for path in [
+            "Assets/Scenes/Main.unity",
+            "Assets/Scenes/Main.scene",
+            "Assets/Data/Hero.asset",
+            "Assets/Prefabs/Player.prefab",
+            "Assets/UI/Theme.mat",
+            "Assets/Anim/Idle.anim",
+            "Assets/Anim/Idle.controller",
+            "Assets/Anim/Idle.overrideController",
+            "Assets/Config/lighting.lighting",
+            "Assets/Config/Default.shadervariants",
+        ] {
+            assert_eq!(detect(&reg, path), "unity-yaml", "{path}");
+        }
     }
 
     #[test]
@@ -1003,7 +1016,7 @@ mod tests {
         );
         assert_eq!(
             names("html"),
-            ["angular-language-server", "vscode-html-language-server", "tailwindcss-language-server"]
+            ["angular-language-server", "vscode-html-language-server", "eslint", "tailwindcss-language-server"]
         );
         for lang in ["typescript", "html"] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1091,7 +1104,9 @@ mod tests {
         std::fs::write(root.join("apps/web/eslint.config.mjs"), "export default [];").unwrap();
         std::fs::write(root.join("apps/admin/package.json"), r#"{"eslintConfig": {"root": true}}"#).unwrap();
         std::fs::write(root.join("apps/api/package.json"), r#"{"name": "api"}"#).unwrap();
-        for lang in ["javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte", "astro"] {
+        // HTML too: ESLint with a template parser lints Angular component templates (#10594).
+        for lang in ["html", "javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte", "astro"]
+        {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
             let eslint = cfg.language_servers.iter().find(|s| s.name == "eslint").unwrap();
             assert_eq!(eslint.command, "vscode-eslint-language-server", "{lang}");
@@ -1859,7 +1874,9 @@ mod tests {
                 other => other.unwrap(),
             };
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), bundle.to_str().unwrap());
+            // PowerShell may expand a short Windows temp path (e.g. RUNNER~1).
+            let reported = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(std::fs::canonicalize(reported.trim()).unwrap(), bundle.canonicalize().unwrap());
         }
     }
 

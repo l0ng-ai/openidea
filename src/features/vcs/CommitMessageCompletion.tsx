@@ -4,17 +4,13 @@ import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { VirtualElement } from "@floating-ui/react-dom";
 import { fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import type { FileStatus } from "@/bindings";
+import { applyFilePath, filePathQuery, matchFilePaths } from "./commitFileCompletion";
 import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { HighlightedText, List, Popup, listNavigate } from "@/ui";
 import { useRowHeight } from "@/ui/density";
-import {
-  applyTrailerAuthor,
-  matchTrailerAuthors,
-  trailerAuthorQuery,
-  type TrailerAuthorSuggestion,
-  type TrailerQuery,
-} from "./commitTrailers";
+import { applyTrailerAuthor, matchTrailerAuthors, trailerAuthorQuery, type TrailerQuery } from "./commitTrailers";
 import { fetchLogUsers, knownLogUsers } from "./log/logUsers";
 import { useVcs } from "./store";
 import styles from "./CommitView.module.css";
@@ -72,14 +68,19 @@ function makeCaretAnchor(
   };
 }
 
-export function useCommitTrailerCompletion({
-  enabled,
+type CompletionQuery = TrailerQuery & { message: string; kind: "author" | "explicit" | "automatic" };
+type Suggestion = { label: string; match: number[] };
+
+export function useCommitMessageCompletion({
+  trailers,
+  files,
   message,
   field,
   fieldAnchor,
   onApplied,
 }: {
-  enabled: boolean;
+  trailers: boolean;
+  files: readonly FileStatus[];
   message: string;
   field: RefObject<TextFieldHandle | null>;
   fieldAnchor: RefObject<HTMLDivElement | null>;
@@ -87,7 +88,7 @@ export function useCommitTrailerCompletion({
 }) {
   const listId = useId();
   const rowHeight = useRowHeight(ROW_HEIGHT);
-  const [query, setQuery] = useState<(TrailerQuery & { message: string }) | null>(null);
+  const [query, setQuery] = useState<CompletionQuery | null>(null);
   const [authors, setAuthors] = useState<readonly string[]>([]);
   const [active, setActive] = useState(0);
   const fetchToken = useRef(0);
@@ -108,41 +109,63 @@ export function useCommitTrailerCompletion({
     setActive(0);
   };
 
-  const activeQuery = enabled && query?.message === message ? query : null;
+  const activeQuery = query?.message === message ? query : null;
+  const suggestions = useMemo((): Suggestion[] => {
+    if (!activeQuery) return [];
+    const { kind, query: prefix } = activeQuery;
+    if (kind === "author") {
+      return trailers
+        ? matchTrailerAuthors(authors, prefix).map(({ author, match }) => ({ label: author, match }))
+        : [];
+    }
+    return matchFilePaths(
+      files.map((file) => file.relPath),
+      prefix,
+      kind === "automatic",
+    ).map(({ path, match }) => ({ label: path, match }));
+  }, [activeQuery, authors, files, trailers]);
 
-  const suggestions = useMemo(
-    () => (activeQuery ? matchTrailerAuthors(authors, activeQuery.query) : []),
-    [activeQuery, authors],
-  );
+  const activeIndex = Math.min(active, suggestions.length - 1);
+  const complete = suggestions.length === 1 && suggestions[0]!.label === activeQuery?.query.trim();
+  const open = suggestions.length > 0 && !complete;
 
-  const activeIndex = suggestions.length > 0 ? Math.min(active, suggestions.length - 1) : -1;
-  // A value typed out in full needs no list: Enter then starts the next line. A longer author
-  // that still matches keeps the list open.
-  const complete =
-    activeQuery !== null && suggestions.length === 1 && suggestions[0]!.author === activeQuery.query.trim();
-  const open = activeQuery !== null && suggestions.length > 0 && !complete;
-
-  const onChange = (text: string, view: EditorView) => {
-    if (!enabled) return;
-    const next = trailerAuthorQuery(text, view.state.selection.main.head);
-    setQuery(next && { ...next, message: text });
-    setActive(0);
-    if (next) loadAuthors();
+  const onChange = (text: string, view: EditorView, typed: boolean) => {
+    const { head, empty } = view.state.selection.main;
+    if (!empty || view.composing) return close();
+    const author = trailers && trailerAuthorQuery(text, head);
+    if (author) {
+      setQuery({ ...author, kind: "author", message: text });
+      setActive(0);
+      loadAuthors();
+      return;
+    }
+    const next = filePathQuery(text, head);
+    if (!next) return close();
+    if (activeQuery?.kind === "explicit" && next.replaceFrom === activeQuery.replaceFrom) {
+      setQuery({ ...next, kind: "explicit", message: text });
+      setActive(0);
+    } else if (typed && next.query.length >= 5 && /[\p{L}\p{N}_]$/u.test(next.query)) {
+      // Like IDEA, automatic filename suggestions leave Enter free to start a new line.
+      setQuery({ ...next, kind: "automatic", message: text });
+      setActive(-1);
+    } else close();
   };
 
   const onSelectionChange = (head: number, view: EditorView) => {
     if (!activeQuery) return;
+    if (activeQuery.kind !== "author" || !view.state.selection.main.empty) return close();
     const text = view.state.doc.toString();
     const next = trailerAuthorQuery(text, head);
-    setQuery(next && { ...next, message: text });
+    setQuery(next && { ...next, kind: "author", message: text });
     if (!next) setActive(0);
   };
 
-  const accept = (suggestion: TrailerAuthorSuggestion | undefined) => {
+  const accept = (suggestion: Suggestion | undefined) => {
     const view = field.current?.view();
     if (!view || !activeQuery || !suggestion) return;
     const current = view.state.doc.toString();
-    const applied = applyTrailerAuthor(current, activeQuery, suggestion.author);
+    const apply = activeQuery.kind === "author" ? applyTrailerAuthor : applyFilePath;
+    const applied = apply(current, activeQuery, suggestion.label);
     view.dispatch({
       changes: { from: activeQuery.replaceFrom, to: activeQuery.replaceTo, insert: applied.insert },
       selection: EditorSelection.cursor(applied.caret),
@@ -154,21 +177,24 @@ export function useCommitTrailerCompletion({
   };
 
   const onKeyDownFirst = (event: KeyboardEvent, view: EditorView): boolean => {
-    if (!enabled || event.isComposing || view.composing || isImeKey(event)) return false;
+    if (event.isComposing || view.composing || isImeKey(event)) return false;
 
     if (event.ctrlKey && !event.metaKey && !event.altKey && (event.code === "Space" || event.key === " ")) {
-      const next = trailerAuthorQuery(view.state.doc.toString(), view.state.selection.main.head);
-      if (next) {
-        event.preventDefault();
-        event.stopPropagation();
-        setQuery({ ...next, message: view.state.doc.toString() });
-        setActive(0);
-        loadAuthors();
-        return true;
-      }
+      const { head, empty } = view.state.selection.main;
+      if (!empty) return false;
+      const text = view.state.doc.toString();
+      const author = trailers && trailerAuthorQuery(text, head);
+      const next = author || filePathQuery(text, head);
+      if (!next || (!author && !files.length)) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery({ ...next, kind: author ? "author" : "explicit", message: text });
+      setActive(0);
+      if (author) loadAuthors();
+      return true;
     }
 
-    if (!open) return false;
+    if (!open || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
 
     if (
       event.key === "ArrowDown" ||
@@ -192,7 +218,7 @@ export function useCommitTrailerCompletion({
       }
     }
 
-    if ((event.key === "Enter" && !event.metaKey && !event.ctrlKey) || event.key === "Tab") {
+    if (activeIndex >= 0 && (event.key === "Enter" || event.key === "Tab")) {
       event.preventDefault();
       event.stopPropagation();
       accept(suggestions[activeIndex]);
@@ -226,27 +252,27 @@ export function useCommitTrailerCompletion({
     >
       <div className={styles.trailerSizer} aria-hidden>
         {suggestions.map((s) => (
-          <span key={s.author}>{s.author}</span>
+          <span key={s.label}>{s.label}</span>
         ))}
       </div>
       <div className={styles.trailerListWrap} style={{ height: rows * rowHeight + LIST_PADDING }}>
         <List
           id={listId}
           items={suggestions}
-          getKey={(s) => s.author}
+          getKey={(s) => s.label}
           activeIndex={activeIndex}
           onActiveChange={setActive}
           onActivate={(s) => accept(s)}
           focusable={false}
           hoverSelects
           rowHeight={rowHeight}
-          aria-label={tx("Commit authors")}
+          aria-label={activeQuery?.kind === "author" ? tx("Commit authors") : tx("Included files")}
           className={styles.trailerList}
           renderItem={(s, state) => (
-            <span className={styles.trailerRow} title={s.author}>
+            <span className={styles.trailerRow} title={s.label}>
               <HighlightedText
                 className={styles.trailerName}
-                text={s.author}
+                text={s.label}
                 indices={s.match}
                 tone={state.active ? "accent" : "strong"}
               />
@@ -263,7 +289,7 @@ export function useCommitTrailerCompletion({
     onKeyDownFirst,
     onBlur: close,
     listboxId: open ? listId : undefined,
-    activeOptionId: open ? `${listId}-${activeIndex}` : undefined,
+    activeOptionId: open && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined,
     popup,
   };
 }

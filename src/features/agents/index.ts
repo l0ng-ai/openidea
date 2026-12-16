@@ -12,7 +12,7 @@ import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { executeAction } from "@/platform/actions";
-import { lazyComponent, lazyWhen } from "@/ui";
+import { Badge, lazyComponent, lazyWhen } from "@/ui";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
@@ -29,6 +29,7 @@ import {
   registerTitleItem,
   registerToolWindow,
   toolWindowService,
+  useWorkbenchSlots,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
 import { NewTaskTitleItem } from "./NewTaskTitleItem";
@@ -52,7 +53,12 @@ import {
 } from "./model";
 import { collectBatchTasks } from "./compareModel";
 import {
+  AUTOMATION_PROMPT_KIND,
+  backToAutomation,
+  closeAutomationDialog,
+  confirmDiscardAutomationPrompt,
   openAutomationDialog,
+  openAutomationPrompt,
   openAutomations,
   refreshAutomations,
   setAutomatedRunFilter,
@@ -109,6 +115,11 @@ import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabC
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
 export { activateSettingsPages } from "./settingsPages";
+
+function AutomationPromptMark() {
+  const changed = useAutomations((s) => s.draftPrompt !== (s.dialog.editing?.prompt.text ?? ""));
+  return changed ? createElement(Badge, { dot: true, tone: "accent", children: tx("Unsaved prompt changes") }) : null;
+}
 
 function trackAgentButtonSetting(): () => void {
   setContext("commitAgentButton", workflowSettings().vcs.commit.agentButton);
@@ -179,6 +190,9 @@ export function activate(): () => void {
         ])
       : () => {},
     useProject.subscribe((s, prev) => {
+      if (s.project?.root !== prev.project?.root && useAutomations.getState().promptEditor !== "inline") {
+        closeAutomationDialog();
+      }
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) sync(s.project?.root);
       // What new tasks start with comes from the agents' list.
       else if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
@@ -224,6 +238,20 @@ export function activate(): () => void {
       icon: () => "clock",
       restorable: true,
       keepAlive: true,
+    }),
+    registerEditorKind({
+      kind: AUTOMATION_PROMPT_KIND,
+      component: lazyComponent(() => import("./AutomationDialog").then((m) => m.AutomationPromptEditor)),
+      title: ({ data }) => (typeof data === "string" && data ? `${data} · ${tx("Prompt")}` : tx("Automation Prompt")),
+      icon: () => "clock",
+      trailing: () => createElement(AutomationPromptMark),
+      standalone: true,
+      singleton: true,
+      keepAlive: true,
+      canNavigate: (_input, open) => open,
+      onClose: () => {
+        if (useAutomations.getState().dialog.open) useAutomations.setState({ promptEditor: "returned" });
+      },
     }),
     registerEditorKind({
       kind: OBSERVABILITY_KIND,
@@ -626,6 +654,25 @@ export function activate(): () => void {
         run: () => openAutomationDialog(),
       },
       {
+        id: "agents.openAutomationPrompt",
+        title: "Open Automation Prompt in Editor",
+        category: "Agents",
+        icon: "edit-source",
+        enabled: () => {
+          const { dialog, promptEditor } = useAutomations.getState();
+          return dialog.open && promptEditor !== "tab" && !!useWorkbenchSlots.getState().markdownDraftEditor;
+        },
+        run: openAutomationPrompt,
+      },
+      {
+        id: "agents.backToAutomation",
+        title: "Back to Automation",
+        category: "Agents",
+        icon: "arrow-left",
+        enabled: () => useAutomations.getState().promptEditor === "tab",
+        run: backToAutomation,
+      },
+      {
         id: "agents.automatedRunsAttention",
         title: "Show Latest & Active Automated Runs",
         category: "Agents",
@@ -737,7 +784,7 @@ export function activate(): () => void {
   } catch (error) {
     console.warn("Read Aloud unavailable", error);
   }
-  provideAgentsService({ openTaskWithPrompt });
+  provideAgentsService({ openTaskWithPrompt, confirmDiscardAutomationPrompt });
   return () => {
     provideAgentsService(undefined);
     disposers.reverse().forEach((d) => d());

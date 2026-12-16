@@ -3,6 +3,7 @@
 //! sandbox goes through [`HostApi`], implemented by the host; the imports
 //! themselves are in `wit_host`.
 
+use crate::limiter::PluginLimiter;
 use crate::types::{
     CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
     LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
@@ -42,7 +43,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
+use wasmtime::{Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
@@ -1104,7 +1105,7 @@ pub struct StoreData {
     pub(crate) limits: Limits,
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
-    store_limits: StoreLimits,
+    limiter: PluginLimiter,
     stderr: MemoryOutputPipe,
     stderr_seen: usize,
     pub(crate) plugin_id: String,
@@ -1409,13 +1410,6 @@ impl Runtime {
         let stderr = MemoryOutputPipe::new(STDERR_CAPACITY);
         // No preopened dirs, env, args or network: host imports are the only way out.
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
-        let store_limits = StoreLimitsBuilder::new()
-            .memory_size(setup.limits.memory_bytes)
-            .instances(32)
-            .tables(64)
-            .memories(8)
-            .trap_on_grow_failure(true)
-            .build();
         let now = Instant::now();
         let data = StoreData {
             deadline: now + setup.limits.timeout,
@@ -1425,7 +1419,7 @@ impl Runtime {
             limits: setup.limits,
             wasi,
             table: ResourceTable::new(),
-            store_limits,
+            limiter: PluginLimiter::new(&setup.limits),
             stderr,
             stderr_seen: 0,
             plugin_id: setup.plugin_id,
@@ -1446,7 +1440,7 @@ impl Runtime {
             active_fuel: setup.limits.fuel,
         };
         let mut store = Store::new(&engine.engine, data);
-        store.limiter(|d| &mut d.store_limits);
+        store.limiter(|d| &mut d.limiter);
         // Checked every epoch tick: the per-call deadline and cancellation.
         store.epoch_deadline_callback(|ctx| {
             let data = ctx.data();
@@ -1980,15 +1974,21 @@ impl Runtime {
         })
     }
 
+    fn invocation_for_path(&self, path: &Path) -> Invocation {
+        Invocation { workspace_root: self.store.data().host.project_of(path), ..Invocation::default() }
+    }
+
     fn provider_call<R>(
         &mut self,
+        path: &Path,
         timeout: Duration,
         f: impl FnOnce(&wit_prov::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.exports.providers.is_none() {
             return Err(CallError::missing_export("providers"));
         }
-        self.call(Invocation::default(), timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
+        let invocation = self.invocation_for_path(path);
+        self.call(invocation, timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
     }
 
     pub fn provide_completion(
@@ -2040,14 +2040,15 @@ impl Runtime {
                 version: doc.version,
                 text: doc.text.clone(),
             };
-            let list = self.call(Invocation::default(), timeout, |exports, store| {
+            let invocation = self.invocation_for_path(&doc.path);
+            let list = self.call(invocation, timeout, |exports, store| {
                 exports.completion_list.as_ref().expect("checked").call_completion(store, &d, pos_to_wit(at), trigger)
             })?;
             let items = list.items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect();
             return Ok((items, list.incomplete));
         }
         let d = doc_to_wit(doc);
-        let items = self.provider_call(timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
+        let items = self.provider_call(&doc.path, timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
         Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
     }
 
@@ -2067,7 +2068,8 @@ impl Runtime {
                 version: doc.version,
                 text: doc.text.clone(),
             };
-            let list = self.call(Invocation::default(), timeout, |exports, store| {
+            let invocation = self.invocation_for_path(&doc.path);
+            let list = self.call(invocation, timeout, |exports, store| {
                 exports.completion_resolve.as_ref().expect("checked").call_completion(
                     store,
                     &d,
@@ -2178,7 +2180,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Option<InlineSuggestion>, CallError> {
         let d = doc_to_wit(doc);
-        let s = self.provider_call(timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
+        let s = self.provider_call(&doc.path, timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
         Ok(s.map(|s| InlineSuggestion {
             insert_text: clip(s.insert_text, 64 << 10),
             replace: s.replace.map(range_from_wit),
@@ -2194,12 +2196,14 @@ impl Runtime {
         let mut out = Vec::new();
         if self.exports.providers.is_some() {
             let d = doc_to_wit(doc);
-            let actions = self.provider_call(timeout, |p, s| p.call_code_actions(s, &d, range_to_wit(selection)))?;
+            let actions =
+                self.provider_call(&doc.path, timeout, |p, s| p.call_code_actions(s, &d, range_to_wit(selection)))?;
             out.extend(actions.into_iter().take(MAX_PROVIDER_ITEMS).map(code_action_from_wit));
         }
         if self.exports.file_actions.is_some() {
             let d = file_action_doc(doc);
-            let actions = self.call(Invocation::default(), timeout, |e, store| {
+            let invocation = self.invocation_for_path(&doc.path);
+            let actions = self.call(invocation, timeout, |e, store| {
                 e.file_actions.as_ref().expect("checked").call_code_actions(store, &d, range_to_wit(selection))
             })?;
             out.extend(actions.into_iter().take(MAX_PROVIDER_ITEMS).map(file_action_from_wit));
@@ -2218,14 +2222,19 @@ impl Runtime {
         invocation: Invocation,
         timeout: Duration,
     ) -> Result<CodeAction, CallError> {
+        let prompt_client = invocation.client.clone();
+        let call_invocation = Invocation {
+            workspace_root: invocation.workspace_root.or_else(|| self.store.data().host.project_of(&doc.path)),
+            ..Invocation::default()
+        };
         if action.file_action {
             if self.exports.file_actions.is_none() {
                 return Err(CallError::missing_export("file-actions"));
             }
             let d = file_action_doc(doc);
             let a = file_action_to_wit(action);
-            let resolved = self.call(Invocation::default(), timeout, |e, store| {
-                store.data_mut().action_prompt_client = invocation.client;
+            let resolved = self.call(call_invocation, timeout, |e, store| {
+                store.data_mut().action_prompt_client = prompt_client;
                 e.file_actions.as_ref().expect("checked").call_resolve(store, &d, &a)
             })?;
             return resolved.map(file_action_from_wit).map_err(|e| CallError::Guest(e.into()));
@@ -2235,8 +2244,8 @@ impl Runtime {
         if self.exports.providers.is_none() {
             return Err(CallError::missing_export("providers"));
         }
-        let resolved = self.call(Invocation::default(), timeout, |e, store| {
-            store.data_mut().action_prompt_client = invocation.client;
+        let resolved = self.call(call_invocation, timeout, |e, store| {
+            store.data_mut().action_prompt_client = prompt_client;
             e.providers.as_ref().expect("checked").call_resolve_code_action(store, &d, &a)
         })?;
         resolved.map(code_action_from_wit).map_err(|e| CallError::Guest(e.into()))
@@ -2249,7 +2258,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
         let d = doc_to_wit(doc);
-        let locations = self.provider_call(timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
+        let locations = self.provider_call(&doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
         Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
     }
 
@@ -2259,7 +2268,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<LineMarker>, CallError> {
         let d = doc_to_wit(doc);
-        let markers = self.provider_call(timeout, |p, s| p.call_line_markers(s, &d))?;
+        let markers = self.provider_call(&doc.path, timeout, |p, s| p.call_line_markers(s, &d))?;
         Ok(markers
             .into_iter()
             .take(MAX_PROVIDER_ITEMS)
@@ -2286,7 +2295,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let tokens = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let tokens = self.call(invocation, timeout, |e, store| {
             e.semantic.as_ref().expect("checked").call_semantic_tokens(store, &d)
         })?;
         Ok(tokens
@@ -2372,7 +2382,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let items = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let items = self.call(invocation, timeout, |e, store| {
             e.diagnostics.as_ref().expect("checked").call_diagnostics(store, &d)
         })?;
         Ok(crate::wit_host::diagnostics_from_wit(items, &self.store.data().plugin_id))
@@ -2413,7 +2424,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let hover = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let hover = self.call(invocation, timeout, |e, store| {
             e.hover.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
         })?;
         Ok(hover
@@ -2437,9 +2449,9 @@ impl Runtime {
             text: doc.text.clone(),
         };
         let r = wit_types::Range { start: pos_to_wit(range.start), end: pos_to_wit(range.end) };
-        let hints = self.call(Invocation::default(), timeout, |e, store| {
-            e.inlay.as_ref().expect("checked").call_inlay_hints(store, &d, r)
-        })?;
+        let invocation = self.invocation_for_path(&doc.path);
+        let hints = self
+            .call(invocation, timeout, |e, store| e.inlay.as_ref().expect("checked").call_inlay_hints(store, &d, r))?;
         Ok(hints
             .into_iter()
             .filter(|h| !h.label.trim().is_empty())
@@ -2477,7 +2489,8 @@ impl Runtime {
                 .map(|n| wit_syn::SyntaxNode { name: n.name.clone(), range: range_to_wit(n.range), parent: n.parent })
                 .collect(),
         };
-        let marks = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let marks = self.call(invocation, timeout, |e, store| {
             e.syntax_decorations.as_ref().expect("checked").call_syntax_decorations(store, &request)
         })?;
         Ok(marks
@@ -2924,7 +2937,9 @@ fn describe_trap(e: &wasmtime::Error, limits: &Limits, active_fuel: u64) -> Stri
         Some(trap) => format!("trapped: {trap}"),
         None => {
             let root = e.root_cause().to_string();
-            if root.contains("memory") {
+            if root.contains("table elements") {
+                format!("{root} (table limit {} elements)", limits.table_elements)
+            } else if root.contains("memory") {
                 format!("{root} (memory limit {} MiB)", limits.memory_bytes >> 20)
             } else {
                 root
@@ -3735,6 +3750,18 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_trap_reports_plugin_limits() {
+        use wasmtime::ResourceLimiter;
+
+        let limits = Limits { memory_bytes: 32 << 20, table_elements: 100, ..Limits::default() };
+        let mut limiter = PluginLimiter::new(&limits);
+        let memory = limiter.memory_growing(0, limits.memory_bytes + 1, None).unwrap_err();
+        let table = limiter.table_growing(0, limits.table_elements + 1, None).unwrap_err();
+        assert!(describe_trap(&memory, &limits, limits.fuel).contains("(memory limit 32 MiB)"));
+        assert!(describe_trap(&table, &limits, limits.fuel).contains("(table limit 100 elements)"));
+    }
 
     #[test]
     fn the_revision_comparison_import_links() {

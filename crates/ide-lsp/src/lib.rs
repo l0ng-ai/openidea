@@ -25,6 +25,7 @@ mod handler;
 mod injections;
 mod inspect;
 mod java_build_coordinator;
+mod java_library_usages;
 pub mod java_project;
 pub mod jdtls;
 mod kotlin_lsp;
@@ -427,8 +428,8 @@ pub struct LspManager {
     /// workspace folders; `projectConfigurations` stays unset so the opened root is
     /// still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
-    /// Folders of the Maven projects linked inside `project_root` (canonical). Two or more
-    /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
+    /// Folders of Maven or Gradle builds inside `project_root` (canonical). Two or more
+    /// independent builds share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
     java_build_exclusions: RwLock<ide_vfs::ExcludeMatcher>,
@@ -891,7 +892,7 @@ impl LspManager {
         *self.java_build_exclusions.write() = ide_vfs::ExcludeMatcher::new(globs);
     }
 
-    /// The Maven projects linked inside the opened root ([`Self::linked_build_roots`]).
+    /// The Maven and Gradle builds inside the opened root ([`Self::linked_build_roots`]).
     pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
         roots.sort();
         roots.dedup();
@@ -1002,8 +1003,8 @@ impl LspManager {
     }
 
     /// The Java server root for a build marker, including the case of one java-analyzer
-    /// shared by several Maven projects; `project` is the root holding the file. java-analyzer
-    /// imports one workspace: with several Maven projects linked side by side in the opened
+    /// shared by several Maven or Gradle builds; `project` is the root holding the file. java-analyzer
+    /// imports one workspace: with several builds side by side in the opened
     /// folder, their files are served from the opened root (which the server scans for every
     /// project), and in a workspace window the members' files are served from the window's
     /// root, which imports every member (#8224).
@@ -1102,7 +1103,11 @@ impl LspManager {
         }
         // The members only: a container window's own folder holds no sources, and an attached
         // workspace's opened project is one of the members.
-        server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()])
+        let mut roots = server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()]);
+        if server.name == "java-analyzer" {
+            roots.extend(server.nested_java_builds());
+        }
+        roots
     }
 
     fn project_and_import_roots(&self) -> Vec<PathBuf> {
@@ -1546,6 +1551,12 @@ impl LspManager {
                 let missing = !me.launcher.available(&cfg, &root);
                 return Err(if missing { LaunchError::Missing } else { LaunchError::Config(message.clone()) });
             }
+            if cfg.name == "java-analyzer" && root == me.project_root && tail.java_workspace_folders.is_none() {
+                let linked = me.linked_build_roots.read().clone();
+                let excludes = me.java_build_exclusions.read().clone();
+                let builds = java_project::nested_builds(&root, &linked, excludes, &launch_cancel);
+                tail.set_nested_java_builds(generation, builds);
+            }
             if !me.execution_allowed.load(Ordering::Acquire) || launch_cancel.is_cancelled() {
                 return Err(LaunchError::Config("Project is in Restricted Mode".into()));
             }
@@ -1714,6 +1725,7 @@ impl LspManager {
 
         self.refresh_external_project(&server, &run).await;
         self.replay_java_source_attachments(&server, &run).await;
+        self.send_java_libraries(&server, &run, None);
 
         // Publish readiness and (re)open attached documents atomically w.r.t. did_change.
         let mut reopened = Vec::new();
@@ -3482,6 +3494,7 @@ impl LspManager {
             }
         }
         let single = targets.len() == 1;
+        let java = project_wide && snap.language.as_str() == "java";
         let requests = targets.iter().map(|t| {
             let (snap, cancel) = (&snap, &cancel);
             async move {
@@ -3510,14 +3523,26 @@ impl LspManager {
                         partial(References { locations: first.clone(), ..Default::default() });
                     }
                 };
-                let result = if project_wide && !angular {
-                    self.widened(snap, t, pos, cancel, query, files, shown).await
+                let mut result = if project_wide && !angular {
+                    self.widened(snap, t, pos, cancel, &query, files, &shown).await
                 } else {
                     query().await.map(|first| {
                         let empty = first.is_empty();
                         scope::Widened::only(first, empty, &t.server)
                     })
                 };
+                if java
+                    && libraries
+                    && java_library_usages::supported(t)
+                    && let Ok(found) = result
+                {
+                    if single && partial.is_some() {
+                        let mut first = found.first.clone();
+                        first.extend(found.second.iter().flatten().cloned());
+                        shown(&first);
+                    }
+                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
+                }
                 (t, result)
             }
         });
@@ -3542,6 +3567,7 @@ impl LspManager {
             match r {
                 Ok(w) => {
                     let acc = out.value.get_or_insert_with(References::default);
+                    acc.libraries_skipped |= java && !libraries && java_library_usages::supported(t);
                     let mut locs: Vec<Location> = w.first.into_iter().chain(w.second.into_iter().flatten()).collect();
                     if t.server.name == angular::SERVER {
                         locs.retain(|l| !declarations.contains(l));
@@ -5924,6 +5950,7 @@ impl LspManager {
                 && !jdtls::source_paths_removed(&current, &next)
             {
                 s.set_effective_config(run.generation, next);
+                self.send_java_libraries(&s, &run, Some(&current));
                 let params = json!({ "settings": handler::all_settings(&s.effective_config()) });
                 if let Err(e) = run.peer.notify("workspace/didChangeConfiguration", params) {
                     tracing::debug!("{}: didChangeConfiguration: {e}", s.name);

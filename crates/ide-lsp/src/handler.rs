@@ -622,7 +622,7 @@ impl ClientHandler {
         }
     }
 
-    fn configuration(&self, params: &Value) -> Value {
+    fn configuration(&self, mgr: &LspManager, params: &Value) -> Value {
         let options = all_settings(&self.server.effective_config());
         let items = params.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         Value::Array(
@@ -649,6 +649,14 @@ impl ClientHandler {
                         .unwrap_or(Value::Null),
                     None if self.server.name == "eslint" => {
                         let mut settings = options.clone();
+                        // One server can serve both JS and HTML. Let vscode-eslint check for an
+                        // HTML configuration before a legacy JS parser sees the markup.
+                        if settings["validate"] == "on"
+                            && let Some(uri) = item.get("scopeUri").and_then(Value::as_str)
+                            && mgr.docs.lock().values().any(|d| d.uri.as_str() == uri && d.language.as_str() == "html")
+                        {
+                            settings["validate"] = json!("probe");
+                        }
                         settings["workspaceFolder"] = json!({
                             "uri": crate::uri::path_to_uri(&self.server.root),
                             "name": self.server.root.file_name().map_or_else(|| "root".into(), |name| name.to_string_lossy().into_owned()),
@@ -913,7 +921,7 @@ impl Handler for ClientHandler {
                 }
                 Ok(json!({ "success": success }))
             }
-            "workspace/configuration" => Ok(self.configuration(&params)),
+            "workspace/configuration" => Ok(self.configuration(&mgr, &params)),
             "workspace/workspaceFolders" => Ok(mgr.workspace_folders(&self.server)),
             "client/registerCapability" => {
                 self.registration(&mgr, &params, true);
@@ -943,6 +951,7 @@ impl Handler for ClientHandler {
             // vscode-eslint asks its client before using the project's eslint (approved: 4) and
             // reports a missing library or configuration; diagnostics already say what's wrong.
             "eslint/confirmESLintExecution" => Ok(json!(4)),
+            "eslint/probeFailed" => Ok(Value::Null),
             "eslint/noLibrary" | "eslint/noConfig" | "eslint/openDoc" => Ok(json!({})),
             // Razor cohosting (`razor.rs`): the HTML of a Razor document, and its HTML requests.
             "razor/updateHtml" if self.server.name == crate::razor::ROSLYN => {
@@ -991,6 +1000,13 @@ pub(crate) fn all_settings(cfg: &ide_language::LanguageServerConfig) -> Value {
     }
     if let Some(settings) = &cfg.settings {
         merge(&mut out, settings.clone());
+    }
+    // The IDE sends this snapshot separately via java-analyzer/replaceLibraries.
+    if cfg.name == "java-analyzer"
+        && let Some(private) = out.get_mut("openidea").and_then(Value::as_object_mut)
+    {
+        private.remove("libraries");
+        private.remove("modules");
     }
     out
 }

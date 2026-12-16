@@ -291,26 +291,33 @@ pub fn read_archive_entry(archive_path: &Path, entry: &str) -> IdeResult<(Vec<u8
         Some(_) => return Err(IdeError::invalid(format!("{entry} is a directory"))),
         None => return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display()))),
     };
+    let max = crate::MAX_OPEN_SIZE;
     let bytes = match &a.contents {
         Contents::Zip(zip) => {
             let mut zip = zip.lock();
-            let mut file = zip.by_index(index).map_err(|e| zip_error(archive_path, e))?;
-            let mut bytes = Vec::with_capacity(file.size().min(crate::MAX_OPEN_SIZE) as usize);
-            file.read_to_end(&mut bytes)?;
+            let file = zip.by_index(index).map_err(|e| zip_error(archive_path, e))?;
+            let mut bytes = Vec::with_capacity(file.size().min(max) as usize);
+            file.take(max + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max {
+                return Err(IdeError::invalid(format!("{entry} exceeds maximum size ({max} bytes)")));
+            }
             bytes
         }
         Contents::Tar(file) => {
             let mut file = file.lock();
             file.seek(std::io::SeekFrom::Start(0))?;
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&mut *file));
-            for (i, entry) in tar.entries()?.enumerate() {
+            for (i, entry_res) in tar.entries()?.enumerate() {
                 if i != index {
                     continue;
                 }
-                let mut entry = entry.map_err(|e| IdeError::invalid(format!("{}: {e}", archive_path.display())))?;
-                let mut bytes =
-                    Vec::with_capacity(entry.header().size().unwrap_or_default().min(crate::MAX_OPEN_SIZE) as usize);
-                entry.read_to_end(&mut bytes)?;
+                let entry_reader =
+                    entry_res.map_err(|e| IdeError::invalid(format!("{}: {e}", archive_path.display())))?;
+                let mut bytes = Vec::with_capacity(entry_reader.header().size().unwrap_or_default().min(max) as usize);
+                entry_reader.take(max + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > max {
+                    return Err(IdeError::invalid(format!("{entry} exceeds maximum size ({max} bytes)")));
+                }
                 return Ok((bytes, a.mtime_ms));
             }
             return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display())));

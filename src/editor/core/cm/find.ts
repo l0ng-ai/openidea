@@ -535,7 +535,7 @@ export function replaceNext(view: EditorView, preserve = false): boolean {
   const { from, to } = state.selection.main;
   const cur = ms.find((m) => m.from === from && m.to === to);
   if (!cur) return step(view, true);
-  const insert = insertFor(state, query, cur, preserve);
+  const insert = state.toText(insertFor(state, query, cur, preserve));
   const end = cur.from + insert.length;
   view.dispatch({
     changes: { from: cur.from, to: cur.to, insert },

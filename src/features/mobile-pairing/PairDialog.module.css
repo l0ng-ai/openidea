@@ -1,5 +1,6 @@
 .content {
   padding: var(--space-4) var(--space-4) var(--space-2);
+  overflow-wrap: anywhere;
 }
 .pair {
   display: flex;

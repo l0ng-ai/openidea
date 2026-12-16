@@ -1,14 +1,40 @@
-/** Pair Mobile Device: whether the dialog is open. */
 import { create } from "zustand";
+import type { MobileDevice, MobilePairing, RemoteSession } from "@/platform/ipc";
+import { remoteInvoke, useRemote } from "@/platform/remote";
 
-export const usePairDialog = create<{ open: boolean }>(() => ({ open: false }));
+export const usePairDialog = create<{ open: boolean; remote: RemoteSession | null }>(() => ({
+  open: false,
+  remote: null,
+}));
 
-export function openPairDialog() {
-  usePairDialog.setState({ open: true });
+export function openPairDialog(remote: RemoteSession | null = null) {
+  usePairDialog.setState({ open: true, remote });
 }
 
 export function closePairDialog() {
-  usePairDialog.setState({ open: false });
+  usePairDialog.setState({ open: false, remote: null });
+}
+
+export function pairingHost() {
+  const { session, lost, reconnecting } = useRemote.getState();
+  return !lost && !reconnecting && (session?.target.kind === "ssh" || session?.target.kind === "iroh") ? session : null;
+}
+
+export type Pairing = MobilePairing & { requestId?: number };
+
+interface Peer {
+  id: string;
+  name: string;
+  role: "mobile" | "desktop";
+  pairedAt: number;
+  online: boolean;
+}
+
+export async function remoteDevices(): Promise<MobileDevice[]> {
+  const peers = await remoteInvoke<Peer[]>("pair_devices");
+  return peers
+    .filter((peer) => peer.role === "mobile")
+    .map(({ id, name, pairedAt, online }) => ({ id, name, pairedAtMs: pairedAt * 1000, online }));
 }
 
 /** `m:ss` for a countdown of `seconds`. */

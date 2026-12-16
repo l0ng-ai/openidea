@@ -1,11 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IdeEvent, ProjectInfo, UnityEditorState } from "@/platform/ipc";
+import type { IdeEvent, ProjectInfo, UnityEditorState, UnityPipelineState } from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   listeners: new Map<string, Set<(e: never) => void>>(),
   editorState: vi.fn(),
   command: vi.fn(),
+  pipelineState: vi.fn(),
+  recompile: vi.fn(),
+  cancel: vi.fn(),
   addPackage: vi.fn(),
   saveAll: vi.fn(() => Promise.resolve()),
   notify: vi.fn(),
@@ -18,6 +21,9 @@ vi.mock("@/platform/ipc", async (original) => {
       ...actual.commands,
       unityEditorState: mocks.editorState,
       unityEditorCommand: mocks.command,
+      unityPipelineState: mocks.pipelineState,
+      unityRecompileScripts: mocks.recompile,
+      cancelRequest: mocks.cancel,
       unityAddPackage: mocks.addPackage,
     },
     onIdeEvent: (type: string, listener: (e: never) => void) => {
@@ -39,6 +45,7 @@ import { registerPendingEdits } from "@/editor/api";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { useContributions, useStatusInfo } from "@/workbench/contributions";
+import { cancelTask, useTasks } from "@/workbench/tasks";
 import { activate } from "./index";
 import { UnityTitleItem } from "./UnityTitleItem";
 
@@ -54,6 +61,16 @@ const connected = (over: Partial<Extract<UnityEditorState, { kind: "connected" }
 const emit = (event: IdeEvent) =>
   act(() => mocks.listeners.get(event.type)?.forEach((listener) => listener(event as never)));
 const state = (value: UnityEditorState) => emit({ type: "unityEditor", state: value } as IdeEvent);
+const pipelineState = (value: UnityPipelineState) => emit({ type: "unityPipeline", state: value } as IdeEvent);
+const pipelineConnected = (
+  over: Partial<Extract<UnityPipelineState, { kind: "connected" }>> = {},
+): UnityPipelineState => ({
+  kind: "connected",
+  playMode: "stopped",
+  compiling: false,
+  domainReload: false,
+  ...over,
+});
 const open = (root: string | null, unity = true, trusted = true) =>
   act(() =>
     useProject.setState({
@@ -78,6 +95,8 @@ let dispose: () => void;
 beforeEach(() => {
   mocks.editorState.mockImplementation(() => ok({ kind: "notRunning" }));
   mocks.command.mockImplementation(() => ok(null));
+  mocks.pipelineState.mockImplementation(() => ok({ kind: "notConnected" }));
+  mocks.recompile.mockImplementation(() => ok({ kind: "completed" }));
   dispose = activate();
 });
 afterEach(() => {
@@ -103,6 +122,17 @@ describe("Unity controls", () => {
     expect(shown()).toBe(false);
     expect([...mocks.listeners.values()].every((set) => set.size === 0)).toBe(true);
     expect(isActionEnabled(getAction("unity.refresh")!)).toBe(false);
+  });
+
+  it("registers the project model tool window and action only for Unity projects", () => {
+    expect(useContributions.getState().toolWindows.has("unityProject")).toBe(false);
+    open("/App", false);
+    expect(isActionEnabled(getAction("unity.showProjectModel")!)).toBe(false);
+    open("/Game");
+    expect(isActionEnabled(getAction("unity.showProjectModel")!)).toBe(true);
+    expect(useContributions.getState().toolWindows.get("unityProject")?.anchor).toBe("right");
+    open("/Plain", false);
+    expect(useContributions.getState().toolWindows.has("unityProject")).toBe(false);
   });
 
   it("are off without a connection and say why", async () => {
@@ -147,6 +177,93 @@ describe("Unity controls", () => {
     await waitFor(() => expect(mocks.command).toHaveBeenLastCalledWith("unpause"));
     fireEvent.click(play());
     await waitFor(() => expect(mocks.command).toHaveBeenLastCalledWith("stop"));
+  });
+
+  it("shows play mode, compiling and domain reload from the pipeline service", () => {
+    open("/Game");
+    render(<UnityTitleItem />);
+    const statusButton = () => button(/Connected to Unity Editor/);
+    const tooltip = () => statusButton().getAttribute("data-tooltip") ?? "";
+    pipelineState(pipelineConnected({ playMode: "playing" }));
+    expect(tooltip()).toContain("Playing");
+    pipelineState(pipelineConnected({ playMode: "paused", compiling: true }));
+    expect(tooltip()).toContain("Paused");
+    expect(tooltip()).toContain("Compiling scripts…");
+    pipelineState(pipelineConnected({ compiling: false, domainReload: true }));
+    expect(tooltip()).toContain("Reloading scripts…");
+    pipelineState({ kind: "reconnecting" });
+    expect(tooltip()).toContain("Reconnecting to Unity…");
+    pipelineState(pipelineConnected());
+    expect(tooltip()).toContain("Edit mode");
+  });
+
+  it("contributes live status only for Unity projects and stays quiet offline", () => {
+    const item = () => useContributions.getState().statusItems.get("unity.pipeline");
+    expect(item()).toBeUndefined();
+    open("/Game");
+    const Status = item()!.component;
+    const view = render(<Status />);
+    expect(view.container.textContent).toBe("");
+    pipelineState(pipelineConnected({ playMode: "playing" }));
+    expect(view.container.textContent).toBe("Playing");
+    pipelineState(pipelineConnected({ compiling: true }));
+    expect(view.container.textContent).toBe("Compiling scripts…");
+    pipelineState({ kind: "notConnected" });
+    expect(view.container.textContent).toBe("");
+    expect(mocks.notify).not.toHaveBeenCalled();
+    open(null);
+    expect(item()).toBeUndefined();
+  });
+
+  it("cancels a recompile from Background Tasks and ignores late failures", async () => {
+    open("/Game");
+    pipelineState(pipelineConnected());
+    const result = deferred<unknown>();
+    mocks.recompile.mockReturnValueOnce(result.promise);
+    const running = executeAction("unity.recompile");
+    await waitFor(() => expect(mocks.recompile).toHaveBeenCalledTimes(1));
+    expect(isActionEnabled(getAction("unity.recompile")!)).toBe(false);
+    const request = mocks.recompile.mock.calls[0]![0];
+    cancelTask(`unity.recompile.${request}`);
+    expect(mocks.cancel).toHaveBeenCalledWith(request);
+    result.resolve(await ok({ kind: "failed", errors: 1 }));
+    await running;
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(useTasks.getState().tasks).toHaveLength(0);
+    expect(isActionEnabled(getAction("unity.recompile")!)).toBe(true);
+  });
+
+  it("recompile scripts saves all files and reports compiler errors", async () => {
+    open("/Game");
+    expect(isActionEnabled(getAction("unity.recompile")!)).toBe(false);
+    pipelineState(pipelineConnected());
+    expect(isActionEnabled(getAction("unity.recompile")!)).toBe(true);
+    const order: string[] = [];
+    mocks.saveAll.mockImplementation(async () => void order.push("save"));
+    mocks.recompile.mockImplementation(() => {
+      order.push("recompile");
+      return Promise.resolve({ status: "ok", data: { kind: "failed", errors: 2 } });
+    });
+    await executeAction("unity.recompile");
+    expect(order).toEqual(["save", "recompile"]);
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: "unity.recompile",
+        level: "warning",
+        title: "Unity scripts failed to compile",
+      }),
+    );
+  });
+
+  it("do not send a pending recompile to another project after saving", async () => {
+    open("/Game");
+    pipelineState(pipelineConnected());
+    mocks.saveAll.mockImplementationOnce(async () => {
+      open("/AnotherGame");
+      pipelineState(pipelineConnected());
+    });
+    await executeAction("unity.recompile");
+    expect(mocks.recompile).not.toHaveBeenCalled();
   });
 
   it("do not enter Play mode with compile errors, but leave it", () => {

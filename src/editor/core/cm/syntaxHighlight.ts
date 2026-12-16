@@ -1,6 +1,6 @@
 /**
- * Tree-sitter highlighting (`doc_highlights`) for languages without a
- * CodeMirror mode (Elixir, ...) or a limited stream mode (Kotlin, Shell): backend kinds → Lezer tags, so the colours
+ * Backend/tree-sitter highlighting (`doc_highlights`) for languages without a
+ * CodeMirror mode (Elixir, ...) or a mode it supplements (Kotlin, Shell, Unity YAML): backend kinds → Lezer tags, so the colours
  * come from the same highlight style and Color Scheme settings as Lezer
  * highlighting. Refreshed with folding; in between, marks are mapped through
  * the changes.

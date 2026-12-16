@@ -331,7 +331,7 @@ export function nextOccurrence(view: EditorView): "selected" | "added" | "notFou
     view.dispatch({ effects: setOccurrenceSearch.of({ wholeWords, notFound: true }) });
     return "notFound";
   }
-  if (state.selection.ranges.some((r) => r.from === hit.from && r.to === hit.to)) {
+  if (state.selection.ranges.some((r) => r.from < hit.to && hit.from < r.to)) {
     view.dispatch({ effects: setOccurrenceSearch.of({ wholeWords, notFound: !!run?.notFound }) });
     return "none";
   }

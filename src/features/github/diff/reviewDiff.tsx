@@ -16,7 +16,7 @@
  * "Automatically mark opened files as viewed" is on.
  */
 import type { Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin } from "@codemirror/view";
+import { ViewPlugin } from "@codemirror/view";
 import type { DiffData } from "@/features/vcs/diffInput";
 import type {
   DiffPaneInfo,
@@ -25,21 +25,11 @@ import type {
   DiffViewerHost,
   DiffViewerPane,
 } from "@/features/vcs/diffViewerProviders";
-import { lineInlays, setLineInlays, type LineInlay } from "@/features/vcs/lineInlays";
-import {
-  EMPTY_REVIEW_GUTTER,
-  canCreateComment,
-  isLineCommentable,
-  reviewGutter,
-  setReviewGutterState,
-  type LineRange,
-  type ReviewGutterState,
-  type ReviewOutline,
-} from "@/features/vcs/reviewGutter";
 import { setContext } from "@/platform/context";
-import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import type { MenuItem } from "@/ui";
+import { inlineReview, ReviewInlays, toggleThreads } from "@/workbench/review/inlineReview";
+import { commentRange, type LineRange } from "@/workbench/review/reviewGutter";
 import { commitChangedFiles } from "../api/requests";
 import type { GHCommitFile, GHPullRequestReviewThread } from "../api/types";
 import { openPullRequestFileDiff, PULL_REQUEST_DIFF } from "../data/local";
@@ -51,8 +41,7 @@ import {
   subscribePullRequestData,
 } from "../data/pullRequest";
 import { currentUserHasPermission, useGhRepository } from "../data/repository";
-import { containsSuggestedChange } from "../timeline/model";
-import { discardNewComment, NewCommentInlay, ThreadInlay } from "./Inlays";
+import { addDraft, discardNewComment, ThreadInlay } from "./Inlays";
 import {
   adjacentThread,
   commentableRanges,
@@ -63,7 +52,6 @@ import {
   threadLocation,
   threadOrder,
   THREADS_VIEW_OPTIONS,
-  type CommentLocation,
   type PatchHunk,
   type Side,
   type Span,
@@ -86,14 +74,6 @@ export function reviewDiffContext(data: DiffData): ReviewDiffContext | null {
   if (c?.kind !== PULL_REQUEST_DIFF || typeof c.number !== "number" || typeof c.path !== "string") return null;
   return { number: c.number, path: c.path, commit: typeof c.commit === "string" ? c.commit : null };
 }
-
-/** Tooltips of a new comment's range outline (`AdjustmentDisabledReason`). */
-const outlineTooltip = (reason: "suggestion" | "commit" | null) =>
-  reason === "commit"
-    ? tx("Comment range cannot be adjusted while reviewing a single commit")
-    : reason === "suggestion"
-      ? tx("The range of this comment is not adjustable as it contains suggestion")
-      : tx("Drag to select several lines for commenting");
 
 /** The files of single commits (their patches give the commentable lines), per commit. */
 const commitFiles = new Map<string, Promise<GHCommitFile[]>>();
@@ -140,7 +120,6 @@ export class ReviewDiff implements DiffViewerContribution {
   /** Threads hidden with the gutter's comment icon (`Hideable`). */
   private hidden = new Set<string>();
   private commitPatch: string | null | undefined = undefined;
-  private gutters = new Map<EditorView, ReviewGutterState>();
   private disposers: Array<() => void> = [];
   readonly Toolbar = () => <ReviewToolbar diff={this} />;
 
@@ -189,8 +168,7 @@ export class ReviewDiff implements DiffViewerContribution {
       return { destroy: () => view.dom.removeEventListener("focusin", onFocus) };
     });
     return [
-      lineInlays(),
-      reviewGutter({
+      inlineReview({
         requestNewComment: (range) => this.request(side, range),
         cancelNewComment: (line) => this.cancelAt(side, line),
         toggleComments: (line) => this.toggleAt(side, line),
@@ -206,7 +184,6 @@ export class ReviewDiff implements DiffViewerContribution {
     this.push();
     return () => {
       if (this.host === host) this.host = null;
-      for (const p of host.panes()) this.gutters.delete(p.view);
     };
   }
 
@@ -232,19 +209,6 @@ export class ReviewDiff implements DiffViewerContribution {
     return at && at.pane.view === pane.view ? at.line : null;
   }
 
-  private outlineOf(pane: DiffViewerPane, key: string, loc: CommentLocation, text: string): ReviewOutline | null {
-    const end = this.lineIn(pane, loc.side, loc.line);
-    const start = this.lineIn(pane, loc.startSide, loc.startLine);
-    if (end === null || start === null) return null;
-    const reason = this.ctx.commit ? "commit" : containsSuggestedChange(text) ? "suggestion" : null;
-    return {
-      key,
-      range: { start: Math.min(start, end), end: Math.max(start, end) },
-      adjustable: reason === null,
-      tooltip: outlineTooltip(reason),
-    };
-  }
-
   /** Recomputes and pushes every pane's inlays and gutter state. */
   push() {
     const host = this.host;
@@ -255,44 +219,22 @@ export class ReviewDiff implements DiffViewerContribution {
     const drafts = newCommentsOf(n, this.ctx.path, this.ctx.commit);
     const ranges = this.commentable();
     for (const pane of host.panes()) {
-      const inlays: LineInlay[] = [];
-      const withComments = new Set<number>();
-      const withInlays = new Set<number>();
-      const withNew = new Set<number>();
-      const outlines: ReviewOutline[] = [];
+      const review = new ReviewInlays(this.hidden);
       for (const t of threads) {
         const loc = isThreadVisible(t, option) ? threadLocation(t, this.ctx) : null;
         const line = loc && this.lineIn(pane, loc.side, loc.line);
         if (line == null) continue;
-        withComments.add(line);
-        if (this.hidden.has(t.id)) continue;
-        withInlays.add(line);
-        inlays.push({ key: t.id, line, content: <ThreadInlay number={n} threadId={t.id} /> });
+        review.thread({ key: t.id, line, content: <ThreadInlay number={n} threadId={t.id} /> });
       }
       for (const c of drafts) {
-        const line = this.lineIn(pane, c.location.side, c.location.line);
-        if (line === null) continue;
-        withNew.add(line);
-        withInlays.add(line);
-        inlays.push({ key: c.id, line, content: <NewCommentInlay id={c.id} /> });
-        const outline = this.outlineOf(pane, c.id, c.location, c.text);
-        if (outline) outlines.push(outline);
+        const { side, line, startSide, startLine } = c.location;
+        const end = this.lineIn(pane, side, line);
+        if (end !== null) addDraft(review, c, this.lineIn(pane, startSide, startLine), end, () => pane.view.focus());
       }
-      const gutter: ReviewGutterState = {
-        linesWithComments: withComments,
-        linesWithNewComments: withNew,
-        linesWithInlays: withInlays,
-        // The unified viewer's lines are the right side's.
-        commentable: ranges ? ranges[host.mode === "unified" ? "right" : pane.side] : [],
-        outlines,
-      };
-      this.gutters.set(pane.view, gutter);
-      pane.view.dispatch({ effects: [setLineInlays.of(inlays), setReviewGutterState.of(gutter)] });
+      // The unified viewer's lines are the right side's.
+      const commentable = ranges?.[host.mode === "unified" ? "right" : pane.side] ?? [];
+      pane.view.dispatch({ effects: review.effects(commentable) });
     }
-  }
-
-  private gutterOf(view: EditorView): ReviewGutterState {
-    return this.gutters.get(view) ?? EMPTY_REVIEW_GUTTER;
   }
 
   private paneOf(side: Side): DiffViewerPane | null {
@@ -324,11 +266,7 @@ export class ReviewDiff implements DiffViewerContribution {
         return !!loc && this.lineIn(pane, loc.side, loc.line) === line;
       })
       .map((t) => t.id);
-    const anyShown = ids.some((id) => !this.hidden.has(id));
-    for (const id of ids) {
-      if (anyShown) this.hidden.add(id);
-      else this.hidden.delete(id);
-    }
+    toggleThreads(this.hidden, ids);
     this.push();
   }
 
@@ -339,21 +277,8 @@ export class ReviewDiff implements DiffViewerContribution {
   addComment(multiline: boolean, at?: { pane: DiffViewerPane; line: number }) {
     const pane = at?.pane ?? this.host?.focusedPane();
     if (!pane) return;
-    const range = this.commentRange(pane, multiline, at?.line);
+    const range = commentRange(pane.view.state, multiline, at?.line);
     if (range) this.request(this.host?.mode === "unified" ? "right" : pane.side, range);
-  }
-
-  /** The range the actions would comment on, when they can. */
-  commentRange(pane: DiffViewerPane, multiline: boolean, line?: number): LineRange | null {
-    const state = pane.view.state;
-    const sel = state.selection.main;
-    const gutter = this.gutterOf(pane.view);
-    if (multiline) {
-      const range = { start: state.doc.lineAt(sel.from).number - 1, end: state.doc.lineAt(sel.to).number - 1 };
-      return range.start < range.end && canCreateComment(gutter, range) ? range : null;
-    }
-    const l = line ?? state.doc.lineAt(sel.head).number - 1;
-    return isLineCommentable(gutter, l) ? { start: l, end: l } : null;
   }
 
   /** "Mark File as Viewed" / "Mark File as Not Viewed": the current state, null without one (a commit's diff). */
@@ -457,13 +382,13 @@ export class ReviewDiff implements DiffViewerContribution {
       {
         id: "github.addReviewComment",
         label: "Add Review Comment",
-        disabled: !this.commentRange(pane, false, at.line),
+        disabled: !commentRange(pane.view.state, false, at.line),
         run: () => this.addComment(false, { pane, line: at.line }),
       },
       {
         id: "github.addMultilineReviewComment",
         label: "Add Multiline Review Comment",
-        disabled: !this.commentRange(pane, true),
+        disabled: !commentRange(pane.view.state, true),
         run: () => this.addComment(true, { pane, line: at.line }),
       },
       ...(viewed === null

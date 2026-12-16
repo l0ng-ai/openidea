@@ -71,6 +71,11 @@
   flex: 1;
   min-width: 60px;
 }
+/* A pane may have no selected row to show keyboard focus. */
+.logPanes :is(.branchTree [role="tree"], .fileTree [role="tree"], .list):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
 .branchTree {
   --tree-detail-flex-shrink: 0;
   flex: 1;
@@ -743,6 +748,22 @@
   font-family: var(--font-mono);
 }
 .messageText .linkButton,
+.branchLink {
+  text-align: start;
+}
+.containingBranchesHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* The copy button shows on the row under the pointer or with focus, not beside every branch. */
+.containingBranch .branchCopy {
+  opacity: 0;
+}
+.containingBranch:hover .branchCopy,
+.containingBranch:focus-within .branchCopy {
+  opacity: 1;
+}
 .meta .linkButton {
   max-width: 100%;
 }

@@ -303,6 +303,7 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
       if (stale()) return;
       openPopup({
         kind: "list",
+        targetKind: "feignEndpoint",
         title: direction === "clients" ? tx("Feign Clients") : tx("Choose Feign Endpoint"),
         anchor: caretAnchor(view, Math.min(offset, before.length)),
         items: items.map((item) => ({ ...item, run: () => (stale() ? undefined : item.run()) })),

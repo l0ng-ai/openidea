@@ -21,6 +21,7 @@ mod rearrange;
 mod rst;
 mod selection;
 mod sfc;
+mod unity_yaml;
 mod vue;
 mod web;
 
@@ -192,6 +193,18 @@ impl Syntax {
             "restructuredtext" => Some(rst::outline(text)),
             "shaderlab" | "hlsl" => Some(shader_languages::outline(lang.as_str(), text)),
             "uss" => Some(ui_toolkit::outline("uss", text)),
+            "unity-yaml" => Some(unity_yaml::outline(text)),
+            _ => None,
+        }
+    }
+
+    /// Highlighting for languages without a grammar that have a built-in parser.
+    fn builtin_highlights(&self, lang: &LanguageId, text: &str) -> Option<Vec<u32>> {
+        if text.len() > MAX_PARSE_BYTES {
+            return None;
+        }
+        match lang.as_str() {
+            "unity-yaml" => Some(unity_yaml::highlights(text)),
             _ => None,
         }
     }
@@ -326,11 +339,12 @@ impl Syntax {
         sfc::script_regions(tree, text)
     }
 
-    /// Highlighting from the grammar's own query; `None` without one.
+    /// Highlighting from the grammar's own query, or the built-in parser for
+    /// languages without a grammar; `None` without either.
     pub fn highlights(&self, lang: &LanguageId, text: &str) -> Option<SyntaxHighlights> {
-        self.analyze(lang, text, |g, tree, text| {
-            Some(SyntaxHighlights::new(highlight::highlights(g.highlight_query()?, tree, text)))
-        })
+        self.analyze(lang, text, |g, tree, text| Some(highlight::highlights(g.highlight_query()?, tree, text)))
+            .or_else(|| self.builtin_highlights(lang, text))
+            .map(SyntaxHighlights::new)
     }
 
     /// Comments and string literals of `text` (byte ranges, document order);

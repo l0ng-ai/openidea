@@ -724,32 +724,8 @@ fn validate_plugin_run_args(args: &[String]) -> IdeResult<()> {
 }
 
 pub(super) fn is_loader_env(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name.starts_with("LD_")
-        || name.starts_with("DYLD_")
-        || matches!(
-            name.as_str(),
-            "GCONV_PATH"
-                | "PYTHONSTARTUP"
-                | "GIT_SSH_COMMAND"
-                | "GIT_SSH"
-                | "GIT_EXEC_PATH"
-                | "GIT_CONFIG_PARAMETERS"
-                | "GIT_CONFIG_COUNT"
-                | "NODE_OPTIONS"
-                | "NODE_PATH"
-                | "PYTHONPATH"
-                | "PYTHONHOME"
-                | "RUBYOPT"
-                | "RUBYLIB"
-                | "PERL5OPT"
-                | "PERL5LIB"
-                | "JAVA_TOOL_OPTIONS"
-                | "_JAVA_OPTIONS"
-                | "JDK_JAVA_OPTIONS"
-                | "BASH_ENV"
-                | "ENV"
-        )
+    ide_extension::is_code_injection_env(name)
+        || matches!(name.to_ascii_uppercase().as_str(), "NODE_PATH" | "PYTHONPATH" | "RUBYLIB" | "PERL5LIB")
 }
 
 fn validate_plugin_run_env(env: &std::collections::BTreeMap<String, String>) -> IdeResult<()> {

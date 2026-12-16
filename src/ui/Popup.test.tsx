@@ -188,6 +188,54 @@ describe("Popup", () => {
     expect(popup.querySelector(`.${popupStyles[`resize${x}`]}`)).not.toBeNull();
   });
 
+  it("holds the anchored top-left corner when resizing a viewport-shifted bottom-start popup", () => {
+    render(
+      <Popup
+        open
+        anchor={{ x: 600, y: 450 }}
+        onClose={() => {}}
+        aria-label="Targets"
+        resizable="both"
+        initialSize={{ w: 700, h: 500 }}
+      >
+        <div>rows</div>
+      </Popup>,
+    );
+    const popup = screen.getByRole("dialog", { name: "Targets" });
+    popup.getBoundingClientRect = () =>
+      new DOMRect(200, 150, parseFloat(popup.style.width), parseFloat(popup.style.height));
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: -150, clientY: -100 });
+    fireEvent.pointerUp(window);
+    expect([popup.style.width, popup.style.height]).toEqual(["550px", "400px"]);
+    expect([popup.style.left, popup.style.top]).toEqual(["200px", "150px"]);
+    fireEvent(window, new Event("resize"));
+    expect([popup.style.left, popup.style.top]).not.toEqual(["200px", "150px"]);
+  });
+
+  it("keeps a centered popup centered instead of pinning left/top on resize", () => {
+    render(
+      <Popup
+        open
+        anchor="center"
+        onClose={() => {}}
+        aria-label="Centered"
+        resizable="both"
+        initialSize={{ w: 400, h: 300 }}
+      >
+        <div>rows</div>
+      </Popup>,
+    );
+    const popup = screen.getByRole("dialog", { name: "Centered" });
+    popup.getBoundingClientRect = () =>
+      new DOMRect(312, 234, parseFloat(popup.style.width), parseFloat(popup.style.height));
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect([popup.style.width, popup.style.height]).toEqual(["460px", "340px"]);
+    expect([popup.style.left, popup.style.top]).toEqual(["", ""]);
+  });
+
   it("lets go of the held edges when the window is resized, keeping the size", () => {
     render(
       <Popup

@@ -93,6 +93,12 @@
   content-visibility: visible;
   transform: translate3d(-100vw, 0, 0);
 }
+/* The background image has a fixed attachment, which a transformed ancestor ties to that
+   ancestor instead of the window: the shown tab would draw its own copy (#10680). */
+:global(:root[data-background-image-scope]) .keptText:not(.keptHidden) {
+  will-change: auto;
+  transform: none;
+}
 .keptText.keptHidden
   :is(
     :any-link,

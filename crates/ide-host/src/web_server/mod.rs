@@ -441,7 +441,7 @@ pub fn default_web_dir() -> PathBuf {
 /// Generates a random 24-byte URL-safe hex authentication token.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 24];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).expect("OS randomness unavailable");
     let mut out = String::with_capacity(48);
     for b in bytes {
         use std::fmt::Write;
@@ -513,15 +513,10 @@ impl LoginAttempts {
         // dropped while we are here, which also keeps the map bounded in practice.
         map.retain(|_, (start, _)| start.is_none_or(|s| s.elapsed() < LOGIN_FAILURE_WINDOW));
         if map.len() >= LOGIN_MAX_TRACKED_CLIENTS && !map.contains_key(&client) {
-            // Full map: evict the client whose failure window is the oldest
-            // (greatest elapsed, so closest to natural expiry); a `None` start
-            // has no failures yet and stays. The new client is never dropped,
-            // so its failures still count towards the lockout.
-            let victim = map
-                .iter()
-                .max_by_key(|(_, (start, _))| start.map(|s| s.elapsed()).unwrap_or(Duration::ZERO))
-                .map(|(ip, _)| *ip);
-            if let Some(victim) = victim {
+            // Compare starts directly. Sampling elapsed time per entry can make a later
+            // window look older simply because it was visited later in the scan.
+            let oldest = map.iter().filter_map(|(ip, (start, _))| start.map(|s| (s, *ip))).min();
+            if let Some((_, victim)) = oldest {
                 map.remove(&victim);
             }
         }
@@ -559,24 +554,25 @@ mod login_attempts_tests {
     #[test]
     fn overflow_evicts_the_oldest_window_and_keeps_newer_locks() {
         let attempts = LoginAttempts::default();
-        let base: IpAddr = IpAddr::from([10, 0, 0, 0]);
-        // Fill the map with one window per client; client 0's window is the oldest.
-        for i in 0..LOGIN_MAX_TRACKED_CLIENTS as u32 {
-            attempts.record_failure(IpAddr::from([10, 0, (i >> 8) as u8, i as u8]));
-            if i > 0 {
-                std::thread::sleep(Duration::from_millis(1));
+        let client = |i: usize| IpAddr::from([10, 0, (i >> 8) as u8, i as u8]);
+        let oldest = client(LOGIN_MAX_TRACKED_CLIENTS - 1);
+        let newest = client(0);
+        let now = Instant::now();
+        {
+            let mut map = attempts.inner.lock();
+            for i in 0..LOGIN_MAX_TRACKED_CLIENTS {
+                let age = Duration::from_millis(i as u64);
+                map.insert(client(i), (Some(now - age), LOGIN_MAX_FAILURES));
             }
         }
-        let oldest = base;
-        let newest =
-            IpAddr::from([10, 0, ((LOGIN_MAX_TRACKED_CLIENTS - 1) >> 8) as u8, (LOGIN_MAX_TRACKED_CLIENTS - 1) as u8]);
 
         // One more failure from a new client evicts the oldest window, not the newest.
         let newcomer = IpAddr::from([10, 1, 0, 0]);
         attempts.record_failure(newcomer);
         let tracked = attempts.tracked_clients();
+        assert_eq!(tracked.len(), LOGIN_MAX_TRACKED_CLIENTS);
         assert!(!tracked.contains(&oldest), "the oldest window must be evicted on overflow");
-        assert!(tracked.contains(&newest), "the newest recorded window must survive");
+        assert!(attempts.locked(&newest), "the newest lock must survive");
         assert!(tracked.contains(&newcomer), "the overflowing client must be tracked");
     }
 }
@@ -815,12 +811,14 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
         AuthStatus::QueryTokenValid => {
             if let Some(ref token) = state.auth_token {
                 let rest = strip_query_param(req.uri().query(), "token");
+                // Collapse leading slashes so `//evil.example/?token=...` cannot become a protocol-relative redirect.
+                let safe_path = format!("/{}", raw_path.trim_start_matches('/'));
                 let target =
-                    if raw_path.ends_with('/') { format!("{raw_path}{rest}") } else { format!("{raw_path}/{rest}") };
+                    if safe_path.ends_with('/') { format!("{safe_path}{rest}") } else { format!("{safe_path}/{rest}") };
                 return Response::builder()
                     .status(StatusCode::FOUND)
                     .header(header::LOCATION, target)
-                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &raw_path, token))
+                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &safe_path, token))
                     .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                     .body(Full::new(Bytes::new()))
                     .unwrap();

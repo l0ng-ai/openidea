@@ -11,7 +11,8 @@
 //! source roots (`src/<set>/{java,kotlin,groovy,scala}`), falling back to
 //! `src/<set>/java`.
 
-use crate::Accumulator;
+use crate::{Accumulator, MAX_LINE_BRANCHES};
+use ide_core::{IdeError, IdeResult};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::path::{Path, PathBuf};
@@ -81,8 +82,8 @@ fn attr(e: &BytesStart, name: &str) -> Option<String> {
     e.attributes().flatten().find(|a| a.key.as_ref() == name).map(|a| a.value.into_owned())
 }
 
-fn num(e: &BytesStart, name: &str) -> u32 {
-    attr(e, name).and_then(|v| v.parse().ok()).unwrap_or(0)
+fn num(e: &BytesStart, name: &str) -> IdeResult<u32> {
+    attr(e, name).map_or(Ok(0), |v| v.parse().map_err(|_| IdeError::invalid(crate::INCOMPLETE)))
 }
 
 /// Source file of `package/name` below `module`.
@@ -106,29 +107,35 @@ fn locate(module: &Path, package: &str, name: &str) -> PathBuf {
 }
 
 /// Parses one report of the module at `module` into `acc`.
-pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> Result<(), quick_xml::Error> {
+pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> IdeResult<()> {
     let mut reader = Reader::from_str(xml);
     let mut package = String::new();
     let mut file: Option<PathBuf> = None;
+    let mut depth = 0usize;
     loop {
-        match reader.read_event()? {
+        match crate::report_event(&mut reader, &mut depth)? {
             Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
                 "package" => package = attr(&e, "name").unwrap_or_default(),
                 "sourcefile" => {
                     let name = attr(&e, "name").unwrap_or_default();
                     let path = locate(module, &package, &name);
-                    acc.file(&path);
+                    acc.declare_file(&path)?;
                     file = Some(path);
                 }
                 "line" => {
                     let Some(f) = file.as_deref() else { continue };
-                    let nr = num(&e, "nr");
+                    let nr = num(&e, "nr")?;
                     if nr == 0 {
                         continue;
                     }
-                    let (ci, mb, cb) = (num(&e, "ci"), num(&e, "mb"), num(&e, "cb"));
+                    let (ci, mb, cb) = (num(&e, "ci")?, num(&e, "mb")?, num(&e, "cb")?);
+                    let branches = mb
+                        .checked_add(cb)
+                        .filter(|&n| n <= MAX_LINE_BRANCHES)
+                        .ok_or_else(|| IdeError::invalid(crate::TOO_LARGE))?;
+                    acc.charge(1 + u64::from(branches))?;
                     acc.line(f, nr - 1, u64::from(ci));
-                    for i in 0..mb + cb {
+                    for i in 0..branches {
                         acc.branch(f, nr - 1, i.to_string(), i < cb);
                     }
                 }
@@ -150,13 +157,112 @@ pub(crate) fn parse_into(xml: &str, module: &Path, acc: &mut Accumulator) -> Res
 /// Parses a single report whose sources live below `module`.
 pub(crate) fn parse(xml: &str, module: &Path) -> Result<crate::CoverageSuite, String> {
     let mut acc = Accumulator { has_branches: true, ..Default::default() };
-    parse_into(xml, module, &mut acc).map_err(|e| e.to_string())?;
+    parse_into(xml, module, &mut acc).map_err(|e| e.message)?;
     Ok(acc.finish("JaCoCo"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ide_core::error::ErrorKind;
+
+    fn report_with_branches(mb: u32, cb: u32) -> String {
+        format!(
+            r#"<report name="app"><package name="p"><sourcefile name="Calc.java">
+                <line nr="5" mi="0" ci="3" mb="{mb}" cb="{cb}"/>
+            </sourcefile></package></report>"#
+        )
+    }
+
+    #[test]
+    fn reads_all_lines_with_hundreds_of_branches() {
+        let mut xml = String::from(r#"<report name="app"><package name="p"><sourcefile name="Calc.java">"#);
+        for n in 1..=32 {
+            xml.push_str(&format!(r#"<line nr="{n}" mi="0" ci="{n}" mb="256" cb="512"/>"#));
+        }
+        xml.push_str("</sourcefile></package></report>");
+        let suite = parse(&xml, Path::new("/m")).unwrap();
+        assert!(suite.has_branches);
+        assert_eq!(suite.files.len(), 1);
+        let file = &suite.files[0];
+        assert_eq!((file.lines_total, file.lines_covered), (32, 32));
+        assert_eq!((file.branches_total, file.branches_covered), (32 * 768, 32 * 512));
+        for (n, line) in (1..).zip(&file.lines) {
+            assert_eq!((line.line, line.hits, line.branches_total, line.branches_covered), (n - 1, n, 768, 512));
+        }
+    }
+
+    #[test]
+    fn rejects_excessive_or_overflowing_branches() {
+        for (mb, cb) in [(MAX_LINE_BRANCHES, 1), (4_000_000_000, 0), (u32::MAX, 1)] {
+            let err = parse(&report_with_branches(mb, cb), Path::new("/m")).unwrap_err();
+            assert_eq!(err, crate::TOO_LARGE);
+        }
+    }
+
+    #[test]
+    fn shares_budget_across_reports() {
+        let mut acc = Accumulator { limit: 5, ..Default::default() };
+        let xml = report_with_branches(1, 1);
+        let module = Path::new("/m");
+        parse_into(&xml, module, &mut acc).unwrap();
+        let err = parse_into(&xml, module, &mut acc).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(acc.spent, 5);
+        let suite = acc.finish("JaCoCo");
+        let line = &suite.files[0].lines[0];
+        assert_eq!((line.hits, line.branches_total, line.branches_covered), (3, 2, 1));
+    }
+
+    #[test]
+    fn collect_shares_one_budget_between_reports() {
+        // Each report alone fits in MAX_WORK; the pair does not.
+        let mut xml = String::from(r#"<report name="app"><package name="p"><sourcefile name="Calc.java">"#);
+        for n in 1..=2500 {
+            xml.push_str(&format!(r#"<line nr="{n}" mi="0" ci="1" mb="512" cb="512"/>"#));
+        }
+        xml.push_str("</sourcefile></package></report>");
+        let tmp = tempfile::tempdir().unwrap();
+        for module in ["a", "b"] {
+            let dir = tmp.path().join(module).join("target/site/jacoco");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("jacoco.xml"), &xml).unwrap();
+        }
+        let one = crate::CoverageReportSpec::Jacoco { dir: tmp.path().join("a").into() };
+        assert!(crate::collect(&one).is_ok());
+        let both = crate::CoverageReportSpec::Jacoco { dir: tmp.path().to_path_buf().into() };
+        let err = crate::collect(&both).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(err.message.ends_with(crate::TOO_LARGE));
+    }
+
+    #[test]
+    fn charges_file_declarations_by_path_length() {
+        let mut xml = String::from(r#"<report name="app"><package name="p">"#);
+        for n in 0..2 {
+            xml.push_str(&format!(r#"<sourcefile name="{}{n}.java"/>"#, "x".repeat(2000)));
+        }
+        xml.push_str("</package></report>");
+        let mut acc = Accumulator { limit: 200, ..Default::default() };
+        let err = parse_into(&xml, Path::new("/m"), &mut acc).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn collect_and_import_include_the_broken_report_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The message embeds the path as the directory walk yields it; a single join with
+        // slashes would give a different string on Windows.
+        let dir = tmp.path().join("target").join("site").join("jacoco");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("broken.xml");
+        std::fs::write(&path, "<report><package></sourcefile></report>").unwrap();
+        let spec = crate::CoverageReportSpec::Jacoco { dir: tmp.path().to_path_buf().into() };
+        for err in [crate::collect(&spec).unwrap_err(), crate::import(&path, tmp.path()).unwrap_err()] {
+            assert_eq!(err.kind, ErrorKind::InvalidInput);
+            assert!(err.message.starts_with(&format!("{}: ", path.display())));
+        }
+    }
 
     const REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd"><report name="app"><sessioninfo id="x" start="1" dump="2"/><package name="com/example"><class name="com/example/Calc" sourcefilename="Calc.java"><method name="add" desc="(II)I" line="5"><counter type="LINE" missed="0" covered="1"/></method></class><sourcefile name="Calc.java"><line nr="5" mi="0" ci="3" mb="0" cb="0"/><line nr="6" mi="2" ci="2" mb="1" cb="1"/><line nr="9" mi="4" ci="0" mb="0" cb="0"/><counter type="LINE" missed="1" covered="2"/></sourcefile><sourcefile name="Util.kt"><line nr="1" mi="0" ci="1" mb="0" cb="0"/></sourcefile></package></report>"#;
 
