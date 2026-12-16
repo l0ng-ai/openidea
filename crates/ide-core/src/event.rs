@@ -551,7 +551,7 @@ pub enum UnityScreenshotView {
     Scene,
 }
 
-/// A Unity Editor screenshot saved in the workspace.
+/// A Unity Editor screenshot stored in the IDE-managed temporary folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnityScreenshot {

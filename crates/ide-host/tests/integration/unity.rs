@@ -842,7 +842,7 @@ async fn pipeline_console_publishes_and_clears_console_diagnostics() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pipeline_capture_screenshot_writes_the_png_under_temp() {
+async fn pipeline_capture_screenshot_writes_the_png_to_ide_temp_outside_the_project() {
     use ide_core::event::UnityScreenshotView;
 
     let temp = tempfile::tempdir().unwrap();
@@ -858,25 +858,45 @@ async fn pipeline_capture_screenshot_writes_the_png_under_temp() {
     host.open_project("main", &root).unwrap();
     host.set_project_trust(&root, true, false).await.unwrap();
 
-    let missing = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game).await.unwrap_err();
+    let missing =
+        ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game, ide_core::RequestId(10))
+            .await
+            .unwrap_err();
     assert_eq!(missing.kind, ide_core::error::ErrorKind::Unavailable);
     assert_eq!(missing.message, "No Unity Editor Pipeline service has this project open");
     pipeline.open(&root);
 
-    let game = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game).await.unwrap();
+    let cancelled = ide_core::RequestId(11);
+    host.cancel_request(cancelled);
+    let error =
+        ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game, cancelled).await.unwrap_err();
+    assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+
+    let game = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game, ide_core::RequestId(12))
+        .await
+        .unwrap();
     assert_eq!(game.view, UnityScreenshotView::Game);
     assert_eq!((game.width, game.height), (1280, 720));
     let game_path = game.path.into_path_buf();
-    assert!(game_path.starts_with(root.join("Temp")), "{}", game_path.display());
+    let temp_dir = std::env::temp_dir();
+    assert!(game_path.starts_with(&temp_dir), "{}", game_path.display());
+    assert!(!game_path.starts_with(&root), "{}", game_path.display());
+    assert!(!root.join("Temp").exists(), "captures never write into the project");
     assert!(std::fs::read(&game_path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    let scene = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Scene).await.unwrap();
+    let scene =
+        ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Scene, ide_core::RequestId(13))
+            .await
+            .unwrap();
     assert_eq!(scene.view, UnityScreenshotView::Scene);
     assert_eq!((scene.width, scene.height), (800, 600));
     let scene_path = scene.path.into_path_buf();
-    assert!(scene_path.starts_with(root.join("Temp")));
+    assert!(scene_path.starts_with(&temp_dir));
+    assert!(!scene_path.starts_with(&root));
     assert_ne!(game_path, scene_path);
     assert!(std::fs::read(&scene_path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(*pipeline.commands.lock().unwrap(), ["capture game_view".to_owned(), "capture scene_view".to_owned()]);
+    let _ = std::fs::remove_file(game_path);
+    let _ = std::fs::remove_file(scene_path);
     host.close_project("main");
 }

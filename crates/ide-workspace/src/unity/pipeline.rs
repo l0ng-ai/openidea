@@ -31,8 +31,8 @@ pub const DESCRIPTOR: &str = "Library/Pipeline/.unity-pipeline-port";
 pub const DIAGNOSTICS_SOURCE: &str = "unity";
 /// The producer name of failed Unity test diagnostics in Problems.
 pub const TEST_DIAGNOSTICS_SOURCE: &str = "unity-tests";
-/// Workspace-relative folder where captured screenshots are kept.
-pub const SCREENSHOT_DIR: &str = "Temp/openidea-screenshots";
+/// Folder under the IDE-managed temporary directory where captured screenshots are kept.
+pub const SCREENSHOT_DIR: &str = "unity-screenshots";
 
 const CONNECT: Duration = Duration::from_millis(500);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -43,7 +43,7 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
 /// Enough for the base64-encoded largest screenshot plus the JSON result envelope.
-const CAPTURE_READ_LIMIT: usize = ((MAX_SCREENSHOT_BYTES + 2) / 3) * 4 + 1024 * 1024;
+const CAPTURE_READ_LIMIT: usize = MAX_SCREENSHOT_BYTES.div_ceil(3) * 4 + 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 const POLL: Duration = Duration::from_secs(1);
@@ -109,6 +109,7 @@ pub enum PipelineError {
     Unavailable(String),
     Transport(String),
     Timeout(String),
+    Cancelled,
     Unauthorized,
     Http { status: u16, body: String },
     Protocol(String),
@@ -121,6 +122,7 @@ impl std::fmt::Display for PipelineError {
             Self::Unavailable(message) => write!(f, "{message}"),
             Self::Transport(message) => write!(f, "The Unity Editor disconnected: {message}"),
             Self::Timeout(message) => write!(f, "{message}"),
+            Self::Cancelled => write!(f, "Cancelled"),
             Self::Unauthorized => write!(f, "The Unity Pipeline service rejected its authentication token"),
             Self::Http { status, body } => write!(f, "Unity Pipeline returned HTTP {status}: {body}"),
             Self::Protocol(message) => write!(f, "Invalid response from Unity Pipeline: {message}"),
@@ -136,6 +138,7 @@ impl PipelineError {
         match self {
             Self::Protocol(message) => IdeError::new(ErrorKind::Protocol, message),
             Self::Timeout(message) => IdeError::new(ErrorKind::TimedOut, message),
+            Self::Cancelled => IdeError::cancelled(),
             other => IdeError::unavailable(other.to_string()),
         }
     }
@@ -411,16 +414,24 @@ impl PipelineClient {
         read_limit: usize,
     ) -> Result<HttpResponse, PipelineError> {
         if self.cancel.is_cancelled() {
-            return Err(PipelineError::Unavailable("Cancelled".into()));
+            return Err(PipelineError::Cancelled);
         }
         let deadline = Instant::now() + timeout;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
-        let mut stream = TcpStream::connect_timeout(&address, CONNECT)
-            .map_err(|error| PipelineError::Unavailable(error.to_string()))?;
+        let mut stream = TcpStream::connect_timeout(&address, CONNECT).map_err(|error| {
+            if self.cancel.is_cancelled() {
+                PipelineError::Cancelled
+            } else {
+                PipelineError::Unavailable(error.to_string())
+            }
+        })?;
         stream
             .set_read_timeout(Some(IO_SLICE))
             .and_then(|()| stream.set_write_timeout(Some(CONNECT)))
-            .map_err(|error| PipelineError::Transport(error.to_string()))?;
+            .map_err(|error| request_error(error, &self.cancel))?;
+        if self.cancel.is_cancelled() {
+            return Err(PipelineError::Cancelled);
+        }
         let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n",
             self.port, self.token
@@ -430,17 +441,20 @@ impl PipelineClient {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
-        stream.write_all(request.as_bytes()).map_err(request_error)?;
+        stream.write_all(request.as_bytes()).map_err(|error| request_error(error, &self.cancel))?;
         if let Some(body) = body {
-            stream.write_all(body).map_err(request_error)?;
+            stream.write_all(body).map_err(|error| request_error(error, &self.cancel))?;
         }
-        stream.flush().map_err(request_error)?;
-        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }, read_limit).map_err(request_error)
+        stream.flush().map_err(|error| request_error(error, &self.cancel))?;
+        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }, read_limit)
+            .map_err(|error| request_error(error, &self.cancel))
     }
 }
 
-fn request_error(error: io::Error) -> PipelineError {
-    if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+fn request_error(error: io::Error, cancel: &CancellationToken) -> PipelineError {
+    if cancel.is_cancelled() {
+        PipelineError::Cancelled
+    } else if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
         PipelineError::Timeout("The Unity Editor did not respond in time".to_owned())
     } else if error.kind() == io::ErrorKind::InvalidData && error.to_string() == "response body is too large" {
         PipelineError::Protocol(error.to_string())
@@ -482,7 +496,7 @@ fn parse_capture_response_with_limit(
         .map(str::trim)
         .filter(|data| !data.is_empty())
         .ok_or_else(|| PipelineError::Protocol(format!("the {label} view capture response contained no image")))?;
-    let max_encoded = ((max_bytes + 2) / 3) * 4;
+    let max_encoded = max_bytes.div_ceil(3) * 4;
     if base64.len() > max_encoded {
         return Err(PipelineError::Protocol(format!("the {label} view screenshot is too large")));
     }
@@ -502,34 +516,11 @@ fn parse_capture_response_with_limit(
     })
 }
 
-fn save_screenshot(root: &Path, view: UnityScreenshotView, bytes: &[u8]) -> io::Result<PathBuf> {
-    let root = dunce::canonicalize(root)?;
-    let temp = root.join("Temp");
-    std::fs::create_dir_all(&temp)?;
-    let temp = dunce::canonicalize(&temp)?;
-    if !temp.starts_with(&root) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the screenshot folder is outside the workspace"));
-    }
-    let dir = temp.join("openidea-screenshots");
-    std::fs::create_dir_all(&dir)?;
-    let dir = dunce::canonicalize(&dir)?;
-    if !dir.starts_with(&temp) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the screenshot folder is outside the workspace"));
-    }
-    for _ in 0..8 {
-        let name = format!("unity-{}-{}.png", view_slug(view), uuid::Uuid::new_v4().simple());
-        let path = dir.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(bytes)?;
-                file.sync_all()?;
-                return Ok(path);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not choose a unique screenshot file name"))
+fn save_screenshot(view: UnityScreenshotView, bytes: &[u8]) -> io::Result<PathBuf> {
+    let dir = ide_core::private_temp::dir(SCREENSHOT_DIR)?;
+    let path = dir.join(format!("unity-{}-{}.png", view_slug(view), uuid::Uuid::new_v4().simple()));
+    ide_core::private_temp::write_private(&path, bytes)?;
+    Ok(path)
 }
 
 fn screenshot_save_error(error: io::Error) -> IdeError {
@@ -864,20 +855,37 @@ impl UnityPipeline {
         Ok(())
     }
 
-    /// Captures the selected Unity Editor view and saves it in the project's temporary folder.
+    /// Captures the selected Unity Editor view into IDE-managed temporary storage, outside the
+    /// project, so the image viewer can open it without writing into the workspace.
     pub fn capture_screenshot(&self, view: UnityScreenshotView) -> IdeResult<UnityScreenshot> {
+        self.capture_screenshot_with_cancel(view, &CancellationToken::new())
+    }
+
+    /// Like [`capture_screenshot`], stopping the pipeline request when `cancel` is cancelled.
+    pub fn capture_screenshot_with_cancel(
+        &self,
+        view: UnityScreenshotView,
+        cancel: &CancellationToken,
+    ) -> IdeResult<UnityScreenshot> {
         if !self.allowed() || !super::is_project(&self.root) {
             return Err(IdeError::unavailable("Open this project in the Unity Editor"));
         }
-        let client = PipelineClient::for_project(&self.root)
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let mut client = PipelineClient::for_project(&self.root)
             .ok_or_else(|| IdeError::unavailable("No Unity Editor Pipeline service has this project open"))?;
+        client.cancel = cancel.clone();
         let image = client.capture(view).map_err(|error| match error {
             PipelineError::Unavailable(_) => {
                 IdeError::unavailable("The Unity Editor is not running or its Pipeline service is not reachable")
             }
             other => other.into_ide(),
         })?;
-        let path = save_screenshot(&self.root, view, &image.bytes).map_err(screenshot_save_error)?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let path = save_screenshot(view, &image.bytes).map_err(screenshot_save_error)?;
         Ok(UnityScreenshot { view, path: path.into(), width: image.width, height: image.height })
     }
 

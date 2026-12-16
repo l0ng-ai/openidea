@@ -1011,7 +1011,7 @@ fn pipeline_for(root: &Path, trusted: Arc<AtomicBool>) -> Arc<UnityPipeline> {
 }
 
 #[test]
-fn captures_game_and_scene_views_into_workspace_temp_files() {
+fn captures_game_and_scene_views_into_ide_temp_files() {
     let temp = project();
     let root = temp.path();
     let server = MockServer::start(root);
@@ -1027,12 +1027,14 @@ fn captures_game_and_scene_views_into_workspace_temp_files() {
         ]);
     }
     let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
+    let temp_dir = ide_core::private_temp::dir(SCREENSHOT_DIR).unwrap();
     let game = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap();
     assert_eq!(game.view, UnityScreenshotView::Game);
     assert_eq!((game.width, game.height), (1280, 720));
     let game_path = game.path.into_path_buf();
-    assert!(game_path.starts_with(root.join(SCREENSHOT_DIR)), "{}", game_path.display());
-    assert!(game_path.starts_with(root.join("Temp")));
+    assert!(game_path.starts_with(&temp_dir), "{}", game_path.display());
+    assert!(!game_path.starts_with(root), "{}", game_path.display());
+    assert!(!root.join("Temp").exists(), "captures never write into the project");
     let expected = STANDARD.decode(TINY_PNG).unwrap();
     assert_eq!(std::fs::read(&game_path).unwrap(), expected);
 
@@ -1040,9 +1042,12 @@ fn captures_game_and_scene_views_into_workspace_temp_files() {
     assert_eq!(scene.view, UnityScreenshotView::Scene);
     assert_eq!((scene.width, scene.height), (800, 600));
     let scene_path = scene.path.into_path_buf();
-    assert!(scene_path.starts_with(root.join(SCREENSHOT_DIR)));
+    assert!(scene_path.starts_with(&temp_dir));
+    assert!(!scene_path.starts_with(root));
     assert_ne!(game_path, scene_path);
     assert_eq!(std::fs::read(&scene_path).unwrap(), expected);
+    let _ = std::fs::remove_file(&game_path);
+    let _ = std::fs::remove_file(&scene_path);
 
     let requests = server.state.lock().requests.clone();
     assert_eq!(requests.len(), 2);
@@ -1110,7 +1115,7 @@ fn reports_missing_connection_and_invalid_capture_responses() {
     let inner_failure = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
     assert_eq!(inner_failure.kind, ErrorKind::Unavailable);
     assert_eq!(inner_failure.message, "Capture failed");
-    assert!(!root.join(SCREENSHOT_DIR).exists(), "failed captures write no screenshot");
+    assert!(!root.join("Temp").exists(), "failed captures write no screenshot or project folder");
 
     // A descriptor whose server is no longer listening is reported as a clear disconnect.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -1135,6 +1140,51 @@ fn times_out_a_hung_capture() {
     let ide = error.into_ide();
     assert_eq!(ide.kind, ErrorKind::TimedOut);
     assert_eq!(ide.message, "Unity did not finish capturing the Game view in time");
+}
+
+#[test]
+fn cancelling_a_capture_stops_the_request_and_writes_no_file() {
+    let temp = project();
+    let root = temp.path();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    write_descriptor(root, port, "token", &root.to_string_lossy());
+    let accepted = Arc::new(AtomicBool::new(false));
+    let server = {
+        let accepted = accepted.clone();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap();
+            assert!(read > 0);
+            accepted.store(true, Ordering::Release);
+            // Wait until the cancelled client closes the connection before answering.
+            while let Ok(read) = stream.read(&mut request) {
+                if read == 0 {
+                    break;
+                }
+            }
+        })
+    };
+    let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
+    let cancel = CancellationToken::new();
+    let worker = {
+        let pipeline = pipeline.clone();
+        let token = cancel.clone();
+        std::thread::spawn(move || pipeline.capture_screenshot_with_cancel(UnityScreenshotView::Game, &token))
+    };
+    eventually(|| accepted.load(Ordering::Acquire), || "capture request".into());
+    cancel.cancel();
+    let error = worker.join().unwrap().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    server.join().unwrap();
+
+    // A pre-cancelled request returns before trying the (now closed) server.
+    let pre_cancelled = CancellationToken::new();
+    pre_cancelled.cancel();
+    let error = pipeline.capture_screenshot_with_cancel(UnityScreenshotView::Scene, &pre_cancelled).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert!(!root.join("Temp").exists());
 }
 
 #[test]
@@ -1167,7 +1217,10 @@ fn captures_screenshot_responses_larger_than_the_standard_body_limit() {
     assert_eq!(screenshot.view, UnityScreenshotView::Game);
     assert_eq!((screenshot.width, screenshot.height), (3840, 2160));
     let path = screenshot.path.into_path_buf();
-    assert_eq!(std::fs::read(path).unwrap(), png);
+    assert!(path.starts_with(ide_core::private_temp::dir(SCREENSHOT_DIR).unwrap()));
+    assert!(!path.starts_with(root));
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -1201,7 +1254,7 @@ fn rejects_screenshots_over_the_configured_size_limit() {
     let error = parse_capture_response_with_limit(UnityScreenshotView::Game, &value, 16).unwrap_err();
     assert!(matches!(error, PipelineError::Protocol(message) if message == "the Game view screenshot is too large"));
     assert!(parse_capture_response_with_limit(UnityScreenshotView::Game, &value, MAX_SCREENSHOT_BYTES).is_ok());
-    assert!(CAPTURE_READ_LIMIT >= ((MAX_SCREENSHOT_BYTES + 2) / 3) * 4);
+    assert!(CAPTURE_READ_LIMIT >= MAX_SCREENSHOT_BYTES.div_ceil(3) * 4);
 }
 
 #[test]
@@ -1229,34 +1282,6 @@ fn reports_a_server_side_capture_timeout() {
     assert_eq!(error.kind, ErrorKind::TimedOut);
     assert_eq!(error.message, "Unity did not finish capturing the Scene view in time");
     server.join().unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn rejects_a_screenshot_folder_outside_the_workspace() {
-    use std::os::unix::fs::symlink;
-    let temp = project();
-    let root = temp.path();
-    let outside = tempfile::tempdir().unwrap();
-    symlink(outside.path(), root.join("Temp")).unwrap();
-    let error = save_screenshot(root, UnityScreenshotView::Game, &STANDARD.decode(TINY_PNG).unwrap()).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn rejects_a_screenshot_folder_symlinked_outside_temp() {
-    use std::os::unix::fs::symlink;
-    let temp = project();
-    let root = temp.path();
-    let other = root.join("Library/screenshots");
-    std::fs::create_dir_all(&other).unwrap();
-    std::fs::create_dir_all(root.join("Temp")).unwrap();
-    symlink(&other, root.join("Temp/openidea-screenshots")).unwrap();
-    let error = save_screenshot(root, UnityScreenshotView::Game, &STANDARD.decode(TINY_PNG).unwrap()).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
 }
 
 #[test]

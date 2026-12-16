@@ -63,15 +63,20 @@ pub async fn unity_run_tests(
     result
 }
 
-/// Captures the running Unity Editor's Game or Scene view as a PNG in the project's temporary folder.
+/// Captures the running Unity Editor's Game or Scene view as a PNG in IDE-managed temporary
+/// storage outside the project. Cancellable with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn unity_capture_screenshot(
     host: &Host,
     window: &str,
     view: UnityScreenshotView,
+    request: RequestId,
 ) -> IdeResult<UnityScreenshot> {
     let project = host.project(window)?;
-    super::blocking(move || project.unity_pipeline.capture_screenshot(view)).await
+    let cancel = host.begin_project_request(window, request);
+    let result = super::blocking(move || project.unity_pipeline.capture_screenshot_with_cancel(view, &cancel)).await;
+    host.end_request(request);
+    result
 }
 
 /// Adds the OpenIDEA package to the Unity project's manifest, or raises its version. Unity installs

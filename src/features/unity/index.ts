@@ -10,7 +10,7 @@ import {
 } from "@/workbench/contributions";
 import { UnityProjectModelView } from "./UnityProjectModelView";
 import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
-import { captureUnityScreenshot } from "./screenshot";
+import { SCREENSHOT, captureUnityScreenshot, clearUnityScreenshot, saveUnityScreenshot } from "./screenshot";
 import {
   CAN_PLAY,
   CONNECTED,
@@ -41,6 +41,7 @@ function trackProject(): () => void {
     // An unreadable manifest keeps the action: it says what is wrong.
     setContext(PACKAGE, !!project?.unity && project.trusted && project.unity.package !== "installed");
     if (next === root) return;
+    clearUnityScreenshot();
     dispose.forEach((d) => d());
     root = next;
     dispose = next
@@ -77,6 +78,7 @@ function trackProject(): () => void {
   const unsubscribe = useProject.subscribe(sync);
   return () => {
     unsubscribe();
+    clearUnityScreenshot();
     setContext(PACKAGE, false);
     dispose.forEach((d) => d());
   };
@@ -174,6 +176,17 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["screenshot", "capture", "scene", "image", "unity"],
         run: () => captureUnityScreenshot("scene"),
+      },
+      {
+        id: "unity.saveScreenshot",
+        title: "Save Unity Screenshot As…",
+        description: "Saves the last captured Unity screenshot to a file you choose",
+        category: "Unity",
+        icon: "export",
+        when: SCREENSHOT,
+        visibleWhen: PROJECT,
+        keywords: ["screenshot", "save", "save as", "png", "unity"],
+        run: saveUnityScreenshot,
       },
       {
         id: "unity.addPackage",

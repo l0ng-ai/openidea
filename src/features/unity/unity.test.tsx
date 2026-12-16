@@ -15,8 +15,11 @@ const mocks = vi.hoisted(() => ({
   command: vi.fn(),
   pipelineState: vi.fn(),
   recompile: vi.fn(),
-  cancel: vi.fn(),
+  cancel: vi.fn(() => Promise.resolve()),
   captureScreenshot: vi.fn(),
+  fsReadImage: vi.fn(),
+  chooseSavePath: vi.fn(),
+  writeDesktopBase64: vi.fn(),
   addPackage: vi.fn(),
   saveAll: vi.fn(() => Promise.resolve()),
   openFile: vi.fn(() => Promise.resolve()),
@@ -34,6 +37,7 @@ vi.mock("@/platform/ipc", async (original) => {
       unityRecompileScripts: mocks.recompile,
       cancelRequest: mocks.cancel,
       unityCaptureScreenshot: mocks.captureScreenshot,
+      fsReadImage: mocks.fsReadImage,
       unityAddPackage: mocks.addPackage,
     },
     onIdeEvent: (type: string, listener: (e: never) => void) => {
@@ -47,6 +51,16 @@ vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({ saveAll: mocks.saveAll, openFile: mocks.openFile }),
   notifications: () => ({ notify: mocks.notify }),
+}));
+vi.mock("@/platform/choosePath", () => ({
+  choosePath: vi.fn(),
+  choosePaths: vi.fn(),
+  chooseSavePath: mocks.chooseSavePath,
+}));
+vi.mock("@/platform/desktopFiles", () => ({
+  writeDesktopBase64: mocks.writeDesktopBase64,
+  writeDesktopText: vi.fn(),
+  readDesktopText: vi.fn(),
 }));
 
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -83,7 +97,7 @@ const pipelineConnected = (
 });
 const screenshot = (
   view: UnityScreenshotView,
-  path = `/Game/Temp/openidea-screenshots/unity-${view}.png`,
+  path = `/tmp/openidea-1000/unity-screenshots/unity-${view}.png`,
 ): UnityScreenshot => ({ view, path, width: 1280, height: 720 });
 const open = (root: string | null, unity = true, trusted = true) =>
   act(() =>
@@ -111,9 +125,10 @@ beforeEach(() => {
   mocks.command.mockImplementation(() => ok(null));
   mocks.pipelineState.mockImplementation(() => ok({ kind: "notConnected" }));
   mocks.recompile.mockImplementation(() => ok({ kind: "completed" }));
-  mocks.captureScreenshot.mockImplementation((view: UnityScreenshotView) =>
-    ok(screenshot(view, `/Game/Temp/openidea-screenshots/unity-${view}.png`)),
-  );
+  mocks.captureScreenshot.mockImplementation((view: UnityScreenshotView) => ok(screenshot(view)));
+  mocks.fsReadImage.mockImplementation(() => ok("data:image/png;base64,UE5H"));
+  mocks.chooseSavePath.mockResolvedValue(null);
+  mocks.writeDesktopBase64.mockResolvedValue(undefined);
   dispose = activate();
 });
 afterEach(() => {
@@ -424,14 +439,16 @@ describe("Unity controls", () => {
     expect(isActionEnabled(getAction("unity.captureSceneView")!)).toBe(true);
 
     await executeAction("unity.captureGameView");
-    expect(mocks.captureScreenshot).toHaveBeenLastCalledWith("game");
-    expect(mocks.openFile).toHaveBeenLastCalledWith("/Game/Temp/openidea-screenshots/unity-game.png", {
+    expect(mocks.captureScreenshot).toHaveBeenLastCalledWith("game", expect.any(Number));
+    expect(mocks.openFile).toHaveBeenLastCalledWith("/tmp/openidea-1000/unity-screenshots/unity-game.png", {
       focus: true,
     });
+    expect(mocks.chooseSavePath).not.toHaveBeenCalled();
+    expect(mocks.writeDesktopBase64).not.toHaveBeenCalled();
 
     await executeAction("unity.captureSceneView");
-    expect(mocks.captureScreenshot).toHaveBeenLastCalledWith("scene");
-    expect(mocks.openFile).toHaveBeenLastCalledWith("/Game/Temp/openidea-screenshots/unity-scene.png", {
+    expect(mocks.captureScreenshot).toHaveBeenLastCalledWith("scene", expect.any(Number));
+    expect(mocks.openFile).toHaveBeenLastCalledWith("/tmp/openidea-1000/unity-screenshots/unity-scene.png", {
       focus: true,
     });
 
@@ -439,8 +456,10 @@ describe("Unity controls", () => {
     mocks.captureScreenshot.mockImplementationOnce(() => pending.promise);
     const request = executeAction("unity.captureGameView");
     await waitFor(() => expect(mocks.captureScreenshot).toHaveBeenCalledTimes(3));
+    const requestId = mocks.captureScreenshot.mock.calls[2]![1];
     open("/AnotherGame");
     pipelineState(pipelineConnected());
+    expect(mocks.cancel).toHaveBeenCalledWith(requestId);
     pending.resolve({ status: "ok", data: screenshot("game") });
     await request;
     expect(mocks.openFile).toHaveBeenCalledTimes(2);
@@ -478,6 +497,57 @@ describe("Unity controls", () => {
     );
   });
 
+  it("save the captured Unity screenshot only to a path the user explicitly chooses", async () => {
+    open("/Game");
+    pipelineState(pipelineConnected());
+    expect(isActionEnabled(getAction("unity.saveScreenshot")!)).toBe(false);
+
+    await executeAction("unity.captureGameView");
+    expect(isActionEnabled(getAction("unity.saveScreenshot")!)).toBe(true);
+    expect(mocks.chooseSavePath).not.toHaveBeenCalled();
+    expect(mocks.writeDesktopBase64).not.toHaveBeenCalled();
+
+    mocks.chooseSavePath.mockResolvedValueOnce("/Game/Assets/unity-game.png");
+    await executeAction("unity.saveScreenshot");
+    expect(mocks.chooseSavePath).toHaveBeenCalledWith({
+      title: "Save Unity Screenshot",
+      defaultPath: "unity-game.png",
+      filters: [{ name: "PNG", extensions: ["png"] }],
+    });
+    expect(mocks.fsReadImage).toHaveBeenCalledWith("/tmp/openidea-1000/unity-screenshots/unity-game.png");
+    expect(mocks.writeDesktopBase64).toHaveBeenCalledWith("/Game/Assets/unity-game.png", "UE5H");
+
+    // Cancelling the save dialog leaves the project untouched.
+    mocks.chooseSavePath.mockResolvedValueOnce(null);
+    mocks.fsReadImage.mockClear();
+    mocks.writeDesktopBase64.mockClear();
+    await executeAction("unity.saveScreenshot");
+    expect(mocks.fsReadImage).not.toHaveBeenCalled();
+    expect(mocks.writeDesktopBase64).not.toHaveBeenCalled();
+  });
+
+  it("report Unity screenshot save errors clearly", async () => {
+    open("/Game");
+    pipelineState(pipelineConnected());
+    await executeAction("unity.captureGameView");
+    mocks.chooseSavePath.mockResolvedValueOnce("/Game/unity-game.png");
+    mocks.fsReadImage.mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "notFound", message: "The screenshot is gone" },
+    });
+    await executeAction("unity.saveScreenshot");
+    expect(mocks.writeDesktopBase64).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        group: "unity",
+        level: "warning",
+        userInitiated: true,
+        title: "Could not save the Unity screenshot",
+        body: "The screenshot is gone",
+      }),
+    );
+  });
+
   it("ignores screenshot open errors after switching projects", async () => {
     open("/Game");
     pipelineState(pipelineConnected());
@@ -491,20 +561,4 @@ describe("Unity controls", () => {
     await request;
     expect(mocks.notify).not.toHaveBeenCalled();
   });
-
-  it("clears Unity console output when the project changes or stops watching", () => {
->>>>>>> b699dadd0 (fix(unity): allow large screenshot responses and harden capture paths)
-    open("/Game");
-    pipelineState(pipelineConnected());
-    const pending = deferred<void>();
-    mocks.openFile.mockImplementationOnce(() => pending.promise);
-    const request = executeAction("unity.captureSceneView");
-    await waitFor(() => expect(mocks.openFile).toHaveBeenCalledTimes(1));
-    open("/AnotherGame");
-    pipelineState(pipelineConnected());
-    pending.reject(new Error("Unsupported image"));
-    await request;
-    expect(mocks.notify).not.toHaveBeenCalled();
-  });
-
 });

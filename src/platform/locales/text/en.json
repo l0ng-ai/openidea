@@ -7794,5 +7794,9 @@
   "Capture Unity Scene View": "Capture Unity Scene View",
   "Captures a screenshot of the Unity Editor's Scene view": "Captures a screenshot of the Unity Editor's Scene view",
   "Unity did not capture a screenshot": "Unity did not capture a screenshot",
-  "Could not open the Unity screenshot": "Could not open the Unity screenshot"
+  "Could not open the Unity screenshot": "Could not open the Unity screenshot",
+  "Save Unity Screenshot As\u2026": "Save Unity Screenshot As\u2026",
+  "Saves the last captured Unity screenshot to a file you choose": "Saves the last captured Unity screenshot to a file you choose",
+  "Save Unity Screenshot": "Save Unity Screenshot",
+  "Could not save the Unity screenshot": "Could not save the Unity screenshot"
 }
