@@ -9,6 +9,7 @@
   "Java Compiler": "Java Compiler",
   "Last update: {time}": "Last update: {time}",
   "Monthly limit": "Monthly limit",
+  "Open All Projects in Group": "Open All Projects in Group",
   "Other models": "Other models",
   "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.": "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.",
   "Plan usage": "Plan usage",
