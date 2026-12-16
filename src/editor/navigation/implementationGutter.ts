@@ -731,8 +731,14 @@ export async function openMarkerTargets(
     anchor,
     merged ? tx`Choose Inheritance Target (${targets.length} found)` : first.chooserTitle,
     [...new Set(markers.map((m) => m.name))].join(", "),
-    { isCurrent },
+    { isCurrent, targetKind: merged ? "inheritance" : markerTargetKind(first) },
   );
+}
+
+function markerTargetKind(marker: LineMarker) {
+  if (marker.kind === "implemented") return "implementation";
+  if (marker.kind === "overridden") return marker.method ? "overridingMethod" : "subclass";
+  return marker.method ? "superMethod" : "implementedInterface";
 }
 
 /** A gutter marker's click: one target navigates, several open the chooser titled `title`. */
@@ -742,14 +748,16 @@ export async function openTargets(
   title: string,
   symbol: string,
   {
+    targetKind,
     items = locationItems,
     note,
     isCurrent,
   }: {
+    targetKind: string;
     items?: (targets: readonly DeclarationTarget[]) => Promise<ListPopupItem[]>;
     note?: string;
     isCurrent?: () => boolean;
-  } = {},
+  },
 ) {
   if (isCurrent && !isCurrent()) return;
   if (targets.length === 1) {
@@ -758,7 +766,7 @@ export async function openTargets(
   }
   const rows = await items(targets);
   if (isCurrent && !isCurrent()) return;
-  openPopup({ kind: "list", anchor, title, items: rows, pin: pinToFind(symbol, targets, note) });
+  openPopup({ kind: "list", anchor, title, targetKind, items: rows, pin: pinToFind(symbol, targets, note) });
 }
 
 // ---------------------------------------------------------------------------

@@ -172,6 +172,7 @@ describe("Go to Implementation while the search goes on", () => {
     await vi.advanceTimersByTimeAsync(250);
     search.first([at("/p/Own.java", 3)]);
     await vi.waitFor(() => expect(listPopup()?.title).toBe("Choose Implementation of run (1 found, searching…)"));
+    expect(listPopup()?.targetKind).toBe("implementation");
     expect(listPopup()!.items.map((i) => i.label)).toEqual(["Own.java"]);
     expect(document.querySelector(".cm-lsp-hint")).toBeNull();
 

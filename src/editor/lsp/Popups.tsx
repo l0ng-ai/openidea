@@ -163,9 +163,9 @@ const TARGET_POPUP_SIZE_KEY = "openidea.lsp.targetPopupSize";
 const TARGET_MIN_WIDTH = 280;
 const TARGET_MIN_HEIGHT = 76;
 
-function loadTargetPopupSize(): { w: number; h: number } | null {
+function loadTargetPopupSize(key: string): { w: number; h: number } | null {
   try {
-    const v = JSON.parse(localStorage.getItem(TARGET_POPUP_SIZE_KEY) ?? "null") as {
+    const v = JSON.parse(localStorage.getItem(key) ?? "null") as {
       w?: unknown;
       h?: unknown;
     } | null;
@@ -194,9 +194,9 @@ function loadTargetPopupSize(): { w: number; h: number } | null {
   return null;
 }
 
-function saveTargetPopupSize(size: { w: number; h: number }) {
+function saveTargetPopupSize(key: string, size: { w: number; h: number }) {
   try {
-    localStorage.setItem(TARGET_POPUP_SIZE_KEY, JSON.stringify(size));
+    localStorage.setItem(key, JSON.stringify(size));
   } catch {
     // Storage unavailable: the next chooser opens at its default size.
   }
@@ -285,7 +285,8 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   const showIcons = !popup.compact || popup.items.some((item) => item.icon || item.symbol);
   const hasTargets = popup.items.some((item) => item.target);
   const targetChooser = hasTargets && !popup.preview && !copyPath;
-  const [initialSize] = useState(() => (targetChooser ? loadTargetPopupSize() : null));
+  const sizeKey = `${TARGET_POPUP_SIZE_KEY}.${popup.targetKind ?? "declaration"}`;
+  const [initialSize] = useState(() => (targetChooser ? loadTargetPopupSize(sizeKey) : null));
   const fileColors = useFileColors("navigation");
 
   // Choosers highlight what the selected row would act on.
@@ -427,7 +428,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
       minWidth={targetChooser ? TARGET_MIN_WIDTH : undefined}
       minHeight={targetChooser ? TARGET_MIN_HEIGHT : undefined}
       initialSize={targetChooser ? initialSize : undefined}
-      onResized={targetChooser ? saveTargetPopupSize : undefined}
+      onResized={targetChooser ? (size) => saveTargetPopupSize(sizeKey, size) : undefined}
       className={clsx(
         styles.listPopup,
         hasTargets && styles.targetPopup,
