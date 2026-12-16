@@ -1715,6 +1715,7 @@ impl LspManager {
 
         self.refresh_external_project(&server, &run).await;
         self.replay_java_source_attachments(&server, &run).await;
+        self.send_java_libraries(&server, &run, None);
 
         // Publish readiness and (re)open attached documents atomically w.r.t. did_change.
         let mut reopened = Vec::new();
@@ -5939,6 +5940,7 @@ impl LspManager {
                 && !jdtls::source_paths_removed(&current, &next)
             {
                 s.set_effective_config(run.generation, next);
+                self.send_java_libraries(&s, &run, Some(&current));
                 let params = json!({ "settings": handler::all_settings(&s.effective_config()) });
                 if let Err(e) = run.peer.notify("workspace/didChangeConfiguration", params) {
                     tracing::debug!("{}: didChangeConfiguration: {e}", s.name);
