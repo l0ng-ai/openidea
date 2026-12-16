@@ -278,14 +278,16 @@ pub(crate) fn syntax_errors(cx: &Ctx) -> StructureResult<SyntaxErrors> {
             });
             descend = false;
         } else if node.is_error() {
-            let snippet: String = text[node.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet: String = snippet.chars().take(32).collect();
-            out.errors.push(SyntaxError {
-                kind: SyntaxErrorKind::Unexpected,
-                range: cx.range(&node),
-                message: if snippet.is_empty() { "syntax error".into() } else { format!("unexpected `{snippet}`") },
-                expected: None,
-            });
+            if cx.grammar != "html" || !html_redirect_text(node, text) {
+                let snippet: String = text[node.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");
+                let snippet: String = snippet.chars().take(32).collect();
+                out.errors.push(SyntaxError {
+                    kind: SyntaxErrorKind::Unexpected,
+                    range: cx.range(&node),
+                    message: if snippet.is_empty() { "syntax error".into() } else { format!("unexpected `{snippet}`") },
+                    expected: None,
+                });
+            }
             descend = false;
         }
         if out.errors.len() > MAX_SYNTAX_ERRORS {
@@ -306,4 +308,11 @@ pub(crate) fn syntax_errors(cx: &Ctx) -> StructureResult<SyntaxErrors> {
         }
     }
     Ok(out)
+}
+
+/// The HTML grammar misreads a shell redirect in text content as an invalid
+/// end tag. A bare `>` is valid HTML text, so don't report this parser error.
+fn html_redirect_text(node: tree_sitter::Node, text: &str) -> bool {
+    let error = &text[node.byte_range()];
+    error.starts_with(">/") && !error.contains('<')
 }

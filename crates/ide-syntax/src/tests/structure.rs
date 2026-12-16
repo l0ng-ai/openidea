@@ -86,6 +86,14 @@ fn syntax_errors_find_missing_semicolons_and_garbage() {
 }
 
 #[test]
+fn html_text_in_pre_allows_bare_greater_than() {
+    let html = lang("html");
+    let src = "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head><meta charset=\"UTF-8\"><title>repro</title></head>\n<body>\n<pre># 1. backup\ncd /data\ntar czf /tmp/backup.tar.gz \\\n  project/WEB-INF/classes/example \\\n  project/jsp \\\n  project/static/app.js 2>/dev/null || true\n</pre>\n</body>\n</html>\n";
+    let errors = service().syntax_errors(&snap(&html, src), &none()).unwrap();
+    assert_eq!(errors, SyntaxErrors::default(), "{errors:?}");
+}
+
+#[test]
 fn expression_at_exact_enclosing_and_caret() {
     let java = lang("java");
     let src = "class A {\n  int f(int a, int b) {\n    int r = compute(a + b * 2, b);\n    return r;\n  }\n}\n";
