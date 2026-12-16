@@ -47,6 +47,8 @@ import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions } fr
 const cut = (line: ConsoleLine) => !!line.continues;
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
+/** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
+const WHEEL_GESTURE_MS = 150;
 
 const Line = memo(
   function Line({
@@ -366,6 +368,7 @@ export function ConsoleView({
   /** Set while the reveal scrolls sideways, so that scroll is not taken for reaching the end. */
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
+  const wheelUpAt = useRef(-Infinity);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
   const folded = useMemo(() => foldRows(lines, patterns, expanded), [lines, version, patterns, expanded]);
   // Pending input continues the open line (a prompt), or starts a row of its own.
@@ -410,6 +413,17 @@ export function ConsoleView({
   }, [softWrap, rowHeight, virtualizer]);
 
   const wasFollowing = useRef(follow);
+  const totalSize = virtualizer.getTotalSize();
+
+  const hasLiveSelection = (el: HTMLElement | null) => {
+    const selection = el?.ownerDocument.getSelection();
+    return (
+      !!el &&
+      !!selection &&
+      !selection.isCollapsed &&
+      (el.contains(selection.anchorNode) || el.contains(selection.focusNode))
+    );
+  };
 
   useLayoutEffect(() => {
     const resumed = !wasFollowing.current && follow;
@@ -420,32 +434,40 @@ export function ConsoleView({
     // `useConsoleSelection` must not scroll the text out from under it (#9343). Turning following
     // back on (Scroll to End) is an explicit request to scroll: it drops the selection, as moving
     // the caret to the end does, so the output after it is followed too.
-    const selection = el?.ownerDocument.getSelection();
-    const held =
-      !!el &&
-      !!selection &&
-      !selection.isCollapsed &&
-      (el.contains(selection.anchorNode) || el.contains(selection.focusNode));
+    const held = hasLiveSelection(el);
     if (held && !resumed) return;
-    if (held) selection.removeAllRanges();
+    if (held) el?.ownerDocument.getSelection()?.removeAllRanges();
     programmatic.current = true;
     if (softWrap) {
       virtualizer.scrollToIndex(count - 1, { align: "end" });
       if (el) el.scrollTop = el.scrollHeight;
     } else if (el) {
-      el.scrollTop = virtualizer.getTotalSize();
+      el.scrollTop = totalSize;
     }
+    if (el) lastScrollTop.current = el.scrollTop;
     requestAnimationFrame(() => (programmatic.current = false));
-  }, [version, count, follow, softWrap, virtualizer]);
+  }, [version, count, follow, softWrap, virtualizer, totalSize]);
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const sideways = el.scrollTop === lastScrollTop.current;
+    const movedUp = el.scrollTop < lastScrollTop.current;
     lastScrollTop.current = el.scrollTop;
-    if (programmatic.current || (revealing.current && sideways)) return;
+    if (revealing.current && sideways) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight;
     if (atBottom && selecting) return;
+    const leftEnd = movedUp || performance.now() - wheelUpAt.current < WHEEL_GESTURE_MS;
+    if (follow && !atBottom && !leftEnd && !selecting && !hasLiveSelection(el)) {
+      // Wrapped rows measured after the pin, or a delayed browser scroll event, can leave the
+      // viewport short of the end while following. Pin it again rather than treating that layout
+      // change as the reader scrolling away.
+      el.scrollTop = el.scrollHeight;
+      lastScrollTop.current = el.scrollTop;
+      return;
+    }
+    if (programmatic.current && !leftEnd) return;
+    if (leftEnd) wheelUpAt.current = -Infinity;
     if (atBottom !== follow) onFollowChange(atBottom);
   };
 
@@ -865,6 +887,9 @@ export function ConsoleView({
         aria-label={aria["aria-label"] ?? "Console"}
         tabIndex={0}
         onScroll={onScroll}
+        onWheel={(e) => {
+          if (follow && e.deltaY < 0) wheelUpAt.current = performance.now();
+        }}
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}
         onCopy={(e) => {

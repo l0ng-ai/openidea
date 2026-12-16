@@ -14182,6 +14182,7 @@
   "{reason} No image links were changed. {written} image files were written to {name}/ before the operation stopped.": "{reason} 图片链接未更改。操作停止前已将 {written} 个图片文件写入 {name}/。",
   "{records} records · {seconds} s": "{records} 条记录 · {seconds} 秒",
   "{refactoring} needs {name}. Install it via {method}?": "{refactoring}需要 {name}。是否通过 {method} 安装？",
+  "{refactoring} needs {name}: {reason}": "{refactoring}需要 {name}：{reason}",
   "{rel} is no longer a submodule change": "{rel} 已不是子模块变更",
   "{remaining} change is unresolved and keeps the base text. Save and mark the file as resolved anyway?": "{remaining} 个更改未解决，将保留基础文本。仍要保存并将文件标记为已解决吗？",
   "{remaining} changes are unresolved and keep the base text. Save and mark the file as resolved anyway?": "{remaining} 个更改未解决，将保留基础文本。仍要保存并将文件标记为已解决吗？",
