@@ -751,6 +751,24 @@
 .branchLink {
   text-align: start;
 }
+.containingBranchesHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.containingBranchesTools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.containingBranchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.containingBranchRow .linkButton {
+  min-width: 0;
+}
 .meta .linkButton {
   max-width: 100%;
 }
