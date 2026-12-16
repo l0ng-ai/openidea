@@ -2469,6 +2469,8 @@ async fn java_analyzer_resolves_project_structure_libraries() {
     libraries.lock().unwrap().push(ProjectLibrary {
         name: "vendor".into(),
         classes: vec!["vendor".into()],
+        // Like servlet-api: main code compiles against it though no run has it.
+        scope: ide_core::settings::DependencyScope::Provided,
         ..Default::default()
     });
     mgr.reconfigure().await;

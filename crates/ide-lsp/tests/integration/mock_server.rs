@@ -13686,7 +13686,7 @@ async fn java_analyzer_receives_project_structure_libraries() {
         std::fs::write(&path, b"").unwrap();
         path
     };
-    let (app, junit) = (jar("app.jar"), jar("junit.jar"));
+    let (app, junit, servlet) = (jar("app.jar"), jar("junit.jar"), jar("servlet.jar"));
     let library = |name: &str, scope| ProjectLibrary {
         name: name.into(),
         classes: vec![name.into()],
@@ -13696,6 +13696,7 @@ async fn java_analyzer_receives_project_structure_libraries() {
     let libraries = Arc::new(std::sync::Mutex::new(vec![
         library("app.jar", DependencyScope::Compile),
         library("junit.jar", DependencyScope::Test),
+        library("servlet.jar", DependencyScope::Provided),
     ]));
     let (configured, root) = (libraries.clone(), h.root.clone());
     h.mgr.set_config_hook(Box::new(move |cfg, _| {
@@ -13709,7 +13710,11 @@ async fn java_analyzer_receives_project_structure_libraries() {
 
     let server = h.launcher.state("java-analyzer");
     eventually(|| server.requested(REPLACE).len() == 1).await;
-    let libraries_json = json!([{ "path": app, "test": false }, { "path": junit, "test": true }]);
+    let libraries_json = json!([
+        { "path": app, "test": false },
+        { "path": junit, "test": true },
+        { "path": servlet, "test": false },
+    ]);
     // The opened folder and every module below it.
     assert_eq!(
         server.requested(REPLACE)[0],

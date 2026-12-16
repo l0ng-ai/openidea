@@ -1291,7 +1291,9 @@ pub fn configure_java_analyzer_libraries(cfg: &mut LanguageServerConfig, root: &
     let entries: Vec<Value> = libraries
         .iter()
         .flat_map(|library| {
-            let test = matches!(library.scope, DependencyScope::Test | DependencyScope::Provided);
+            // java-analyzer hides a `test` library from main code, which `provided` ones are for;
+            // runs drop them from the classpath themselves.
+            let test = library.scope == DependencyScope::Test;
             library
                 .classes
                 .iter()
