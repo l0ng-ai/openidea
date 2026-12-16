@@ -1317,6 +1317,12 @@ impl Host {
             }));
         }
         {
+            let settings = project.settings.clone();
+            project.agents.set_idle_release_hook(Arc::new(move || {
+                ide_core::settings::agent_idle_release_delay(settings.read_effective(|s| s.agents.idle_release_minutes))
+            }));
+        }
+        {
             let weak = Arc::downgrade(&project);
             let trust = self.trust.clone();
             project.agents.set_workspace_roots_hook(Arc::new(move || {
@@ -1509,6 +1515,12 @@ impl Host {
             agents.set_recovery_settings_hook(Arc::new(move || {
                 let effective = settings.effective();
                 (effective.agents.network_retry_window, effective.agents.resume_interrupted)
+            }));
+        }
+        {
+            let settings = settings.clone();
+            agents.set_idle_release_hook(Arc::new(move || {
+                ide_core::settings::agent_idle_release_delay(settings.read_effective(|s| s.agents.idle_release_minutes))
             }));
         }
         if let Some(git_on) = force_git_enabled {

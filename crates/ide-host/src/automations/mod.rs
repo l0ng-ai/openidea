@@ -474,8 +474,34 @@ impl AutomationService {
         if !self.has_active_work_for(root) {
             return false;
         }
+        let cfg_dir = host.config_dir.clone();
+        agents.set_idle_release_hook(Arc::new(move || {
+            let minutes = ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.idle_release_minutes;
+            ide_core::settings::agent_idle_release_delay(minutes)
+        }));
         self.headless_agents.lock().insert(canonical(root), agents.clone());
         true
+    }
+
+    pub fn notify_idle_release_changed(&self) {
+        let headless: Vec<_> = self.headless_agents.lock().values().cloned().collect();
+        for mgr in headless {
+            mgr.notify_idle_release_changed();
+        }
+        let chat = self.chat_agents.lock().clone();
+        if let Some(chat) = chat {
+            chat.notify_idle_release_changed();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_headless_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
+        self.resolve_project_agents(host, root)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_chat_agents(&self, host: &Host) -> IdeResult<Arc<AgentManager>> {
+        self.resolve_chat_agents(host)
     }
 
     pub fn sync_boot_service(&self, host: &Host) {
@@ -2472,6 +2498,14 @@ impl AutomationService {
                 ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agent_security
             }));
         }
+        {
+            let cfg_dir = host.config_dir.clone();
+            mgr.set_idle_release_hook(Arc::new(move || {
+                let minutes =
+                    ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.idle_release_minutes;
+                ide_core::settings::agent_idle_release_delay(minutes)
+            }));
+        }
         self.bridge_manager_events(&mgr, Some(canon.clone()));
         self.headless_agents.lock().insert(canon, mgr.clone());
         Ok(mgr)
@@ -2497,6 +2531,14 @@ impl AutomationService {
             let cfg_dir = host.config_dir.clone();
             mgr.set_security_hook(Arc::new(move || {
                 ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agent_security
+            }));
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
+            mgr.set_idle_release_hook(Arc::new(move || {
+                let minutes =
+                    ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.idle_release_minutes;
+                ide_core::settings::agent_idle_release_delay(minutes)
             }));
         }
         self.bridge_manager_events(&mgr, None);
