@@ -11,7 +11,7 @@ import clsx from "clsx";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
-import type { LocalDataInfo } from "@/bindings";
+import type { LocalDataInfo, ProjectTabStyle } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
@@ -557,6 +557,12 @@ const PRESENTATION_POSITION_OPTIONS: SelectOption<PresentationAssistantPosition>
   { value: "bottom-left", label: "Bottom left" },
   { value: "bottom", label: "Bottom center" },
   { value: "bottom-right", label: "Bottom right" },
+];
+
+const PROJECT_TAB_STYLE_OPTIONS: SelectOption<ProjectTabStyle>[] = [
+  { value: "default", label: "Default" },
+  { value: "projectColor", label: "Project color" },
+  { value: "accentUnderline", label: "Accent underline" },
 ];
 
 const NAV_BAR_OPTIONS: SelectOption<NavigationBarPosition>[] = [
@@ -1254,6 +1260,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Show project window tabs",
             keywords: ["Show open project windows in the sidebar"],
             component: ProjectWindowToggles,
+          },
+          {
+            kind: "select",
+            key: "appearance.projectTabStyle",
+            label: "Project tab style",
+            options: PROJECT_TAB_STYLE_OPTIONS,
           },
           { kind: "select", key: "appearance.navigationBar", label: "Navigation bar", options: NAV_BAR_OPTIONS },
           {

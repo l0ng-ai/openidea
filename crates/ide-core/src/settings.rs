@@ -1412,6 +1412,15 @@ pub enum NavigationBarPosition {
     Hidden,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectTabStyle {
+    #[default]
+    Default,
+    ProjectColor,
+    AccentUnderline,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppearanceSettings {
@@ -1459,6 +1468,7 @@ pub struct AppearanceSettings {
     pub full_path_in_title: bool,
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
+    pub project_tab_style: ProjectTabStyle,
     pub project_colors_in_toolbar: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
@@ -1642,6 +1652,7 @@ impl Default for AppearanceSettings {
             smooth_scrolling: true,
             full_path_in_title: false,
             project_tabs_fit_names: false,
+            project_tab_style: ProjectTabStyle::default(),
             project_colors_in_toolbar: true,
             project_color_strength: 22,
             dnd_with_alt_only: false,
@@ -3178,6 +3189,7 @@ mod tests {
     fn project_window_switchers_round_trip_with_expected_defaults() {
         let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
         assert!(old.appearance.show_project_tabs);
+        assert_eq!(old.appearance.project_tab_style, ProjectTabStyle::Default);
         assert!(!old.appearance.show_project_window_rail);
         let defaults = Settings::default().appearance;
         assert!(defaults.show_project_tabs);
@@ -3192,6 +3204,11 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.appearance.show_project_tabs, enabled);
             assert_eq!(restored.appearance.show_project_window_rail, enabled);
+        }
+        for value in ["projectColor", "accentUnderline"] {
+            let saved = serde_json::json!({ "appearance": { "projectTabStyle": value } });
+            let settings: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(serde_json::to_value(settings).unwrap()["appearance"]["projectTabStyle"], value);
         }
     }
 

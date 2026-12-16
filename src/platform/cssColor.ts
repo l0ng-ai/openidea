@@ -7,6 +7,20 @@
 /** Red, green, blue (0–255) and alpha (0–1). */
 export type Rgba = [number, number, number, number];
 
+export function relativeLuminance([r, g, b]: [number, number, number] | Rgba): number {
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** Black or white, whichever has the higher WCAG contrast against an opaque colour. */
+export function contrastForeground(background: Rgba): string {
+  const l = relativeLuminance(background) + 0.05;
+  return l / 0.05 > 1.05 / l ? "#000000" : "#ffffff";
+}
+
 /** Parses `#rgb[a]`, `#rrggbb[aa]`, `rgb[a](…)` and `color(srgb …)`; `null` when unknown. */
 export function parseColor(input: string): Rgba | null {
   const s = input.trim().toLowerCase();

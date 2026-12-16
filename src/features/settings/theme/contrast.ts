@@ -1,4 +1,5 @@
 /** WCAG contrast helpers and a minimal tokens.css reader (used by the theme contrast test). */
+import { relativeLuminance } from "@/platform/cssColor";
 
 export type Rgb = [number, number, number];
 
@@ -7,14 +8,6 @@ export function parseHex(hex: string): Rgb | null {
   if (!m) return null;
   const h = m[1]!.length === 3 ? [...m[1]!].map((c) => c + c).join("") : m[1]!;
   return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as Rgb;
-}
-
-export function relativeLuminance([r, g, b]: Rgb): number {
-  const lin = (c: number) => {
-    const v = c / 255;
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
 /** WCAG 2.x contrast ratio (1–21). */

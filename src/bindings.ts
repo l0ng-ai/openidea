@@ -6503,6 +6503,7 @@ export type AppearanceSettings_Deserialize = {
 	fullPathInTitle?: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
+	projectTabStyle?: ProjectTabStyle,
 	projectColorsInToolbar?: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength?: number,
@@ -6602,6 +6603,7 @@ export type AppearanceSettings_Serialize = {
 	fullPathInTitle: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,
+	projectTabStyle: ProjectTabStyle,
 	projectColorsInToolbar: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength: number,
@@ -17712,6 +17714,8 @@ export type ProjectStructureSettings_Serialize = {
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
 	artifacts: ArtifactConfig[],
 };
+
+export type ProjectTabStyle = "default" | "projectColor" | "accentUnderline";
 
 export type ProjectUpdateTarget = {
 	root: IpcPath,

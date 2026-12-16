@@ -5,7 +5,7 @@
  */
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
-import type { FileIconThemeOptions, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
+import type { FileIconThemeOptions, ProjectTabStyle, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
@@ -118,6 +118,7 @@ export interface AppearanceExtras {
   fullPathInTitle: boolean;
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
+  projectTabStyle: ProjectTabStyle;
   projectColorsInToolbar: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
@@ -232,6 +233,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   smoothScrolling: true,
   fullPathInTitle: false,
   projectTabsFitNames: false,
+  projectTabStyle: "default",
   projectColorsInToolbar: true,
   projectColorStrength: 22,
   dndWithAltOnly: false,
@@ -330,6 +332,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
+    projectTabStyle: oneOf(a.projectTabStyle, ["default", "projectColor", "accentUnderline"], d.projectTabStyle),
     projectColorsInToolbar: b("projectColorsInToolbar"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),

@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { computedTokenColor, parseColor, resolveTokenColor, toHex, toRgb } from "./cssColor";
+import { computedTokenColor, contrastForeground, parseColor, resolveTokenColor, toHex, toRgb } from "./cssColor";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("css colours", () => {
+  it("chooses the higher-contrast foreground on either side of the WCAG crossover", () => {
+    expect(contrastForeground([117, 117, 117, 1])).toBe("#ffffff");
+    expect(contrastForeground([118, 118, 118, 1])).toBe("#000000");
+    expect(contrastForeground([53, 116, 240, 1])).toBe("#000000");
+  });
+
   it("parses hex, rgb() and color(srgb) and formats them back", () => {
     expect(parseColor("#eee8d5")).toEqual([238, 232, 213, 1]);
     expect(parseColor("#fff8")).toEqual([255, 255, 255, 0x88 / 255]);

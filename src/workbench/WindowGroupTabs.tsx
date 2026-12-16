@@ -1,12 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { contrastForeground, resolveTokenColor } from "@/platform/cssColor";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
-import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
+import { basename, useProject } from "@/platform/project";
+import { openingDisplayName, parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
+import { subscribeTheme } from "@/platform/themeWatch";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
 import { notifications } from "./contributions";
+import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "./tabColors";
 import styles from "./WindowGroupTabs.module.css";
 
 const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
@@ -55,6 +59,10 @@ function run(work: Promise<unknown>) {
 export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
   const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
+  const tabStyle = useProject((s) => s.settings?.appearance?.projectTabStyle);
+  const colored = tabStyle === "projectColor";
+  const activeName = useProject((s) => (s.openingPath ? openingDisplayName(s.openingPath) : s.project?.name));
+  const colorVersion = useSyncExternalStore(subscribeTabColors, tabColorsVersion);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const tx = useTx();
@@ -67,6 +75,25 @@ export function WindowGroupTabs() {
     latestTabs.current = tabs;
   });
   const grouped = tabs.length > 1;
+
+  // Older webviews lack contrast-color(). Resolve the same token as the project badge on theme changes.
+  useLayoutEffect(() => {
+    if (!colored || hidden || globalThis.CSS?.supports?.("color", "contrast-color(currentColor)")) return;
+    const current = tabs.find((tab) => tab.current);
+    const item = current && itemRefs.current.get(current.label);
+    if (!item) return;
+    const update = () => {
+      const color = resolveTokenColor("--project-color", item);
+      if (color) item.style.setProperty("--project-tab-fg", contrastForeground(color));
+      else item.style.removeProperty("--project-tab-fg");
+    };
+    update();
+    const off = subscribeTheme(update);
+    return () => {
+      off();
+      item.style.removeProperty("--project-tab-fg");
+    };
+  }, [colored, hidden, tabs, activeName, colorVersion]);
 
   useEffect(() => () => cancelDrag.current?.(), [grouped]);
 
@@ -151,6 +178,7 @@ export function WindowGroupTabs() {
       >
         {tabs.map((tab, index) => {
           const remote = resolveTabRemote(tab.root, tab.remoteHost);
+          const colorName = (tab.current && activeName) || (remote && basename(remote.path)) || tab.name;
           const tabTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
           return (
             <div
@@ -158,9 +186,18 @@ export function WindowGroupTabs() {
                 if (el) itemRefs.current.set(tab.label, el);
                 else itemRefs.current.delete(tab.label);
               }}
-              className={`${styles.item} ${tab.current ? styles.selected : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
+              className={clsx(
+                styles.item,
+                tab.current && styles.selected,
+                colored && styles.colored,
+                tab.current && tabStyle === "accentUnderline" && styles.underlined,
+                dragging === tab.label && styles.dragging,
+                drop === index && styles.dropBefore,
+                drop === tabs.length && index === tabs.length - 1 && styles.dropAfter,
+              )}
               key={tab.label}
               data-project-tab={tab.label}
+              style={colored ? tabColorVars(colorName, tab.root ? tabColorOverride(tab.root) : null) : undefined}
               onPointerDown={(e) => {
                 if (!(e.target as Element).closest('[role="tab"]')) return;
                 cancelDrag.current = startPointerDrag(

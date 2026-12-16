@@ -53,6 +53,48 @@
   background: var(--bg-island);
   color: var(--fg);
 }
+.colored:not(.selected) {
+  background: color-mix(in srgb, var(--project-color) 12%, var(--bg-frame));
+  color: color-mix(in srgb, var(--fg-muted), var(--fg-strong));
+}
+@supports (color: contrast-color(currentColor)) {
+  .colored:not(.selected) {
+    color: color-mix(in srgb, var(--fg-muted), contrast-color(var(--bg-frame)));
+  }
+}
+.colored:not(.selected):hover {
+  background: color-mix(in srgb, var(--project-color) 12%, var(--bg-hover));
+}
+.colored.selected {
+  background: var(--project-color);
+  color: var(--project-tab-fg, contrast-color(var(--project-color)));
+  --icon-color: currentColor;
+  --fg-muted: currentColor;
+  --fg-strong: currentColor;
+  --focus-ring: currentColor;
+  --bg-toolbar-hover: color-mix(in srgb, currentColor 12%, transparent);
+}
+.colored.selected .close [fill-opacity] {
+  fill: currentColor;
+  fill-opacity: 1;
+}
+.colored.selected .tab:focus-visible {
+  outline-color: currentColor;
+}
+.underlined .name {
+  font-weight: 600;
+}
+/* The item owns the drag indicators, so paint selection on the tab button. */
+.underlined .tab::after {
+  content: "";
+  position: absolute;
+  inset-inline: var(--space-3);
+  bottom: 0;
+  height: 3px;
+  border-radius: var(--space-0-5);
+  background: var(--accent);
+  pointer-events: none;
+}
 .tab {
   display: flex;
   align-items: center;
@@ -89,6 +131,10 @@
   --icon-color: var(--fg-muted);
   font-size: var(--fs-small);
   line-height: 15px;
+}
+.colored .remoteChip {
+  color: inherit;
+  --icon-color: currentColor;
 }
 .remoteHost {
   min-width: 0;
