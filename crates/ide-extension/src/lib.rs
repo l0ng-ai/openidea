@@ -34,6 +34,8 @@ pub fn is_code_injection_env(name: &str) -> bool {
     const EXACT: &[&str] = &[
         "BASH_ENV",
         "ENV",
+        "ZDOTDIR",
+        "GCONV_PATH",
         "SHELLOPTS",
         "PROMPT_COMMAND",
         "NODE_OPTIONS",

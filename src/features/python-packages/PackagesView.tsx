@@ -713,7 +713,8 @@ function openLink(e: MouseEvent) {
 function Docs({ found }: { found: PypiPackage }) {
   const tx = useTx();
   const [media, setMedia] = useState(false);
-  const html = useMarkupHtml({ kind: "markdown", value: found.markdown ? found.description : "" });
+  // Not passive: `withoutMedia` holds the images back until Load Images.
+  const html = useMarkupHtml({ kind: "markdown", value: found.markdown ? found.description : "" }, false);
   const shown = useMemo(() => (media ? { html, count: 0 } : withoutMedia(html)), [media, html]);
   const pypi = `https://pypi.org/project/${found.name}/`;
   const links = [{ label: "PyPI", url: pypi }, ...found.links.filter((l) => !isPypiPage(l.url, found.name))];

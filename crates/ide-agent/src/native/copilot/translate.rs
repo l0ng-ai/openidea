@@ -637,7 +637,7 @@ fn tool_content(output: &str, diffs: &[Value]) -> Vec<Value> {
     out
 }
 
-fn quota_limits(snapshots: Option<&Value>) -> Option<Value> {
+pub(super) fn quota_limits(snapshots: Option<&Value>) -> Option<Value> {
     let map = snapshots?.as_object()?;
     let mut limits = Vec::new();
     for (window, snap) in map {
@@ -646,7 +646,8 @@ fn quota_limits(snapshots: Option<&Value>) -> Option<Value> {
             .and_then(Value::as_f64)
             .or_else(|| snap.get("remainingPercentage").and_then(Value::as_f64).map(|rem| 100.0 - rem));
         let Some(used_pct) = used_pct.filter(|p| p.is_finite()) else { continue };
-        let resets_ms = snap.get("resetsAt").and_then(Value::as_f64);
+        let resets_ms =
+            snap.get("resetsAt").and_then(Value::as_f64).or_else(|| crate::config::reset_date_ms(&snap["resetDate"]));
         let mut entry = json!({
             "window": window,
             "usedPercent": used_pct.clamp(0.0, 100.0),

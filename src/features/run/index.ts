@@ -99,7 +99,7 @@ import {
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
-import { liveServiceSession, serviceSessions } from "./serviceSessions";
+import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
@@ -555,7 +555,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...running.map((s): MenuItem => ({
+    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
       label: s.config.name,
       verbatim: true,
       icon: "run",

@@ -18,7 +18,7 @@ import {
 } from "@/platform/workflowSettings";
 import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
 import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
-import { useLabelMatch, useSetting } from "../components/context";
+import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
 import { ReadAloudVoice } from "./ReadAloudVoice";
@@ -29,6 +29,7 @@ import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
+import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -838,6 +839,17 @@ const dictationOptions: OptionSpec[] = import.meta.env.VITE_OPENIDEA_PHONE
       },
     ];
 
+function BrowserPopupOption() {
+  const page = usePageContext();
+  const form = useSettingsFormFor(page.pageId, page.scope);
+  const saved = useWebSettings((s) => s.showBrowserPopup);
+  const popup = form.useExternal("showBrowserPopup", saved, async (value) => {
+    updateWebSettings({ showBrowserPopup: value });
+    return value;
+  });
+  return <Toggle label="Show browser popup in the editor" checked={popup.value} onChange={popup.set} />;
+}
+
 export const TOOLS_PAGES: PageSpec[] = [
   {
     id: "tools.database",
@@ -1101,14 +1113,14 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
-        title: "Shown in the Task Header",
+        title: "Session Info",
         options: [
           { kind: "toggle", key: "agents.showContextUsage", label: "Context window usage" },
           {
             kind: "toggle",
             key: "agents.showUsageLimits",
             label: "Usage limits",
-            hint: "5-hour and weekly limits, when the agent reports them (Claude Code).",
+            hint: "Show subscription limits reported by the agent in chat.",
           },
           {
             kind: "toggle",
@@ -1229,6 +1241,36 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "Relay URLs",
             placeholder: "https://relay.example:3340",
             hint: "Relay servers that phones and this computer pair through, separated by commas. Defaults to the built-in relay (https://122.51.164.233); run your own relay to cut latency or when the built-in one is unreachable. The server and the phone read their own configuration. Takes effect after a restart.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "tools.webBrowsers",
+    title: "Web Browsers and Preview",
+    group: TOOLS_GROUP,
+    order: 607,
+    keywords: [
+      "browser",
+      "browsers",
+      "popup",
+      "floating",
+      "preview",
+      "html",
+      "editor",
+      "toolbar",
+      "bar",
+      "open in browser",
+    ],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Show browser popup in the editor",
+            keywords: ["floating browser bar", "browser popup", "HTML editor", "preview button"],
+            component: BrowserPopupOption,
           },
         ],
       },

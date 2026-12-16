@@ -37,6 +37,11 @@ export function sessionLocation(): SessionLocation {
   return useFormFactor.getState().formFactor === "phone" ? "toolWindow" : useAgents.getState().sessionLocation;
 }
 
+/** Native account reports span sessions. A CLI may switch accounts with its model. */
+export function limitKey(provider: string, task?: string | null, model?: string | null) {
+  return task ? provider + "\0" + JSON.stringify([task, model ?? null]) : provider;
+}
+
 export interface AgentsState {
   loaded: boolean;
   /** Tasks running a `!` command from their composer. */
@@ -72,6 +77,7 @@ export interface AgentsState {
   modelRequestTargets: Map<string, string | null>;
   /** The usage limits each agent last reported for its account, by provider. */
   limits: Map<string, AgentLimit[]>;
+  limitInfo: Map<string, { plan?: string | null; updated: number }>;
   draft: Draft;
   composers: Map<string, ComposerDraft>;
   /** Active non-destructive edits of queued messages, preserving any in-progress draft. */
@@ -120,6 +126,7 @@ export const useAgents = create<AgentsState>(() => ({
   turnChanges: new Map(),
   providers: [],
   limits: new Map(),
+  limitInfo: new Map(),
   modelCatalogs: new Map(),
   modelRequests: new Set(),
   modelRequestTargets: new Map(),

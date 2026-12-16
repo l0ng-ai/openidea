@@ -33,6 +33,7 @@ struct FakeAgent {
     /// Every connection's agent side, kept open.
     servers: Mutex<Vec<Peer>>,
     calls: Mutex<Vec<String>>,
+    quota: Mutex<Option<Value>>,
     permission_replies: Mutex<Vec<Value>>,
     /// The tasks' store directory: when set, a "decide" prompt notes what the task file holds
     /// for the answered request at the moment its reply arrives.
@@ -380,6 +381,7 @@ impl Handler for FakeAgent {
                 }
                 Ok(reply)
             }
+            "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
             "_openidea/stop_task" => {
                 self.calls.lock().push(format!("{method} {}", params["taskId"]));
                 Ok(json!({}))
@@ -1802,7 +1804,7 @@ async fn a_task_runs_asks_for_permission_and_survives_a_restart() {
             events.iter().any(|e| matches!(e, AgentEvent::Task { task } if task.status == AgentStatus::NeedsInput))
         );
         let limits = events.iter().find_map(|e| match e {
-            AgentEvent::Limits { provider, limits } => Some((provider.as_str(), limits.clone())),
+            AgentEvent::Limits { provider, limits, .. } => Some((provider.as_str(), limits.clone())),
             _ => None,
         });
         assert_eq!(
@@ -3954,7 +3956,9 @@ async fn forks_rollbacks_and_steering() {
     restored.prompt(&task.id, first, false).await.unwrap();
     wait_for(&restored, &task.id, AgentStatus::Ready).await;
     assert_eq!(turn_starts(&restored.entries(&task.id, None).unwrap()).len(), 1);
-    assert_eq!(agent.calls.lock().last().unwrap(), "session/prompt");
+    let calls = agent.calls.lock();
+    assert_eq!(calls.iter().rfind(|c| *c != "_openidea/usage_limits").unwrap(), "session/prompt");
+    drop(calls);
     restored.shutdown();
 }
 
@@ -11069,4 +11073,103 @@ async fn restoring_tasks_does_not_read_provider_secrets() {
     assert!(restored.has_provider("claude"));
     assert_eq!(reads.0.load(std::sync::atomic::Ordering::Relaxed), 0);
     assert!(restored.shared.spec("claude").unwrap().env.contains(&("EXAMPLE".into(), "resolved".into())));
+}
+
+#[tokio::test]
+async fn partial_usage_limits_survive_delayed_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let update = |window, percent| json!({"partial":true,"limits":[{"window":window,"usedPercent":percent}]});
+    mgr.shared.record_limits("claude".into(), &update("five_hour", 12), 0, None, None);
+    mgr.shared.record_limits("claude".into(), &update("seven_day", 35), 0, None, None);
+    mgr.shared.record_limits("claude".into(), &update("five_hour", 2), 0, Some(1), None);
+    let limits = mgr.usage_limits("claude");
+    assert_eq!(limits.len(), 2);
+    assert!(limits.iter().any(|w| w.window == "five_hour" && w.used_percent == 12.));
+    assert!(mgr.refresh_usage_limits("claude").await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_usage_limits_uses_the_current_connection_without_a_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = idle_task(&mgr, "refresh").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let report = |percent: u32| Some(json!({"limits":[{"window":"five_hour", "usedPercent":percent}]}));
+    *agent.quota.lock() = report(20);
+    handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while mgr.usage_limits("claude").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 20.);
+    *agent.quota.lock() = report(35);
+    mgr.refresh_usage_limits(&task.id).await.unwrap();
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 35.);
+    *agent.quota.lock() = None;
+    assert!(mgr.refresh_usage_limits(&task.id).await.is_err());
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 35.);
+    mgr.clear_usage_limits("claude");
+    assert!(mgr.refresh_usage_limits(&task.id).await.is_err());
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn external_usage_limits_are_only_read_on_demand_for_the_sessions_model() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("fake hermes");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+test "$*" = "usage --json --provider openrouter" && test "$PWD" -ef "$HOME" || exit 1
+echo '{"plan":"pro","windows":[{"label":"5h","used_percent":25}],"account":"private"}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_builtin_command("hermes", Some(cli.display().to_string())).unwrap();
+    mgr.set_builtin_env("hermes", [("HOME".into(), tmp.path().display().to_string())].into()).unwrap();
+    mgr.reload_providers();
+    assert_eq!(mgr.shared.spec("hermes").unwrap().command, cli.display().to_string());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let t = mgr
+        .create(NewAgentTask {
+            prompt: text("check"),
+            provider: "hermes".into(),
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let handle = mgr.task(&t.id).unwrap();
+    handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    let selected = "openrouter:anthropic/test";
+    assert!(handle.state.lock().task.capabilities.usage_limits);
+    handle.state.lock().task.model = Some(selected.into());
+    assert!(mgr.usage_limits("hermes").is_empty());
+    mgr.refresh_usage_limits(&t.id).await.unwrap();
+    assert!(events.lock().iter().any(|e| matches!(e,
+        AgentEvent::Limits{provider,task:Some(id),model:Some(model),limits,plan:Some(plan)}
+        if provider=="hermes" && id==&t.id && model==selected && plan=="pro" && limits[0].used_percent==25.
+    )));
+    assert!(mgr.usage_limits("hermes").is_empty(), "a model-scoped report stays out of the provider's limits");
+    events.lock().clear();
+    mgr.clear_usage_limits("hermes");
+    assert!(events.lock().iter().any(|e| matches!(e,
+        AgentEvent::Limits{provider,task:None,limits,..} if provider=="hermes" && limits.is_empty()
+    )));
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
+    mgr.shutdown();
 }
