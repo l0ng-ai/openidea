@@ -322,7 +322,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },
       { label: "Inspect", icon: "info", run: () => showDetail("inspect") },
       { label: "Create Terminal", icon: "terminal", disabled: !running, run: () => execShell(t) },
-      { label: "Create Terminal as Root", disabled: !running, run: () => execShell(t, true) },
+      { label: "Create Terminal as Root", icon: "terminal", disabled: !running, run: () => execShell(t, true) },
       { kind: "separator" },
       { label: "Copy Container ID", icon: "copy", run: () => copy(n.container.id) },
       { label: "Copy Image Name", run: () => copy(n.container.image) },
