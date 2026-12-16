@@ -4,6 +4,7 @@ import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOn
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { DIFF_REVIEW_KIND } from "@/workbench/review/diffSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
@@ -186,8 +187,19 @@ export function diffInputAtCaret(input: EditorInput): EditorInput {
   return { ...input, data: { ...data, line: caret.line, col: caret.col, lineSide: caret.side } };
 }
 
+// Review sessions are bound to the opening window and released on last close.
+export function isReviewDiff(data: DiffData) {
+  return data.context?.kind === DIFF_REVIEW_KIND;
+}
+
 export function diffInput(data: DiffData): EditorInput {
-  return { kind: DIFF_KIND, key: diffKey(data), path: data.path, data };
+  return {
+    kind: DIFF_KIND,
+    key: diffKey(data),
+    path: data.path,
+    data,
+    ...(isReviewDiff(data) && { skipReopen: true }),
+  };
 }
 
 /** `items` as a chain: each entry knows its siblings. */

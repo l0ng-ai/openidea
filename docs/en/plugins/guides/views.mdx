@@ -511,6 +511,23 @@ A Markdown tab (`language` `markdown`, or a `file_name` ending in `.md`) has the
 Editor and Preview, Preview Only) and opens on the rendered preview when it is read-only, such as a merge request's
 description. Web links in the preview open in the browser.
 
+### Inline review in a diff
+
+API 1.24 adds `host::open_review_diff(&file_diff, key, path, &review)`. Pass a
+revision key and a `DiffReview` snapshot with thread IDs, sides, zero-based inclusive
+line ranges and permissions. Handle `event.diff_review_action()` in the opening
+plugin. Each comment, reply or resolution returns the key, path and a request ID.
+Call `host::reply_diff_review(&request_id, Ok(&snapshot))` with the full updated
+review, or pass `Err("message")` to keep the draft. Ordinary diffs stay read-only.
+
+When activating a file in a change review tree, call this once in place of
+`change_review::open_diff`. **Select Opened File** then locates the comparison
+in its originating tree. A review opened outside that activation stands alone.
+
+A review belongs to its project window. Splits share drafts and keep the plugin
+instance active until the last tab closes. To revisit a closed review, open it
+again from the plugin. Moving a review to a separate diff window is unavailable.
+
 ## Decorations
 
 Decorations (API 1.4, WIT `decorations.wit`) annotate editors and the Project tree. They

@@ -298,7 +298,7 @@ impl PluginHost {
         self.post_owned_event(plugin, client, WorkbenchEvent::ContentTabAction(action));
         Ok(())
     }
-    fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
+    pub(super) fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
         if self.shared.client_closed(client) {
             return;
         }
