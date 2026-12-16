@@ -444,8 +444,9 @@ fn classpaths(
             }
         }
     }
-    // Maven's runtime scope leaves system-scope dependencies out; its other scopes have them.
-    if scope == "runtime" {
+    // Maven's runtime scope leaves system-scope dependencies out; its other scopes have them
+    // (the compile probe above already added them).
+    if scope == "runtime" && !provided {
         let needs_maven = |target: &SingleFileTarget| {
             model
                 .maven
