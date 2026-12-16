@@ -331,10 +331,15 @@ export function ConsoleView({
   const innerRef = useRef<HTMLDivElement>(null);
   // Pause Output: the output so far stays on screen while the process keeps
   // writing; resuming shows everything that arrived meanwhile.
-  const [paused, setPaused] = useState<readonly ConsoleLine[] | null>(null);
+  const [, setPauseChanged] = useState(0);
+  const paused = model.paused;
   const lines = paused ?? model.lines;
+  const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
+    model.paused = snapshot;
+    setPauseChanged((n) => n + 1);
+  };
   const togglePaused = () =>
-    setPaused((p) => (p ? null : model.lines.map((l, i, all) => (i === all.length - 1 ? copyLine(l) : l))));
+    setPaused(model.paused ? null : model.lines.map((l, i, all) => (i === all.length - 1 ? copyLine(l) : l)));
   const patterns = useWorkflowSettings((s) => s.console.foldPatterns);
   const logColors = useWorkflowSettings((s) => s.console.logColors);
   const consoleRules = compileConsoleRules(useConsoleRules((s) => s.providers));

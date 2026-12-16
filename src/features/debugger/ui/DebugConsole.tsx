@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,9 +10,10 @@ import {
   type MouseEvent,
 } from "react";
 import clsx from "clsx";
-import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import type { Range } from "@tanstack/react-virtual";
 import { isImeKey } from "@/platform/ime";
 import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
+import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { EmptyState, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
@@ -55,11 +57,6 @@ import styles from "./DebugToolWindow.module.css";
 import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 
 // Keep the native field mounted (including its selection and IME composition) while scrolling.
-function includePrompt(range: Range) {
-  const rows = defaultRangeExtractor(range);
-  if (rows.at(-1) !== range.count - 1) rows.push(range.count - 1);
-  return rows;
-}
 
 const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
@@ -221,10 +218,22 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
 
+  // As in the Run console: a selection keeps its rows mounted and stops following new output, so
+  // scrolling or output arriving doesn't carry it away (#10666).
+  const { rangeExtractor: keepSelection } = useConsoleSelection(scroller, () => setFollow(false));
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const rows = keepSelection(range);
+      // The program input sits on the last row: keep it mounted so it holds focus and typed text.
+      if (program && rows.at(-1) !== range.count - 1) rows.push(range.count - 1);
+      return rows;
+    },
+    [keepSelection, program],
+  );
   const virtualizer = useConsoleVirtualizer({
     following: () => follow,
     count: rowCount,
-    ...(program && { rangeExtractor: includePrompt }),
+    rangeExtractor,
     getScrollElement: () => scroller.current,
     estimateSize: () => rowHeight,
     overscan: 30,
@@ -552,7 +561,11 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
           }}
           onClick={(e) => {
             if (!program || e.defaultPrevented || e.detail > 1 || selectedOutput()) return;
-            prompt.current?.focus();
+            // Only a click on the prompt's row or on blank space goes to the input. A click in the
+            // output above leaves it where it is, so it doesn't jump to the end (#10666).
+            const row = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-index]") : null;
+            if (row && Number(row.dataset.index) !== rowCount - 1) return;
+            prompt.current?.focus({ preventScroll: true });
           }}
           onContextMenu={(e) => {
             if (e.target !== prompt.current) onContextMenu(e);

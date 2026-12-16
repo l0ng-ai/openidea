@@ -247,7 +247,7 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
     run_paths_env(root, args, paths, None, &[])
 }
 
-const RESTRICTED_CONFIG: [&str; 8] = [
+const RESTRICTED_CONFIG: [&str; 9] = [
     "core.fsmonitor=false",
     "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
@@ -258,6 +258,7 @@ const RESTRICTED_CONFIG: [&str; 8] = [
     "core.attributesFile=",
     "submodule.recurse=false",
     "log.showSignature=false",
+    "safe.bareRepository=explicit",
 ];
 
 /// The keys that name a signature verifier; `gpg.openpgp.program` is an alias of `gpg.program`.
@@ -293,7 +294,7 @@ fn restrict_repository_programs(cmd: &mut Command) {
         setting.push(no_program());
         cmd.arg("-c").arg(setting);
     }
-    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
+    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0");
 }
 
 /// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
