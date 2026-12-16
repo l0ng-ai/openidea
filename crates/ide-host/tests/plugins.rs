@@ -8012,7 +8012,7 @@ fn a_plugin_command_opens_a_diff_in_its_window() {
     assert!(eventually(|| {
         f.events.lock().iter().any(|(client, event)| {
             client.as_deref() == Some("main")
-                && matches!(event, PluginEvent::OpenDiff { plugin_id, diff, file_name }
+                && matches!(event, PluginEvent::OpenDiff { plugin_id, diff, file_name, .. }
                     if plugin_id == "execution"
                         && diff.left.as_deref() == Some("before\n")
                         && diff.right.as_deref() == Some("after\n")

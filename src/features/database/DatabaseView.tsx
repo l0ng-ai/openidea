@@ -6,6 +6,7 @@
  * source to open its query console.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { DbDatabases, DbTableDetails } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -178,7 +179,27 @@ export function DatabaseView() {
   const t = useTx();
   const locale = useI18n((s) => s.locale);
   const sizeFormat = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
-  const st = useDatabase();
+  // Only what the tree shows: query output, results and executions change on every streamed row.
+  const st = useDatabase(
+    useShallow((s) => ({
+      sources: s.sources,
+      folders: s.folders,
+      loaded: s.loaded,
+      foldersLoaded: s.foldersLoaded,
+      connected: s.connected,
+      databases: s.databases,
+      schemas: s.schemas,
+      tables: s.tables,
+      tableSizes: s.tableSizes,
+      details: s.details,
+      objects: s.objects,
+      separateProceduresAndFunctions: s.separateProceduresAndFunctions,
+      showTableComments: s.showTableComments,
+      showTableSizes: s.showTableSizes,
+      treeExpanded: s.treeExpanded,
+      treeReveal: s.treeReveal,
+    })),
+  );
   const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
   const tree = useRef<TreeHandle>(null);
   const treeHost = useRef<HTMLDivElement>(null);

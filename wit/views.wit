@@ -194,6 +194,10 @@ interface views {
     /// and deleted files, instead of next to an empty text. Both sides none is
     /// `invalid`.
     open-file-diff: func(diff: file-diff, file-name: option<string>) -> result<_, error>;
+    /// `open-file-diff` with the viewer scrolled to zero-based `line` of `side`
+    /// (API 1.24), as a review plugin does for a comment on that line. A line past
+    /// the end of that side shows its last line.
+    open-file-diff-at: func(diff: file-diff, file-name: option<string>, line: u32, side: review-side) -> result<_, error>;
     /// Opens the IDE's comparison of two commits (API 1.21): a tab of the Compare
     /// tool window with the changed-file tree, as Compare Versions in the Git Log.
     /// From a command or event of a trusted project window; requires `vcs.read`.

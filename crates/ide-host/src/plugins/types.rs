@@ -278,7 +278,14 @@ pub enum PluginEvent {
     ContentTabReply { plugin_id: String, request_id: String, reply: ide_plugin::ContentTabReply },
     /// Open two texts in this window's diff viewer.
     #[serde(rename_all = "camelCase")]
-    OpenDiff { plugin_id: String, diff: ide_plugin::FileDiff, file_name: Option<String> },
+    OpenDiff {
+        plugin_id: String,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        /// The line the viewer scrolls to (`open-file-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
+    },
     #[serde(rename_all = "camelCase")]
     OpenReviewDiff {
         plugin_id: String,

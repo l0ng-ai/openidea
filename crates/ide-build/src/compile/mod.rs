@@ -40,7 +40,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Diagnostics source of build messages in the Problems view and the editor.
 pub const DIAGNOSTICS_SOURCE: &str = "build";
@@ -948,6 +949,45 @@ fn progress_of(line: &str) -> Option<(String, Option<f32>)> {
     None
 }
 
+/// One build at a time per project root. Two overlapping starts of the same
+/// project (e.g. duplicate analyzer generations of one server, #10362) each
+/// spawn a compile against the same `target/classes`, and the two processes
+/// clear and overwrite each other's output. The later build waits here for its
+/// turn instead of racing the one already running.
+static BUILD_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn build_slot(root: &Path) -> Arc<Mutex<()>> {
+    let map = BUILD_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Arc::clone(map.lock().unwrap().entry(key).or_default())
+}
+
+/// Waits for the project root's build turn. A cancelled build gives the turn
+/// up without taking it; a poisoned slot (a build panicked mid-step) still
+/// hands out the lock so later builds are not wedged forever.
+fn acquire_build_turn<'a>(
+    slot: &'a Mutex<()>,
+    cancel: &'a CancellationToken,
+    on_wait: impl FnOnce(),
+) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    let mut on_wait = Some(on_wait);
+    loop {
+        match slot.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                if let Some(said) = on_wait.take() {
+                    said();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+        }
+    }
+}
+
 /// Runs `plan`, streaming console output, messages and progress to `on_event`.
 /// Returns `cancelled` when `cancel` fires (the processes are killed).
 pub fn run(
@@ -956,6 +996,13 @@ pub fn run(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, || {
+        on_event(BuildEvent::Progress {
+            message: "Waiting for the running build of this project".into(),
+            fraction: None,
+        })
+    })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
     let paths = PathMap::new(root);
@@ -2366,6 +2413,74 @@ mod tests {
             steps: vec![BuildStep::new("sh", &["-c", "sleep 5"], &root, Format::Go)],
         };
         assert_eq!(run(&root, &slow, &cancel, &|_| {}).err().unwrap().kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_root_wait_for_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        // The duplicate start of the same project must not compile over the
+        // running build's outputs; it waits for the turn.
+        let quick = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let waiting = std::sync::atomic::AtomicBool::new(false);
+        let res = run(&root, &quick, &CancellationToken::new(), &|e| {
+            if matches!(e, BuildEvent::Progress { ref message, .. } if message.starts_with("Waiting for the running build")) {
+                waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(res.success);
+        assert!(waiting.load(std::sync::atomic::Ordering::Relaxed), "the waiting build says why it has not started");
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(450), "the second build waited for the first, took {waited:?}");
+        holder.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_duplicate_build_gives_up_the_turn_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let plan = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let error = run(&root, &plan, &cancel, &|_| {}).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_millis(450), "cancelled without waiting: {:?}", started.elapsed());
+        holder.join().unwrap();
     }
 
     mod parking_lot_free {

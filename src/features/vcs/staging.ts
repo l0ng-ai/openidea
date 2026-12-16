@@ -92,6 +92,58 @@ export function unstagingPaths(files: readonly FileStatus[]): string[] {
   ];
 }
 
+export type StagingDropSide = "staged" | "unstaged";
+
+export interface StagingDropPlan {
+  side: StagingDropSide;
+  /** Number of distinct files affected (for the operation title). */
+  count: number;
+  /** Absolute paths passed to `vcsStage` or `vcsUnstage` (includes rename origins). */
+  paths: string[];
+}
+
+/**
+ * Files of a drag from the Changes tree that dropping onto `Staged Changes` or
+ * `Unstaged Changes` would stage or unstage, or `null` when the drop is a no-op
+ * (for example, every dragged file already belongs to `target`, is conflicted,
+ * or belongs to a repository without a Git index).
+ */
+export function stagingDropPlan(
+  nodes: readonly ChangeNode[],
+  target: StagingDropSide,
+  status?: readonly FileStatus[],
+  indexed: (path: string) => boolean = hasIndex,
+): StagingDropPlan | null {
+  const liveByPath = status ? new Map(status.map((file) => [stripSlash(file.path), file])) : null;
+  const matchingNodes =
+    target === "staged"
+      ? nodes.filter((node) => node.group === "unstaged" || node.group === "unversioned")
+      : nodes.filter((node) => node.group === "staged");
+  const files: FileStatus[] = [];
+  const seen = new Set<string>();
+  for (const raw of filesOf(matchingNodes)) {
+    const key = stripSlash(raw.path);
+    if (seen.has(key)) continue;
+    const file = liveByPath ? liveByPath.get(key) : raw;
+    if (!file || !indexed(file.path)) continue;
+    const side = target === "staged" ? file.unstaged : file.staged;
+    if (!side || side === "conflicted" || side === "ignored") continue;
+    seen.add(key);
+    files.push(file);
+  }
+  if (!files.length) return null;
+  if (target === "unstaged") {
+    return { side: "unstaged", count: files.length, paths: unstagingPaths(files) };
+  }
+  const paths = new Set<string>();
+  for (const file of files) {
+    paths.add(stripSlash(file.path));
+    const from = file.unstaged === "renamed" ? renamedFromPath(file) : null;
+    if (from) paths.add(from);
+  }
+  return { side: "staged", count: files.length, paths: [...paths] };
+}
+
 export function bulkStagePaths(status: readonly FileStatus[], includeUntracked: boolean): string[] {
   const paths = new Set<string>();
   for (const file of status) {

@@ -253,8 +253,18 @@ export function openPluginReviewDiff(
   });
 }
 
-export function openPluginDiff(diff: ContentTabDiff, name: string, title: string) {
-  void executeAction("vcs.openDiff", pluginDiffData(diff, name, title));
+/** Where a plugin's diff opens scrolled to (`open-file-diff-at`): a zero-based line of one side. */
+export interface PluginDiffPosition {
+  line: number;
+  side: "left" | "right";
+}
+
+export function openPluginDiff(diff: ContentTabDiff, name: string, title: string, at?: PluginDiffPosition) {
+  const data = pluginDiffData(diff, name, title);
+  if (!at) return void executeAction("vcs.openDiff", data);
+  // A line past the end of that side shows its last line.
+  const lines = (diff[at.side] ?? "").split("\n").length;
+  void executeAction("vcs.openDiff", { ...data, line: Math.min(at.line, lines - 1), lineSide: at.side });
 }
 
 /** `open-diff` from a plugin web view, or the `views.open-diff` host call. */
@@ -273,7 +283,12 @@ export function openPluginDiffRequest(value: object, length: number) {
     title: m.title,
   });
   if (!diff) throw new Error(tx("Invalid content editor configuration"));
-  openPluginDiff(diff, fileName ?? diff.title ?? "", fileName ?? tx("Diff"));
+  const at = m.at as Partial<PluginDiffPosition> | undefined;
+  const position =
+    at && Number.isInteger(at.line) && at.line! >= 0 && (at.side === "left" || at.side === "right")
+      ? { line: at.line!, side: at.side }
+      : undefined;
+  openPluginDiff(diff, fileName ?? diff.title ?? "", fileName ?? tx("Diff"), position);
 }
 
 export function handleContentTabReplyText(pluginId: string, rawText: string): boolean {
