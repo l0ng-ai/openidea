@@ -9,6 +9,7 @@ import type {
   AutomationSnapshot_Serialize,
 } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { disableRemote, enableRemote } from "@/platform/remote";
 import { closeSettings, openSettings, useSettingsDialog } from "@/features/settings/model/staging";
 import feedbackStyles from "@/ui/Feedback.module.css";
 import { maybeEditorService, provideEditorService, type EditorService } from "@/workbench/contributions";
@@ -1289,6 +1290,35 @@ describe("Agent Automations model & UI", () => {
     } finally {
       if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidth);
       else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
+
+  it("refreshes automations when switching remote transports on the same project root", async () => {
+    useProject.setState({
+      project: { name: "repo", root: "/repo", trusted: true, workspace: null } as never,
+    });
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/repo",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    const { backend } = makeMockBackend();
+    try {
+      render(<AutomationsEditor backend={backend} />);
+      await waitFor(() => expect(backend.snapshot).toHaveBeenCalledTimes(1));
+
+      enableRemote({
+        target: { kind: "iroh", host: "peer-1" },
+        root: "/repo",
+        host: "devbox",
+        os: "linux",
+        commands: [],
+      });
+      await waitFor(() => expect(backend.snapshot).toHaveBeenCalledTimes(2));
+    } finally {
+      disableRemote();
     }
   });
 });

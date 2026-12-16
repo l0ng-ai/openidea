@@ -8,6 +8,7 @@ import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { projectLocation, useRemote } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -144,6 +145,8 @@ export function activate(): () => void {
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
     void refreshAutomations();
   };
+  let prevLocation = projectLocation(useProject.getState().project?.root);
+  let prevSession = useRemote.getState().session;
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
@@ -190,12 +193,23 @@ export function activate(): () => void {
         ])
       : () => {},
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root && useAutomations.getState().promptEditor !== "inline") {
-        closeAutomationDialog();
+      if (s.project !== prev.project) {
+        const nextLocation = projectLocation(s.project?.root);
+        const nextSession = useRemote.getState().session;
+        const locationChanged = nextLocation !== prevLocation;
+        const sessionChanged = nextSession !== prevSession;
+        prevLocation = nextLocation;
+        prevSession = nextSession;
+        if (locationChanged && useAutomations.getState().promptEditor !== "inline") {
+          closeAutomationDialog();
+        }
+        if (locationChanged || sessionChanged || s.project?.trusted !== prev.project?.trusted) {
+          sync(s.project?.root);
+          return;
+        }
       }
-      if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) sync(s.project?.root);
       // What new tasks start with comes from the agents' list.
-      else if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
+      if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
         void refreshProviders();
     }),
     registerToolWindow({
