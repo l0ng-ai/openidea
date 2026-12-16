@@ -3721,7 +3721,7 @@ export const commands = {
 	 *  New Workspace…: writes a workspace of `projects` named `name` at `path`. One that is already
 	 *  there is reported; with `replace` it gets the new name and projects unless a window has it.
 	 */
-	workspaceCreate: (path: string, name: string, projects: string[], replace: boolean) => typedError<WorkspaceCreated_Serialize, IdeError>(__TAURI_INVOKE("workspace_create", { path, name, projects, replace })),
+	workspaceCreate: (path: string, name: string, projects: string[], replace: boolean | null) => typedError<WorkspaceCreated_Serialize, IdeError>(__TAURI_INVOKE("workspace_create", { path, name, projects, replace })),
 	/**
 	 *  The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
 	 *  workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
@@ -22684,20 +22684,24 @@ export type Workspace = Workspace_Serialize | Workspace_Deserialize;
 export type WorkspaceCreated = WorkspaceCreated_Serialize | WorkspaceCreated_Deserialize;
 
 /**  How New Workspace… ended. */
-export type WorkspaceCreated_Deserialize = ({ kind: "created"; root: IpcPath }) & { open?: never; workspace?: never } | 
+export type WorkspaceCreated_Deserialize = 
 /**
  *  `workspace` is already stored there and was left as it is. `open`: a window has it, so it
  *  cannot be replaced.
  */
-{ kind: "exists"; root: IpcPath; workspace: Workspace_Deserialize; open: boolean };
+{ root: IpcPath; workspace: Workspace_Deserialize; open: boolean } | 
+/**  Keep the path result understood by older remote clients and returned by older hosts. */
+IpcPath;
 
 /**  How New Workspace… ended. */
-export type WorkspaceCreated_Serialize = ({ kind: "created"; root: IpcPath }) & { open?: never; workspace?: never } | 
+export type WorkspaceCreated_Serialize = 
 /**
  *  `workspace` is already stored there and was left as it is. `open`: a window has it, so it
  *  cannot be replaced.
  */
-{ kind: "exists"; root: IpcPath; workspace: Workspace_Serialize; open: boolean };
+{ root: IpcPath; workspace: Workspace_Serialize; open: boolean } | 
+/**  Keep the path result understood by older remote clients and returned by older hosts. */
+IpcPath;
 
 /**  Edits to many files, applied atomically from the user's point of view. */
 export type WorkspaceEdit = {

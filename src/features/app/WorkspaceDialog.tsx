@@ -32,7 +32,7 @@ export function WorkspaceDialogHost() {
 }
 
 /** Names the workspace that is already at the chosen location and asks what to do with it. */
-async function askExisting({ root, workspace, open }: Extract<WorkspaceCreated, { kind: "exists" }>) {
+async function askExisting({ root, workspace, open }: Exclude<WorkspaceCreated, string>) {
   const shown = workspace.projects.slice(0, MAX_NAMED_PROJECTS).map(basename).join(", ");
   const count = workspace.projects.length - MAX_NAMED_PROJECTS;
   const names = count > 0 ? tx`${shown} and ${count} more` : shown;
@@ -59,6 +59,8 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
   const workspace = mode === "manage" ? project?.workspace : null;
   const [name, setName] = useState(workspace?.name ?? "Workspace");
   const [path, setPath] = useState(workspace ? project!.root : project ? `${dirname(project.root)}/workspace` : "");
+  const locationRef = useRef<HTMLInputElement>(null);
+  const returnToLocation = useRef(false);
   const [projects, setProjects] = useState<string[]>(
     workspace?.projects ?? (project && !project.workspace ? [project.root] : []),
   );
@@ -94,6 +96,13 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
       live = false;
     };
   }, [mode, proposed]);
+  // The form stays disabled until the prompt closes and the save finishes.
+  useEffect(() => {
+    if (!busy && returnToLocation.current) {
+      returnToLocation.current = false;
+      locationRef.current?.focus();
+    }
+  }, [busy]);
   const disabled = busy || scanning;
   const add = (value: string) => {
     const path = value.trim();
@@ -161,7 +170,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
     replace = false,
   ): Promise<{ root: string; open: boolean } | null> => {
     const result = await call(commands.workspaceCreate(path.trim(), name.trim(), included, replace));
-    if (result.kind === "created") return { root: result.root, open: false };
+    if (typeof result === "string") return { root: result, open: false };
     const choice = await askExisting(result);
     if (choice === "open") return result;
     if (choice !== "replace" || !(await confirmAdded(included, result.workspace.projects))) return null;
@@ -175,7 +184,10 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
       const included = adding.trim() ? [...new Set([...projects, adding.trim()])] : projects;
       if (mode === "create") {
         const chosen = await createWorkspace(included);
-        if (!chosen) return;
+        if (!chosen) {
+          returnToLocation.current = true;
+          return;
+        }
         const { root, open } = chosen;
         // Created on this window's host: a remote window opens it there too.
         const remote = useRemote.getState().session;
@@ -305,6 +317,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
           <T>Location</T>
           <div className={styles.row}>
             <Input
+              ref={locationRef}
               aria-label="Workspace location"
               value={path}
               disabled={disabled || mode === "manage"}

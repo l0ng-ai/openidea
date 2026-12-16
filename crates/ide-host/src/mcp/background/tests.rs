@@ -811,7 +811,7 @@ async fn replacing_a_workspace_waits_for_the_open_of_it_under_way() {
         let (done, created) = std::sync::mpsc::channel();
         tokio::spawn(async move {
             // The test may have given up waiting.
-            let _ = done.send(workspace_create(&host, folder, "Shop".into(), projects, true).await);
+            let _ = done.send(workspace_create(&host, folder, "Shop".into(), projects, Some(true)).await);
         });
         let early = created.recv_timeout(A_MOMENT).ok();
         drop(warm_up);
@@ -823,7 +823,7 @@ async fn replacing_a_workspace_waits_for_the_open_of_it_under_way() {
             assert!(matches!(created, WorkspaceCreated::Exists { open: true, .. }), "{created:?}");
             old
         } else {
-            assert_eq!(created, WorkspaceCreated::Created { root: root.clone().into() });
+            assert_eq!(created, WorkspaceCreated::Created(root.clone().into()));
             new
         };
         assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, std::slice::from_ref(&kept));

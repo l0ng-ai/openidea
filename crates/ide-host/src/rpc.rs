@@ -33,9 +33,7 @@ use std::sync::{Arc, OnceLock};
 /// doesn't know the event would show stale output.
 /// 5: fuzzy-match `indices` of file, folder and symbol results are UTF-16 units; a client
 /// of another version would highlight the wrong characters of non-ASCII names.
-/// 6: `workspace_create` takes `replace` and reports a workspace that is already there instead
-/// of returning a path; a client of another version could not tell what happened.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const SESSION_REPLACED: &str = "session_replaced";
 /// What `openidea-server --attach` reports when another build's backend keeps the project
 /// (clients match it to offer stopping that backend).

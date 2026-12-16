@@ -376,7 +376,7 @@ fn create_workspace(
         project.invalidate_scans();
         refresh_workspace(project);
     }
-    Ok(WorkspaceCreated::Created { root: root.into() })
+    Ok(WorkspaceCreated::Created(root.into()))
 }
 
 /// The workspace stored in folder `root`. A project with attached projects, or a workspace file
@@ -818,18 +818,13 @@ pub async fn workspace_discover_projects(
 
 /// How New Workspace… ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(untagged)]
 pub enum WorkspaceCreated {
-    Created {
-        root: ide_core::IpcPath,
-    },
     /// `workspace` is already stored there and was left as it is. `open`: a window has it, so it
     /// cannot be replaced.
-    Exists {
-        root: ide_core::IpcPath,
-        workspace: ide_workspace::workspace::Workspace,
-        open: bool,
-    },
+    Exists { root: ide_core::IpcPath, workspace: ide_workspace::workspace::Workspace, open: bool },
+    /// Keep the path result understood by older remote clients and returned by older hosts.
+    Created(ide_core::IpcPath),
 }
 
 /// New Workspace…: writes a workspace of `projects` named `name` at `path`. One that is already
@@ -840,10 +835,18 @@ pub async fn workspace_create(
     path: PathBuf,
     name: String,
     projects: Vec<PathBuf>,
-    replace: bool,
+    replace: Option<bool>,
 ) -> IdeResult<WorkspaceCreated> {
     let h = host.clone();
-    host.blocking(move || create_workspace(&h, &path, &name, projects, replace)).await
+    host.blocking(move || {
+        let result = create_workspace(&h, &path, &name, projects, replace.unwrap_or(false))?;
+        // Clients that omit the argument expect an error for an existing workspace.
+        if replace.is_none() && matches!(result, WorkspaceCreated::Exists { .. }) {
+            return Err(ide_core::IdeError::invalid("This folder already contains a workspace"));
+        }
+        Ok(result)
+    })
+    .await
 }
 
 /// Manage Workspace: renames the window's workspace and sets its projects.

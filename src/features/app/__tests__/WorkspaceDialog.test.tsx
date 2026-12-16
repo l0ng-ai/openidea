@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { choosePaths } from "@/platform/choosePath";
 import { commands, type ProjectDiscovery } from "@/platform/ipc";
 import { provideProjectTrustPrompt } from "@/platform/projectTrust";
@@ -30,7 +31,7 @@ beforeEach(() => {
   useProject.setState({ project: null, settings: null, lightEdit: false });
 });
 
-const created = (root: string) => ({ status: "ok" as const, data: { kind: "created" as const, root } });
+const created = (root: string) => ({ status: "ok" as const, data: root });
 const discovered = (path: string, root: string) => ({ path, root, relative_path: path.slice(root.length + 1) });
 
 it.each(["create", "manage"] as const)(
@@ -253,7 +254,7 @@ it.each(["restricted", "cancelled"])("retains Manage Workspace when project trus
 
 const existing = (open = false, projects = ["/work/storefront", "/work/billing"]) => ({
   status: "ok" as const,
-  data: { kind: "exists" as const, root: "/work/shop", workspace: { version: 1, name: "Shop", projects }, open },
+  data: { root: "/work/shop", workspace: { version: 1, name: "Shop", projects }, open },
 });
 
 /** New Workspace filled in for a folder that already has one, with Create pressed. */
@@ -319,6 +320,24 @@ it("keeps the existing workspace when a project it would gain is restricted", as
   expect(await screen.findByRole("alert")).toHaveTextContent("Cannot attach /work/notifications");
   expect(create).toHaveBeenCalledTimes(1);
   expect(openProjectWithPolicy).not.toHaveBeenCalled();
+});
+
+it("reaches all choices by keyboard and returns to the location on Escape", async () => {
+  vi.spyOn(commands, "workspaceCreate").mockResolvedValue(existing());
+  const user = userEvent.setup();
+  const question = await createOverExisting();
+  const button = (name: string) => within(question).getByRole("button", { name });
+  expect(button("Open Existing")).toHaveFocus();
+  const visited = new Set<Element | null>();
+  for (let i = 0; i < 5; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- each Tab starts at the previous focus
+    await user.tab();
+    visited.add(document.activeElement);
+  }
+  expect(visited.has(button("Replace"))).toBe(true);
+  expect(visited.has(button("Cancel"))).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.getByLabelText("Workspace location")).toHaveFocus());
 });
 
 it("returns to the filled form when the question is cancelled", async () => {

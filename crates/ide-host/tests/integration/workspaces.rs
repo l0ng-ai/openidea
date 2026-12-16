@@ -551,6 +551,20 @@ async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attache
     assert_eq!(Workspace::load(&primary).unwrap().unwrap().projects, [primary, moved_to]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_create_without_replace_keeps_the_protocol_five_path_or_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("shop");
+    let legacy = || ops::project::workspace_create(&host, root.clone(), "Shop".into(), vec![], None);
+    let result = legacy().await.unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), serde_json::to_value(ide_core::IpcPath(root.clone())).unwrap());
+    assert_eq!(legacy().await.unwrap_err().message, "This folder already contains a workspace");
+    let exists = create(&host, &root, "Shop", &[], false).await.unwrap();
+    assert_eq!(serde_json::to_value(exists).unwrap()["workspace"]["name"], "Shop");
+}
+
 /// Creates at `path` with the New Workspace command.
 async fn create(
     host: &Arc<Host>,
@@ -560,7 +574,7 @@ async fn create(
     replace: bool,
 ) -> ide_core::IdeResult<WorkspaceCreated> {
     let projects = projects.iter().map(|p| p.to_path_buf()).collect();
-    ops::project::workspace_create(host, path.to_path_buf(), name.into(), projects, replace).await
+    ops::project::workspace_create(host, path.to_path_buf(), name.into(), projects, Some(replace)).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -577,7 +591,7 @@ async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() 
     let file = root.join(ide_workspace::workspace::FILE);
 
     let created = create(&host, &root, "Shop", &[&storefront, &billing], false).await.unwrap();
-    assert_eq!(created, WorkspaceCreated::Created { root: root.clone().into() });
+    assert_eq!(created, WorkspaceCreated::Created(root.clone().into()));
     let stored = std::fs::read(&file).unwrap();
     let workspace = Workspace::load(&root).unwrap().unwrap();
 
@@ -594,7 +608,7 @@ async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() 
     host.close_project("main");
 
     let replaced = create(&host, &root, "Other", &[&storefront, &notifications], true).await.unwrap();
-    assert_eq!(replaced, WorkspaceCreated::Created { root: root.clone().into() });
+    assert_eq!(replaced, WorkspaceCreated::Created(root.clone().into()));
     let workspace = Workspace::load(&root).unwrap().unwrap();
     assert_eq!((workspace.name.as_str(), workspace.projects), ("Other", vec![storefront, notifications]));
     assert!(billing.is_dir());
@@ -653,7 +667,7 @@ async fn a_workspace_held_without_a_window_is_replaced_and_refreshed() {
     assert_eq!(indexed(&old), [true]);
 
     let created = create(&host, &root, "W", &[&new], true).await.unwrap();
-    assert_eq!(created, WorkspaceCreated::Created { root: root.into() });
+    assert_eq!(created, WorkspaceCreated::Created(root.into()));
     assert_eq!(indexed(&new), [true]);
     host.close_project(&held);
 }
