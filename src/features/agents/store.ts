@@ -110,7 +110,7 @@ import {
   type SessionLocation,
   type StashedPrompt,
 } from "./storePersistence";
-import { sessionLocation, useAgents, type AgentsState } from "./storeState";
+import { limitKey, sessionLocation, useAgents, type AgentsState } from "./storeState";
 
 export {
   HOME,
@@ -1025,6 +1025,8 @@ export function disconnect() {
   resetAllAgentFontZoom();
   resetSwarms();
   useAgents.setState({
+    limits: new Map(),
+    limitInfo: new Map(),
     loaded: false,
     error: null,
     tasks: new Map(),
@@ -1157,9 +1159,21 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "limits": {
-      useAgents.setState({
-        limits: new Map(s.limits).set(e.provider, e.limits),
-      });
+      const limits = new Map(s.limits);
+      const limitInfo = new Map(s.limitInfo);
+      const key = limitKey(e.provider, e.task, e.model);
+      if (e.limits.length) {
+        limits.set(key, e.limits);
+        limitInfo.set(key, { plan: e.plan, updated: Date.now() });
+      } else {
+        for (const id of limits.keys()) {
+          if (id === key || (!e.task && id.startsWith(e.provider + "\0"))) {
+            limits.delete(id);
+            limitInfo.delete(id);
+          }
+        }
+      }
+      useAgents.setState({ limits, limitInfo });
       break;
     }
     case "entry": {

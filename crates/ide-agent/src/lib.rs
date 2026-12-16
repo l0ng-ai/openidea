@@ -33,6 +33,7 @@ mod node_runtime;
 pub mod observability;
 pub mod plugins;
 mod provider;
+mod quota;
 pub mod registry;
 pub mod security;
 mod shell;
@@ -361,8 +362,12 @@ type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Cond
 
 #[derive(Default)]
 struct ProviderLimits {
+    revision: u64,
+    last_read: Option<std::time::Instant>,
     generation: u64,
     windows: Vec<AgentLimit>,
+    /// Task/model-scoped reports were sent; clearing must reach them too.
+    scoped: bool,
 }
 
 struct Shared {
@@ -481,20 +486,93 @@ impl Shared {
         self.limits.read().get(provider).map_or(0, |p| p.generation)
     }
 
-    fn record_limits(&self, provider: String, limits: Vec<AgentLimit>, generation: u64) {
+    async fn read_limits(&self, live: &Live, scope: Option<(&str, Option<&str>)>) -> IdeResult<()> {
+        let revision = {
+            let mut cache = self.limits.write();
+            let entry = cache.entry(live.provider.clone()).or_default();
+            if entry.generation != live.limits_generation
+                || (scope.is_none() && entry.last_read.is_some_and(|t| t.elapsed() < Duration::from_secs(300)))
+            {
+                return Ok(());
+            }
+            entry.last_read = Some(std::time::Instant::now());
+            entry.revision
+        };
+        let request = async {
+            match live.quota.as_deref()? {
+                quota::Source::Native => live
+                    .peer
+                    .request::<_, Value>("_openidea/usage_limits", json!({"sessionId":live.session}), None)
+                    .await
+                    .ok(),
+                source => source.read(scope?.1).await,
+            }
+        };
+        let update = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .ok()
+            .flatten()
+            .filter(|u| u["limits"].as_array().is_some_and(|v| !v.is_empty()))
+            .ok_or_else(|| IdeError::unavailable("usage limits unavailable"))?;
+        let scope = scope.filter(|_| !matches!(live.quota.as_deref(), Some(quota::Source::Native)));
+        // Reads from different task/model pairs may complete independently.
+        self.record_limits(
+            live.provider.clone(),
+            &update,
+            live.limits_generation,
+            scope.is_none().then_some(revision),
+            scope,
+        );
+        Ok(())
+    }
+
+    fn record_limits(
+        &self,
+        provider: String,
+        update: &Value,
+        generation: u64,
+        revision: Option<u64>,
+        scope: Option<(&str, Option<&str>)>,
+    ) {
+        let mut limits = config::limits_of(update);
         let changed = {
             let mut cache = self.limits.write();
             let entry = cache.entry(provider.clone()).or_default();
-            if entry.generation != generation {
+            // A notification received during an account read wins over that older response.
+            if entry.generation != generation || revision.is_some_and(|r| r != entry.revision) {
                 return;
             }
-            let changed = entry.windows != limits;
-            if changed {
-                entry.windows.clone_from(&limits);
+            // A task/model-scoped read may come from another account than the provider's
+            // shared report: only that task hears of it.
+            if scope.is_some() {
+                entry.scoped = true;
+                false
+            } else {
+                entry.revision += 1;
+                if update["partial"] == true {
+                    for old in &entry.windows {
+                        if let Some(next) = limits.iter_mut().find(|w| w.window == old.window) {
+                            next.resets_ms = next.resets_ms.or(old.resets_ms.filter(|t| *t > now_ms()));
+                        } else if old.resets_ms.is_none_or(|t| t > now_ms()) {
+                            limits.push(old.clone());
+                        }
+                    }
+                }
+                let changed = entry.windows != limits;
+                if changed {
+                    entry.windows.clone_from(&limits);
+                }
+                changed
             }
-            changed
         };
-        self.emit(AgentEvent::Limits { provider: provider.clone(), limits });
+        let plan = update["plan"].as_str().map(str::to_owned);
+        self.emit(AgentEvent::Limits {
+            provider: provider.clone(),
+            limits,
+            plan,
+            task: scope.map(|(task, _)| task.to_owned()),
+            model: scope.and_then(|(_, model)| model.map(str::to_owned)),
+        });
         if changed && let Some(hook) = self.limits_changed_hook.read().clone() {
             hook(&provider);
         }
@@ -511,14 +589,23 @@ impl Shared {
             if generation.is_some_and(|g| g != entry.generation) {
                 return false;
             }
-            entry.generation += 1;
-            !std::mem::take(&mut entry.windows).is_empty()
+            let generation = entry.generation + 1;
+            let old = std::mem::replace(entry, ProviderLimits { generation, ..Default::default() });
+            (!old.windows.is_empty(), old.scoped)
         };
-        if removed {
-            self.emit(AgentEvent::Limits { provider: provider.to_owned(), limits: Vec::new() });
-            if let Some(hook) = self.limits_changed_hook.read().clone() {
-                hook(provider);
-            }
+        if removed.0 || removed.1 {
+            self.emit(AgentEvent::Limits {
+                provider: provider.to_owned(),
+                limits: Vec::new(),
+                plan: None,
+                task: None,
+                model: None,
+            });
+        }
+        if removed.0
+            && let Some(hook) = self.limits_changed_hook.read().clone()
+        {
+            hook(provider);
         }
         true
     }
@@ -1239,6 +1326,8 @@ impl Drop for McpSessionNonceGuard {
 /// A running agent and its session.
 #[derive(Clone)]
 struct Live {
+    quota: Option<Arc<quota::Source>>,
+    limits_generation: u64,
     provider: String,
     driver: provider::Driver,
     sign_in_message: String,
@@ -1580,7 +1669,13 @@ impl AgentManager {
 
     /// Replaces the cached usage-limit windows for `provider`, notifying listeners when they change.
     pub fn set_usage_limits(&self, provider: &str, limits: Vec<AgentLimit>) {
-        self.shared.record_limits(provider.to_owned(), limits, self.shared.limits_generation(provider));
+        self.shared.record_limits(
+            provider.to_owned(),
+            &json!({"limits": limits}),
+            self.shared.limits_generation(provider),
+            None,
+            None,
+        );
     }
 
     /// Clears cached usage-limit windows for `provider`, notifying listeners when any were cached.
@@ -4045,6 +4140,23 @@ impl AgentManager {
             auto_resumed,
             interrupted: remaining,
         }
+    }
+
+    /// Refresh limits for a connected agent without opening a session or sending a prompt.
+    pub async fn refresh_usage_limits(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let live = task
+            .live
+            .lock()
+            .clone()
+            .filter(|l| {
+                l.quota.is_some()
+                    && !l.peer.is_closed()
+                    && l.limits_generation == self.shared.limits_generation(&l.provider)
+            })
+            .ok_or_else(|| IdeError::unavailable("no connected agent"))?;
+        let model = task.state.lock().task.model.clone();
+        self.shared.read_limits(&live, Some((id, model.as_deref()))).await
     }
 
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
@@ -7933,6 +8045,13 @@ impl Task {
             *slot = Some(live.clone());
         }
         *self.connecting_peer.lock() = None;
+        if matches!(live.quota.as_deref(), Some(quota::Source::Native)) && !self.state.lock().ephemeral {
+            let shared = self.shared.clone();
+            let connected = live.clone();
+            self.shared.runtime.spawn(async move {
+                let _ = shared.read_limits(&connected, None).await;
+            });
+        }
         Ok(live)
     }
 
@@ -8056,7 +8175,9 @@ impl Task {
         }
         let sign_in_message = login_spec.sign_in_message(&init.auth_methods);
         let can_load = init.load_session();
-        let (capabilities, embedded) = capabilities_of(&init);
+        let (mut capabilities, embedded) = capabilities_of(&init);
+        let quota = quota::Source::for_session(login_spec, remote.is_some()).map(Arc::new);
+        capabilities.usage_limits = quota.is_some();
         let (mcp_overrides, project_root) = {
             let s = self.state.lock();
             (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
@@ -8563,6 +8684,8 @@ impl Task {
         self.emit_task();
         stop_on_err.hand_off();
         Ok(Live {
+            quota,
+            limits_generation: client.limits_generation,
             provider: provider_id.to_owned(),
             driver: spec.driver,
             sign_in_message,
@@ -8734,7 +8857,7 @@ impl Task {
                         self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
                     }
                 } else {
-                    self.shared.record_limits(provider, config::limits_of(update), limits_generation);
+                    self.shared.record_limits(provider, update, limits_generation, None, None);
                 }
             }
             return;
@@ -9878,6 +10001,7 @@ fn capabilities_of(init: &acp::Negotiated) -> (AgentCapabilities, bool) {
         steer: steer_method(init).is_some(),
         background_tasks: meta("/openidea/backgroundTasks"),
         context_usage: meta("/openidea/contextUsage"),
+        usage_limits: false,
     };
     (capabilities, init.prompt("embeddedContext"))
 }
