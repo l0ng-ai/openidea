@@ -13,10 +13,12 @@
 //! always one made after the last change; events that keep coming during a long burst (a rebase)
 //! keep starting one pass after another, each reading every open document once.
 
-use super::commands::{read_revision, revision_target};
+use super::commands::{RevisionTarget, read_revision, revision_target};
 use crate::Project;
 use ide_core::{DocId, EventSink, IdeEvent, IdeResult, SharedSink};
+use ide_workspace::documents::DocumentObserver;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 
 /// The refreshes of one project's revision documents.
@@ -34,6 +36,7 @@ struct Passes {
     requested: u64,
     /// A thread is refreshing; it starts another refresh while `requested` is ahead of it.
     running: bool,
+    moving: HashMap<DocId, Arc<RevisionTarget>>,
 }
 
 impl RevisionDocuments {
@@ -52,7 +55,8 @@ impl RevisionDocuments {
     }
 
     /// The project whose documents are refreshed; before this, refreshes find none.
-    pub(crate) fn bind(&self, project: &Arc<Project>) {
+    pub(crate) fn bind(self: &Arc<Self>, project: &Arc<Project>) {
+        project.documents.add_observer(self.clone());
         let _ = self.project.set(Arc::downgrade(project));
     }
 
@@ -69,12 +73,15 @@ impl RevisionDocuments {
         }
     }
 
-    /// Asks for a refresh and returns its number: the one that starts after this call is it or
-    /// a later one.
-    fn request(self: &Arc<Self>) -> u64 {
+    /// Returns the requested refresh number, or None when there are no moving documents.
+    fn request(self: &Arc<Self>) -> Option<u64> {
         let mut passes = self.passes.lock();
         passes.requested += 1;
         let number = passes.requested;
+        // Count even an idle change: a revision may still be opening from an earlier read.
+        if passes.moving.is_empty() {
+            return None;
+        }
         if !passes.running {
             passes.running = true;
             drop(passes);
@@ -82,12 +89,12 @@ impl RevisionDocuments {
             // Detached: the thread ends once no refresh is left to run.
             drop(self.runtime.spawn_blocking(move || this.run()));
         }
-        number
+        Some(number)
     }
 
     /// Refreshes the open revision documents now (the diff's Refresh) and waits for it.
     pub(crate) async fn refresh(self: &Arc<Self>) {
-        let number = self.request();
+        let Some(number) = self.request() else { return };
         let mut done = self.done.subscribe();
         // Fails only once the sender is dropped, and `self` holds it.
         let _ = done.wait_for(|finished| *finished >= number).await;
@@ -95,10 +102,14 @@ impl RevisionDocuments {
 
     fn run(&self) {
         loop {
-            let number = self.passes.lock().requested;
+            let (number, moving) = {
+                let passes = self.passes.lock();
+                (passes.requested, passes.moving.clone())
+            };
             if let Some(project) = self.project.get().and_then(Weak::upgrade) {
                 // A refresh that panics fails alone: the next request still gets one.
-                let refreshed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refresh_open(&project)));
+                let refreshed =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refresh_open(&project, moving)));
                 if refreshed.is_err() {
                     tracing::warn!(root = %project.root.display(), "refreshing revision documents panicked");
                 }
@@ -127,29 +138,39 @@ impl EventSink for Observed {
     }
 }
 
-fn refresh_open(project: &Project) {
-    for doc in project.documents.open_documents() {
+impl DocumentObserver for RevisionDocuments {
+    fn opened(&self, info: &ide_workspace::DocumentInfo) {
+        if let Some(uri) = info.uri.as_deref()
+            && uri.starts_with("git-revision:")
+            && let Ok(target) = revision_target(uri)
+            && !is_object_id(&target.revision)
+        {
+            self.passes.lock().moving.insert(info.id, Arc::new(target));
+        }
+    }
+
+    fn closed(&self, doc: DocId, path: &std::path::Path) {
+        if path.as_os_str().as_encoded_bytes().starts_with(b"git-revision:") {
+            self.passes.lock().moving.remove(&doc);
+        }
+    }
+}
+
+fn refresh_open(project: &Project, moving: HashMap<DocId, Arc<RevisionTarget>>) {
+    for (doc, target) in moving {
         if project.closed.is_cancelled() {
             return;
         }
-        let Ok(Some(uri)) = project.documents.virtual_uri(doc) else { continue };
-        if !uri.starts_with("git-revision:") {
-            continue;
-        }
         // A document closed meanwhile is gone, and a revision Git no longer resolves (a deleted
         // branch) or cannot read now keeps the text it shows.
-        if let Err(error) = refresh_document(project, doc, &uri) {
-            tracing::debug!(%uri, %error, "revision document not refreshed");
+        if let Err(error) = refresh_document(project, doc, &target) {
+            tracing::debug!(?doc, %error, "revision document not refreshed");
         }
     }
 }
 
 /// Reads `doc`'s revision again and replaces its text when that changed.
-fn refresh_document(project: &Project, doc: DocId, uri: &str) -> IdeResult<()> {
-    let target = revision_target(uri)?;
-    if is_object_id(&target.revision) {
-        return Ok(());
-    }
+fn refresh_document(project: &Project, doc: DocId, target: &RevisionTarget) -> IdeResult<()> {
     let path = target.repo.join(&target.path);
     // An encoding the user chose decodes the new blob too; otherwise it is detected, as when the
     // document opened: a commit may have converted the file.
@@ -185,6 +206,42 @@ fn is_object_id(revision: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_changes_are_counted_without_scheduling_a_revision_read() {
+        let revisions = RevisionDocuments::new(tokio::runtime::Handle::current());
+        let docs = ide_workspace::Documents::new(
+            Arc::new(|_: IdeEvent| {}),
+            Box::new(|_, _| ide_core::LanguageId::new("txt")),
+        );
+        docs.add_observer(revisions.clone());
+        let open = |revision: &str| {
+            let payload = serde_json::json!({"repo": "/repo", "revision": revision, "path": "file"}).to_string();
+            let hex: String = payload.bytes().map(|b| format!("{b:02x}")).collect();
+            docs.open_virtual(
+                &format!("git-revision:{hex}/file"),
+                ide_core::LanguageId::new("txt"),
+                "",
+                "utf-8",
+                false,
+                true,
+            )
+            .unwrap()
+            .id
+        };
+        let before = revisions.changes();
+        assert_eq!(revisions.request(), None);
+        assert_ne!(revisions.changes(), before);
+        open(&"a".repeat(40));
+        assert_eq!(revisions.request(), None);
+        let head = open("HEAD");
+        assert_eq!(open("HEAD"), head);
+        docs.close(head);
+        assert!(revisions.request().is_some());
+        revisions.refresh().await;
+        docs.release_client_refs();
+        assert_eq!(revisions.request(), None);
+    }
 
     #[test]
     fn only_a_full_object_id_names_a_fixed_blob() {
