@@ -340,7 +340,7 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
         PathBuf::from(raw)
     };
     let path = if path.is_absolute() { path } else { root.join(path) };
-    if path.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git")) {
+    if ide_core::real_path::names_git_dir(&path) {
         return Err(IdeError::invalid("VCS metadata cannot be changed"));
     }
     let path = normalize(&path);
@@ -357,12 +357,7 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
             "path is outside the project: these tools change files inside it only; ask the user before touching anything outside it",
         ));
     }
-    if real
-        .strip_prefix(&root)
-        .unwrap()
-        .components()
-        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
-    {
+    if ide_core::real_path::reaches_git_dir(&root, &real) {
         return Err(IdeError::invalid("VCS metadata cannot be changed"));
     }
     Ok(real)

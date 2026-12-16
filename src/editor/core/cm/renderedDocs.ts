@@ -58,7 +58,7 @@ import { syntaxTree } from "@codemirror/language";
 import { gutterIconMarkup } from "@/ui/icons";
 import { iconAreaSource } from "./iconArea";
 import { tx, useI18n } from "@/platform/i18n";
-import { loadMarkdown, markupToHtml } from "@/editor/lsp/markdown";
+import { loadMarkdown, markupToHtml, openDocLink } from "@/editor/lsp/markdown";
 import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
 import { LINE_INSET } from "./lineInset";
 import { SPACE, spaceWidth } from "./spaceWidth";
@@ -367,6 +367,13 @@ class DocWidget extends WidgetType {
       });
       dom.appendChild(list);
     }
+    dom.addEventListener("click", (e) => {
+      const a = (e.target as Element | null)?.closest?.("a[href]");
+      if (!a) return;
+      e.preventDefault();
+      const href = a.getAttribute("href") ?? "";
+      if (href) openDocLink(href);
+    });
     return dom;
   }
 

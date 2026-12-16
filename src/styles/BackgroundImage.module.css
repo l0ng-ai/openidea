@@ -1,7 +1,10 @@
 /* Draw the image into each surface's background. The fixed attachment keeps
    its scale, tile origin and anchor relative to the window across islands. */
 .surface,
-.editor :global(.cm-editor > .cm-scroller) {
+.editor :global(.cm-editor > .cm-scroller),
+.editor :global(.cm-editor .cm-gutters),
+.editor :global(.cm-editor .cm-openidea-stickyGutter),
+.editor :global(.cm-editor .cm-openidea-sticky) {
   --background-image-tint: color-mix(
     in srgb,
     var(--background-image-surface) calc((1 - var(--background-image-opacity, 0)) * 100%),
@@ -38,6 +41,7 @@
 }
 :global(:root[data-glass]) .editor :global(.cm-editor .cm-openidea-sticky) {
   background-color: var(--glass-ui-tint);
+  background-image: none;
 }
 
 /* Clear pane: no tint, no image, no second blur. Consumers opt in where an ancestor already blurs. */
@@ -53,7 +57,10 @@
    shown again. Use the layered rule above wherever color-mix() exists. */
 @supports (background-image: -webkit-filter(url(""), opacity(0.5))) and (not (color: color-mix(in srgb, red 50%, blue))) {
   .surface,
-  .editor :global(.cm-editor > .cm-scroller) {
+  .editor :global(.cm-editor > .cm-scroller),
+  .editor :global(.cm-editor .cm-gutters),
+  .editor :global(.cm-editor .cm-openidea-stickyGutter),
+  .editor :global(.cm-editor .cm-openidea-sticky) {
     background-image: -webkit-filter(var(--workbench-background-image), opacity(var(--background-image-opacity, 0)));
     background-size: var(--background-image-size, cover);
     background-repeat: var(--background-image-repeat, no-repeat);
@@ -64,4 +71,10 @@
 
 .editor {
   --background-image-surface: var(--bg-editor, var(--bg-island, var(--bg-app)));
+}
+/* The gutter and the sticky lines stay opaque over scrolled text, so they paint the same window-fixed
+   image under their own colour rather than covering it (#10681). */
+.editor :global(.cm-editor .cm-gutters),
+.editor :global(.cm-editor .cm-openidea-stickyGutter) {
+  --background-image-surface: var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))));
 }

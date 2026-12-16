@@ -153,7 +153,7 @@ pub(crate) fn continue_op<T>(r: &Repo, stage: bool, run_command: impl FnOnce(&[&
             if !unstaged.iter().all(|p| staged.contains(p)) {
                 return Err(IdeError::invalid(UNSTAGED_CHANGES_PREVENT_REBASE));
             }
-            cli::run_paths(r.root(), &["add", "-u"], &unstaged)?;
+            cli::run_paths(r.root(), &["--literal-pathspecs", "add", "-u", "--"], &unstaged)?;
         }
     }
     let args: &[&str] = match op {

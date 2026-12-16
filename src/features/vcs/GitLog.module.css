@@ -751,6 +751,19 @@
 .branchLink {
   text-align: start;
 }
+.containingBranchesHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* The copy button shows on the row under the pointer or with focus, not beside every branch. */
+.containingBranch .branchCopy {
+  opacity: 0;
+}
+.containingBranch:hover .branchCopy,
+.containingBranch:focus-within .branchCopy {
+  opacity: 1;
+}
 .meta .linkButton {
   max-width: 100%;
 }
