@@ -501,6 +501,30 @@ fn add_jdtls_proxy_args(args: &mut Vec<String>, proxy: &ide_core::proxy_settings
 
 const METADATA_PROPERTY: &str = "java.import.generatesMetadataFilesAtProjectRoot";
 
+/// m2e maps a Maven project with `maven.compiler.source`/`target` (but no `<release>`) to
+/// the compact profile `JavaSE/compact3-1.8` (#10686): packages such as `javax.annotation`
+/// are not in a compact profile, so imports like `javax.annotation.Resource` fail to
+/// resolve, and the language server then writes classes that throw `java.lang.Error` over
+/// the ones Maven already built into `target/classes`. The workspace default JRE — the
+/// project JDK the runtimes below register — always carries the full SE packages, so this
+/// asks m2e to build against it. A value set in the user's own JVM arguments wins.
+const M2E_PLUGIN_CUSTOMIZATION: &str = "org.eclipse.m2e.jdt/jreSystemLibraryVersion=WORKSPACE_DEFAULT\n";
+
+/// Writes [`M2E_PLUGIN_CUSTOMIZATION`] to a small file under the IDE's data directory and
+/// passes it via `-Declipse.pluginCustomization`, unless the user already set that
+/// property. Nothing happens when the file cannot be written.
+fn add_m2e_plugin_customization(cfg: &mut LanguageServerConfig, data_dir: &Path) {
+    if cfg.args.iter().any(|a| a.contains("eclipse.pluginCustomization")) {
+        return;
+    }
+    let ini = data_dir.join("lsp").join("jdtls").join("plugin-customization.ini");
+    if std::fs::create_dir_all(ini.parent().expect("the path has a parent")).is_ok()
+        && std::fs::write(&ini, M2E_PLUGIN_CUSTOMIZATION).is_ok()
+    {
+        cfg.args.push(format!("--jvm-arg=-Declipse.pluginCustomization={}", ini.to_string_lossy()));
+    }
+}
+
 /// JDK 25's `ZipFile` validates the ZIP64 extra field, and jars written by older tools
 /// carry a size that check rejects: ECJ reports the dependency as "cannot be read or is
 /// not a valid ZIP file", the project using it gets a build path error, and every project
@@ -571,6 +595,7 @@ pub fn configure_jdtls(
     if !cfg.args.iter().any(|a| a.contains(METADATA_PROPERTY)) {
         cfg.args.push(format!("--jvm-arg=-D{METADATA_PROPERTY}=false"));
     }
+    add_m2e_plugin_customization(cfg, data_dir);
     if own_agent.is_none()
         && let Some(jar) = lombok
     {
@@ -1339,6 +1364,29 @@ echo 'openjdk version 1.8'
             None,
         );
         assert!(other.args.is_empty() && other.initialization_options.is_none());
+    }
+
+    #[test]
+    fn maven_java8_projects_get_the_workspace_default_jre_system_library() {
+        let data = tempfile::tempdir().unwrap();
+        let config = || toml::from_str::<LanguageServerConfig>("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        let mut cfg = config();
+        configure_jdtls(&mut cfg, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
+        let ini = data.path().join("lsp").join("jdtls").join("plugin-customization.ini");
+        assert_eq!(
+            std::fs::read_to_string(&ini).unwrap(),
+            "org.eclipse.m2e.jdt/jreSystemLibraryVersion=WORKSPACE_DEFAULT\n"
+        );
+        let arg = cfg.args.iter().find(|a| a.contains("eclipse.pluginCustomization")).unwrap();
+        assert!(arg.ends_with(&ini.to_string_lossy().into_owned().as_str()), "{arg}");
+        assert_eq!(cfg.args.iter().filter(|a| a.contains("eclipse.pluginCustomization")).count(), 1);
+
+        // The user's own pluginCustomization wins.
+        let mut own = config();
+        own.args = vec!["--jvm-arg=-Declipse.pluginCustomization=/mine.ini".into()];
+        configure_jdtls(&mut own, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
+        assert_eq!(own.args.iter().filter(|a| a.contains("eclipse.pluginCustomization")).count(), 1, "{own:?}");
+        assert!(own.args.contains(&"--jvm-arg=-Declipse.pluginCustomization=/mine.ini".to_owned()));
     }
 
     #[test]
