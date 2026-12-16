@@ -201,10 +201,18 @@ describe("tool window semantics", () => {
     expect(isToolWindowVisible("structure")).toBe(true);
   });
 
-  it("toggle anchor does nothing on restore when the side was already empty", () => {
-    // Bottom has nothing visible initially.
-    toggleAnchorToolWindows("bottom");
+  it("toggle anchor opens the side's first window when nothing was hidden there", () => {
     expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
+    toggleAnchorToolWindows("bottom");
+    expect(useToolWindowLayout.getState().visible.bottom).not.toBeNull();
+  });
+
+  it("toggle anchor leaves a window moved to another side where it is", () => {
+    toggleAnchorToolWindows("left");
+    moveToolWindow("project", "right");
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(useToolWindowLayout.getState().visible.left).not.toBe("project");
   });
 
   it("resizes the active window by moving its inner edge", () => {

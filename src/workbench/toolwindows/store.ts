@@ -990,13 +990,29 @@ export function toggleAnchorToolWindows(anchor: ToolWindowAnchor) {
     if (hadFocus) focusEditor();
   } else {
     const stash = s.anchorStash[anchor];
-    if (stash && (stash.primary || stash.split)) {
-      update({
-        visible: { ...s.visible, [anchor]: stash.primary, [split]: stash.split },
-        anchorStash: { ...s.anchorStash, [anchor]: undefined },
-      });
-    }
+    if (stash) update({ anchorStash: { ...s.anchorStash, [anchor]: undefined } });
+    // Windows moved to another side since they were hidden stay there.
+    const onSide = (id: string | null | undefined): id is string => {
+      const slot = id ? slotOfId(id) : undefined;
+      return !!slot && slotAnchor(slot) === anchor;
+    };
+    const restore = [stash?.primary, stash?.split].filter(onSide);
+    const first = restore.length ? null : firstStripeWindowOn(anchor);
+    for (const id of first ? [first] : restore) showToolWindow(id);
   }
+}
+
+/** The side's first docked window with a stripe button: what Toggle opens when nothing was hidden there. */
+function firstStripeWindowOn(anchor: ToolWindowAnchor): string | null {
+  const { placements, stripeButtons, viewModes } = useToolWindowLayout.getState();
+  const docked = [...useContributions.getState().toolWindows.values()]
+    .map((tw) => placed(tw, placements))
+    .filter(
+      (tw) =>
+        slotOf(tw) === anchor && hasStripeButton(tw, stripeButtons) && !isDetachedMode(viewModeOf(tw.id, viewModes)),
+    )
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  return docked[0]?.id ?? null;
 }
 
 export function setToolWindowSize(anchor: ToolWindowAnchor, px: number) {
