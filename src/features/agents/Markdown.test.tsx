@@ -189,14 +189,29 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
   expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org");
   expect(openFile).not.toHaveBeenCalled();
 
-  const spy = vi.spyOn(window, "getSelection").mockReturnValue({ toString: () => "status.example.org" } as Selection);
+  const innerNode = links[1]!.querySelector("code")!.firstChild!;
+  const outerNode = container.querySelectorAll("p")[1]!.firstChild!;
+  const selectNode = (node: Node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
   try {
+    selectNode(innerNode);
     fireEvent.click(links[1]!, { detail: 1 });
     expect(openExternalUrl).toHaveBeenCalledTimes(1);
     fireEvent.click(links[1]!, { detail: 0 });
-    expect(openExternalUrl).toHaveBeenCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenCalledTimes(2);
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+
+    selectNode(outerNode);
+    fireEvent.click(links[1]!, { detail: 1 });
+    expect(openExternalUrl).toHaveBeenCalledTimes(3);
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
   } finally {
-    spy.mockRestore();
+    window.getSelection()?.removeAllRanges();
   }
 });
 

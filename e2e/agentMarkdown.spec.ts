@@ -265,6 +265,20 @@ for (const theme of ["light", "dark"] as const) {
 
     await link.click();
     expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([url]);
+
+    // A non-collapsed selection outside the link must still allow clicking the link.
+    await reply
+      .locator("p")
+      .first()
+      .evaluate((p) => {
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection()!;
+        sel.removeAllRanges();
+        sel.addRange(range);
+      });
+    await link.dispatchEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([url, url]);
   });
 }
 

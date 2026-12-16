@@ -964,7 +964,8 @@ export function Markdown({
         const a = target.closest("a");
         if (!a) return;
         e.preventDefault();
-        if (e.detail > 0 && window.getSelection()?.toString()) return;
+        const sel = window.getSelection();
+        if (e.detail > 0 && sel && !sel.isCollapsed && a.contains(sel.anchorNode) && a.contains(sel.focusNode)) return;
         const href = a.getAttribute("href") ?? "";
         if (boardPost && a.dataset.postSeq) {
           boardPost.onJump(Number(a.dataset.postSeq));
