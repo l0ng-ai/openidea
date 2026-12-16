@@ -481,10 +481,10 @@ fn find_ident(mask: &[u8], ident: &str, from: usize, end: usize) -> Option<usize
 
 fn matching_close(mask: &[u8], open: usize, open_byte: u8, close_byte: u8, end: usize) -> Option<usize> {
     let mut depth = 0usize;
-    for index in open..end.min(mask.len()) {
-        if mask[index] == open_byte {
+    for (index, &byte) in mask.iter().enumerate().take(end).skip(open) {
+        if byte == open_byte {
             depth += 1;
-        } else if mask[index] == close_byte {
+        } else if byte == close_byte {
             depth = depth.checked_sub(1)?;
             if depth == 0 {
                 return Some(index);
