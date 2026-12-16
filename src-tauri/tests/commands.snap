@@ -81,6 +81,7 @@ agent_prompt                                 trusted            project_host bin
 agent_providers                              trusted            project_host bindings async
 agent_reconcile_interrupted                  trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
+agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
 agent_registry_remove                        always             project_host bindings async
@@ -92,6 +93,7 @@ agent_resume_task                            trusted            project_host bin
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
+agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async
 agent_session_schedule_create                trusted            project_host bindings async
 agent_session_schedule_delete                trusted            project_host bindings async
@@ -408,7 +410,7 @@ fs_canonicalize                              always             project_host bin
 fs_compare_directories                       always             project_host bindings async
 fs_copy                                      always             project_host bindings async
 fs_create_dir                                always             project_host bindings sync
-fs_create_file                               always             project_host bindings sync
+fs_create_file                               always             project_host bindings async
 fs_create_file_bytes                         always             project_host bindings async
 fs_delete                                    always             project_host bindings async
 fs_delete_many                               always             project_host bindings async
@@ -666,6 +668,7 @@ plugin_assets                                always             desktop      bin
 plugin_cancel_task                           trusted            project_host bindings sync
 plugin_catalog                               always             desktop      bindings async
 plugin_choose_program                        outside_restricted project_host bindings async
+plugin_close_diff_review                     trusted            project_host bindings sync
 plugin_color_presentations                   trusted            project_host bindings async
 plugin_commit_checks                         trusted            project_host bindings async
 plugin_console_links                         trusted            project_host bindings sync
@@ -677,6 +680,7 @@ plugin_decoration_sets                       trusted            project_host bin
 plugin_device_prepare                        trusted            project_host bindings async
 plugin_device_providers                      trusted            project_host bindings async
 plugin_devices                               trusted            project_host bindings async
+plugin_diff_review_action                    trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
@@ -904,6 +908,7 @@ settings_set                                 always             project_host bin
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
 settings_sync_test_connection                always             desktop      bindings async
+settings_take_warnings                       always             project_host bindings sync
 show_system_notification                     trusted            desktop      bindings sync
 spell_check                                  always             project_host bindings async
 spell_save_to_dictionary                     always             project_host bindings async
@@ -1094,6 +1099,7 @@ vcs_rebase                                   trusted            project_host bin
 vcs_rebase_editor_reply                      trusted            project_host bindings sync
 vcs_rebase_with                              trusted            project_host bindings async
 vcs_rebase_with_editor                       trusted            project_host bindings async
+vcs_refresh_revision_documents               always             project_host bindings async
 vcs_refresh_roots                            always             project_host bindings async
 vcs_remote                                   trusted            project_host bindings async
 vcs_remotes                                  always             project_host bindings async

@@ -71,6 +71,31 @@ describe("formatSql", () => {
     expect(edits).toEqual([{ from: sql.lastIndexOf("select"), to: sql.length, insert: "select 1;" }]);
   });
 
+  it("keeps PostgreSQL array overlap intact across repeated formatting", () => {
+    const sql = formatted("select 1 from t where tags && $1::int[];", "postgres");
+    expect(sql).toBe("select 1\nfrom t\nwhere tags && $1::int[];");
+    expect(formatted(sql, "postgres")).toBe(sql);
+  });
+
+  it("keeps PostgreSQL array types and subscripts written without spaces", () => {
+    expect(formatted("select a[1], a[1:2], '{1}'::text[] from t;", "postgres")).toBe(
+      "select a[1],\n       a[1:2],\n       '{1}'::text[]\nfrom t;",
+    );
+  });
+
+  it.each(["@>", "<@", "?|", "?&", "||"])("keeps PostgreSQL %s as a single operator", (op) => {
+    const sql = formatted(`select data${op}$1 from t;`, "postgres");
+    expect(sql).toBe(`select data ${op} $1\nfrom t;`);
+    expect(formatted(sql, "postgres")).toBe(sql);
+  });
+
+  it("does not join separate punctuation or reinterpret other dialects", () => {
+    const separate = "select a & & b @ > c < @ d ? | e ? & f;";
+    expect(formatted(separate, "postgres")).toBe(separate);
+    expect(formatted("select a<@limit", "mysql")).toBe("select a < @limit");
+    expect(formatted("select ?|mask", "sqlite")).toBe("select ? | mask");
+  });
+
   it("keeps DuckDB integer division, escaped strings and non-ASCII identifier letters", () => {
     expect(
       formatted(String.raw`from sales select Äscii // 2, E'it\'s ok' qualify row_number() over ()=1;`, "duckdb", {

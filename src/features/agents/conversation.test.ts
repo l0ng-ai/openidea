@@ -8,8 +8,9 @@ import {
   pathLink,
   quoteText,
   symbolRef,
-  withQuote,
   userMessageText,
+  webUrl,
+  withQuote,
 } from "./conversation";
 
 it("shows async replies as readable question/answer pairs without losing malformed user text", () => {
@@ -64,6 +65,63 @@ describe("pathLink", () => {
     ]) {
       expect(pathLink(t, cwd)).toBeNull();
     }
+  });
+});
+
+describe("webUrl", () => {
+  it.each([
+    ["https://status.example.org", "https://status.example.org"],
+    ["  https://staging.example.org/app  ", "https://staging.example.org/app"],
+    ["http://localhost:5173/docs?tab=api#links", "http://localhost:5173/docs?tab=api#links"],
+    ["http://localhost", "http://localhost"],
+    ["http://127.0.0.1:8080/health", "http://127.0.0.1:8080/health"],
+    ["http://[::1]:8080/metrics", "http://[::1]:8080/metrics"],
+    ["https://my-host:8443/path", "https://my-host:8443/path"],
+    [
+      "https://github.com/example/repo/compare/main...feature",
+      "https://github.com/example/repo/compare/main...feature",
+    ],
+    [
+      "https://en.wikipedia.org/wiki/Help:Contents_(overview)",
+      "https://en.wikipedia.org/wiki/Help:Contents_(overview)",
+    ],
+    ["https://graph.example.org/v1/users?$top=5&filter[x]=1", "https://graph.example.org/v1/users?$top=5&filter[x]=1"],
+  ])("recognizes an inline-code http(s) URL: %s", (input, expected) => {
+    expect(webUrl(input)).toBe(expected);
+  });
+
+  it.each([
+    "curl https://status.example.org",
+    "https://status.example.org --verbose",
+    "https://a.example.org https://b.example.org",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "mailto:user@example.org",
+    "ws://localhost:8080",
+    "//status.example.org/app",
+    "status.example.org/app",
+    "https://",
+    "https://host",
+    "https://...",
+    "https://.example.org",
+    "https://example.org.",
+    "https://a..b.org",
+    "https://$HOST.example.org/api",
+    "https://<host>/api",
+    "https://api.example.org/users/{id}",
+    "https://${HOST}/api",
+    "https://*.example.org",
+    "https://example.org/*",
+    "https://example.org/...",
+    "https://example.org/a/.../b",
+    "https://example.org/…",
+    "https://example.org:PORT/api",
+    "https://[host]/api",
+    "https://user:pass@example.org",
+    "https://example.org\\foo",
+    "https://example.org/a\x00b",
+  ])("leaves non-URLs, templates, and unsafe schemes plain: %s", (input) => {
+    expect(webUrl(input)).toBeNull();
   });
 });
 

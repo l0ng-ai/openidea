@@ -1115,6 +1115,35 @@ describe("toggle comment where the tokens depend on the syntax context", () => {
     expect(show(v)).toBe(wrap("[</div>]"));
   });
 
+  it.each(["XML", "HTML"])("uncomments separate single and multiline comments in %s", async (name) => {
+    const ext = await languages.find((l) => l.name === name)!.load();
+    const v = make(
+      `[<!--            <activation>-->
+
+            <!-- <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation> -->
+]<next/>`,
+      ext,
+    );
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe(`            <activation>
+
+            <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation>
+<next/>`);
+  });
+
+  it("comments only live XML lines between existing comments", async () => {
+    const xml = await languages.find((l) => l.name === "XML")!.load();
+    const v = make("[<!-- a -->\n  <b/>\n<!-- c -->]", xml);
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe("<!-- a -->\n  <!-- <b/> -->\n<!-- c -->");
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe("a\n  <b/>\nc");
+  });
+
   it("takes a block comment back out in a language with no line comment", async () => {
     const html = await languages.find((l) => l.name === "HTML")!.load();
     const v = make("<section>\n  |<p>hi</p>\n</section>", html);

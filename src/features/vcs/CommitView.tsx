@@ -71,6 +71,7 @@ import {
   startPointerDrag,
   tooltipAttrs,
   useFileIconRevision,
+  type DragData,
   type MenuItem,
   type TabItem,
   type TreeHandle,
@@ -123,12 +124,14 @@ import {
   TOGGLE_STAGED_REPOSITORIES,
   hasIndex,
   stagingAreaOn,
+  stagingDropPlan,
   stashableRoots,
   statusForCommit,
   unstagedSelection,
   unstagingPaths,
   useStagingArea,
   useStagedRepositoryScope,
+  type StagingDropSide,
 } from "./staging";
 import { SHOW_THREE_SIDE_DIFF } from "./stagingVersions";
 import { addToChangelist, commitFiles } from "./changelistsUi";
@@ -770,6 +773,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       title={label}
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
+      onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onClick={(e) => {
@@ -998,6 +1002,9 @@ export function ChangesTree(props: ChangesTreeProps) {
   const storageKey = changeTreeKey(root, props.mode, target);
   return <ChangesTreeContent key={storageKey ?? props.mode} {...props} storageKey={storageKey} />;
 }
+
+/** Source tree nodes of an in-flight `CHANGES_DRAG` without altering the cross-feature `DragData` shape. */
+const changeDragSources = new WeakMap<DragData, readonly ChangeNode[]>();
 
 interface ChangesTreeProps {
   mode: "commit" | "local" | "dialog";
@@ -1490,21 +1497,23 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
               </span>
             );
             // Pointer-driven (HTML5 drag and drop never reaches the Tauri webview):
-            // file, folder, change-list and Unversioned Files rows drag
+            // file, folder, change-list, staging-group and Unversioned Files rows drag
             // (unversioned ones onto a changelist, which adds them to Git); any
-            // changelist takes dropped files into it. Dragging a change-list
-            // header moves all its files, and dragging the Unversioned Files
-            // header adds all of them to Git and into the list, as in PyCharm's
-            // Commit view. Dropped on an agent composer, the files are `@` references.
+            // changelist takes dropped files into it, and Staged / Unstaged Changes
+            // take compatible drops to stage or unstage them. Dragging a group header
+            // moves all its files, as in PyCharm's Commit view. Dropped on an agent
+            // composer, the files are `@` references.
             const list = n.changelist;
+            const stageGroup: StagingDropSide | null = n.group === "staged" || n.group === "unstaged" ? n.group : null;
+            const dropKey = list !== undefined ? `cl:${list}` : stageGroup ? `stage:${stageGroup}` : null;
             const dnd = {
               ...(list !== undefined && {
                 ref: (el: HTMLSpanElement | null) =>
                   el
                     ? registerDropTarget(el, {
                         accepts: (type) => type === CHANGES_DRAG,
-                        over: () => setDropTarget(list),
-                        leave: () => setDropTarget(null),
+                        over: () => setDropTarget(`cl:${list}`),
+                        leave: () => setDropTarget((cur) => (cur === `cl:${list}` ? null : cur)),
                         drop: (data) => {
                           setDropTarget(null);
                           void addToChangelist(data.payload.split("\n"), list);
@@ -1512,27 +1521,62 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                       })
                     : undefined,
               }),
-              ...((n.type !== "group" || list !== undefined || n.group === "unversioned") &&
+              ...(list === undefined &&
+                stageGroup !== null && {
+                  ref: (el: HTMLSpanElement | null) =>
+                    el
+                      ? registerDropTarget(el, {
+                          accepts: (type, data) => {
+                            if (type !== CHANGES_DRAG) return false;
+                            const nodes = changeDragSources.get(data);
+                            return !!nodes && stagingDropPlan(nodes, stageGroup, useVcs.getState().status) !== null;
+                          },
+                          over: () => setDropTarget(`stage:${stageGroup}`),
+                          leave: () => setDropTarget((cur) => (cur === `stage:${stageGroup}` ? null : cur)),
+                          drop: (data) => {
+                            setDropTarget(null);
+                            const nodes = changeDragSources.get(data);
+                            const plan = nodes ? stagingDropPlan(nodes, stageGroup, useVcs.getState().status) : null;
+                            if (!plan) return;
+                            void runOp(
+                              plan.side === "staged" ? tx`Stage ${plan.count} files` : tx`Unstage ${plan.count} files`,
+                              () =>
+                                call(
+                                  plan.side === "staged"
+                                    ? commands.vcsStage(plan.paths)
+                                    : commands.vcsUnstage(plan.paths),
+                                ),
+                            );
+                          },
+                        })
+                      : undefined,
+                }),
+              ...((n.type !== "group" || list !== undefined || stageGroup !== null || n.group === "unversioned") &&
                 n.group !== "ignored" &&
                 n.files.length > 0 && {
                   onPointerDown: (e: PointerEvent<HTMLSpanElement>) => {
-                    const paths =
+                    const dragNodes =
                       selected.has(n.key) && selected.size > 1
-                        ? filesOf(selectedNodes().filter((node) => node.group !== "ignored")).map((f) => f.path)
-                        : n.files.map((f) => f.path);
-                    const dragPaths = paths.map(stripSlash);
-                    startPointerDrag(e, e.currentTarget, {
+                        ? selectedNodes().filter((node) => node.group !== "ignored")
+                        : [n];
+                    const dragPaths = filesOf(dragNodes).map((f) => stripSlash(f.path));
+                    const data: DragData = {
                       type: CHANGES_DRAG,
                       payload: dragPaths.join("\n"),
                       paths: dragPaths,
-                    });
+                    };
+                    changeDragSources.set(data, dragNodes);
+                    startPointerDrag(e, e.currentTarget, data);
                   },
                 }),
             };
             const iconPath = onDiskFilePath(n);
             return (
               <span
-                className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
+                className={clsx(
+                  styles.nodeRow,
+                  n.type === "group" && dropKey !== null && dropTarget === dropKey && styles.dropTarget,
+                )}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
                 data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}

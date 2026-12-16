@@ -6,7 +6,10 @@ pub use starters::SpringStarters;
 pub(crate) use starters::StarterSession;
 pub(super) mod workspace;
 
-use super::dependencies::{MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions};
+use super::dependencies::{
+    GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralGroups, MavenCentralVersions,
+    gradle_project_files, is_declared_gradle_catalog,
+};
 use super::{blocking, blocking_value};
 use crate::ops::Channel;
 use crate::{Host, Project};
@@ -14,7 +17,9 @@ use ide_command::command;
 
 use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
-use ide_build::maven::completion::{PomCompletion, PomCompletionOption};
+use ide_build::maven::completion::{
+    PomCompletion, PomCompletionKind, PomCompletionOption, PomCompletionTarget, local_options,
+};
 use ide_build::maven::sources;
 use ide_build::maven::{
     PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo, local_repository_of, user_settings_file,
@@ -1486,6 +1491,287 @@ pub async fn maven_managed_declarations(
     result
 }
 
+fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
+    ide_sdk::apply::gradle_user_home(root, settings).map(|home| home.join("caches/modules-2/files-2.1"))
+}
+
+fn safe_cache_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+const CACHE_SCAN_BUDGET: usize = 512;
+const CACHE_MAX_GROUPS: usize = 8;
+
+fn catalog_dir_names(dir: &Path, prefix: &str, budget: &mut usize, limit: usize) -> Vec<String> {
+    if *budget == 0 || limit == 0 {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if *budget == 0 || out.len() >= limit {
+            break;
+        }
+        *budget -= 1;
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if name.starts_with(prefix) && safe_cache_name(&name) {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn dedupe_options(options: Vec<PomCompletionOption>) -> Vec<PomCompletionOption> {
+    let mut out: Vec<PomCompletionOption> = Vec::new();
+    for option in options {
+        if !out.iter().any(|existing| existing.label == option.label) {
+            out.push(option);
+        }
+    }
+    out.truncate(ide_build::maven::completion::MAX_OPTIONS);
+    out
+}
+
+fn gradle_cache_options(
+    root: &Path,
+    target: &ide_workspace::dependencies::gradle::CompletionTarget,
+) -> Vec<PomCompletionOption> {
+    use ide_workspace::dependencies::gradle::CompletionKind;
+    let max = ide_build::maven::completion::MAX_OPTIONS;
+    let mut out = Vec::new();
+    let mut budget = CACHE_SCAN_BUDGET;
+    match target.kind {
+        CompletionKind::Group => {
+            for group in catalog_dir_names(root, &target.typed, &mut budget, max) {
+                out.push(PomCompletionOption { label: group, detail: None });
+            }
+        }
+        CompletionKind::Name => {
+            if let Some(group) = &target.group
+                && safe_cache_name(group)
+            {
+                for artifact in catalog_dir_names(&root.join(group), &target.typed, &mut budget, max) {
+                    out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
+                }
+            }
+        }
+        CompletionKind::Module => {
+            let groups = if let Some((group_prefix, _)) = target.typed.split_once(':') {
+                catalog_dir_names(root, group_prefix, &mut budget, CACHE_MAX_GROUPS)
+            } else if !target.typed.is_empty() {
+                catalog_dir_names(root, &target.typed, &mut budget, CACHE_MAX_GROUPS)
+            } else {
+                Vec::new()
+            };
+            let artifact_prefix = target.typed.split_once(':').map_or("", |(_, prefix)| prefix);
+            'groups: for group in groups {
+                if out.len() >= max || budget == 0 {
+                    break;
+                }
+                let remaining = max - out.len();
+                for artifact in catalog_dir_names(&root.join(&group), artifact_prefix, &mut budget, remaining) {
+                    out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                    if out.len() >= max {
+                        break 'groups;
+                    }
+                }
+            }
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+fn local_catalog_options(
+    repo: Option<&Path>,
+    cache_root: Option<&Path>,
+    target: &ide_workspace::dependencies::gradle::CompletionTarget,
+) -> Vec<PomCompletionOption> {
+    use ide_workspace::dependencies::gradle::CompletionKind;
+    let mut out = Vec::new();
+    if let Some(cache) = cache_root {
+        out.extend(gradle_cache_options(cache, target));
+    }
+    if let Some(repo) = repo {
+        let synthetic = |kind, typed: String, group: Option<String>| PomCompletionTarget {
+            from: 0,
+            to: 0,
+            typed,
+            kind,
+            group,
+            artifact: None,
+        };
+        match target.kind {
+            CompletionKind::Group => {
+                out.extend(local_options(repo, &synthetic(PomCompletionKind::GroupId, target.typed.clone(), None)))
+            }
+            CompletionKind::Name => {
+                if let Some(group) = &target.group {
+                    out.extend(local_options(
+                        repo,
+                        &synthetic(PomCompletionKind::ArtifactId, target.typed.clone(), Some(group.clone())),
+                    ));
+                }
+            }
+            CompletionKind::Module => {
+                if let Some((group, artifact_prefix)) = target.typed.split_once(':') {
+                    if !group.is_empty() {
+                        for option in local_options(
+                            repo,
+                            &synthetic(
+                                PomCompletionKind::ArtifactId,
+                                artifact_prefix.to_owned(),
+                                Some(group.to_owned()),
+                            ),
+                        ) {
+                            out.push(PomCompletionOption {
+                                label: format!("{group}:{}", option.label),
+                                detail: option.detail,
+                            });
+                        }
+                    }
+                } else if !target.typed.is_empty() {
+                    let groups =
+                        local_options(repo, &synthetic(PomCompletionKind::GroupId, target.typed.clone(), None));
+                    for group in groups.into_iter().take(8) {
+                        for option in local_options(
+                            repo,
+                            &synthetic(PomCompletionKind::ArtifactId, String::new(), Some(group.label.clone())),
+                        ) {
+                            out.push(PomCompletionOption {
+                                label: format!("{}:{}", group.label, option.label),
+                                detail: option.detail,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dedupe_options(out)
+}
+
+fn remote_catalog_options(
+    cache: &ide_workspace::dependencies::VersionCache,
+    target: &ide_workspace::dependencies::gradle::CompletionTarget,
+    cancel: &CancellationToken,
+) -> Vec<PomCompletionOption> {
+    use ide_workspace::dependencies::gradle::CompletionKind;
+    let mut out = Vec::new();
+    match target.kind {
+        CompletionKind::Group => {
+            if let Ok(groups) = cache.versions(&GoogleMavenGroups, "groups", cancel) {
+                for group in groups.into_iter().filter(|group| group.starts_with(&target.typed)) {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    out.push(PomCompletionOption { label: group, detail: None });
+                }
+            }
+            if !target.typed.is_empty()
+                && let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel)
+            {
+                for group in groups {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    out.push(PomCompletionOption { label: group, detail: None });
+                }
+            }
+        }
+        CompletionKind::Name => {
+            if let Some(group) = &target.group {
+                if cancel.is_cancelled() {
+                    return dedupe_options(out);
+                }
+                if let Ok(artifacts) = cache.versions(&GoogleMavenArtifacts { group: group.clone() }, group, cancel) {
+                    for artifact in artifacts.into_iter().filter(|artifact| artifact.starts_with(&target.typed)) {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
+                    }
+                }
+                if !cancel.is_cancelled()
+                    && let Ok(artifacts) =
+                        cache.versions(&MavenCentralArtifacts { group: group.clone() }, &target.typed, cancel)
+                {
+                    for artifact in artifacts {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        out.push(PomCompletionOption { label: artifact, detail: Some(group.clone()) });
+                    }
+                }
+            }
+        }
+        CompletionKind::Module => {
+            if let Some((group, artifact_prefix)) = target.typed.split_once(':') {
+                if !group.is_empty() {
+                    if let Ok(artifacts) =
+                        cache.versions(&GoogleMavenArtifacts { group: group.to_owned() }, group, cancel)
+                    {
+                        for artifact in artifacts.into_iter().filter(|artifact| artifact.starts_with(artifact_prefix)) {
+                            out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                        }
+                    }
+                    if let Ok(artifacts) =
+                        cache.versions(&MavenCentralArtifacts { group: group.to_owned() }, artifact_prefix, cancel)
+                    {
+                        for artifact in artifacts {
+                            out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                        }
+                    }
+                }
+            } else if !target.typed.is_empty() {
+                let groups = cache.versions(&GoogleMavenGroups, "groups", cancel).unwrap_or_default();
+                for group in groups.into_iter().filter(|group| group.starts_with(&target.typed)).take(6) {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    if let Ok(artifacts) =
+                        cache.versions(&GoogleMavenArtifacts { group: group.clone() }, &group, cancel)
+                    {
+                        for artifact in artifacts {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                        }
+                    }
+                }
+                if !cancel.is_cancelled()
+                    && let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel)
+                {
+                    for group in groups.into_iter().take(6) {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        if let Ok(artifacts) =
+                            cache.versions(&MavenCentralArtifacts { group: group.clone() }, "", cancel)
+                        {
+                            for artifact in artifacts {
+                                if cancel.is_cancelled() {
+                                    break;
+                                }
+                                out.push(PomCompletionOption { label: format!("{group}:{artifact}"), detail: None });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dedupe_options(out)
+}
+
 /// How long completion waits for Maven Central before answering from the local repository.
 const CENTRAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -1503,7 +1789,6 @@ pub async fn maven_dependency_completion(
     // group's artifacts, the chosen artifact's versions), topped up with Maven Central's (the search
     // endpoint's popular coordinates, the published version metadata), which the shared version
     // cache keeps for the session. `None` when the caret is not in a `<dependency>` coordinate element.
-    use ide_build::maven::completion::{PomCompletionKind, local_options};
     let project = host.project(window)?;
     let cache = host.dependency_versions.clone();
     let central = !host.configured_registries_only();
@@ -1511,7 +1796,49 @@ pub async fn maven_dependency_completion(
     let result = host
         .blocking(move || {
             let snap = project.documents.snapshot(doc)?;
-            if snap.large || snap.read_only || !snap.path.file_name().is_some_and(|name| name == "pom.xml") {
+            if snap.large || snap.read_only {
+                return Ok(None);
+            }
+            if snap.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
+                let (settings_text, _) = gradle_project_files(&project, &snap.path);
+                if !is_declared_gradle_catalog(&settings_text, &snap.path) {
+                    return Ok(None);
+                }
+                let Some(target) = ide_workspace::dependencies::gradle::completion_target(&snap.text, offset) else {
+                    return Ok(None);
+                };
+                let settings = project.settings.effective();
+                let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+                    .or_else(ide_build::maven::default_local_repo);
+                let gradle_cache = gradle_modules_cache(&project.root, &settings);
+                let mut options = local_catalog_options(repo.as_deref(), gradle_cache.as_deref(), &target);
+                let remote = if !central {
+                    Vec::new()
+                } else {
+                    let (cache, target) = (cache.clone(), target.clone());
+                    let worker_cancel = cancel.child_token();
+                    let worker_token = worker_cancel.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(remote_catalog_options(&cache, &target, &worker_token));
+                    });
+                    let remote = rx.recv_timeout(CENTRAL_WAIT).unwrap_or_default();
+                    worker_cancel.cancel();
+                    remote
+                };
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                options.extend(remote);
+                let options = dedupe_options(options);
+                let kind = match target.kind {
+                    ide_workspace::dependencies::gradle::CompletionKind::Group => PomCompletionKind::GroupId,
+                    ide_workspace::dependencies::gradle::CompletionKind::Name
+                    | ide_workspace::dependencies::gradle::CompletionKind::Module => PomCompletionKind::ArtifactId,
+                };
+                return Ok(Some(PomCompletion { from: target.from, to: target.to, kind, options }));
+            }
+            if !snap.path.file_name().is_some_and(|name| name == "pom.xml") {
                 return Ok(None);
             }
             let Some(target) = ide_build::maven::completion::completion_target(&snap.text, offset) else {
@@ -1692,8 +2019,22 @@ pub(crate) fn structure_inputs(
         resources: of(RootKind::Resources),
         test_resources: of(RootKind::TestResources),
         excluded: of(RootKind::Excluded),
+        // One `-encoding` for the whole build: the project's, as Settings › File Encodings sets it.
+        encoding: Some(project_javac_encoding(root, settings)),
+        javac_options: ide_run::import::split_args(&settings.build.javac_options),
     };
     (ps, roots, jdk)
+}
+
+/// The project's file encoding as javac names it.
+fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
+    let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
+    let label = defaults.project_encoding_for(root).label.to_owned();
+    match encoding_rs::Encoding::for_label(label.as_bytes()).map_or("UTF-8", |e| e.name()) {
+        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
+        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 fn cmake_plan(
@@ -3099,6 +3440,87 @@ mod maven_completion_tests {
         assert_eq!(labels(&version), ["2.0", "9.9"]);
         host.close_project("main");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn completes_catalog_coordinates_from_google_maven_local_repo_and_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.maven]\nlocalRepository = \"{}\"\n", repo.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let jar = repo.join("org/example/lib/2.0/lib-2.0.jar");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, b"").unwrap();
+        let text = "[libraries]\nlib = { group = \"androidx.activity\", name = \"activity\", version = \"1.0\" }\nmod = { module = \"org.example:lib\", version = \"1.0\" }\n";
+        let path = root.join("gradle/libs.versions.toml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+
+        let token = CancellationToken::new();
+        const GOOGLE_GROUPS: &str = "google-maven-groups";
+        const GOOGLE_ARTIFACTS: &str = "google-maven-artifacts";
+        host.dependency_versions
+            .versions(
+                &FakeSource(GOOGLE_GROUPS, vec!["androidx.activity", "com.android.tools.build"]),
+                "groups",
+                &token,
+            )
+            .unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(GOOGLE_ARTIFACTS, vec!["activity", "activity-compose"]), "androidx.activity", &token)
+            .unwrap();
+        host.dependency_versions.versions(&FakeSource(GOOGLE_ARTIFACTS, vec!["lib"]), "org.example", &token).unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(GROUPS, vec!["androidx.activity"]), "androidx.activ", &token)
+            .unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(ARTIFACTS, vec!["activity-compose"]), "androidx.activity\u{1}act", &token)
+            .unwrap();
+        host.dependency_versions.versions(&FakeSource(ARTIFACTS, vec!["lib"]), "org.example\u{1}li", &token).unwrap();
+
+        let next = std::sync::atomic::AtomicU32::new(600);
+        let complete = |offset: u32| {
+            maven_dependency_completion(
+                &host,
+                "main",
+                info.id,
+                offset,
+                RequestId(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            )
+        };
+        fn labels(c: &PomCompletion) -> Vec<&str> {
+            c.options.iter().map(|o| o.label.as_str()).collect()
+        }
+
+        let group_offset = (text.find("androidx.activ").unwrap() + "androidx.activ".len()) as u32;
+        let group = complete(group_offset).await.unwrap().unwrap();
+        assert_eq!(group.kind, PomCompletionKind::GroupId);
+        assert!(labels(&group).contains(&"androidx.activity"), "{:?}", labels(&group));
+
+        let name_offset = (text.find("name = \"activity\"").unwrap() + "name = \"act".len()) as u32;
+        let name = complete(name_offset).await.unwrap().unwrap();
+        assert_eq!(name.kind, PomCompletionKind::ArtifactId);
+        assert!(labels(&name).contains(&"activity"), "{:?}", labels(&name));
+        assert!(labels(&name).contains(&"activity-compose"), "{:?}", labels(&name));
+        assert_eq!(
+            name.options.iter().find(|o| o.label == "activity").unwrap().detail.as_deref(),
+            Some("androidx.activity")
+        );
+
+        let module_offset = (text.find("org.example:li").unwrap() + "org.example:li".len()) as u32;
+        let module = complete(module_offset).await.unwrap().unwrap();
+        assert!(labels(&module).contains(&"org.example:lib"), "{:?}", labels(&module));
+        assert!(complete(0).await.unwrap().is_none());
+        host.close_project("main");
+    }
 }
 
 ide_command::domain!(
@@ -3172,5 +3594,21 @@ mod cmake_reset_tests {
         // Nothing left to delete: not an error, and no build type.
         assert_eq!(reset_cmake_cache(build).unwrap(), "");
         assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}
+
+#[cfg(test)]
+mod structure_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_structure_build_compiles_in_the_project_encoding() {
+        let root = Path::new("/project");
+        let mut settings = Settings::default();
+        assert_eq!(project_javac_encoding(root, &settings), "UTF-8");
+        settings.editor.encodings.project = "GBK".into();
+        assert_eq!(project_javac_encoding(root, &settings), "GBK");
+        settings.editor.encodings.project = "windows-1252".into();
+        assert_eq!(project_javac_encoding(root, &settings), "windows-1252");
     }
 }

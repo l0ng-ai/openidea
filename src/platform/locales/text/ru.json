@@ -7278,7 +7278,6 @@
   "Weekly Opus limit": "Недельный лимит Opus",
   "Weekly Sonnet limit": "Недельный лимит Sonnet",
   "Chat": "Чат",
-  "Shown in the Task Header": "Отображается в заголовке задачи",
   "Context window usage": "Использование контекстного окна",
   "Usage limits": "Лимиты использования",
   "Session cost": "Стоимость сессии",
@@ -10130,7 +10129,6 @@
   "Unloading takes effect at once; the next tool call loads the project again.": "Выгрузка происходит сразу; следующий вызов инструмента снова загрузит проект.",
   "For the other choice, press ⌘↵ (or ⌘⇧↵ when sending with ⌘↵).": "Для другого варианта нажмите ⌘↵ (или ⌘⇧↵, если отправка по ⌘↵).",
   "Text appears at a steady pace instead of in bursts.": "Текст появляется равномерно, а не рывками.",
-  "5-hour and weekly limits, when the agent reports them (Claude Code).": "5-часовой и недельный лимиты, если агент их сообщает (Claude Code).",
   "As the agent reports it, at API pricing.": "По данным агента, по ценам API.",
   "Run without asking, with or without extra arguments.": "Выполняются без запроса, с дополнительными аргументами или без них.",
   "Always rejected, even when allowed. Supports * and ? wildcards.": "Всегда отклоняются, даже если разрешены. Поддерживаются подстановочные знаки * и ?.",
@@ -10279,5 +10277,11 @@
   "Show Bytecode": "Показать байт-код",
   "Shows the javap output of the compiled class at the caret": "Показывает вывод javap для скомпилированного класса под курсором",
   "{name} is not compiled yet": "{name} ещё не скомпилирован",
-  "{name} changed since it was compiled": "{name} изменён после компиляции"
+  "{name} changed since it was compiled": "{name} изменён после компиляции",
+  "Class '{name}' is never used": "Класс '{name}' нигде не используется",
+  "Struct '{name}' is never used": "Структура '{name}' нигде не используется",
+  "Interface '{name}' is never used": "Интерфейс '{name}' нигде не используется",
+  "Enum '{name}' is never used": "Перечисление '{name}' нигде не используется",
+  "Type is never used": "Тип нигде не используется",
+  "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Left out, as code may use them without a reference: public and protected types of class libraries, types with attributes (serialization, reflection, [UsedImplicitly], [PublicAPI]), types a framework finds by itself (controllers, middleware, hosted services, handlers, Unity components, test classes, entry points, classes found by assembly scanning), partial and static types, and names mentioned in string literals, in Razor, XAML, JSON, XML, config or MSBuild files, or in F# or Visual Basic code.": "Сообщает о классах, структурах, интерфейсах и перечислениях C#, на которые в решении нет ссылок вне самого типа; ищется через Find Usages, когда языковой сервер загрузил решение. Не сообщает о типах, которые код может использовать без ссылки: о public и protected типах библиотек классов, о типах с атрибутами (сериализация, рефлексия, [UsedImplicitly], [PublicAPI]), о типах, которые фреймворк находит сам (контроллеры, middleware, hosted services, обработчики, компоненты Unity, тестовые классы, точки входа, классы, найденные сканированием сборок), о partial и static типах и об именах, упомянутых в строковых литералах, в файлах Razor, XAML, JSON, XML, config и MSBuild или в коде на F# и Visual Basic."
 }

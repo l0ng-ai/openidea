@@ -4,16 +4,18 @@ import { EditorView } from "@codemirror/view";
 import { CompletionContext } from "@codemirror/autocomplete";
 
 const mavenDependencyCompletion = vi.fn();
+const fsReadText = vi.fn();
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, mavenDependencyCompletion },
+    commands: { ...actual.commands, mavenDependencyCompletion, fsReadText },
   };
 });
 
 const { pomCompletionExtension } = await import("./pomCompletion");
+const { useProject } = await import("@/platform/project");
 
 const pom = `<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -34,7 +36,7 @@ function editor(path = "/p/app/pom.xml", readOnly = false, source = pom) {
     parent: document.body,
     state: EditorState.create({
       doc: source,
-      selection: { anchor: artifactId + 3 },
+      selection: { anchor: Math.min(artifactId + 3, source.length) },
       extensions: [pomCompletionExtension(ctx)],
     }),
   });
@@ -46,9 +48,12 @@ const views: EditorView[] = [];
 
 beforeEach(() => {
   mavenDependencyCompletion.mockReset();
+  fsReadText.mockReset();
+  fsReadText.mockResolvedValue({ status: "error", error: { kind: "notFound" } });
 });
 afterEach(() => {
   views.splice(0).forEach((view) => view.destroy());
+  useProject.setState({ project: null });
 });
 
 describe("POM dependency completion", () => {
@@ -82,6 +87,68 @@ describe("POM dependency completion", () => {
       { label: "example-api", type: "constant", detail: undefined, apply: "example-api", boost: 98 },
     ]);
     expect(mavenDependencyCompletion).toHaveBeenCalledWith(7, artifactId + 3, expect.any(Number));
+  });
+
+  it("completes coordinates inside a Gradle version catalog", async () => {
+    const source = ["[libraries]", 'lib = { module = "andro", version = "1.0" }', ""].join("\n");
+    const pos = source.indexOf("andro") + 5;
+    const view = editor("/p/gradle/libs.versions.toml", false, source);
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<unknown>>(
+      "openideaCompletion",
+      pos,
+    )[0]!;
+    mavenDependencyCompletion.mockResolvedValue({
+      status: "ok",
+      data: {
+        from: source.indexOf("andro"),
+        to: pos,
+        kind: "artifactId",
+        options: [{ label: "androidx.activity:activity-compose", detail: null }],
+      },
+    });
+    expect(await complete(new CompletionContext(view.state, pos, true, view))).toMatchObject({
+      from: source.indexOf("andro"),
+      to: pos,
+      filter: false,
+      options: [{ label: "androidx.activity:activity-compose" }],
+    });
+    expect(mavenDependencyCompletion).toHaveBeenCalledWith(7, pos, expect.any(Number));
+  });
+
+  it("gates arbitrary TOML files on settings catalog declarations", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    fsReadText.mockImplementation(async (path: string) =>
+      path === "/p/settings.gradle.kts"
+        ? { status: "ok", data: 'versionCatalogs { create("tools") { from(files("gradle/deps.toml")) } }' }
+        : { status: "error", error: { kind: "notFound" } },
+    );
+    const source = ["[libraries]", 'lib = { module = "andro", version = "1.0" }', ""].join("\n");
+    const pos = source.indexOf("andro") + 5;
+    const view = editor("/p/gradle/deps.toml", false, source);
+    await vi.waitFor(() => expect(view.state.languageDataAt("openideaCompletion", pos)).toHaveLength(1));
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<unknown>>(
+      "openideaCompletion",
+      pos,
+    )[0]!;
+    mavenDependencyCompletion.mockResolvedValue({
+      status: "ok",
+      data: {
+        from: source.indexOf("andro"),
+        to: pos,
+        kind: "artifactId",
+        options: [{ label: "androidx.activity:activity-compose", detail: null }],
+      },
+    });
+    expect(await complete(new CompletionContext(view.state, pos, true, view))).toMatchObject({
+      options: [{ label: "androidx.activity:activity-compose" }],
+    });
+  });
+
+  it("does not attach catalog completion to unrelated TOML files", () => {
+    const source = ["[libraries]", 'lib = { module = "andro" }', ""].join("\n");
+    const view = editor("/p/notes.toml", false, source);
+    expect(view.state.languageDataAt("openideaCompletion", 0)).toEqual([]);
+    expect(fsReadText).not.toHaveBeenCalled();
   });
 
   it("offers nothing outside a pom.xml or a read-only one", async () => {

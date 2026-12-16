@@ -150,7 +150,7 @@ async fn creating_and_copying_files_waits_for_version_control_confirmation() {
     let empty = root.join("empty.txt");
     let content = root.join("content.txt");
     let copy = root.join("copy.txt");
-    fs::fs_create_file(&host, "main", empty.clone()).unwrap();
+    fs::fs_create_file(&host, "main", empty.clone()).await.unwrap();
     fs::fs_create_file_bytes(&host, "main", content.clone(), b"text".to_vec().into()).await.unwrap();
     fs::fs_copy(&host, "main", original.clone(), copy.clone()).await.unwrap();
     let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());

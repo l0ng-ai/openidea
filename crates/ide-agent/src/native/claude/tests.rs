@@ -1337,26 +1337,6 @@ fn prompts_become_user_messages() {
     assert!(!new_uuid(false).ends_with(history::STEER_MARK));
 }
 
-#[test]
-fn native_claude_passes_the_editor_context_block_as_text() {
-    let m = user_message(
-        &json!([
-            {"type": "text", "text": "fix it"},
-            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
-             "_meta": {"openidea": {"editorContext": true}}},
-        ]),
-        "u1",
-        false,
-    );
-    assert_eq!(
-        m["message"]["content"],
-        json!([
-            {"type": "text", "text": "fix it"},
-            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"},
-        ])
-    );
-}
-
 fn turn(uuids: &[&str], cancelled: bool) -> Turn {
     Turn { uuids: uuids.iter().map(|u| (*u).to_owned()).collect(), done: None, cancelled, failure: None }
 }
@@ -1911,4 +1891,12 @@ async fn as_root_starts_without_bypass_mode() {
         )
         .await;
     assert!(refused.is_err(), "{refused:?}");
+}
+
+#[test]
+fn usage_limits_read_percent_and_iso_reset() {
+    let response = json!({"rate_limits":{"five_hour":{"utilization":23.5,"resets_at":"2026-01-01T00:00:00Z"}}});
+    let limits = crate::config::limits_of(&translate::usage_limits(&response));
+    assert_eq!(limits[0].used_percent, 23.5);
+    assert_eq!(limits[0].resets_ms, Some(1767225600000.));
 }

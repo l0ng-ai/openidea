@@ -450,6 +450,32 @@ describe("missing language server prompt", () => {
     });
   });
 
+  it("says why an invoked action can't run when its tool can't be installed here", async () => {
+    const template = sampleTools()[0]!;
+    backend.tools.push({
+      ...template,
+      name: "t4",
+      displayName: "T4 (dotnet-t4)",
+      command: "t4",
+      kind: "cli",
+      languages: ["T4 Template"],
+      status: "missing",
+      installMethod: "dotnet tool",
+      canInstall: false,
+      unavailableReason: ".NET SDK is required",
+      alternatives: [],
+    });
+    // Opening files stays quiet: only an action the user invoked explains itself.
+    expect(await promptInstall("t4")).toBe(false);
+    expect(await promptInstall("t4", true, new Set(), { refactoring: "Run T4 Template" })).toBe(true);
+    expect(notes.at(-1)).toMatchObject({
+      title: "T4 (dotnet-t4) is not installed",
+      body: "Run T4 Template needs T4 (dotnet-t4): .NET SDK is required",
+      key: missingKey("t4"),
+    });
+    expect(notes.at(-1)!.actions!.map((a) => a.label)).toEqual(["Language Servers…"]);
+  });
+
   it("offers a primary analyzer despite installed Python supplemental servers", async () => {
     const template = sampleTools().find((t) => t.name === "basedpyright")!;
     backend.tools.push(

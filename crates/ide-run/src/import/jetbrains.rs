@@ -1081,6 +1081,23 @@ impl Cx<'_> {
                 None => ignored.push(format!("module {module}")),
             }
         }
+        // IDEA's "Shorten command line"; older versions write it as `<shortenClasspath name=…/>`.
+        let shorten =
+            c.option("SHORTEN_COMMAND_LINE").or_else(|| c.child("shortenClasspath").and_then(|e| e.attr("name")));
+        match shorten {
+            Some("ARGS_FILE") => {
+                rc.extras.params.insert("shortenCommandLine".into(), "argfile".into());
+            }
+            Some("MANIFEST") => {
+                rc.extras.params.insert("shortenCommandLine".into(), "jarmanifest".into());
+            }
+            Some("NONE") => {
+                rc.extras.params.insert("shortenCommandLine".into(), "none".into());
+            }
+            // IDEA's own classpath-file launcher: the run shortens automatically instead.
+            Some("CLASSPATH_FILE") => ignored.push("shorten command line (classpath file)".into()),
+            _ => {}
+        }
         // Options the forms have no field for.
         if c.flag("ALTERNATIVE_JRE_PATH_ENABLED") {
             ignored.push("JRE".into());

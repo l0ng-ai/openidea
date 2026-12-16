@@ -182,6 +182,9 @@ pub struct DebugCapabilities {
     pub disassemble: bool,
     /// Steps can move by one instruction ([`DebugManager::step_instruction`]).
     pub instruction_stepping: bool,
+    /// `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it.
+    #[serde(default)]
+    pub clipboard_context: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -841,6 +844,7 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         read_memory: has("supportsReadMemoryRequest"),
         disassemble: has("supportsDisassembleRequest"),
         instruction_stepping: has("supportsSteppingGranularity"),
+        clipboard_context: has("supportsClipboardContext"),
     }
 }
 
@@ -1488,8 +1492,17 @@ impl DebugManager {
             parent,
         });
         if let Some(echo) = launch_echo {
-            session
-                .emit(ide_core::event::DebugEvent::Output { category: "console".into(), output: format!("{echo}\n") });
+            // A JVM the IDE starts itself: its console line waits for the command actually run.
+            if session.request == "launch"
+                && (session.adapter == adapter::JAVA_ANALYZER || kotlin::is_kotlin(&session.adapter))
+            {
+                *session.launch_echo.lock() = Some(echo);
+            } else {
+                session.emit(ide_core::event::DebugEvent::Output {
+                    category: "console".into(),
+                    output: format!("{echo}\n"),
+                });
+            }
         }
         tokio::spawn(session::event_loop(self.me.clone(), session.clone(), incoming));
 
@@ -1507,6 +1520,8 @@ impl DebugManager {
             _ = cancel.cancelled() => ConfigOutcome::Cancelled,
             result = self.configure(&session, arguments, launch_after_configuration) => ConfigOutcome::Done(result),
         };
+        // An adapter can finish or fail startup without ever requesting a terminal.
+        session.print_launch_echo(None);
         match configured {
             ConfigOutcome::Done(Ok(())) => Ok(id),
             ConfigOutcome::Stopped => Err(IdeError::cancelled()),

@@ -2,6 +2,7 @@
 //! group and artifact suggestions, and the published version metadata of one
 //! artifact. The URLs and parsers are pure; the host op fetches and caches.
 use serde::Deserialize;
+use std::cmp::Ordering;
 
 /// The search endpoint's `docs` of one artifact coordinate each.
 #[derive(Deserialize)]
@@ -59,13 +60,71 @@ pub fn artifacts_url(group: &str, prefix: &str) -> Option<String> {
     })
 }
 
-/// The published version metadata of one artifact on Central.
-pub fn metadata_url(group: &str, artifact: &str) -> Option<String> {
+/// Repository bases the IDE reads version metadata from.
+pub const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
+pub const GOOGLE_MAVEN: &str = "https://dl.google.com/dl/android/maven2";
+pub const GRADLE_PLUGIN_PORTAL: &str = "https://plugins.gradle.org/m2";
+
+/// The published version metadata of one artifact under a Maven repository base.
+pub fn repository_metadata_url(base: &str, group: &str, artifact: &str) -> Option<String> {
     // The group's dots are directories; an artifact id is one directory, dots and all.
     (part(group, 200) && part(artifact, 100) && artifact != "." && artifact != "..").then(|| {
         let path = group.split('.').chain([artifact]).collect::<Vec<_>>().join("/");
-        format!("https://repo1.maven.org/maven2/{path}/maven-metadata.xml")
+        format!("{}/{path}/maven-metadata.xml", base.trim_end_matches('/'))
     })
+}
+
+/// Google Maven's index of groups and, per group, its artifacts.
+pub const GOOGLE_MAVEN_GROUPS_URL: &str = "https://dl.google.com/dl/android/maven2/master-index.xml";
+
+pub fn google_artifacts_url(group: &str) -> Option<String> {
+    let valid = part(group, 200) && group.split('.').all(|segment| !segment.is_empty() && part(segment, 100));
+    valid.then(|| {
+        let path = group.split('.').collect::<Vec<_>>().join("/");
+        format!("{GOOGLE_MAVEN}/{path}/group-index.xml")
+    })
+}
+
+/// The group ids listed by Google Maven's master index (self-closing elements).
+pub fn parse_google_groups(text: &str) -> Vec<String> {
+    self_closing_tags(text)
+}
+
+/// The artifact ids listed by one group's Google Maven index.
+pub fn parse_google_artifacts(text: &str) -> Vec<String> {
+    self_closing_tags(text)
+}
+
+fn self_closing_tags(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start + 1..];
+        let Some(end) = rest.find('>') else { break };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        if tag.starts_with('/') || tag.starts_with('?') || tag.starts_with('!') {
+            continue;
+        }
+        let trimmed = tag.trim_end();
+        if !trimmed.ends_with('/') {
+            continue;
+        }
+        let name = trimmed.trim_end_matches('/').split(|c: char| c.is_whitespace()).next().unwrap_or_default();
+        if !name.is_empty()
+            && name.len() <= 200
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            && !out.iter().any(|existing| existing == name)
+        {
+            out.push(name.to_owned());
+        }
+    }
+    out
+}
+
+/// The published version metadata of one artifact on Central.
+pub fn metadata_url(group: &str, artifact: &str) -> Option<String> {
+    repository_metadata_url(MAVEN_CENTRAL, group, artifact)
 }
 
 /// The distinct `g` values of a search response, in the response's order (score
@@ -110,6 +169,71 @@ pub fn parse_metadata_versions(text: &str) -> Vec<String> {
     }
     out.reverse();
     out
+}
+
+/// Maven-ish version order, best-effort: numeric runs compare numerically, letter
+/// runs by their qualifier rank (alpha < beta < m < rc < snapshot < release <
+/// sp, unknown ones with releases lexically); missing parts rank as zero.
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    fn tokens(v: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for part in v.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()) {
+            let mut start = 0;
+            let mut previous_digit: Option<bool> = None;
+            for (index, ch) in part.char_indices() {
+                let digit = ch.is_ascii_digit();
+                if previous_digit.is_some_and(|previous| previous != digit) {
+                    if index > start {
+                        out.push(part[start..index].to_ascii_lowercase());
+                    }
+                    start = index;
+                }
+                previous_digit = Some(digit);
+            }
+            if start < part.len() {
+                out.push(part[start..].to_ascii_lowercase());
+            }
+        }
+        out
+    }
+    fn rank(t: &str) -> Option<u8> {
+        match t {
+            "a" | "alpha" => Some(0),
+            "b" | "beta" => Some(1),
+            "m" | "milestone" => Some(2),
+            "rc" | "cr" => Some(3),
+            "snapshot" => Some(4),
+            "" | "ga" | "final" => Some(5),
+            "sp" => Some(6),
+            _ => None,
+        }
+    }
+    let (a, b) = (tokens(a), tokens(b));
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).map(String::as_str);
+        let y = b.get(i).map(String::as_str);
+        let xn = x.and_then(|s| s.parse::<u64>().ok());
+        let yn = y.and_then(|s| s.parse::<u64>().ok());
+        let order = match (x, y, xn, yn) {
+            (None, None, _, _) => Ordering::Equal,
+            (Some(_), Some(_), Some(xn), Some(yn)) => xn.cmp(&yn),
+            (Some(_), Some(_), Some(_), None) => Ordering::Greater,
+            (Some(_), Some(_), None, Some(_)) => Ordering::Less,
+            (Some(xs), Some(ys), None, None) => {
+                let xr = rank(xs).unwrap_or(5);
+                let yr = rank(ys).unwrap_or(5);
+                if xr != yr { xr.cmp(&yr) } else { xs.cmp(ys) }
+            }
+            (Some(_), None, Some(xn), _) => xn.cmp(&0),
+            (None, Some(_), _, Some(yn)) => 0u64.cmp(&yn),
+            (Some(xs), None, None, _) => rank(xs).unwrap_or(5).cmp(&5),
+            (None, Some(ys), _, None) => 5.cmp(&rank(ys).unwrap_or(5)),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    Ordering::Equal
 }
 
 #[cfg(test)]
@@ -163,6 +287,47 @@ mod tests {
         assert_eq!(parse_search_groups(doc).unwrap(), ["org.example"]);
         assert_eq!(parse_search_artifacts(doc).unwrap(), ["lib", "lib-other"]);
         assert_eq!(parse_search_groups("not json"), None);
+    }
+
+    #[test]
+    fn repository_urls_and_version_order() {
+        assert_eq!(
+            repository_metadata_url(GOOGLE_MAVEN, "androidx.core", "core").as_deref(),
+            Some("https://dl.google.com/dl/android/maven2/androidx/core/core/maven-metadata.xml")
+        );
+        assert_eq!(
+            repository_metadata_url("https://plugins.gradle.org/m2/", "org.example", "plugin").as_deref(),
+            Some("https://plugins.gradle.org/m2/org/example/plugin/maven-metadata.xml")
+        );
+        assert_eq!(compare_versions("1.10.0", "1.9.0"), Ordering::Greater);
+        assert_eq!(compare_versions("2.0.0-beta-1", "2.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.0", "1.0.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn google_maven_index_urls_and_tags() {
+        assert_eq!(
+            google_artifacts_url("androidx.activity").as_deref(),
+            Some("https://dl.google.com/dl/android/maven2/androidx/activity/group-index.xml")
+        );
+        assert_eq!(google_artifacts_url("androidx..activity"), None);
+        let groups = parse_google_groups(
+            "<?xml version='1.0'?><metadata><androidx.activity/><com.android.tools.build/></metadata>",
+        );
+        assert_eq!(groups, ["androidx.activity", "com.android.tools.build"]);
+        let artifacts = parse_google_artifacts(
+            r#"<androidx.activity><activity versions="1.0,2.0"/><activity-compose versions="1.0"/></androidx.activity>"#,
+        );
+        assert_eq!(artifacts, ["activity", "activity-compose"]);
+    }
+
+    #[test]
+    fn attached_qualifier_digits_compare_numerically() {
+        assert_eq!(compare_versions("2.0.0-alpha01", "2.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.0-beta10", "2.0.0-beta2"), Ordering::Greater);
+        assert_eq!(compare_versions("2.0.0-rc1", "2.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.0-alpha2", "2.0.0-alpha10"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-M1", "1.0.0"), Ordering::Less);
     }
 
     #[test]

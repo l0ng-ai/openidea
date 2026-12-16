@@ -176,6 +176,8 @@ pub struct Project {
     pub(crate) run_configs_flight: Arc<RunConfigsFlight>,
     /// Coalesces overlapping full `vcs_status` walks for this project.
     pub(crate) vcs_status_flight: Arc<VcsStatusFlight>,
+    /// Keeps open revision documents of a moving revision on what it names now.
+    pub(crate) revision_documents: Arc<crate::ops::vcs::RevisionDocuments>,
     /// Coalesces overlapping `sdk_project_libraries` streams for this project.
     pub(crate) libraries_flight: Arc<LibrariesFlight>,
     /// [`Self::exclude_globs`] last compiled for library scans, with the inputs it came from.
@@ -245,6 +247,17 @@ pub struct OpenedProject {
     pub carried_untitled: Option<BTreeMap<String, String>>,
 }
 
+/// The event that tells a window `index` is still indexing; none when it is idle.
+fn indexing_state(index: &ProjectIndex) -> Option<IdeEvent> {
+    let status = index.status();
+    status.indexing.then_some(IdeEvent::IndexState {
+        indexing: true,
+        scan: status.scan,
+        files: status.files,
+        symbols: status.symbols,
+    })
+}
+
 fn restore_untitled(project: &Project, carried: UntitledBuffers) -> BTreeMap<String, String> {
     carried
         .into_iter()
@@ -269,11 +282,16 @@ impl Host {
             .map(|(_, p)| p.clone())
     }
 
-    /// The windows of a project `window` opens, and its sink.
-    fn project_sink(&self, window: &str) -> (Arc<crate::ProjectViews>, SharedSink) {
+    /// The windows of a project `window` opens, its sink, and the refresh of its revision
+    /// documents that every repository change published through the sink asks for.
+    fn project_sink(
+        &self,
+        window: &str,
+    ) -> (Arc<crate::ProjectViews>, SharedSink, Arc<crate::ops::vcs::RevisionDocuments>) {
         let views = Arc::new(crate::ProjectViews::new(window, (self.window_sink_for)(window)));
-        let sink = crate::diagnostics_store::recording(self.diagnostics.clone(), views.clone());
-        (views, sink)
+        let revisions = crate::ops::vcs::RevisionDocuments::new(self.runtime.clone());
+        let sink = revisions.observe(crate::diagnostics_store::recording(self.diagnostics.clone(), views.clone()));
+        (views, sink, revisions)
     }
 
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
@@ -300,15 +318,7 @@ impl Host {
             && current.root == root
             && !current.light
         {
-            let status = current.index.status();
-            if status.indexing {
-                current.sink.emit(IdeEvent::IndexState {
-                    indexing: true,
-                    scan: status.scan,
-                    files: status.files,
-                    symbols: status.symbols,
-                });
-            }
+            current.views.replay(window, || indexing_state(&current.index));
             return Ok(OpenedProject { project: current, carried_untitled: None });
         }
         let background = crate::mcp::BackgroundProjects::is_key(window);
@@ -323,15 +333,7 @@ impl Host {
             self.close_project_for_switch(window, &mut carried);
             self.insert_project(window, shared.clone());
             let carried_untitled = Some(restore_untitled(&shared, carried));
-            let status = shared.index.status();
-            if status.indexing {
-                (self.window_sink_for)(window).emit(IdeEvent::IndexState {
-                    indexing: true,
-                    scan: status.scan,
-                    files: status.files,
-                    symbols: status.symbols,
-                });
-            }
+            shared.views.replay(window, || indexing_state(&shared.index));
             tracing::info!(window, root = %root.display(), windows = ?shared.views.windows(), "joined an open project");
             return Ok(OpenedProject { project: shared, carried_untitled });
         }
@@ -339,7 +341,7 @@ impl Host {
         // shutdown the wait below sits out; none opens until this open is over.
         let _claim = (!background).then(|| self.mcp_background.claim(self, &root));
         self.wait_detached_closes_for(&root);
-        let (views, sink) = self.project_sink(window);
+        let (views, sink, revision_documents) = self.project_sink(window);
         let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
         let settings = SettingsStore::load(&self.config_dir, Some(&root));
         // Builds may have changed while no watcher was looking.
@@ -498,6 +500,7 @@ impl Host {
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
+                ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &effective.project_structure.libraries);
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
@@ -1160,6 +1163,9 @@ impl Host {
         // The source keeps its documents until fallible destination setup finishes.
         self.close_project_for_switch(window, &mut carried);
         self.wait_detached_closes_for(&root);
+        // Detaching the previous project may have cleared its indexing state in this window;
+        // re-send the new project's state if its scan already started above.
+        views.replay(window, || indexing_state(&index));
         // Start the new project environment after the old remote environment was cleared.
         let post_start =
             trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
@@ -1280,8 +1286,10 @@ impl Host {
             observability_index_lock: Arc::default(),
             _library_watch: library_watch,
             files_events_active,
+            revision_documents,
             light: false,
         });
+        project.revision_documents.bind(&project);
         {
             let weak = Arc::downgrade(&project);
             project.lsp.set_candidates_hook(Box::new(move |q, cancel| {
@@ -1674,7 +1682,7 @@ impl Host {
         if let Some(dir) = watch_dir {
             self.wait_detached_closes_for(dir);
         }
-        let (views, sink) = self.project_sink(window);
+        let (views, sink, revision_documents) = self.project_sink(window);
         let settings = Arc::new(SettingsStore::load(&self.config_dir, None));
         let effective = settings.effective();
         let languages = Arc::new(self.languages.fork());
@@ -1784,9 +1792,11 @@ impl Host {
             observability_index_lock: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
+            revision_documents,
             light: true,
             root: dir,
         });
+        project.revision_documents.bind(&project);
         tracing::info!("window {window} edits {} without a project", project.root.display());
         let mut carried = Vec::new();
         self.close_project_for_switch(window, &mut carried);

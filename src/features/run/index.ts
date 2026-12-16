@@ -38,7 +38,12 @@ import {
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
-import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
+import {
+  onFlutterDevice,
+  restartFlutterDaemon,
+  selectFlutterDevice,
+  useFlutterDevices,
+} from "@/workbench/flutterDevices";
 import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
 import {
   discover,
@@ -70,6 +75,7 @@ import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
+import { watchJetbrainsImportOffer } from "./importOffer";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerInstallDependencies } from "./installDependencies";
@@ -94,7 +100,7 @@ import {
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
-import { liveServiceSession, serviceSessions } from "./serviceSessions";
+import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
@@ -150,6 +156,7 @@ import {
   baseConfigOf,
   onRunExited,
   rerunFailed,
+  rerunConfig,
   rerunSession,
   resetRuns,
   runningSessions,
@@ -252,6 +259,7 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
     return;
   }
   if (remoteDebugBlocked(config)) return;
+  config = onFlutterDevice(config);
   await debugSingleInstance(config, () => debugLaunch(config, chain, show));
 }
 
@@ -519,8 +527,7 @@ function configFromArg(arg: unknown): RunConfig | undefined {
       mavenGoal?: boolean;
     };
     // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
-    if (saved)
-      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
+    if (saved) return rerunConfig({ config });
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
     return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
@@ -549,7 +556,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...running.map((s): MenuItem => ({
+    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
       label: s.config.name,
       verbatim: true,
       icon: "run",
@@ -1576,6 +1583,7 @@ export function activate(): () => void {
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());
+  disposers.push(watchJetbrainsImportOffer());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(

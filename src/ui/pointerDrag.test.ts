@@ -94,6 +94,29 @@ describe("startPointerDrag with a reordered macOS tap", () => {
     expect(document.querySelector("[aria-hidden]")).toBeNull();
   });
 
+  it("uses the custom ghost node when opts.ghost provides one", () => {
+    const source = document.body.appendChild(document.createElement("div"));
+    source.textContent = "full-width row";
+    const custom = document.createElement("div");
+    custom.textContent = "id";
+    startPointerDrag(
+      { button: 0, clientX: 0, clientY: 0, altKey: false },
+      source,
+      { type: "t", payload: "" },
+      {
+        ghost: () => custom,
+      },
+    );
+    fire("pointermove", 1, 40, 0);
+    const ghost = document.querySelector<HTMLElement>("[aria-hidden]")!;
+    expect(ghost).toBe(custom);
+    expect(ghost.style.position).toBe("fixed");
+    expect(ghost.style.left).toBe("0px");
+    expect(ghost.style.top).toBe("0px");
+    fire("pointerup", 0, 40, 0);
+    expect(custom.isConnected).toBe(false);
+  });
+
   it("clears a text selection that began before the drag threshold (#3334)", () => {
     const text = document.body.appendChild(document.createElement("p"));
     text.textContent = "dragging a file must not select this";

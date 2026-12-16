@@ -203,8 +203,10 @@
   /* Keep the navigation gutter stable when Jump to Latest appears. */
   padding: var(--space-3);
   padding-right: calc(var(--space-3) + var(--nav-size));
-  display: flex;
-  flex-direction: column;
+  /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
+     scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
+     selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
+  display: block;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 /* Room below the end that keeps the reader's place when the content above it gets shorter
@@ -212,12 +214,11 @@
    the view would make the stream taller than its area. */
 .stream::after {
   content: "";
-  flex: none;
+  display: block;
   height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
-  flex: none;
   min-width: 0;
   width: min(100%, var(--session-content-width));
   /* Centre capped rows across the whole pane, including the navigation gutter. */
@@ -230,7 +231,11 @@
      40 crossings. */
   will-change: transform;
 }
+.stream > svg {
+  display: block;
+}
 .conversationRow {
+  display: flow-root;
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
@@ -1676,29 +1681,10 @@
   align-items: center;
   gap: 5px;
 }
-.meterInlineDivider {
-  flex: none;
-  width: 1px;
-  height: 11px;
-  margin: 0 2px;
-  background: var(--border-strong);
-  opacity: 0.5;
-}
-.meterLimitAlerts {
-  display: inline-flex;
-  align-items: baseline;
-}
-.meterLimitAlert {
-  display: inline-flex;
-  align-items: baseline;
-  font-weight: 500;
-  line-height: 1;
-}
-.meterAlertDot {
-  flex: none;
-  margin: 0 4px;
-  color: var(--fg-faint);
-  opacity: 0.65;
+@container agent-composer (max-width: 420px) {
+  .meterValue {
+    display: none;
+  }
 }
 .meterValue {
   line-height: 1;
@@ -2561,10 +2547,13 @@
   gap: var(--space-2);
 }
 .limitsRowName {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-size: var(--fs-small);
 }
 .limitsRowPercent {
+  flex-shrink: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -2600,6 +2589,7 @@
 }
 .contextPopover {
   max-width: calc(100vw - 24px);
+  max-height: min(65vh, 560px);
 }
 .contextPopover[data-positioned],
 .contextClosing[data-positioned] {
@@ -2625,6 +2615,7 @@
 }
 .contextDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2-5, 10px);
   width: min(296px, 82vw);
   padding: var(--space-3);
@@ -2678,7 +2669,20 @@
   padding-top: var(--space-2-5, 10px);
   border-top: 1px solid var(--border);
 }
+.limitPlan {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
 .sessionInfoSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-small);
@@ -3304,7 +3308,7 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :is(.fileLink, .entityLink, .commitChip) {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink) {
   border-radius: var(--radius-small);
   background: transparent;
   box-shadow: none;
@@ -3313,9 +3317,13 @@
   text-decoration: none;
   transition: background var(--dur-fast) var(--ease);
 }
-.markdown :is(.fileLink, .entityLink, .commitChip):hover {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink):hover {
   background: var(--bg-toolbar-hover);
   text-decoration: underline;
+}
+.markdown .urlLink > :global(code) {
+  background: transparent;
+  box-shadow: none;
 }
 .entityLink {
   padding-inline-end: var(--space-0-5);

@@ -1,3 +1,4 @@
+import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -525,7 +526,7 @@ describe("in the editor", () => {
     files = { "/p/settings.gradle.kts": "", "/p/gradle/libs.versions.toml": toml };
   });
   afterEach(() => {
-    for (const path of ["/p/build.gradle.kts", "/p/build.gradle"])
+    for (const path of ["/p/build.gradle.kts", "/p/build.gradle", "/p/gradle/deps.toml", "/shared/deps.toml"])
       _emitEditorEvent({ type: "docClosed", doc: 1, path });
     views.forEach((v) => v.destroy());
     views = [];
@@ -649,6 +650,66 @@ describe("in the editor", () => {
     const { from, to } = cat.state.selection.main;
     expect(cat.state.sliceDoc(from, to)).toBe("lib\\u002dApi");
     expect(goto(cat, text.indexOf("lib_api"))).toBe(false);
+  });
+
+  it("recognizes a settings-declared catalog with an arbitrary file name without a build script", async () => {
+    const path = "/p/gradle/deps.toml";
+    files["/p/settings.gradle.kts"] = 'versionCatalogs.create("tools") { from(files("gradle/deps.toml")) }';
+    files[path] = toml;
+    const cat = editor(path, toml);
+    const refPos = toml.indexOf('"springBoot"') + 1;
+    await vi.waitFor(() => expect(goto(cat, refPos)).toBe(true));
+    expect(hoverAt(cat, refPos)?.markdown).toContain("3.5.16");
+  });
+
+  it("recognizes a catalog outside the project root declared by root settings", async () => {
+    const path = "/shared/deps.toml";
+    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("shared") { from(files("../shared/deps.toml")) } }';
+    files[path] = toml;
+    const cat = editor(path, toml);
+    const refPos = toml.indexOf('"springBoot"') + 1;
+    await vi.waitFor(() => expect(goto(cat, refPos)).toBe(true));
+  });
+
+  it("completes catalog references and build script accessors", async () => {
+    const script = editor("/p/build.gradle.kts", "libs.spring.boot.starter");
+    await vi.waitFor(() => expect(hoverAt(script, 8)).not.toBeNull());
+    script.dispatch({ changes: { from: 0, to: script.state.doc.length, insert: "libs.vers" } });
+    const complete = (view: EditorView, pos: number) =>
+      view.state.languageDataAt<(ctx: CompletionContext) => { from: number; options: { label: string }[] } | null>(
+        "openideaCompletion",
+        pos,
+      )[0]!(new CompletionContext(view.state, pos, true, view));
+    const accessors = complete(script, "libs.vers".length);
+    expect(accessors).toMatchObject({ from: 0 });
+    expect(accessors?.options.map((o) => o.label)).toEqual(
+      expect.arrayContaining([
+        "libs.spring.boot.starter",
+        "libs.versions.springBoot",
+        "libs.versions.kotlin",
+        "libs.bundles.web",
+        "libs.plugins.kotlin.jvm",
+      ]),
+    );
+
+    const text = [
+      "[versions]",
+      'spring-boot = "3.5.16"',
+      'kotlin = "2.2.0"',
+      "[libraries]",
+      'starter = { module = "g:starter", version.ref = "" }',
+      "",
+      "[bundles]",
+      'web = [""]',
+    ].join("\n");
+    const cat = editor("/p/gradle/libs.versions.toml", text);
+    const refPos = text.indexOf('version.ref = ""') + 'version.ref = "'.length;
+    const refs = complete(cat, refPos);
+    expect(refs).toMatchObject({ from: refPos, to: refPos });
+    expect(refs?.options.map((o) => o.label)).toEqual(expect.arrayContaining(["spring-boot", "kotlin"]));
+    const bundlePos = text.indexOf('[""') + 2;
+    const members = complete(cat, bundlePos);
+    expect(members?.options.map((o) => o.label)).toContain("starter");
   });
 
   it("follows version references and bundle members inside a catalog", () => {
