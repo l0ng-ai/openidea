@@ -382,6 +382,11 @@ export function ConfigForm({
   const setArgs = (text: string) => {
     setArgsText(text);
     const args = parseArgs(text);
+    // Losing cmakeProfile makes the next refresh treat this edit as a profile switch.
+    if (config.kind === "cmake") {
+      update({ args });
+      return;
+    }
     const module = parseJavaArgs(args).mainClass === parseJavaArgs(config.args).mainClass ? config.module : undefined;
     update({ args, params: {}, module });
   };
