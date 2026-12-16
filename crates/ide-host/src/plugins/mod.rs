@@ -54,6 +54,7 @@ mod market;
 mod mcp;
 pub mod navigation;
 mod network_inbox;
+mod pending_updates;
 mod points;
 mod project_generators;
 mod project_structure;

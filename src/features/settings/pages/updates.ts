@@ -75,17 +75,39 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
   ],
 };
 
+/** Installed plugins' newer versions in the marketplace (client settings, like the IDE's own updates). */
+const PLUGIN_UPDATES: SectionSpec = {
+  title: "Plugins",
+  options: [
+    {
+      kind: "toggle",
+      key: "general.autoCheckPluginUpdates",
+      label: "Check for plugin updates",
+      hint: "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.",
+      children: [
+        {
+          kind: "toggle",
+          key: "general.autoDownloadPluginUpdates",
+          label: "Download plugin updates automatically",
+          hint: "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.",
+        },
+      ],
+    },
+  ],
+};
+
 const IDE_KEYWORDS = ["upgrade", "version", "GitHub", "CNB", "channel", "nightly", "stable"];
 const LANGUAGE_SERVER_KEYWORDS = ["language server", "LSP", "debugger", "download"];
+const PLUGIN_KEYWORDS = ["plugin", "marketplace"];
 
-/** System Settings › Updates; without OpenIDEA's own updates (`ide` false) only the language servers' section. */
+/** System Settings › Updates; without OpenIDEA's own updates (`ide` false) only the plugins' and language servers' sections. */
 export function updatesPage(ide: boolean): PageSpec {
   return {
     id: "general.updates",
     title: "Updates",
     order: 3,
-    keywords: ["update", "automatic", ...(ide ? IDE_KEYWORDS : []), ...LANGUAGE_SERVER_KEYWORDS],
-    sections: ide ? [IDE_UPDATES, LANGUAGE_SERVER_UPDATES] : [LANGUAGE_SERVER_UPDATES],
+    keywords: ["update", "automatic", ...(ide ? IDE_KEYWORDS : []), ...PLUGIN_KEYWORDS, ...LANGUAGE_SERVER_KEYWORDS],
+    sections: ide ? [IDE_UPDATES, PLUGIN_UPDATES, LANGUAGE_SERVER_UPDATES] : [PLUGIN_UPDATES, LANGUAGE_SERVER_UPDATES],
   };
 }
 

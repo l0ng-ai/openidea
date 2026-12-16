@@ -14383,5 +14383,12 @@
   "Language servers updated": "语言服务器已更新",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}。它们会在 OpenIDEA 下次启动时安装。",
   "Download Release Updates": "下载发行包更新",
-  "No updates to download": "没有可下载的更新"
+  "No updates to download": "没有可下载的更新",
+  "Check for plugin updates": "检查插件更新",
+  "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.": "每天一次，在 OpenIDEA 读取插件市场时检查。被撤销的插件无论如何都会被禁用。",
+  "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.": "下载的更新会在 OpenIDEA 下次启动时安装。需要新权限的更新会等待您确认。",
+  "Plugin updates are ready to install": "插件更新已可安装",
+  "Plugins updated": "插件已更新",
+  "Plugin updates need your confirmation": "插件更新需要您确认",
+  "Download plugin updates automatically": "自动下载插件更新"
 }
