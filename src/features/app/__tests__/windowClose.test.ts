@@ -907,13 +907,20 @@ describe("Don't Save on a project another window keeps", () => {
     return vi.spyOn(ipc.commands, "docClose").mockResolvedValue({ status: "ok", data: null });
   }
 
-  it("closes the window's dirty documents so a discarded draft cannot reappear elsewhere", async () => {
+  it("closes only this window's dirty documents so a discarded draft cannot reappear elsewhere", async () => {
+    vi.mocked(ipc.onIdeEvent).mockRestore();
     deps.projectShared = vi.fn(async () => true);
     const release = withDirtyEditor();
     vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
-    await close({});
-    expect(release).toHaveBeenCalledExactlyOnceWith(7);
-    expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+    // Another window's dirty document reaches this window over the shared project's event stream.
+    ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: true, version: 1 });
+    try {
+      await close({});
+      expect(release).toHaveBeenCalledExactlyOnceWith(7);
+      expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+    } finally {
+      ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: false, version: 1 });
+    }
   });
 
   it("leaves documents alone when the close stops the project", async () => {
