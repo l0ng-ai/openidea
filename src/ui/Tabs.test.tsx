@@ -512,7 +512,7 @@ describe("Tabs drag & drop", () => {
     pointer(window, "pointermove", 120);
     expect(tab("Editor", "d")).toHaveClass(styles.dropBefore!);
     pointer(window, "pointerup", 120);
-    expect(onExternalDrop).toHaveBeenCalledWith({ type: TYPE, payload: "term-1" }, 1);
+    expect(onExternalDrop).toHaveBeenCalledWith({ type: TYPE, payload: "term-1" }, 1, 120, 12);
   });
 });
 

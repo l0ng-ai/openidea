@@ -49,6 +49,8 @@ export function sourceOf(path: string): { id: string | null; driver: SqlDriver; 
 export interface SqlText {
   text(state: EditorState): string;
   at?(state: EditorState, pos: number): boolean;
+  /** Completion text as the host language writes it at `pos` (escaped in a string literal). */
+  escape?(state: EditorState, pos: number, text: string): string;
 }
 
 export const WHOLE_FILE: SqlText = { text: (state) => state.doc.toString() };

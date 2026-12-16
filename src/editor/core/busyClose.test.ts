@@ -109,6 +109,30 @@ describe("editor kinds' isBusy on close", () => {
     }
   });
 
+  it("checks the next input after the preceding editor's close prompt", async () => {
+    let busy = false;
+    const dispose = registerEditorKind({
+      kind: "review-probe",
+      title: (i) => i.key,
+      component: () => null,
+      isBusy: (i) => i.key === "first" || busy,
+      confirmBusyClose: async (i) => {
+        busy = true;
+        return i.key === "first";
+      },
+    });
+    const ctrl = start();
+    try {
+      await ctrl.openInput({ kind: "review-probe", key: "first" });
+      await ctrl.openInput({ kind: "review-probe", key: "second" });
+      expect(await ctrl.closeAll(pane().id)).toBe(false);
+      expect(keys()).toEqual(["first", "second"]);
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it("asks only when the last tab of a busy input closes", async () => {
     const dispose = busyKind(() => true);
     vi.mocked(confirm).mockResolvedValue(true);

@@ -25,6 +25,12 @@ const mocks = vi.hoisted(() => ({
   chooseRevision: vi.fn(),
   executeAction: vi.fn(),
   windowOpenRemote: vi.fn(),
+  rebase: vi.fn(),
+  freeze: vi.fn(),
+}));
+vi.mock("../store", async (original) => ({
+  ...(await original<typeof import("../store")>()),
+  freezeLocalChanges: mocks.freeze,
 }));
 vi.mock("../dialogs", async (original) => ({
   ...(await original<typeof import("../dialogs")>()),
@@ -69,6 +75,7 @@ vi.mock("@/platform/ipc", async (original) => {
       vcsMergeBase: mocks.mergeBase,
       vcsRenameBranch: mocks.rename,
       vcsCheckout: mocks.checkout,
+      vcsRebase: mocks.rebase,
       vcsHasCommit: mocks.hasCommit,
       windowOpenRemote: mocks.windowOpenRemote,
     },
@@ -84,6 +91,7 @@ import {
   deleteTag,
   newBranch,
   newBranchInRepos,
+  rebaseOnto,
   recentBranches,
   renameBranch,
 } from "../branchOps";
@@ -744,4 +752,18 @@ describe("recent branches", () => {
     await checkoutBranch(local("develop"));
     expect(recentBranches()).toEqual(["develop", "feature/ui", "release"]);
   });
+});
+
+it("holds the Changes view while a rebase puts the local changes aside, so their change lists stay (#10696)", async () => {
+  const order: string[] = [];
+  mocks.freeze.mockImplementation(() => {
+    order.push("freeze");
+    return () => order.push("thaw");
+  });
+  mocks.rebase.mockImplementation(async () => {
+    order.push("rebase");
+    return ok(null);
+  });
+  await rebaseOnto("main");
+  expect(order).toEqual(["freeze", "rebase", "thaw"]);
 });

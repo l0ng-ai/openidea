@@ -88,6 +88,8 @@ export interface EditorKindContribution {
    * async; both the close confirmation and the eviction await the answer.
    */
   isBusy?(input: EditorInput): boolean | Promise<boolean>;
+  /** Use the editor's own confirmation when closing a busy input would discard work rather than end a process. */
+  confirmBusyClose?(input: EditorInput): Promise<boolean>;
   /**
    * The editor owns a document with unsaved state (a notebook): it takes part in
    * the dirty mark, Save All, autosave and the close prompts. Tabs with equal
@@ -464,6 +466,9 @@ export interface EditorDropTarget {
   zone: EditorDropEdge | "center";
   index?: number;
   pinned?: boolean;
+  /** Client coordinates of the drop site, when the drop site knows them (insertion positions). */
+  x?: number;
+  y?: number;
 }
 
 export interface OpenOptions {
@@ -631,6 +636,10 @@ export interface EditorDropHandler {
   accepts(type: string, data?: DragData): boolean;
   /** Whether dropping near an editor pane's edge splits off a new group on that side. */
   allowSplit?: boolean;
+  /** Hover feedback: the drag moves over an accepting drop site; show where the drop lands. */
+  over?(data: DragData, target: EditorDropTarget): void;
+  /** The pointer left the accepting drop site: hide any hover feedback. */
+  leave?(): void;
   drop(data: DragData, target?: EditorDropTarget): void;
 }
 
@@ -653,6 +662,16 @@ export function acceptsEditorDrop(type: string, data?: DragData): boolean {
 /** Whether the handler taking this drag supports edge-split drop zones. */
 export function editorDropAllowsSplit(type: string, data?: DragData): boolean {
   return !!editorDropHandlers.find((h) => h.accepts(type, data))?.allowSplit;
+}
+
+/** Tells the handler taking this drag that the pointer hovers its drop site, with the drop's target. */
+export function overEditorDrop(data: DragData, target: EditorDropTarget): void {
+  editorDropHandlers.find((h) => h.accepts(data.type, data))?.over?.(data, target);
+}
+
+/** Tells every handler the pointer left their drop site; hides their hover feedback. */
+export function leaveEditorDrop(): void {
+  for (const h of editorDropHandlers) h.leave?.();
 }
 
 /** Hands a drag dropped on the editor to its registered handler, if any. */

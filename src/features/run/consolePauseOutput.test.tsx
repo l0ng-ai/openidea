@@ -50,3 +50,32 @@ it("Pause Output keeps the output on screen until it is resumed, then shows what
   expect(log.textContent).toContain("second half");
   expect(log.textContent).toContain("third");
 });
+
+it("keeps a console paused when another session's console is shown and it is shown again (#10704)", () => {
+  const a = new ConsoleModel();
+  const b = new ConsoleModel();
+  a.append({ kind: "stdout", text: "a1\n" });
+  b.append({ kind: "stdout", text: "b1\n" });
+  const view = (model: ConsoleModel, version: number) => (
+    <ConsoleView model={model} version={version} softWrap={false} follow={false} onFollowChange={() => {}} cwd="/" />
+  );
+  const first = render(view(a, 1));
+  act(() => pauseItem(within(first.container).getByRole("log"))!.run!());
+  first.unmount();
+
+  const second = render(view(b, 1));
+  const other = within(second.container).getByRole("log");
+  expect(pauseItem(other)?.checked).toBe(false);
+  act(() => pauseItem(other)!.run!());
+  second.unmount();
+
+  a.append({ kind: "stdout", text: "a2\n" });
+  const again = render(view(a, 2));
+  const log = within(again.container).getByRole("log");
+  expect(log.textContent).toContain("a1");
+  expect(log.textContent).not.toContain("a2");
+  expect(pauseItem(log)?.checked).toBe(true);
+  act(() => pauseItem(log)!.run!());
+  expect(log.textContent).toContain("a2");
+  expect(b.paused).not.toBeNull();
+});

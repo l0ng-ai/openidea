@@ -163,6 +163,10 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
         PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
+        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review } => {
+            return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
+                .then_some(event);
+        }
         PluginEvent::OpenWebTab { tab, icon_svg, .. } => {
             return (ide_plugin::validate_web_tab(tab).is_ok() && sanitize_web_tab_svg(tab.icon.as_deref(), icon_svg))
                 .then_some(event);
@@ -747,6 +751,40 @@ mod tests {
         ] {
             assert!(!forwarded(&execute(id)), "{id}");
         }
+    }
+
+    #[test]
+    fn forwarded_reviews_require_a_valid_session_and_snapshot() {
+        let mut event = PluginEvent::OpenReviewDiff {
+            plugin_id: "tools".into(),
+            session: uuid::Uuid::new_v4().to_string(),
+            diff: ide_plugin::FileDiff { right: Some("line".into()), ..Default::default() },
+            path: "src/main.rs".into(),
+            review: ide_plugin::DiffReview::default(),
+        };
+        assert!(forwarded(&event));
+        if let PluginEvent::OpenReviewDiff { session, .. } = &mut event {
+            *session = "../bad".into();
+        }
+        assert!(!forwarded(&event));
+        if let PluginEvent::OpenReviewDiff { session, review, .. } = &mut event {
+            *session = uuid::Uuid::new_v4().to_string();
+            review.threads.push(ide_plugin::ReviewThread {
+                id: "one".into(),
+                side: ide_plugin::ReviewSide::Left,
+                start: 0,
+                end: 0,
+                resolved: false,
+                can_reply: false,
+                can_resolve: false,
+                comments: vec![ide_plugin::ReviewComment {
+                    author: "Reviewer".into(),
+                    body: "text".into(),
+                    date: "Today".into(),
+                }],
+            });
+        }
+        assert!(!forwarded(&event), "the file has no left side");
     }
 
     #[test]

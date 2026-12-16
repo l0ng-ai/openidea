@@ -3102,13 +3102,14 @@ pub async fn lsp_snapshot_completion(
 #[command(trust = trusted)]
 pub async fn lsp_inlay_hints(host: &Host, window: &str, doc: DocId, range: Range) -> IdeResult<Vec<InlayHint>> {
     let lsp = host.project(window)?.lsp.clone();
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::InlayHints) else {
-        return lsp.inlay_hints(doc, range).await;
+    let android = super::android_resources::inlay_hints(host, window, doc, range);
+    let providers = plugin_providers(host, window, doc, ProviderKind::InlayHints);
+    let plugin = async {
+        let Some((plugins, d)) = providers else { return Vec::new() };
+        plugin_call(move || plugins.provide_inlay_hints(&d, range)).await.unwrap_or_default()
     };
-    let (result, hints) =
-        tokio::join!(lsp.inlay_hints(doc, range), plugin_call(move || plugins.provide_inlay_hints(&d, range)));
-    let hints = hints.unwrap_or_default();
-    if hints.is_empty() {
+    let (result, hints, android) = tokio::join!(lsp.inlay_hints(doc, range), plugin, android);
+    if hints.is_empty() && android.is_empty() {
         return result;
     }
     let server = match result {
@@ -3116,7 +3117,9 @@ pub async fn lsp_inlay_hints(host: &Host, window: &str, doc: DocId, range: Range
         Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => Vec::new(),
         Err(e) => return Err(e),
     };
-    Ok(crate::plugins::merge_inlay_hints(server, hints, range))
+    let mut merged = crate::plugins::merge_inlay_hints(server, hints, range);
+    merged.extend(android);
+    Ok(merged)
 }
 
 /// Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore).
@@ -3205,7 +3208,15 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
 #[command(trust = trusted)]
 pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
-    host.project(window)?.lsp.document_colors(doc).await
+    let lsp = host.project(window)?.lsp.clone();
+    let (result, resources) =
+        tokio::join!(lsp.document_colors(doc), super::android_resources::colors(host, window, doc));
+    if resources.is_empty() {
+        return result;
+    }
+    let mut colors = result.unwrap_or_default();
+    colors.extend(resources);
+    Ok(colors)
 }
 
 /// How the server that reported `color` writes it with new components.
