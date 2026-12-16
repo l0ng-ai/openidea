@@ -33,6 +33,7 @@ export default defineConfig({
         "customEditorTabSplit.spec.ts",
         "markdownPreviewSelection.spec.ts",
         "selectionDomDuringDrag.spec.ts",
+        "agentSelectionDrag.spec.ts",
         "debugValueLayout.spec.ts",
         "gitInlineBlameLayout.spec.ts",
         "runConfigScrollbarGutter.spec.ts",

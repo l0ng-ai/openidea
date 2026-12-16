@@ -254,7 +254,8 @@ impl Ledger {
             let s = cap.to_string();
             if accepted_optional.contains(cap) {
                 grant.declined.remove(&s);
-            } else if !grant.granted.contains(&s) {
+            } else if !req.required.contains(cap) {
+                revoke_capability(grant, cap);
                 grant.declined.insert(s);
             }
         }
@@ -269,22 +270,7 @@ impl Ledger {
             grant.declined.remove(&s);
             grant.granted.insert(s)
         } else {
-            if let Capability::Net(host) = cap {
-                return grant.net_hosts.remove(host) | grant.granted.remove(&s);
-            }
-            if cap == &Capability::NetAsk {
-                grant.net_hosts.clear();
-            }
-            if matches!(cap, Capability::NetSetting { .. }) {
-                grant.setting_hosts.remove(&s);
-            }
-            if let Capability::Process(_) | Capability::JavaAgent = cap {
-                grant.binaries.remove(&s);
-                for binaries in grant.project_binaries.values_mut() {
-                    binaries.remove(&s);
-                }
-            }
-            grant.granted.remove(&s)
+            revoke_capability(grant, cap)
         }
     }
 
@@ -419,6 +405,26 @@ pub fn by_risk(caps: &[Capability]) -> Vec<(Risk, Vec<Capability>)> {
 
 /// Drops setting-derived hosts the manifest no longer asks for, like
 /// `net_hosts` are dropped when `net:ask` is removed.
+fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
+    let s = cap.to_string();
+    if let Capability::Net(host) = cap {
+        return grant.net_hosts.remove(host) | grant.granted.remove(&s);
+    }
+    if cap == &Capability::NetAsk {
+        grant.net_hosts.clear();
+    }
+    if matches!(cap, Capability::NetSetting { .. }) {
+        grant.setting_hosts.remove(&s);
+    }
+    if let Capability::Process(_) | Capability::JavaAgent = cap {
+        grant.binaries.remove(&s);
+        for binaries in grant.project_binaries.values_mut() {
+            binaries.remove(&s);
+        }
+    }
+    grant.granted.remove(&s)
+}
+
 fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) {
     let declared: Vec<String> = req
         .required
@@ -775,6 +781,38 @@ mod tests {
         // Granting again without a new hash does not bring the old one back.
         l.set(&r.subject, &cap, true);
         assert_eq!(l.pinned_binary(&r.subject, &cap), None);
+    }
+
+    #[test]
+    fn confirm_revokes_unchecked_optional_capabilities_and_clears_state() {
+        let mut l = Ledger::in_memory();
+        let net_ask = Capability::NetAsk;
+        let setting_cap: Capability = "net:setting:server".parse().unwrap();
+        let java_agent = Capability::JavaAgent;
+        let r = req("1.0.0", "h1", &["project.read"], &["net:ask", "net:setting:server", "java.agent"]);
+        let jar = BinaryGrant { path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
+        l.confirm(
+            &r,
+            &[net_ask.clone(), setting_cap.clone(), java_agent.clone()],
+            [(java_agent.to_string(), jar)].into(),
+        );
+        assert!(l.remember_net_host(&r.subject, "api.example.com"));
+        assert!(l.remember_setting_host(&r.subject, &setting_cap, "jira.example.com"));
+
+        // On update/re-confirmation, unchecking all optional capabilities revokes them and clears pinned state.
+        let r2 = req("2.0.0", "h2", &["project.read"], &["net:ask", "net:setting:server", "java.agent"]);
+        l.confirm(&r2, &[], BTreeMap::new());
+        let grant = l.get(&r2.subject).unwrap();
+        assert!(grant.has(&Capability::ProjectRead));
+        assert!(!grant.has(&net_ask));
+        assert!(!grant.has(&setting_cap));
+        assert!(!grant.has(&java_agent));
+        assert!(grant.declined.contains("net:ask"));
+        assert!(grant.declined.contains("net:setting:server"));
+        assert!(grant.declined.contains("java.agent"));
+        assert!(grant.net_hosts.is_empty());
+        assert!(grant.setting_hosts.is_empty());
+        assert!(grant.binaries.is_empty());
     }
 
     #[test]

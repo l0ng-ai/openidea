@@ -557,6 +557,7 @@ export function publishContext() {
         return {
           id: session.id,
           configId: session.runConfig?.id ?? null,
+          config: session.runConfig ?? undefined,
           name: session.runConfig?.name ?? session.name,
           startedAt: session.startedAt ?? 0,
           status: session.status,

@@ -285,10 +285,10 @@ describe("naming the Java project jdtls imported", () => {
     for (const key of Object.keys(files)) delete files[key];
   });
 
-  it("uses the Maven artifactId, not the folder name, and skips the parent's", async () => {
+  it("names no Maven module from its POM: jdtls's name template decides it (#10663)", async () => {
     files["/p/pom.xml"] =
       "<project><parent><artifactId>orders-parent</artifactId></parent><artifactId>openidea-fixture-orders</artifactId></project>";
-    expect(await javaProjectName("/p")).toBe("openidea-fixture-orders");
+    expect(await javaProjectName("/p")).toBeUndefined();
   });
 
   it("prefers the Eclipse project descriptor", async () => {
@@ -308,18 +308,20 @@ describe("naming the Java project jdtls imported", () => {
     expect(JSON.parse(launch.extraJson!).classPaths).toEqual(["/p/target/classes", "/m2/a.jar"]);
   });
 
-  it("still names the project of an aggregator root for a JDWP attach", async () => {
+  it("lets java-debug find the project of a JDWP attach to a Maven project the server doesn't name", async () => {
     files["/p/pom.xml"] = "<project><artifactId>root</artifactId><packaging>pom</packaging></project>";
     const attach = await javaAttachConfig({ name: "remote", module: "", hostName: "remote", port: 5005 }, "/p");
-    expect(JSON.parse(attach.extraJson!).projectName).toBe("root");
+    expect(JSON.parse(attach.extraJson!)).not.toHaveProperty("projectName");
   });
 
   it("uses the configured Java module when the resolver does not report a project root", async () => {
     launchProjectRoot = undefined;
+    serverProject = "com.example-api-module";
     files["/p/pom.xml"] = "<project><artifactId>root</artifactId><packaging>pom</packaging></project>";
     files["/p/api/pom.xml"] = "<project><artifactId>api-module</artifactId></project>";
     const launch = await javaLaunchConfig({ ...app, module: "api" }, "/p");
-    expect(JSON.parse(launch.extraJson!).projectName).toBe("api-module");
+    expect(invoked).toContainEqual(["javaProjectName", ["/p/api", "a.Main"]]);
+    expect(JSON.parse(launch.extraJson!).projectName).toBe("com.example-api-module");
   });
 
   it("names the project jdtls reports for the main class, whatever its POM says", async () => {
@@ -334,10 +336,8 @@ describe("naming the Java project jdtls imported", () => {
     expect(JSON.parse(attach.extraJson!).projectName).toBe("com.example-corona");
   });
 
-  it("falls back to the folder name when the project says nothing, including unresolved properties", async () => {
+  it("falls back to the folder name when the project says nothing", async () => {
     expect(await javaProjectName("/p/api")).toBe("api");
-    files["/p/pom.xml"] = "<project><artifactId>${revision}</artifactId></project>";
-    expect(await javaProjectName("/p")).toBe("p");
   });
 });
 

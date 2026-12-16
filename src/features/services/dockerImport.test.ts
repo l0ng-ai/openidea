@@ -8,6 +8,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: backend,
 }));
 vi.mock("./store", () => docker);
+vi.mock("@/platform/pluginRunTargets", () => ({ runTargets: () => [{ id: "ssh-box", kind: "ssh" }] }));
 vi.mock("@/platform/remote", async (original) => ({
   ...(await original<typeof import("@/platform/remote")>()),
   hostOs: host.os,
@@ -108,4 +109,13 @@ it("allows an explicitly selected default server after an unresolved import", as
   backend.dockerRunEnv.mockResolvedValue({ status: "ok", data: { DOCKER_HOST: "unix:///example.sock" } });
   const prepared = await dockerfileType.prepareLaunch!(c);
   expect(prepared.env.DOCKER_HOST).toBe("unix:///example.sock");
+});
+
+it("keeps the local Docker PATH off SSH run targets while preserving user overrides", async () => {
+  const c = await imported();
+  backend.dockerRunEnv.mockResolvedValue({ status: "ok", data: { PATH: "C:\\Docker", DOCKER_HOST: "tcp://box" } });
+  const remote = { ...c, target: "ssh-box" };
+  expect((await dockerfileType.prepareLaunch!(remote)).env).toEqual({ DOCKER_HOST: "tcp://box" });
+  expect((await dockerfileType.prepareLaunch!({ ...remote, env: { PATH: "/custom" } })).env.PATH).toBe("/custom");
+  expect((await dockerfileType.prepareLaunch!(c)).env.PATH).toBe("C:\\Docker");
 });

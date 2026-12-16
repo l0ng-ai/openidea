@@ -6,6 +6,7 @@
 import { alsoInDiff } from "@/editor/lsp/lsp";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import {
   registerAgentContextSource,
   registerMenuGroup,
@@ -59,17 +60,25 @@ function useErrorBadge(): number | null {
 
 export function activate(): () => void {
   let root = useProject.getState().project?.root ?? null;
+  const resetProject = () => {
+    clearProblems();
+    resetUsages();
+    resetHierarchy();
+  };
   const unsubProject = useProject.subscribe((s) => {
     const r = s.project?.root ?? null;
     if (r !== root) {
       root = r;
-      clearProblems();
-      resetUsages();
-      resetHierarchy();
+      resetProject();
     }
+  });
+  const unsubRemote = useRemote.subscribe((s, prev) => {
+    if (!prev.session) return;
+    if (s.session !== prev.session || (s.lost !== null && prev.lost === null)) resetProject();
   });
   const disposers = [
     unsubProject,
+    unsubRemote,
     installProblemsEvents(),
     registerAgentContextSource({
       id: "problems",

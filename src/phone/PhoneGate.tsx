@@ -256,7 +256,8 @@ export function PhoneGate({
           onCancel={screen.back}
           onPaired={(session) => {
             forgetPhoneProject();
-            refreshDesktops();
+            if (session.host) rememberHost(session.desktop);
+            else refreshDesktops();
             routeToDesktop(session);
             setScreen({ kind: "projects", session });
           }}
@@ -281,12 +282,9 @@ export function PhoneGate({
           <Button onClick={showConnections}>
             <T>Back</T>
           </Button>
-          {/* A computer that is gone for good can only be unpaired from here. */}
-          {!screen.host && (
-            <Button variant="ghost" onClick={() => forget(screen.desktop, false)}>
-              <T>Unpair</T>
-            </Button>
-          )}
+          <Button variant="ghost" onClick={() => forget(screen.desktop, screen.host)}>
+            {screen.host ? <T>Forget This Host</T> : <T>Unpair</T>}
+          </Button>
         </div>
       )}
       {screen.kind === "projects" && (
@@ -312,7 +310,7 @@ export function PhoneGate({
           onForget={() => forget(screen.session.id, false)}
           onConnections={showConnections}
           onForgetHost={() => forget(screen.session.desktop, true)}
-          onAllowed={rememberHost}
+          onAllowed={setHosts}
         />
       )}
     </div>
@@ -383,12 +381,12 @@ function PairScreen({
     >
       <Icon name="mobile" size={32} />
       <h1 className={styles.title}>
-        <T>Pair with Your Computer</T>
+        <T>Pair with a Computer or Remote Host</T>
       </h1>
       <p className={styles.hint}>
         <T>
-          On the computer, open OpenIDEA and run Pair Mobile Device… Then scan its QR code, or paste its pairing code
-          here.
+          In OpenIDEA, choose Pair Mobile Device from the settings menu or the remote host menu. Scan the QR code or
+          paste the pairing code here.
         </T>
       </p>
       <Input
@@ -451,7 +449,7 @@ function ProjectsScreen({
   initialError?: string;
   reconnect?: (path?: string) => void;
   onHost: (name: string) => void;
-  onAllowed: (name: string) => void;
+  onAllowed: (hosts: string[]) => void;
 }) {
   const t = useTx();
   const [groups, setGroups] = useState<ReturnType<typeof groupProjects> | null>(null);
@@ -499,7 +497,8 @@ function ProjectsScreen({
   const allowAndConnect = async (location: string) => {
     pendingHost.current = location;
     const name = await allowHost(location);
-    onAllowed(name);
+    // An SSH grant can replace a scanned name for the same endpoint.
+    onAllowed((await phoneStatus()).hosts);
     if (pendingHost.current === location) onHost(name);
   };
   const openProject = (path: string) => {
@@ -811,7 +810,7 @@ function Computers({
       )}
       <Button variant="ghost" className={styles.pairAnother} onClick={onPair}>
         <Icon name="plus" size={16} />
-        <T>Pair with Another Computer</T>
+        <T>Pair with a Computer or Remote Host</T>
       </Button>
     </section>
   );
