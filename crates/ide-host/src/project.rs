@@ -3153,9 +3153,6 @@ fn content_roots(
     build_cache: &Path,
     trusted: bool,
 ) -> Vec<PathBuf> {
-    if !trusted {
-        return Vec::new();
-    }
     if let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(root) {
         if workspace.is_container(root) {
             return workspace.projects;
@@ -3309,9 +3306,6 @@ fn extra_content_roots(
     build_cache: &Path,
     trusted: bool,
 ) -> Vec<PathBuf> {
-    if !trusted {
-        return Vec::new();
-    }
     let mut out: Vec<PathBuf> = Vec::new();
     let user = settings
         .project_structure
