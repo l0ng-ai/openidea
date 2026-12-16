@@ -46,6 +46,15 @@ export const testWindows = base.extend<{ workbench: Page }>({
 
 export { expect };
 
+/** A translating phone sheet can round the two edges of a touch target independently. */
+export async function waitForPhoneSheetLayout(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const sheets = document.querySelectorAll("[data-phone-sheet], [data-dialog-backdrop]");
+    await Promise.allSettled([...sheets].flatMap((el) => el.getAnimations().map((a) => a.finished)));
+  });
+}
+
 /** What `stubDesktop` installs on `window.__ipc`; handlers are defined inside `page.evaluate`. */
 export interface IpcStub {
   /** Command name as the backend registers it (`lsp_goto`) → its answer; throw `{ kind, message }` for an `IdeError`. */

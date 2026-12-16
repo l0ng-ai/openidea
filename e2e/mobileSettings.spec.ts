@@ -1,4 +1,4 @@
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 402, height: 874 } });
 
@@ -11,6 +11,7 @@ test("phone Settings gives the Font options and preview a usable height", async 
   await expect(dialog).toBeVisible();
   const actions = dialog.locator("[data-dialog-titlebar] button");
   await expect(actions).toHaveCount(2);
+  await waitForPhoneSheetLayout(page);
   for (const button of await actions.all()) {
     const box = (await button.boundingBox())!;
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
