@@ -148,6 +148,7 @@ export interface LogLevelColorsValid {
 export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
+  javacHeapMb?: number;
   /** Build an Xcode project in the background until it has a build log for code insight. */
   xcodeIndexBuild: boolean;
 }
@@ -637,6 +638,11 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
   };
 }
 
+/** The optional size is stored as a positive u32, never as free-form JVM arguments. */
+export function javacHeapMb(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffff_ffff ? value : null;
+}
+
 export function validateBuild(raw: unknown): BuildSettingsValid {
   const d = DEFAULT_WORKFLOW.build;
   const v = obj(raw);
@@ -644,6 +650,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
   return {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
+    javacHeapMb: javacHeapMb(v.javacHeapMb) ?? undefined,
     xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
   };
 }

@@ -387,6 +387,7 @@ impl Fixture {
             jar_version: "test",
             local_repo: None,
             ignored_maven_compile_goals,
+            javac_heap_mb: None,
             service: &self.service,
             jdk: &|_| None,
         }
@@ -1236,6 +1237,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         jar_version: "test",
         local_repo: None,
         ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
         service: &f.service,
         jdk: &jdk,
     };

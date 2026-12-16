@@ -20,6 +20,15 @@ fn sets_heap_limit(arg: &str) -> bool {
     matches!(name, "MaxHeapSize" | "MaxRAM" | "MaxRAMPercentage" | "MaxRAMFraction")
 }
 
+/// Resolve an explicit IDE limit before the arguments become part of the server pool key.
+pub(crate) fn with_heap_limit(mut args: Vec<String>, heap_mb: Option<u32>) -> Vec<String> {
+    if let Some(mb) = heap_mb.filter(|&n| n > 0) {
+        args.retain(|arg| !sets_heap_limit(arg));
+        args.push(format!("-Xmx{mb}m"));
+    }
+    args
+}
+
 fn sets_collector(arg: &str) -> bool {
     let Some(name) = arg.strip_prefix("-XX:") else { return false };
     let name = name.trim_start_matches(['+', '-']);
@@ -453,6 +462,19 @@ mod tests {
     }
 
     #[test]
+    fn heap_setting_overrides_project_limits_only_for_the_resident_compiler() {
+        let project = strings(&["-Xms128m", "-Xmx2g", "-XX:MaxHeapSize=2g", "-XX:MaxRAMPercentage=40", "-Dfoo=bar"]);
+        assert_eq!(with_heap_limit(project.clone(), None), project);
+        assert_eq!(with_heap_limit(project.clone(), Some(0)), project);
+        let args = with_heap_limit(project, Some(4096));
+        assert_eq!(args, strings(&["-Xms128m", "-Dfoo=bar", "-Xmx4096m"]));
+        let effective = effective_jvm_args(&args);
+        assert_eq!(effective.iter().filter(|arg| sets_heap_limit(arg)).count(), 1);
+        assert!(effective.contains(&"-Xmx4096m".to_owned()));
+        assert_eq!(with_heap_limit(Vec::new(), Some(2048)), strings(&["-Xmx2048m"]));
+    }
+
+    #[test]
     fn effective_jvm_args_preserves_user_overrides() {
         let args = effective_jvm_args(&strings(&[
             "-Xmx4g",
@@ -473,6 +495,26 @@ mod tests {
             custom_gc,
             strings(&["-Xmx1G", "-XX:+UseG1GC", "-XX:TieredStopAtLevel=2", "-Dfile.encoding=ISO-8859-1"]),
         );
+    }
+
+    #[test]
+    fn changing_and_clearing_the_heap_selects_the_matching_compiler() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else {
+            eprintln!("skipped: needs JAVA_HOME");
+            return;
+        };
+        let jar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/java-build/openidea-java-build.jar");
+        let pool = JavacPool::default();
+        let compiler = |heap| {
+            let jvm_args = with_heap_limit(strings(&["-Xmx256m"]), heap);
+            pool.server(&jar, &ServerKey { java_home: home.clone(), jvm_args }).unwrap()
+        };
+        let project = compiler(None);
+        let configured = compiler(Some(512));
+        assert!(!Arc::ptr_eq(&project, &configured));
+        assert!(Arc::ptr_eq(&configured, &compiler(Some(512))));
+        assert!(Arc::ptr_eq(&project, &compiler(None)));
+        pool.shutdown();
     }
 
     #[cfg(unix)]

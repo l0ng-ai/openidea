@@ -7372,12 +7372,14 @@ export type BuildResult = {
 	messages: BuildMessage[],
 };
 
-/**  Build, Execution, Deployment › Compiler (Build tool window behaviour). */
+/**  Build, Execution, Deployment › Compiler. */
 export type BuildSettings = {
 	/**  When to open the Build tool window: `always` | `onError` | `never`. */
 	openToolWindow?: string,
 	/**  When to focus the Build tool window: `always` | `onError` | `never`. */
 	focusToolWindow?: string,
+	/**  Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options. */
+	javacHeapMb?: number | null,
 	/**
 	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
 	 *  yet, so cross-file code insight works before the first Run.
