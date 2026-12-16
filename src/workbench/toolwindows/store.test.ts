@@ -17,6 +17,7 @@ import {
   hideAllToolWindows,
   hideSideToolWindows,
   hideToolWindow,
+  toggleAnchorToolWindows,
   hasStripeButton,
   removeFromStripe,
   anchorOf,
@@ -171,6 +172,39 @@ describe("tool window semantics", () => {
     expect(useToolWindowLayout.getState().maximized).toBeNull();
     hideAllToolWindows();
     expect(useToolWindowLayout.getState()).toMatchObject({ visible: before.visible, maximized: "bottom" });
+  });
+
+  it("toggle anchor hides all windows on a side and restores them", () => {
+    showToolWindow("terminal");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    // Hide the left side.
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    // Toggle again restores the left side.
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
+  it("toggle anchor hides both primary and split areas", () => {
+    moveToolWindow("structure", "left-split");
+    showToolWindow("structure");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("structure")).toBe(true);
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(isToolWindowVisible("structure")).toBe(false);
+    toggleAnchorToolWindows("left");
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(isToolWindowVisible("structure")).toBe(true);
+  });
+
+  it("toggle anchor does nothing on restore when the side was already empty", () => {
+    // Bottom has nothing visible initially.
+    toggleAnchorToolWindows("bottom");
+    expect(useToolWindowLayout.getState().visible.bottom).toBeNull();
   });
 
   it("resizes the active window by moving its inner edge", () => {

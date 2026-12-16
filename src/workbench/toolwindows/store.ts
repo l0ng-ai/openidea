@@ -117,6 +117,8 @@ export interface ToolWindowLayoutState {
   viewModes: Readonly<Record<string, ToolWindowViewMode>>;
   /** Layout before Distraction Free Mode; restored on exit and persisted in place of `visible` meanwhile. */
   distractionFreeStash: SlotRecord | null;
+  /** Per-anchor stash for "Toggle Left/Right/Bottom Tool Windows": the windows that were on that side before hiding. */
+  anchorStash: Partial<Record<ToolWindowAnchor, { primary: string | null; split: string | null }>>;
   /** Side windows a narrow window hides; reopened from the stripe, put back when it widens, never saved. */
   narrowStash: Partial<SlotRecord> | null;
   /** Bumped each time a project's layout loads, even for the project that was already loaded. */
@@ -144,6 +146,7 @@ const initial = (): ToolWindowLayoutState => ({
   stripeButtons: {},
   viewModes: {},
   distractionFreeStash: null,
+  anchorStash: {},
   narrowStash: null,
   layoutLoads: 0,
 });
@@ -966,6 +969,34 @@ export function hideSideToolWindows() {
     lastActive: s.lastActive && side.includes(s.lastActive) ? null : s.lastActive,
   });
   if (hadFocus) focusEditor();
+}
+
+/**
+ * Toggle all tool windows on a specific side: hides both areas if any window is visible,
+ * or restores the last visible windows on that side when all are hidden.
+ */
+export function toggleAnchorToolWindows(anchor: ToolWindowAnchor) {
+  const s = useToolWindowLayout.getState();
+  const split: ToolWindowSlot = `${anchor}-split`;
+  const side = windowsOn(anchor, s.visible);
+  if (side.length > 0) {
+    const hadFocus = side.some((w) => s.focused === w || isFocusWithinToolWindow(w));
+    update({
+      anchorStash: { ...s.anchorStash, [anchor]: { primary: s.visible[anchor], split: s.visible[split] } },
+      visible: { ...s.visible, [anchor]: null, [split]: null },
+      maximized: s.maximized === anchor ? null : s.maximized,
+      lastActive: s.lastActive && side.includes(s.lastActive) ? null : s.lastActive,
+    });
+    if (hadFocus) focusEditor();
+  } else {
+    const stash = s.anchorStash[anchor];
+    if (stash && (stash.primary || stash.split)) {
+      update({
+        visible: { ...s.visible, [anchor]: stash.primary, [split]: stash.split },
+        anchorStash: { ...s.anchorStash, [anchor]: undefined },
+      });
+    }
+  }
 }
 
 export function setToolWindowSize(anchor: ToolWindowAnchor, px: number) {
