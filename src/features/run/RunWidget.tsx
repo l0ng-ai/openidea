@@ -17,6 +17,7 @@ import { DeviceChooser } from "./DeviceChooser";
 import { useRemoteLabel } from "./remote";
 import { CURRENT_FILE, useRun, isLive } from "./store";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { withoutAttachedDebug } from "./serviceSessions";
 import { isDebugOnly } from "./types";
 import styles from "./Run.module.css";
 import { useChromeIconSize } from "@/ui/density";
@@ -47,14 +48,7 @@ export function RunWidget() {
   // A build (Build Project, or a CMake build configuration) runs in the Build window: Stop
   // reaches it too, as in CLion.
   const building = useContextKeys((s) => !!s["build.running"]);
-  // A debugger attached to the process Run started (Tomcat, Maven/Gradle launches) is the same
-  // process: count it once, not once as a run session and once as a debug session.
-  const attached = new Set(
-    debugServices
-      .filter((d) => d.status !== "terminated" && d.processId !== null)
-      .map((d) => `${d.config.id}\u0000${d.processId}`),
-  );
-  const runCount = running.filter((s) => s.runId === null || !attached.has(`${s.config.id}\u0000${s.runId}`)).length;
+  const runCount = withoutAttachedDebug(running, debugServices).length;
   const count = runCount + debug.length + (building ? 1 : 0);
   const stopping = running.some((s) => s.status === "stopping") || debug.some((s) => s.status === "stopping");
   const stop = () => void executeAction("run.stop", "widget");
