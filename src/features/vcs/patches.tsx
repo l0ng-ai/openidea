@@ -49,9 +49,9 @@ import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
 import {
   activeList,
-  addList,
   flushChangelists,
   moveFiles,
+  moveFilesToNamedList,
   relOf,
   updateChangelists,
   useChangelists,
@@ -637,13 +637,9 @@ async function assignPatchChangelist(
     .filter((file) => groupOf(file) === "changes" || groupOf(file) === "conflicts")
     .map((file) => relOf(file.path));
   if (!rels.length) return;
-  updateChangelists((state) => {
-    if ("id" in target) return moveFiles(state, rels, target.id);
-    const existing = state.lists.find((list) => list.name.toLowerCase() === target.name.toLowerCase());
-    if (existing) return moveFiles(state, rels, existing.id);
-    const created = addList(state, target.name);
-    return moveFiles(created.state, rels, created.id);
-  });
+  updateChangelists((state) =>
+    "id" in target ? moveFiles(state, rels, target.id) : moveFilesToNamedList(state, rels, target.name),
+  );
   await flushChangelists();
 }
 
