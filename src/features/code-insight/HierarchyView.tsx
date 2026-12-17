@@ -49,14 +49,35 @@ const rootLabel = (root: HierarchyRoot) =>
 
 const OPTIONS_KEY = "openidea.hierarchy.view.v1";
 
-/** Autoscroll to Source: selecting a node shows it in the editor (IDEA: off). Persisted. */
-export const useHierarchyOptions = create<{ autoscroll: boolean }>(() => {
+type HierarchyOptions = {
+  /** Autoscroll to Source: selecting a node shows it in the editor (IDEA: off). */
+  autoscroll: boolean;
+  /** Sort Alphabetically: each level by name instead of the language server's order (IDEA: off). */
+  sortAlphabetically: boolean;
+};
+const DEFAULT_OPTIONS: HierarchyOptions = { autoscroll: false, sortAlphabetically: false };
+
+/** The view's toggles. Persisted. */
+export const useHierarchyOptions = create<HierarchyOptions>(() => {
   try {
-    return { autoscroll: false, ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") };
+    return { ...DEFAULT_OPTIONS, ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") };
   } catch {
-    return { autoscroll: false };
+    return { ...DEFAULT_OPTIONS };
   }
 });
+
+const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const byName = (a: HierarchyNode, b: HierarchyNode) =>
+  names.compare(a.item.name, b.item.name) ||
+  names.compare(a.item.detail ?? "", b.item.detail ?? "") ||
+  names.compare(a.item.path, b.item.path);
+/** Sorted copies by loaded level: levels arriving later don't re-sort the ones already shown. */
+const sortedLevels = new WeakMap<readonly HierarchyNode[], HierarchyNode[]>();
+function sortedLevel(level: readonly HierarchyNode[]): HierarchyNode[] {
+  let sorted = sortedLevels.get(level);
+  if (!sorted) sortedLevels.set(level, (sorted = [...level].sort(byName)));
+  return sorted;
+}
 
 useHierarchyOptions.subscribe((s) => {
   try {
@@ -112,6 +133,7 @@ function HierarchyToolbar() {
   const mode = useHierarchy((s) => s.mode);
   const direction = useHierarchy((s) => s.direction);
   const autoscroll = useHierarchyOptions((s) => s.autoscroll);
+  const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
   return (
     <div className={styles.toolbar} role="toolbar" aria-label={tx("Hierarchy actions")}>
       <div className={styles.toolbarGroup}>
@@ -132,6 +154,14 @@ function HierarchyToolbar() {
           onClick={() => setDirection("outgoing")}
         />
       </div>
+      <IconButton
+        icon="sort"
+        size="small"
+        iconSize={16}
+        title="Sort Alphabetically"
+        pressed={sortAlphabetically}
+        onClick={() => useHierarchyOptions.setState({ sortAlphabetically: !sortAlphabetically })}
+      />
       <IconButton icon="refresh" size="small" iconSize={16} title="Refresh" onClick={refreshHierarchy} />
       <div className={styles.toolbarGroup}>
         <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" iconSize={16} />
@@ -166,9 +196,14 @@ export function HierarchyView() {
   const projectRoot = useProject((s) => s.project?.root ?? "");
   const roots = useMemo<Node[]>(() => (root ? [{ kind: "root", id: ROOT_ID }] : []), [root]);
 
+  const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
   const getChildren = useCallback(
-    (n: Node): Node[] | undefined => children.get(n.id)?.map((c) => ({ kind: "item", id: c.id, node: c }) as Node),
-    [children],
+    (n: Node): Node[] | undefined => {
+      const level = children.get(n.id);
+      const ordered = sortAlphabetically && level ? sortedLevel(level) : level;
+      return ordered?.map((c) => ({ kind: "item", id: c.id, node: c }) as Node);
+    },
+    [children, sortAlphabetically],
   );
   const isExpandable = useCallback(
     (n: Node) => {
