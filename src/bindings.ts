@@ -6602,6 +6602,8 @@ export type AppearanceSettings_Deserialize = {
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
 	projectColorsInToolbar?: boolean,
+	/**  Spread the project colour across the toolbar instead of centring it on the project icon. */
+	projectColorFullWidth?: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength?: number,
 	dndWithAltOnly?: boolean,
@@ -6701,6 +6703,8 @@ export type AppearanceSettings_Serialize = {
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,
 	projectColorsInToolbar: boolean,
+	/**  Spread the project colour across the toolbar instead of centring it on the project icon. */
+	projectColorFullWidth: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength: number,
 	dndWithAltOnly: boolean,
