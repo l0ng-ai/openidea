@@ -190,6 +190,11 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     {
         watch.apply(&host.runtime);
     }
+    if key == "files" || key.starts_with("files.localHistory") {
+        for p in host.projects() {
+            p.history.set_retention(crate::project::history_retention(&p.settings.effective()));
+        }
+    }
 }
 
 /// `value` is JSON text, e.g. `14` or `"dark"`. Every window (for a project
