@@ -41,6 +41,7 @@ import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
 import { withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
+import { pytestSelection } from "./testing/pytest";
 import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
@@ -1583,7 +1584,10 @@ export function produceDirectory(input: ContextInput): Produced | null {
   const go = closest(["go"]);
   const cargo = closest(["cargo"]);
   if (cargo && /(^|\/)tests$/.test(rel) && !js && !py) return make(cargo, "All Tests", [...cargo.args, "--tests"]);
-  if (py && (!js || /(^|\/)tests?$/.test(rel))) return make(py, testsIn, [...py.args, relToCwd(py)]);
+  if (py && (!js || /(^|\/)tests?$/.test(rel))) {
+    const tests = pytestSelection(py, [relToCwd(py) || "."]);
+    return make({ ...py, ...tests }, testsIn, tests.args);
+  }
   // unittest discovers the folder's `test*.py` modules (the reporter adds `-t` inside a package).
   if (unittest && (!js || /(^|\/)tests?$/.test(rel)) && relToCwd(unittest))
     return make(unittest, testsIn, [...unittest.args, "discover", "-s", relToCwd(unittest)]);
