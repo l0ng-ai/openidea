@@ -2056,13 +2056,10 @@ impl LspManager {
                     me.reconfigure_soon();
                 }
                 let hint = me.clone();
-                let ts_hint = me.clone();
                 let server = s.clone();
                 self.runtime.spawn(async move { me.check_clang_tidy(&server).await });
                 let server = s.clone();
                 self.runtime.spawn(async move { hint.check_vue_navigation(&server).await });
-                let server = s.clone();
-                self.runtime.spawn(async move { ts_hint.check_ts_ancestor_modules(&server).await });
             }
         }
     }
