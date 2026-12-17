@@ -68,6 +68,15 @@ describe("response bodies", () => {
     );
   });
 
+  it("keeps textarea values verbatim when formatting HTML", () => {
+    const field = '<TEXTAREA name="code">  007  \n<b>text</b>  </TEXTAREA>';
+    expect(prettyBody("html", `<form>${field}<input></form>`)).toBe(
+      ["<form>", `  ${field}`, "  <input>", "</form>"].join("\n"),
+    );
+    expect(prettyMarkup("<textarea>  007  </textarea>", true)).toBe("<textarea>  007  </textarea>");
+    expect(prettyMarkup("<textarea>  007  </textarea>")).toBe("<textarea>007</textarea>");
+  });
+
   it("re-indents HTML with void elements and raw script contents", () => {
     const html =
       "<html><head><meta charset=utf-8><script>if (a < b) { x(); }</script></head><body><p>Hi</p><br></body></html>";
