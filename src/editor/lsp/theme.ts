@@ -599,7 +599,7 @@ export const lspTheme = EditorView.theme({
     justifyContent: "center",
     width: "18px",
     color: "var(--fg-bulb, var(--warning))",
-    cursor: "pointer",
+    cursor: "default",
   },
   // Above the sticky gutters (z-index 200).
   ".cm-lsp-bulb-gutter": { zIndex: "201", backgroundColor: "var(--bg-editor-gutter, var(--bg-editor))" },

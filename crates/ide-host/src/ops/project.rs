@@ -190,6 +190,11 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     {
         watch.apply(&host.runtime);
     }
+    if key == "files" || key.starts_with("files.localHistory") {
+        for p in host.projects() {
+            p.history.set_retention(crate::project::history_retention(&p.settings.effective()));
+        }
+    }
 }
 
 /// `value` is JSON text, e.g. `14` or `"dark"`. Every window (for a project
@@ -375,10 +380,10 @@ fn create_workspace(
         if open || !replace {
             return Ok(WorkspaceCreated::Exists { root: root.clone().into(), workspace: workspace.clone(), open });
         }
-        // Its folder may already be trusted, so the projects it gains are checked here.
-        for project in projects.iter().filter(|p| !workspace.projects.contains(p)) {
-            require_attachment_trust(host, project)?;
-        }
+    }
+    // Trusting the workspace's folder lets its projects run code, so each one it gains needs trust.
+    for project in projects.iter().filter(|p| !existing.as_ref().is_some_and(|w| w.projects.contains(p))) {
+        require_attachment_trust(host, project)?;
     }
     ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
     let root = dunce::canonicalize(path)?;
