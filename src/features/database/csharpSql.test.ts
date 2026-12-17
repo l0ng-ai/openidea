@@ -167,6 +167,31 @@ describe("SQL in C# strings", () => {
     expect(await completionAt(v.state, doc.indexOf("QuerySingleAsync") + 4)).toBeNull();
   });
 
+  it("reads the sources and the schema first when the C# file is the first thing opened", async () => {
+    const model = useDatabase.getState().completion.pg!;
+    useDatabase.setState({ loaded: false, completion: {} });
+    const store = await import("./store");
+    const sources = vi.spyOn(store, "loadSources").mockImplementation(async () => {
+      useDatabase.setState({ loaded: true });
+    });
+    const schema = vi.spyOn(store, "loadCompletion").mockImplementation(async (id) => {
+      useDatabase.setState({ completion: { [id]: model } });
+      return model;
+    });
+    const doc = DOC.replace("u.nam FROM", "u.n FROM");
+    const v = open(doc);
+    const result = await completionAt(v.state, doc.indexOf("u.n FROM") + "u.n".length);
+    expect(sources).toHaveBeenCalled();
+    expect(result?.options.map((o) => o.label)).toContain("name");
+    // Not for the C# around the SQL.
+    sources.mockClear();
+    useDatabase.setState({ loaded: false });
+    expect(await completionAt(v.state, doc.indexOf("QuerySingleAsync") + 4)).toBeNull();
+    expect(sources).not.toHaveBeenCalled();
+    sources.mockRestore();
+    schema.mockRestore();
+  });
+
   it("colours the SQL as Rider does, over the C# string colour", async () => {
     const csharp = await loadSupport(findLanguageDescription("C#", "")!);
     const v = open(DOC, [csharp!, syntaxHighlighting(classHighlighter)]);

@@ -18,7 +18,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { tags, type Tag } from "@lezer/highlight";
-import { completionSource } from "./console";
+import { embeddedCompletionSource } from "./console";
 import { CLAUSE_WORDS, DATA_TYPES, isReserved, sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import type { Token } from "./sql/lexer";
 import { SqlResolver } from "./sql/resolve";
@@ -367,7 +367,7 @@ export function embeddedSqlExtension<T extends EmbeddedSql>(
   return [
     theme,
     sqlColours(path, sqlOf, fallback, injected),
-    EditorState.languageData.of(() => [{ openideaCompletion: completionSource(path, text) }]),
+    EditorState.languageData.of(() => [{ openideaCompletion: embeddedCompletionSource(path, text) }]),
     sqlSupport(path, text),
   ];
 }
