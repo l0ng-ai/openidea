@@ -65,7 +65,15 @@ export type BuildNode =
   | { kind: "plugin"; key: string; project: MavenProject; plugin: MavenPlugin }
   | { kind: "goal"; key: string; project: MavenProject; plugin: MavenPlugin; goal: string }
   | { kind: "dependencies"; key: string; project: MavenProject; dependencies: MavenDependency[] }
-  | { kind: "dependency"; key: string; dependency: MavenDependency }
+  | {
+      kind: "dependency";
+      key: string;
+      dependency: MavenDependency;
+      /** The module whose Dependencies list this node is under. */
+      pom: string;
+      /** The module's own dependency that brings this one in (itself when direct). */
+      direct: MavenDependency;
+    }
   | { kind: "runConfigs"; key: string; configs: RunConfig[] }
   | { kind: "runConfig"; key: string; config: RunConfig }
   | { kind: "gradleProject"; key: string; build: GradleModel; project: GradleProject }
@@ -248,9 +256,9 @@ export function mavenChildren(
         goal,
       }));
     case "dependencies":
-      return dependencyNodes(node.key, node.dependencies);
+      return dependencyNodes(node.key, node.project.pom, node.dependencies);
     case "dependency": {
-      const kids = dependencyNodes(node.key, node.dependency.children);
+      const kids = dependencyNodes(node.key, node.pom, node.dependency.children, node.direct);
       return kids.length ? kids : undefined;
     }
     case "runConfigs":
@@ -261,7 +269,12 @@ export function mavenChildren(
 }
 
 /** The resolved dependencies; occurrences Maven omitted are shown by the Dependency Analyzer only. */
-function dependencyNodes(parent: string, deps: readonly MavenDependency[]): BuildNode[] {
+function dependencyNodes(
+  parent: string,
+  pom: string,
+  deps: readonly MavenDependency[],
+  direct?: MavenDependency,
+): BuildNode[] {
   return deps.flatMap((dependency, i) =>
     dependency.omitted == null
       ? [
@@ -269,6 +282,8 @@ function dependencyNodes(parent: string, deps: readonly MavenDependency[]): Buil
             kind: "dependency" as const,
             key: `${parent}/${dependency.groupId}:${dependency.artifactId}:${i}`,
             dependency,
+            pom,
+            direct: direct ?? dependency,
           },
         ]
       : [],
