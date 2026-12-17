@@ -20,7 +20,7 @@ import { goTestParts } from "./goArguments";
 import { goBuildType } from "./goTypes";
 import { isWindows } from "./jvmTypes";
 import { withMavenTests } from "./mavenTests";
-import { typeFor } from "./types";
+import { formParams, pytestType, typeFor } from "./types";
 import { runTemplate } from "./runTemplates";
 import { appendScriptArgs } from "./scriptArgs";
 import { csharpTargets } from "./csharpTargets";
@@ -334,6 +334,17 @@ export function testBasesFor(relPath: string, configs: RunConfig[], content?: st
 }
 
 /**
+ * A pytest configuration's arguments without its own Target (a folder, file or test id): a file or
+ * test run selects that file or test in its place, or pytest would also run the whole target.
+ * Runner arguments and pytest options stay.
+ */
+function withoutPytestTarget(config: RunConfig): string[] {
+  const params = formParams(config, pytestType);
+  if (!params?.target?.trim()) return config.args;
+  return pytestType.commandLine({ ...params, target: "" })?.args ?? config.args;
+}
+
+/**
  * File-level test configuration for `relPath` (the closest matching test config,
  * or `base`, narrowed to the file).
  */
@@ -373,6 +384,7 @@ export function testConfigFor(
     case "node":
       return derived(base, relPath, { args: [...base.args, file] });
     case "pytest":
+      return derived(base, relPath, { args: [...withoutPytestTarget(base), file] });
     case "python":
     case "rspec":
       return derived(base, relPath, { args: [...base.args, file] });

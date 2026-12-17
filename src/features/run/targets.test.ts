@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { detectRunTargets, goFuzzConfig, jsNamePattern, targetConfig, type RunTarget } from "./targets";
 import { testConfigFor } from "./context";
+import { pytestType, withParams } from "./types";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
   name: over.id,
@@ -255,6 +256,31 @@ describe("targetConfig", () => {
       "test",
       "--tests",
       "FooTest.bar",
+    ]);
+  });
+
+  it("runs a test or file instead of a saved pytest configuration's target (#10863)", () => {
+    const rel = "tests/test_example.py";
+    const src = "class TestExample:\n    def test_specific_case(self):\n        assert 1 + 1 == 2\n";
+    const method = detectRunTargets(src, rel).find((t) => t.path.join("/") === "TestExample/test_specific_case")!;
+    const params = { command: ".venv/bin/python", runnerArgs: "-m pytest", target: "tests", options: "-v --tb=line" };
+    const saved = withParams(cfg({ id: "saved", kind: "pytest", detected: false }), params, pytestType);
+    expect(saved.args).toEqual(["-m", "pytest", "tests", "-v", "--tb=line"]);
+    expect(targetConfig(method, rel, [saved], src, saved)!.args).toEqual([
+      "-m",
+      "pytest",
+      "-v",
+      "--tb=line",
+      "tests/test_example.py::TestExample::test_specific_case",
+    ]);
+    const fileRun = testConfigFor(rel, [saved], saved, src)!;
+    expect(fileRun.command).toBe(".venv/bin/python");
+    expect(fileRun.args).toEqual(["-m", "pytest", "-v", "--tb=line", rel]);
+    // One written as a plain command line, without the form's params, drops its target too.
+    const typed = cfg({ id: "typed", kind: "pytest", command: "pytest", args: ["tests", "-x"], detected: false });
+    expect(targetConfig(method, rel, [typed], src, typed)!.args).toEqual([
+      "-x",
+      "tests/test_example.py::TestExample::test_specific_case",
     ]);
   });
 

@@ -541,7 +541,7 @@ const compound: RunConfigTypeContribution = {
  * `.venv/bin/pytest`, `python`), the runner args its leading arguments
  * (`run pytest`, `-m pytest`, none).
  */
-const pytest: RunConfigTypeContribution = {
+export const pytestType: RunConfigTypeContribution = {
   id: "pytest",
   label: "pytest",
   icon: "file-python",
@@ -627,7 +627,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   androidType,
   unreal,
   pythonType,
-  pytest,
+  pytestType,
   unittestType,
   doctestType,
   rubyScriptType,
