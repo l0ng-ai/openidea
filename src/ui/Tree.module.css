@@ -21,6 +21,13 @@
   --tree-inset-end: 8px;
   clip-path: inset(0 8px 0 0);
 }
+/* The vertical overlay scrollbar paints over the rows' right edge, so a long file
+   name's last characters land under it and are clipped away. Reserve the scrollbar's
+   width inside the row box: labels ellipsize clear of the scrollbar instead of being
+   covered by it (the row and its selection band keep their full width). */
+.tree[data-scrollbar-shown] .row {
+  padding-right: 12px;
+}
 .tree::-webkit-scrollbar {
   width: 10px;
   height: 10px;
