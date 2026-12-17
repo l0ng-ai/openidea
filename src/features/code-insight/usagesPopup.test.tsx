@@ -248,6 +248,33 @@ describe("Show Usages popup", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show Preview" }));
   });
 
+  it("with the preview shown, a click selects and only a double click opens (#10824)", () => {
+    calls.length = 0;
+    open();
+    act(() => setUsagesPopupPreview(true));
+    const rows = () => screen.getAllByRole("option");
+    // On its way to the preview the pointer crosses other rows: they stay unselected.
+    fireEvent.pointerMove(rows()[2]!);
+    expect(rows()[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.mouseDown(rows()[1]!, { button: 0 });
+    fireEvent.click(rows()[1]!, { detail: 1 });
+    expect(rows()[1]).toHaveAttribute("aria-selected", "true");
+    expect(useUsagesPopup.getState().open).toBe(true);
+    fireEvent.click(rows()[1]!, { detail: 2 });
+    expect(calls).toEqual(["open /p/a.ts:5"]);
+    act(() => setUsagesPopupPreview(false));
+  });
+
+  it("without the preview, the hovered row is selected and a click opens it", () => {
+    calls.length = 0;
+    open();
+    act(() => setUsagesPopupPreview(false));
+    fireEvent.pointerMove(screen.getAllByRole("option")[2]!);
+    expect(screen.getAllByRole("option")[2]).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getAllByRole("option")[2]!, { detail: 1 });
+    expect(calls).toEqual(["open /p/b.ts:1"]);
+  });
+
   it("a single usage is opened with a hint in its editor", async () => {
     calls.length = 0;
     await showUsagesPopup();
