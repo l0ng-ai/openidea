@@ -760,9 +760,12 @@ describe("commit details", () => {
     api.commits = [c("hover-tip", ["middle"], ["main"]), c("middle")];
     render(<LogView />);
     const list = await screen.findByRole("listbox", { name: "Commits" });
+    const subject = within(list).getByText("hover-tip").parentElement!;
+    // The card shows the summary whole, so the plain ellipsis tooltip is opted out.
+    expect(subject).toHaveAttribute("data-no-tooltip");
     const chip = within(list).getByText("main").parentElement!;
     expect(chip).toHaveAttribute("title", "main");
-    fireEvent.pointerMove(within(list).getByText("hover-tip").parentElement!);
+    fireEvent.pointerMove(subject);
     await screen.findByRole("tooltip", {}, { timeout: 3000 });
     expect(chip).not.toHaveAttribute("title");
   });

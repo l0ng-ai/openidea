@@ -155,6 +155,8 @@ function CommitRowView({
         {opts.refsOnLeft && refs}
         <span
           ref={subjectRef}
+          // The hover card below shows the whole summary: no plain ellipsis tooltip over it.
+          data-no-tooltip
           className={clsx(
             styles.subject,
             head && styles.headSubject,
@@ -184,6 +186,8 @@ function CommitRowView({
       >
         <div
           ref={tooltipBody}
+          // Text cut off inside the card is read in the card itself; no second plain tooltip.
+          data-no-tooltip
           onPointerEnter={() => clearTimeout(tooltipTimer.current)}
           onPointerLeave={leaveTooltip}
           // The card's links and buttons sit in the row: clicks would select it, keys would search the log.
