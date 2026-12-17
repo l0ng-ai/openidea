@@ -411,7 +411,7 @@ function ActivityBar({
       )}
       {openDrawer === "plan" && plan && (
         <div className={styles.activityDrawer}>
-          <PlanList items={plan.items} />
+          <PlanList items={plan.items} explanation={plan.explanation} />
         </div>
       )}
       {openDrawer === "edits" && changes && changes.length > 0 && (

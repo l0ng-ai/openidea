@@ -774,7 +774,8 @@ fn display_path(path: &str, cwd: Option<&str>) -> String {
         .to_owned()
 }
 
-/// `turn/plan/updated` as an ACP `plan`.
+/// `turn/plan/updated` as an ACP `plan`, with the explanation (the goal the steps work
+/// toward) when the model gave one.
 pub(super) fn plan(params: &Value) -> Value {
     let entries: Vec<Value> = params
         .get("plan")
@@ -790,7 +791,13 @@ pub(super) fn plan(params: &Value) -> Value {
             json!({ "content": s.get("step").and_then(Value::as_str).unwrap_or_default(), "priority": "medium", "status": status })
         })
         .collect();
-    json!({ "sessionUpdate": "plan", "entries": entries })
+    let mut update = json!({ "sessionUpdate": "plan", "entries": entries });
+    if let Some(explanation) =
+        params.get("explanation").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        update["explanation"] = json!(explanation);
+    }
+    update
 }
 
 /// `thread/tokenUsage/updated` as an ACP `usage_update`: what the last request put in
