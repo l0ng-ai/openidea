@@ -25,6 +25,7 @@ world plugin {
     import commit;
     import events;
     import tasks;
+    import call-budget;
     import diagnostics;
     import net;
     import secrets;

@@ -33,6 +33,14 @@ title = "Read `[id, project]` pairs for timers that fired"
 id = "refresh-markers"
 title = "Clear the cached line marker and refresh"
 
+[[contributes.commands]]
+id = "budget"
+title = "Read call deadlines before and after a task report"
+
+[[contributes.searchCategories]]
+id = "budget"
+title = "Call budget"
+
 [[contributes.providers]]
 kinds = ["line-markers"]
 languages = ["plaintext"]
