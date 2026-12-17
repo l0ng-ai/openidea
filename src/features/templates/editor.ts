@@ -20,9 +20,18 @@ import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, typ
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { activeEditor, offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
+import {
+  activeEditor,
+  focusedDiffPane,
+  offsetToPos,
+  posToOffset,
+  whenSynced,
+  type EditorDocContext,
+} from "@/editor/api";
+import { getContext } from "@/platform/context";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
+import { docOf } from "@/editor/lsp/lsp";
 import { hoistRefusal } from "@/editor/refactor/introduce";
 import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
 import {
@@ -55,6 +64,22 @@ import { charAround } from "@/platform/codePoints";
 export interface TemplateDocInfo {
   path: string;
   language: string;
+}
+
+/** The view a template action runs in: the focused editable diff pane, else the active editor. */
+export function templateTarget(): { view: EditorView; ctx: EditorDocContext } | null {
+  const context = getContext();
+  if (context.diffEditorFocus || context.embeddedEditorFocus) {
+    const view = focusedDiffPane(true);
+    if (!view) return null;
+    const info = view.state.facet(templateDoc);
+    return {
+      view,
+      ctx: docOf(view) ?? { doc: -1, path: info.path, language: info.language, uiMode: null, readOnly: false },
+    };
+  }
+  const editor = activeEditor();
+  return editor ? { view: editor.view, ctx: editor.ctx } : null;
 }
 
 /** Document path / language for template contexts. */
@@ -536,7 +561,9 @@ export function saveAsLiveTemplate(view: EditorView) {
 
 export function applyPostfix(view: EditorView, t: PostfixTemplate, target: PostfixTarget) {
   if (view.state.selection.ranges.length > 1) return;
-  const withAction = !!t.action && !!getAction(t.action);
+  const ctx = getContext();
+  const diffPane = !!(ctx.diffEditorFocus || ctx.embeddedEditorFocus) && focusedDiffPane(false) === view;
+  const withAction = !!t.action && !!getAction(t.action) && !diffPane;
   const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
     const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;

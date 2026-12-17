@@ -369,17 +369,35 @@ export function registerActionsOnSave(): () => void {
   return () => disposers.forEach((d) => d());
 }
 
+/** A focused diff pane that edits an open, writable document (not a read-only revision). */
+const editableDiffDoc = (view: EditorView) => {
+  const doc = docOf(view);
+  return !!doc && !doc.readOnly && !view.state.readOnly;
+};
+
 export function registerLspActions(): () => void {
   return registerActions([
-    editorAction("code.completion", "Basic", "Code Completion", (v) => basicCompletion(v), {
-      icon: "list",
-      keywords: ["code completion", "basic completion", "autocomplete"],
-    }),
-    editorAction("code.smartTypeCompletion", "Smart Type", "Code Completion", smartTypeCompletion, {
-      when: `${EDITOR_WHEN} && (${[...SMART_TYPE_LANGUAGES].map((id) => `editorLangId == ${id}`).join(" || ")})`,
-      keywords: ["smart completion", "smart type completion", "expected type"],
-    }),
-    editorAction("code.parameterInfo", "Parameter Info", "Code", (v) => triggerSignatureHelp(v, true)),
+    alsoInDiff(
+      editorAction("code.completion", "Basic", "Code Completion", (v) => basicCompletion(v), {
+        icon: "list",
+        keywords: ["code completion", "basic completion", "autocomplete"],
+      }),
+      (v) => basicCompletion(v),
+      editableDiffDoc,
+    ),
+    alsoInDiff(
+      editorAction("code.smartTypeCompletion", "Smart Type", "Code Completion", smartTypeCompletion, {
+        when: `${EDITOR_WHEN} && (${[...SMART_TYPE_LANGUAGES].map((id) => `editorLangId == ${id}`).join(" || ")})`,
+        keywords: ["smart completion", "smart type completion", "expected type"],
+      }),
+      (v) => smartTypeCompletion(v),
+      (v) => editableDiffDoc(v) && SMART_TYPE_LANGUAGES.has(docOf(v)!.language),
+    ),
+    alsoInDiff(
+      editorAction("code.parameterInfo", "Parameter Info", "Code", (v) => triggerSignatureHelp(v, true)),
+      (v) => triggerSignatureHelp(v, true),
+      editableDiffDoc,
+    ),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
       keywords: ["javadoc", "docs", "hover"],
     }),
