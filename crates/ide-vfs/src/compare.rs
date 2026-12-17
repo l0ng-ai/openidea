@@ -138,16 +138,82 @@ impl Rules {
     }
 }
 
+/// One side of a comparison: a folder on disk, or a folder inside an archive (`x.jar`,
+/// `x.jar!`, `x.jar!/META-INF`), compared read-only like IDEA's `jar://` file system.
+enum Root {
+    Disk(PathBuf),
+    Archive { archive: PathBuf, dir: String },
+}
+
+impl Root {
+    fn of(path: &Path) -> IdeResult<Self> {
+        if let Some((archive, dir)) = crate::split_archive_path(path) {
+            return Ok(Self::Archive { archive, dir });
+        }
+        let meta = fs::metadata(path)?;
+        if meta.is_file() && crate::is_archive_file(path) {
+            return Ok(Self::Archive { archive: path.to_path_buf(), dir: String::new() });
+        }
+        if !meta.is_dir() {
+            return Err(IdeError::invalid(format!("{} is not a directory", path.display())));
+        }
+        Ok(Self::Disk(path.to_path_buf()))
+    }
+
+    /// Streams the file at `rel` to `f`, from disk or out of the archive, never whole in memory.
+    fn with_reader<R>(&self, rel: &str, f: impl FnOnce(&mut dyn Read) -> IdeResult<R>) -> IdeResult<R> {
+        match self {
+            Self::Disk(root) => f(&mut fs::File::open(root.join(rel))?),
+            Self::Archive { archive, dir } => {
+                Ok(crate::archive::with_archive_entry(archive, &archive_child(dir, rel), |r, _| f(r))?.0)
+            }
+        }
+    }
+
+    /// The whole file, for comparisons capped by [`TEXT_COMPARE_LIMIT`].
+    fn read(&self, rel: &str) -> IdeResult<Vec<u8>> {
+        self.with_reader(rel, |r| {
+            let mut bytes = Vec::new();
+            r.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    }
+}
+
+fn archive_child(dir: &str, rel: &str) -> String {
+    if dir.is_empty() { rel.to_owned() } else { format!("{dir}/{rel}") }
+}
+
+/// Whether `path` is compared as an archive, whose entries are never synchronised.
+pub fn is_archive_comparison_root(path: &Path) -> bool {
+    crate::is_archive_path(path) || crate::is_archive_file(path) && fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
 fn scan(
-    root: &Path,
-    rules: &Rules,
+    root: &Root,
+    project: Option<&Path>,
+    excludes: &[String],
     cancel: &CancellationToken,
     progress: &mut DirectoryCompareProgress,
     emit: &impl Fn(DirectoryCompareProgress),
 ) -> IdeResult<BTreeMap<String, Entry>> {
-    if !fs::metadata(root)?.is_dir() {
-        return Err(IdeError::invalid(format!("{} is not a directory", root.display())));
-    }
+    let root = match root {
+        Root::Disk(root) => root,
+        Root::Archive { archive, dir } => {
+            // Archive entries are never ignored or excluded, as in the Project view.
+            let mut result = BTreeMap::new();
+            for item in crate::archive::archive_tree(archive, dir)? {
+                check(cancel)?;
+                let kind = if item.dir { EntryKind::Dir } else { EntryKind::File };
+                result.insert(item.path.clone(), Entry { kind, size: item.size, modified: item.modified, link: None });
+                progress.scanned += 1;
+                progress.path = item.path;
+                emit(progress.clone());
+            }
+            return Ok(result);
+        }
+    };
+    let rules = Rules::new(root, project, excludes);
     let mut result = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -187,12 +253,11 @@ fn scan(
 }
 
 fn hash(
-    path: &Path,
+    file: &mut dyn Read,
     cancel: &CancellationToken,
     progress: &mut DirectoryCompareProgress,
     emit: &impl Fn(DirectoryCompareProgress),
 ) -> IdeResult<gix::hash::ObjectId> {
-    let mut file = fs::File::open(path)?;
     let mut hash = gix::hash::hasher(gix::hash::Kind::Sha256);
     let mut buffer = [0; 64 * 1024];
     loop {
@@ -215,20 +280,21 @@ const TIMESTAMP_TOLERANCE_MS: f64 = 2000.0;
 /// Text mode decodes both files; larger ones are compared by their bytes only.
 const TEXT_COMPARE_LIMIT: u64 = crate::encoding::LARGE_FILE_THRESHOLD;
 
-fn same_text(a: &Path, b: &Path, cancel: &CancellationToken) -> IdeResult<bool> {
-    let decode = |path: &Path| -> IdeResult<Option<String>> {
+fn same_text(left: &Root, right: &Root, rel: &str, cancel: &CancellationToken) -> IdeResult<bool> {
+    let decode = |root: &Root| -> IdeResult<Option<String>> {
         check(cancel)?;
-        let (text, _, _, binary) = crate::encoding::decode_owned(fs::read(path)?);
+        let (text, _, _, binary) = crate::encoding::decode_owned(root.read(rel)?);
         Ok((!binary).then(|| text.replace("\r\n", "\n").replace('\r', "\n")))
     };
-    Ok(match decode(a)? {
-        Some(a) => decode(b)?.is_some_and(|b| a == b),
+    Ok(match decode(left)? {
+        Some(a) => decode(right)?.is_some_and(|b| a == b),
         None => false,
     })
 }
 
 /// Content checks compare sizes before reading anything, then hash equal-sized files in
 /// bounded, cancellable chunks; symlinks compare their link text and are never traversed.
+/// Either side may be an archive (or a folder inside one), read without extracting it.
 pub fn compare_directories(
     left: &Path,
     right: &Path,
@@ -241,8 +307,9 @@ pub fn compare_directories(
     check(cancel)?;
     let mut progress = DirectoryCompareProgress::default();
     emit(progress.clone());
-    let l = scan(left, &Rules::new(left, project, excludes), cancel, &mut progress, &emit)?;
-    let r = scan(right, &Rules::new(right, project, excludes), cancel, &mut progress, &emit)?;
+    let (left, right) = (Root::of(left)?, Root::of(right)?);
+    let l = scan(&left, project, excludes, cancel, &mut progress, &emit)?;
+    let r = scan(&right, project, excludes, cancel, &mut progress, &emit)?;
     let mut paths: Vec<_> = l.keys().chain(r.keys()).cloned().collect();
     paths.sort();
     paths.dedup();
@@ -260,10 +327,10 @@ pub fn compare_directories(
                         EntryKind::Dir => true,
                         EntryKind::Symlink => a.link == b.link,
                         EntryKind::File => {
-                            let (l, r) = (left.join(&path), right.join(&path));
                             let same_bytes = |progress: &mut DirectoryCompareProgress| -> IdeResult<bool> {
                                 Ok(a.size == b.size
-                                    && hash(&l, cancel, progress, &emit)? == hash(&r, cancel, progress, &emit)?)
+                                    && left.with_reader(&path, |r| hash(r, cancel, progress, &emit))?
+                                        == right.with_reader(&path, |r| hash(r, cancel, progress, &emit))?)
                             };
                             match mode {
                                 DirectoryCompareMode::Content => same_bytes(&mut progress)?,
@@ -277,7 +344,8 @@ pub fn compare_directories(
                                 }
                                 DirectoryCompareMode::Text => {
                                     same_bytes(&mut progress)?
-                                        || a.size.max(b.size) <= TEXT_COMPARE_LIMIT && same_text(&l, &r, cancel)?
+                                        || a.size.max(b.size) <= TEXT_COMPARE_LIMIT
+                                            && same_text(&left, &right, &path, cancel)?
                                 }
                             }
                         }
@@ -453,6 +521,7 @@ pub fn copy_merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive_entry_path;
     use ide_core::error::ErrorKind;
 
     fn put(root: &Path, path: &str, content: &[u8]) {
@@ -633,6 +702,81 @@ mod tests {
         assert_eq!(statuses(DirectoryCompareMode::SizeAndTimestamp), [D, D, D, D, E, L]);
         let mode: DirectoryCompareMode = serde_json::from_str("\"sizeAndTimestamp\"").unwrap();
         assert_eq!(mode, DirectoryCompareMode::SizeAndTimestamp);
+    }
+
+    #[test]
+    fn compares_archives_and_folders_inside_them_with_a_disk_folder() {
+        use crate::archive::tests::{write_tar_gz, write_zip};
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old.jar"), tmp.path().join("new.zip"));
+        write_zip(
+            &old,
+            &[("META-INF/MANIFEST.MF", "v1"), ("a/Same.java", "same"), ("a/Gone.java", "x"), ("crlf.txt", "a\r\n")],
+        );
+        write_zip(
+            &new,
+            &[("META-INF/MANIFEST.MF", "v2"), ("a/Same.java", "same"), ("b/New.java", "y"), ("crlf.txt", "a\n")],
+        );
+        let compare = |l: &Path, r: &Path, mode| {
+            let rows = compare_directories(l, r, mode, None, &[], &CancellationToken::new(), |_| {}).unwrap();
+            rows.into_iter().map(|r| (r.path, r.status)).collect::<BTreeMap<_, _>>()
+        };
+        use DirectoryCompareStatus::{Different as D, Equal as E, LeftOnly as L, RightOnly as R};
+        let rows = compare(&old, &new, DirectoryCompareMode::Content);
+        assert_eq!(rows["META-INF/MANIFEST.MF"], D);
+        assert_eq!(rows["META-INF"], D);
+        assert_eq!(rows["a/Same.java"], E);
+        assert_eq!(rows["a/Gone.java"], L);
+        assert_eq!(rows["b"], R);
+        assert_eq!(rows["crlf.txt"], D);
+        assert_eq!(compare(&old, &new, DirectoryCompareMode::Text)["crlf.txt"], E);
+        // `x.jar!` and a folder inside an archive work as roots too.
+        let inner =
+            compare(&archive_entry_path(&old, "a"), &archive_entry_path(&new, "a"), DirectoryCompareMode::Content);
+        assert_eq!(inner, BTreeMap::from([("Gone.java".into(), L), ("Same.java".into(), E)]));
+        // An archive against its extracted contents on disk.
+        let disk = tmp.path().join("extracted");
+        put(&disk, "META-INF/MANIFEST.MF", b"v1");
+        put(&disk, "a/Same.java", b"same");
+        put(&disk, "a/Gone.java", b"x");
+        put(&disk, "crlf.txt", b"a\r\n");
+        let rows = compare(&crate::archive_root(&old), &disk, DirectoryCompareMode::Content);
+        assert!(rows.values().all(|s| *s == E), "{rows:?}");
+        // Gzip'd tars are archives as well.
+        let tgz = tmp.path().join("pkg.tar.gz");
+        write_tar_gz(&tgz, &[("pkg/src/lib.zig", "pub fn a() {}"), ("pkg/build.zig", "x")]);
+        let zip = tmp.path().join("pkg.zip");
+        write_zip(&zip, &[("pkg/src/lib.zig", "pub fn b() {}"), ("pkg/build.zig", "x")]);
+        let rows = compare(&tgz, &zip, DirectoryCompareMode::Content);
+        assert_eq!((rows["pkg/src/lib.zig"], rows["pkg/build.zig"]), (D, E));
+        assert!(is_archive_comparison_root(&old) && is_archive_comparison_root(&archive_entry_path(&old, "a")));
+        assert!(!is_archive_comparison_root(&disk));
+    }
+
+    #[test]
+    fn archive_entries_report_their_own_sizes_and_timestamps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("x.jar");
+        let mut w = zip::ZipWriter::new(fs::File::create(&jar).unwrap());
+        let time = zip::DateTime::from_date_and_time(2024, 2, 29, 13, 45, 10).unwrap();
+        w.start_file("dir/f.txt", zip::write::SimpleFileOptions::default().last_modified_time(time)).unwrap();
+        std::io::Write::write_all(&mut w, b"hello").unwrap();
+        w.finish().unwrap();
+        let rows = compare_directories(
+            &jar,
+            &jar,
+            DirectoryCompareMode::SizeAndTimestamp,
+            None,
+            &[],
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        let row = rows.iter().find(|r| r.path == "dir/f.txt").unwrap();
+        assert_eq!(row.status, DirectoryCompareStatus::Equal);
+        assert_eq!(row.left_size, Some(5.0));
+        // 2024-02-29T13:45:10Z
+        assert_eq!(row.left_modified, Some(1_709_214_310_000.0));
     }
 
     #[test]

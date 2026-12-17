@@ -19,13 +19,18 @@ export interface MermaidRealm {
 
 const LOAD_TIMEOUT_MS = 15_000;
 
+/**
+ * CSP applied inside the Mermaid measurement iframe before Mermaid loads: blocks all
+ * render-time network requests (e.g. `A@{ img: "https://..." }`, HTML `<img>` labels,
+ * or CSS `url(https://...)`) that would otherwise fire before `localSvg()` sanitizes the SVG.
+ */
+const MERMAID_FRAME_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: blob:;";
+
 let realm: Promise<MermaidRealm> | null = null;
 
 export function loadMermaidRealm(): Promise<MermaidRealm> {
-  realm ??= openFrame().catch(async (e: unknown) => {
-    console.warn("Mermaid draws in the page instead of its frame:", e);
-    return { mermaid: await runEntry(document, window), document };
-  });
+  realm ??= openFrame();
   realm.catch(() => (realm = null));
   return realm;
 }
@@ -76,6 +81,10 @@ async function openFrame(): Promise<MermaidRealm> {
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
     if (!win || !doc) throw new Error("The Mermaid frame has no document");
+    const csp = doc.createElement("meta");
+    csp.httpEquiv = "Content-Security-Policy";
+    csp.content = MERMAID_FRAME_CSP;
+    doc.head.append(csp);
     copyFontFaces(doc);
     return { mermaid: await runEntry(doc, win), document: doc };
   } catch (e) {

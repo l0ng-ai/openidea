@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DirectoryCompareEntry } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
@@ -42,13 +42,27 @@ vi.mock("../diffInput", async (original) => ({
 }));
 import {
   DirectoryCompare,
+  applySynchronized,
+  compileFilter,
   directoryDiff,
   directoryRows,
+  expandSelection,
+  newFilePair,
+  operationFor,
+  statusCounts,
   syncChoices,
   syncOperations,
   type SyncAction,
 } from "../DirectoryCompare";
-import { directoryCompareTitle } from "../directoryCompareKind";
+import {
+  comparisonRoot,
+  directoryCompareInput,
+  directoryCompareTitle,
+  focusedDirectoryCompare,
+  handOverOperations,
+  isArchiveComparisonPath,
+  setWarnWhenDelete,
+} from "../directoryCompareKind";
 
 const row = (
   path: string,
@@ -142,7 +156,7 @@ describe("disk directory comparison", () => {
 
   it("previews the selection below the table and opens the diff on double click, including missing sides", async () => {
     setup();
-    fireEvent.mouseDown((await screen.findAllByText("中文.txt"))[0]!, { button: 0 });
+    fireEvent.click((await screen.findAllByText("中文.txt"))[0]!);
     expect(await screen.findByTestId("diff")).toHaveTextContent("/p/left/nested/中文.txt");
     fireEvent.doubleClick(screen.getAllByText("中文.txt")[0]!);
     expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/right/nested/中文.txt" }));
@@ -178,7 +192,7 @@ describe("disk directory comparison", () => {
     setup();
     const marker = async (name: string) => (await screen.findAllByRole("button", { name }))[0]!;
     // Space on the selected row and a click on its marker change the operation.
-    fireEvent.mouseDown((await screen.findAllByText("中文.txt"))[0]!, { button: 0 });
+    fireEvent.click((await screen.findAllByText("中文.txt"))[0]!);
     expect(screen.getByRole("button", { name: "Synchronize Selected" })).toBeDisabled();
     fireEvent.keyDown(screen.getByRole("grid"), { key: " " });
     expect(await marker("Contents differ: Copy to Right")).toBeInTheDocument();
@@ -282,5 +296,256 @@ describe("disk directory comparison", () => {
     view.unmount();
     expect(mocks.cancel).toHaveBeenCalledTimes(2);
     resolve(ok(rows));
+  });
+
+  it("filters by text or by patterns that exclude and combine, like IDEA", () => {
+    const paths = ["src/A.java", "src/b.txt", "build/out/A.class", "sub/build/x.txt", "README.md"];
+    const pick = (query: string) => paths.filter(compileFilter(query));
+    expect(pick("")).toEqual(paths);
+    expect(pick("readme")).toEqual(["README.md"]);
+    expect(pick("*.java")).toEqual(["src/A.java"]);
+    expect(pick("!build/*")).toEqual(["src/A.java", "src/b.txt", "README.md"]);
+    expect(pick("*.txt & !build")).toEqual(["src/b.txt"]);
+    expect(pick("*.java | *.md")).toEqual(["src/A.java", "README.md"]);
+    expect(pick("?.class")).toEqual(["build/out/A.class"]);
+    expect(pick("(a)")).toEqual([]);
+    const all = new Set(["leftOnly", "rightOnly", "different", "equal"] as const);
+    const label = (r: ReturnType<typeof directoryRows>[number]) => ("section" in r ? `[${r.section}]` : r.entry.path);
+    expect(directoryRows(rows, all, "*.txt & !only*").map(label)).toEqual(["same.txt", "nested", "nested/中文.txt"]);
+  });
+
+  it("sets, mirrors and defaults operations per row, covering a whole folder's differences", () => {
+    const [folder, changed, leftOnly, rightOnly, same] = rows as [
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+    ];
+    expect([changed, leftOnly, rightOnly, same].map((e) => operationFor(e, "mirrorToRight"))).toEqual([
+      "copyToRight",
+      "copyToRight",
+      "deleteRight",
+      "none",
+    ]);
+    expect([changed, leftOnly, rightOnly, same].map((e) => operationFor(e, "mirrorToLeft"))).toEqual([
+      "copyToLeft",
+      "deleteLeft",
+      "copyToLeft",
+      "none",
+    ]);
+    expect([changed, leftOnly, rightOnly].map((e) => operationFor(e, "delete"))).toEqual([
+      null,
+      "deleteLeft",
+      "deleteRight",
+    ]);
+    expect(operationFor(rightOnly, "copyToRight")).toBeNull();
+    expect(operationFor(leftOnly, "default")).toBe("copyToRight");
+    const entries = [...rows, row("nested/same.txt", "equal"), row("nested/new.txt", "rightOnly", null, "file")];
+    expect(expandSelection([folder], entries).map((e) => e.path)).toEqual([
+      "nested",
+      "nested/new.txt",
+      "nested/中文.txt",
+    ]);
+    expect(statusCounts(entries)).toEqual({ leftOnly: 2, rightOnly: 2, different: 1, equal: 2 });
+  });
+
+  it("pairs new files on either side for Compare New Files with Each Other", () => {
+    const entries = [
+      row("a/Old.java", "leftOnly", "file", null),
+      row("a/New.java", "rightOnly", null, "file"),
+      row("a/notes.txt", "rightOnly", null, "file"),
+      row("b/x.txt", "leftOnly", "file", null),
+      row("b/y.txt", "rightOnly", null, "file"),
+    ];
+    const [oldJava, newJava, notes, x, y] = entries as [
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+      DirectoryCompareEntry,
+    ];
+    expect(newFilePair([newJava, x], entries)).toEqual({ left: "b/x.txt", right: "a/New.java" });
+    expect(newFilePair([oldJava, x], entries)).toBeNull();
+    expect(newFilePair([oldJava], entries)).toEqual({ left: "a/Old.java", right: "a/New.java" });
+    expect(newFilePair([y], entries)).toEqual({ left: "b/x.txt", right: "b/y.txt" });
+    // The only new file on the other side of the folder pairs whatever its name.
+    expect(newFilePair([notes], entries)).toEqual({ left: "a/Old.java", right: "a/notes.txt" });
+    expect(newFilePair([notes], [...entries, row("a/Other.kt", "leftOnly", "file", null)])).toBeNull();
+    expect(newFilePair([rows[1]!], rows)).toBeNull();
+  });
+
+  it("selects several rows, mirrors them, undoes the change and synchronizes the selection", async () => {
+    setWarnWhenDelete(true);
+    setup();
+    fireEvent.click((await screen.findAllByText("only-left.txt"))[0]!);
+    fireEvent.click(screen.getAllByText("only-right.txt")[0]!, { shiftKey: true });
+    expect(await screen.findByText(/2 selected/)).toBeInTheDocument();
+    fireEvent.focus(screen.getByRole("grid"));
+    const compare = focusedDirectoryCompare()!;
+    expect(compare.canCompareNewFiles()).toBe(true);
+    act(() => compare.compareNewFiles());
+    expect(mocks.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: "/p/right/only-right.txt",
+        left: expect.objectContaining({ path: "/p/left/only-left.txt" }),
+      }),
+    );
+    expect(compare.canUndoOperation()).toBe(false);
+    act(() => compare.setOperation("mirrorToLeft"));
+    expect(screen.getByRole("button", { name: "Only on left: Delete" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Only on right: Copy to Left" })).toBeInTheDocument();
+    // ⌘Z / Ctrl+Z in the table takes the change back.
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "z", ctrlKey: true, metaKey: true });
+    expect(screen.queryByRole("button", { name: "Only on left: Delete" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Only on left: Copy to Right" })).toHaveLength(2);
+    act(() => compare.setOperation("mirrorToLeft"));
+    act(() => compare.synchronize("selected"));
+    await waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+    expect(mocks.confirm.mock.calls[0]![0].message).toBe("Synchronize 2 entries? 1 will be deleted and 0 overwritten.");
+    expect(mocks.sync.mock.calls[0]![2]).toEqual([
+      { path: "only-left.txt", action: "deleteLeft", overwrite: false },
+      { path: "only-right.txt", action: "copyToLeft", overwrite: false },
+    ]);
+  });
+
+  it("mirrors a folder's differences and skips the confirmation when Warn When Delete is off", async () => {
+    setWarnWhenDelete(false);
+    try {
+      setup();
+      fireEvent.click((await screen.findAllByText("nested"))[0]!);
+      fireEvent.focus(screen.getByRole("grid"));
+      act(() => focusedDirectoryCompare()!.setOperation("mirrorToRight"));
+      expect(screen.getByRole("button", { name: "Contents differ: Copy to Right" })).toBeInTheDocument();
+      act(() => focusedDirectoryCompare()!.synchronize("selected"));
+      await waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+      expect(mocks.confirm).not.toHaveBeenCalled();
+      expect(mocks.sync.mock.calls[0]![2]).toEqual([
+        { path: "nested/中文.txt", action: "copyToRight", overwrite: true },
+      ]);
+    } finally {
+      setWarnWhenDelete(true);
+    }
+  });
+
+  it("swaps the sides and counts the entries of each status", async () => {
+    const change = vi.fn();
+    render(<DirectoryCompare left="/p/left" right="/p/right" onPathsChange={change} />);
+    expect(await screen.findByText(/^1 different, 2 only on left, 1 only on right, 1 identical/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Swap Sides" }));
+    expect(change).toHaveBeenCalledWith("/p/right", "/p/left");
+  });
+
+  it("compares archives read-only, as folders", async () => {
+    expect(isArchiveComparisonPath("/p/lib.jar")).toBe(true);
+    expect(isArchiveComparisonPath("/p/lib.JAR!/META-INF")).toBe(true);
+    expect(isArchiveComparisonPath("/p/pkg.tar.gz!")).toBe(true);
+    expect(isArchiveComparisonPath("/p/src")).toBe(false);
+    expect(comparisonRoot("/p/lib.jar")).toBe("/p/lib.jar!");
+    expect(comparisonRoot("/p/lib.jar!")).toBe("/p/lib.jar!");
+    expect(comparisonRoot("/p/src/")).toBe("/p/src/");
+    expect(directoryCompareInput("/p/a.jar", "/p/b.zip").data).toEqual({ left: "/p/a.jar!", right: "/p/b.zip!" });
+    expect(directoryCompareTitle({ left: "/p/a.jar!", right: "/p/b.jar!" })).toBe("a.jar ↔ b.jar");
+    expect(directoryDiff("/p/a.jar!", "/p/b", rows[1]!)?.left).toMatchObject({ path: "/p/a.jar!/nested/中文.txt" });
+    render(<DirectoryCompare left="/p/a.jar!" right="/p/right" />);
+    expect(await screen.findByText("Archives are compared read-only and cannot be synchronized")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Synchronize All" })).toBeDisabled();
+    expect(screen.getAllByRole("button", { name: "Only on left: Copy to Right" })[0]).toBeDisabled();
+  });
+
+  it("selects with ⇧-click in the operation column and steps each selected row to its own next operation", async () => {
+    setup();
+    // A plain click on a marker selects that row alone and changes its operation.
+    fireEvent.click((await screen.findAllByRole("button", { name: "Only on left: Copy to Right" }))[1]!);
+    expect(screen.getByRole("button", { name: "Only on left: Delete" })).toBeInTheDocument();
+    // ⇧-click extends the selection to the clicked row, then every selected row steps on.
+    fireEvent.click(screen.getAllByRole("button", { name: "Contents differ: Do nothing" })[1]!, { shiftKey: true });
+    expect(screen.getByText(/4 selected/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Only on left: Do nothing" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Only on right: Delete" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Contents differ: Copy to Right" })).toHaveLength(2);
+    // Space does the same for the selection.
+    fireEvent.keyDown(screen.getByRole("grid"), { key: " " });
+    // The folder "empty" was not selected and keeps its default.
+    expect(screen.getAllByRole("button", { name: "Only on left: Copy to Right" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Only on right: Do nothing" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Contents differ: Copy to Left" })).toHaveLength(2);
+  });
+
+  it("applies a synchronisation to the rows in place, as IDEA does", () => {
+    const sized = rows.map((e) => ({ ...e, leftSize: e.leftKind === "file" ? 10 : null, leftModified: 1 }));
+    const next = applySynchronized(sized, [
+      { path: "nested/中文.txt", action: "copyToRight", overwrite: true },
+      { path: "only-right.txt", action: "deleteRight", overwrite: false },
+      { path: "empty", action: "copyToRight", overwrite: false },
+    ]);
+    const byPath = new Map(next.map((e) => [e.path, e]));
+    expect(byPath.has("only-right.txt")).toBe(false);
+    expect(byPath.get("nested/中文.txt")).toMatchObject({ status: "equal", rightKind: "file", rightSize: 10 });
+    // Nothing below "nested" differs any more, so the folder is identical too.
+    expect(byPath.get("nested")!.status).toBe("equal");
+    expect(byPath.get("empty")).toMatchObject({ status: "equal", rightKind: "dir" });
+    expect(byPath.get("only-left.txt")!.status).toBe("leftOnly");
+    // A folder still holding a difference stays different; deleting one side of a pair keeps the other.
+    const deep = [row("a", "different", "dir", "dir"), row("a/x", "different"), row("a/y", "leftOnly", "file", null)];
+    const after = applySynchronized(deep, [{ path: "a/x", action: "copyToLeft", overwrite: true }]);
+    expect(after.map((e) => e.status)).toEqual(["different", "equal", "leftOnly"]);
+    const copiedFolder = applySynchronized(
+      [row("d", "rightOnly", null, "dir"), row("d/f", "rightOnly", null, "file")],
+      [{ path: "d", action: "copyToLeft", overwrite: false }],
+    );
+    expect(copiedFolder.map((e) => [e.path, e.status, e.leftKind])).toEqual([
+      ["d", "equal", "dir"],
+      ["d/f", "equal", "file"],
+    ]);
+  });
+
+  it("updates the table after Synchronize without a visible rescan and selects the next row", async () => {
+    setup();
+    fireEvent.click((await screen.findAllByText("中文.txt"))[0]!);
+    expect(await screen.findByTestId("diff")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: " " });
+    // The background scan never answers: what the table shows comes from the synchronisation.
+    mocks.compare.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Synchronize Selected" }));
+    await waitFor(() => expect(mocks.compare).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/^0 different, 2 only on left, 1 only on right, 2 identical/)).toBeInTheDocument();
+    expect(screen.queryByText(/Scanned|Compared \d/)).toBeNull();
+    // The identical file left the view; its place, and the preview, go to the next row.
+    expect(screen.queryAllByText("中文.txt")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  });
+
+  it("keeps the planned operations, mirrored, when the sides are swapped", async () => {
+    handOverOperations("/p/right", "/p/left", [["only-left.txt", "deleteRight"]]);
+    const swapped = rows.map((e) => ({
+      ...e,
+      leftKind: e.rightKind,
+      rightKind: e.leftKind,
+      status: e.status === "leftOnly" ? "rightOnly" : e.status === "rightOnly" ? "leftOnly" : e.status,
+    })) as DirectoryCompareEntry[];
+    mocks.compare.mockResolvedValue(ok(swapped));
+    render(<DirectoryCompare left="/p/right" right="/p/left" />);
+    expect(await screen.findByRole("button", { name: "Only on right: Delete" })).toBeInTheDocument();
+    // Handed over once: another comparison of the same folders starts from the defaults.
+    cleanup();
+    render(<DirectoryCompare left="/p/right" right="/p/left" />);
+    await screen.findAllByText("only-left.txt");
+    expect(screen.queryByRole("button", { name: "Only on right: Delete" })).toBeNull();
+  });
+
+  it("says which rows Synchronize All leaves out when the filters hide some with operations", async () => {
+    setup();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Filter by name" }), { target: { value: "only" } });
+    fireEvent.click(screen.getByRole("button", { name: "Synchronize All" }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(mocks.confirm.mock.calls[0]![0].message).toBe(
+      "Synchronize 2 shown entries? 1 entries hidden by the filters keep their operations and are not synchronized.",
+    );
+    await waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+    expect(mocks.sync.mock.calls[0]![2].map((o: { path: string }) => o.path)).toEqual([
+      "only-left.txt",
+      "only-right.txt",
+    ]);
   });
 });

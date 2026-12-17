@@ -1921,8 +1921,17 @@ export class EditorController implements SlotHost {
         if (!remaining.has(tab.input.key) && kinds.get(tab.input.kind)?.isBusy) closing.set(tab.input.key, tab.input);
     // Tabs whose ending was confirmed earlier in this close aren't asked about again.
     const busy: EditorInput[] = [];
-    for (const input of closing.values())
-      if (!confirmed.has(input.key) && (await inputBusy(input, kinds))) busy.push(input);
+    for (const input of closing.values()) {
+      // oxlint-disable-next-line no-await-in-loop -- check each input after the preceding close prompt
+      if (confirmed.has(input.key) || !(await inputBusy(input, kinds))) continue;
+      const askEditor = kinds.get(input.kind)?.confirmBusyClose;
+      if (!askEditor) busy.push(input);
+      else {
+        // oxlint-disable-next-line no-await-in-loop -- present one close prompt at a time
+        if (!(await askEditor(input))) return false;
+        confirmed.add(input.key);
+      }
+    }
     if (!busy.length) return true;
     const name = busy.map((input) => tabTitle(input, kinds)).join(", ");
     const ok = await confirm({

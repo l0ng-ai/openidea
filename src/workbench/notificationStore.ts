@@ -13,6 +13,7 @@ export interface IdeNotification {
   id: number;
   key?: string;
   level: NotificationLevel;
+  icon?: string;
   title: string;
   body?: ReactNode;
   actions?: Array<{ label: string; run: () => void }>;
@@ -188,6 +189,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     id,
     key: n.key,
     level: n.level,
+    icon: n.icon,
     title: n.title,
     body: n.body,
     actions: n.actions,

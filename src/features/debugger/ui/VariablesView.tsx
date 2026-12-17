@@ -387,12 +387,19 @@ export function VariablesView({
     const node = await resolve(row);
     let text = node.value;
     const paused = session != null ? useDebug.getState().sessions[session] : undefined;
-    if (paused?.status === "paused" && node.reference <= 0 && node.evaluateName) {
-      // A long string arrives cut short; evaluating it for the clipboard returns all of it.
-      text = await evaluate(node.evaluateName, "clipboard", paused).then(
-        (v) => v.value || text,
-        () => text,
-      );
+    // A long string, or a structure's summary, arrives cut short; evaluating it for the
+    // clipboard returns all of it (a structure only where the adapter has a clipboard form).
+    const clipboard =
+      paused?.status === "paused" &&
+      !!node.evaluateName &&
+      (node.reference <= 0 || sessionSupports("clipboardContext", paused))
+        ? await evaluate(node.evaluateName, "clipboard", paused).then(
+            (v) => v.value || null,
+            () => null,
+          )
+        : null;
+    if (clipboard != null) {
+      text = clipboard;
     } else if (session != null && node.reference > 0) {
       try {
         text = await valueText(node, (ref) => call(commands.debugVariables(session, ref)));

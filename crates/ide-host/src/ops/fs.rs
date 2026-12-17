@@ -71,26 +71,22 @@ pub async fn fs_compare_directories(
     request: RequestId,
     on_progress: Channel<ide_vfs::DirectoryCompareProgress>,
 ) -> IdeResult<Vec<ide_vfs::DirectoryCompareEntry>> {
-    let project = host.project(window)?;
+    // LightEdit (`openidea diff dirA dirB` without a project) compares without project excludes.
+    let (root, excludes) = match window_project(host, window)? {
+        Some(project) => (Some(project.root.clone()), project.exclude_globs()),
+        None => (None, Vec::new()),
+    };
     let cancel = host.begin_request(request);
     let result = host
         .blocking(move || {
             let last = std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
-            ide_vfs::compare_directories(
-                &left,
-                &right,
-                mode,
-                Some(&project.root),
-                &project.exclude_globs(),
-                &cancel,
-                |p| {
-                    // Bound IPC traffic even when hashing multi-gigabyte files.
-                    if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
-                        let _ = on_progress.send(p);
-                        last.set(std::time::Instant::now());
-                    }
-                },
-            )
+            ide_vfs::compare_directories(&left, &right, mode, root.as_deref(), &excludes, &cancel, |p| {
+                // Bound IPC traffic even when hashing multi-gigabyte files.
+                if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
+                    let _ = on_progress.send(p);
+                    last.set(std::time::Instant::now());
+                }
+            })
         })
         .await;
     host.end_request(request);
@@ -104,8 +100,17 @@ fn comparison_entry_path(path: &Path) -> IdeResult<()> {
     Ok(())
 }
 
+/// The window's project, or `None` when it has none (LightEdit). Other failures are returned.
+fn window_project(host: &Host, window: &str) -> IdeResult<Option<std::sync::Arc<Project>>> {
+    match host.project(window) {
+        Ok(project) => Ok(Some(project)),
+        Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn copy_entry(
-    project: &Project,
+    project: Option<&Project>,
     source_root: &Path,
     destination_root: &Path,
     path: &Path,
@@ -113,6 +118,9 @@ fn copy_entry(
 ) -> IdeResult<()> {
     let from = source_root.join(path);
     let to = destination_root.join(path);
+    let Some(project) = project else {
+        return ide_vfs::copy_merge(&from, &to, overwrite, None, &[], (source_root, destination_root));
+    };
     if overwrite {
         project.history.record_deletion(&to, DELETE_SNAPSHOT_LIMIT);
     }
@@ -143,7 +151,11 @@ pub async fn fs_synchronize_directories(
     for op in &operations {
         comparison_entry_path(Path::new(&op.path))?;
     }
-    let project = host.project(window)?;
+    if [&left, &right].iter().any(|root| ide_vfs::is_archive_comparison_root(root)) {
+        return Err(IdeError::invalid("Archives are read-only and cannot be synchronized"));
+    }
+    // Without a project (LightEdit) copies skip Local History; deletions still go to the Trash.
+    let project = window_project(host, window)?;
     let cancel = host.begin_request(request);
     let result = host
         .blocking(move || {
@@ -161,10 +173,10 @@ pub async fn fs_synchronize_directories(
                 });
                 let path = Path::new(&op.path);
                 let result = match op.action {
-                    CopyToLeft => copy_entry(&project, &right, &left, path, op.overwrite),
-                    CopyToRight => copy_entry(&project, &left, &right, path, op.overwrite),
-                    DeleteLeft => delete_recorded(Some(&project), &left.join(path), false, false).map(|_| ()),
-                    DeleteRight => delete_recorded(Some(&project), &right.join(path), false, false).map(|_| ()),
+                    CopyToLeft => copy_entry(project.as_deref(), &right, &left, path, op.overwrite),
+                    CopyToRight => copy_entry(project.as_deref(), &left, &right, path, op.overwrite),
+                    DeleteLeft => delete_recorded(project.as_deref(), &left.join(path), false, false).map(|_| ()),
+                    DeleteRight => delete_recorded(project.as_deref(), &right.join(path), false, false).map(|_| ()),
                 };
                 if let Err(e) = result {
                     failures.push(ide_vfs::DirectorySyncFailure {
@@ -235,9 +247,10 @@ fn notify_vcs_of_created_file(project: &Project, path: &Path) {
 /// Creates an empty file; inside a project, honours the EditorConfig
 /// `charset` (writes the BOM for `utf-8-bom` / UTF-16).
 #[command(trust = always)]
-pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
-    match host.project(window) {
-        Ok(p) => {
+pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
+    let project = host.project(window).ok();
+    host.blocking(move || match project {
+        Some(p) => {
             let defaults = p.documents.file_defaults();
             if defaults.editorconfig {
                 ide_workspace::editorconfig::create_file(p.documents.editorconfig(), &path)?;
@@ -253,8 +266,9 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
             notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
-        Err(_) => ide_vfs::create_file(&path),
-    }
+        None => ide_vfs::create_file(&path),
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -585,7 +599,7 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{fs_canonicalize, inside_any_root};
+    use super::{copy_entry, fs_canonicalize, inside_any_root, window_project};
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
     use std::path::{Path, PathBuf};
@@ -599,6 +613,30 @@ mod tests {
         assert!(!inside_any_root(Path::new("/work/app2/spec.pdf"), &roots));
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
+    }
+
+    #[tokio::test]
+    async fn directory_sync_works_without_a_project_only_when_there_is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (root, left, right) = (base.join("project"), base.join("left"), base.join("right"));
+        for dir in [&root, &left, &right] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+        assert!(window_project(&host, "main").unwrap().is_some());
+        // A LightEdit window has no project: comparison and synchronisation run without one.
+        assert!(window_project(&host, "light-edit").unwrap().is_none());
+
+        std::fs::write(left.join("a.txt"), "new").unwrap();
+        std::fs::write(right.join("a.txt"), "old").unwrap();
+        copy_entry(None, &left, &right, Path::new("a.txt"), true).unwrap();
+        assert_eq!(std::fs::read_to_string(right.join("a.txt")).unwrap(), "new");
+        // Without overwrite an existing destination is refused, with or without a project.
+        std::fs::write(right.join("a.txt"), "kept").unwrap();
+        assert!(copy_entry(None, &left, &right, Path::new("a.txt"), false).is_err());
+        assert_eq!(std::fs::read_to_string(right.join("a.txt")).unwrap(), "kept");
     }
 
     #[tokio::test]

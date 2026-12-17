@@ -296,7 +296,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     dispatcher.add(SYNC_COMMAND, crate::catalogue::TrustClass::Trusted, move |c| {
         let remote = plugin_languages.clone();
         async move {
-            let report = remote.sync(c.arg("languages")?);
+            let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
             Ok(report)
         }
@@ -441,7 +441,7 @@ pub fn default_web_dir() -> PathBuf {
 /// Generates a random 24-byte URL-safe hex authentication token.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 24];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).expect("OS randomness unavailable");
     let mut out = String::with_capacity(48);
     for b in bytes {
         use std::fmt::Write;
@@ -811,12 +811,14 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
         AuthStatus::QueryTokenValid => {
             if let Some(ref token) = state.auth_token {
                 let rest = strip_query_param(req.uri().query(), "token");
+                // Collapse leading slashes so `//evil.example/?token=...` cannot become a protocol-relative redirect.
+                let safe_path = format!("/{}", raw_path.trim_start_matches('/'));
                 let target =
-                    if raw_path.ends_with('/') { format!("{raw_path}{rest}") } else { format!("{raw_path}/{rest}") };
+                    if safe_path.ends_with('/') { format!("{safe_path}{rest}") } else { format!("{safe_path}/{rest}") };
                 return Response::builder()
                     .status(StatusCode::FOUND)
                     .header(header::LOCATION, target)
-                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &raw_path, token))
+                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &safe_path, token))
                     .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                     .body(Full::new(Bytes::new()))
                     .unwrap();

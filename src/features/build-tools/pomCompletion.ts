@@ -12,10 +12,10 @@
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
+import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 
-export function pomCompletionExtension(ctx: EditorDocContext): Extension {
-  if (ctx.virtual || ctx.readOnly || !/(^|\/)pom\.xml$/.test(ctx.path)) return [];
+function completionExtension(ctx: EditorDocContext): Extension {
   const completion = async (cm: CompletionContext): Promise<CompletionResult | null> => {
     if (!isTauri()) return null;
     const view = cm.view;
@@ -48,4 +48,11 @@ export function pomCompletionExtension(ctx: EditorDocContext): Extension {
     }
   };
   return EditorState.languageData.of(() => [{ openideaCompletion: completion }]);
+}
+
+export function pomCompletionExtension(ctx: EditorDocContext): Extension {
+  if (ctx.virtual || ctx.readOnly) return [];
+  if (/(^|\/)pom\.xml$/.test(ctx.path)) return completionExtension(ctx);
+  if (!ctx.path.toLowerCase().endsWith(".toml")) return [];
+  return gatedGradleCatalogExtension(ctx.path, () => completionExtension(ctx));
 }

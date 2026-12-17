@@ -60,10 +60,10 @@ export async function choosePath(opts: SinglePathOptions, signal?: AbortSignal):
   return (Array.isArray(picked) ? picked[0] : picked) ?? null;
 }
 
-/** Pick multiple existing paths on the project host. */
-export async function choosePaths(opts: ChoosePathOptions): Promise<string[]> {
+/** Pick multiple existing paths on the project host; with `allowDirectory`, files and folders together. */
+export async function choosePaths(opts: SinglePathOptions): Promise<string[]> {
   if (!isTauri()) return [];
-  if (shouldUseHostChooser()) return (await hostChooser?.({ ...opts, multiple: true })) ?? [];
+  if (opts.allowDirectory || shouldUseHostChooser()) return (await hostChooser?.({ ...opts, multiple: true })) ?? [];
   const { open } = await import("@/platform/dialog");
   const picked = await open({ ...opts, multiple: true });
   return typeof picked === "string" ? [picked] : (picked ?? []);

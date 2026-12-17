@@ -398,8 +398,16 @@ fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
     charset::starts_as_text(encoding, &bytes[..bytes.len().min(4096)])
 }
 
+/// Whether `url` has the same origin (scheme, host, and port) as `original`.
+fn same_origin(original: &reqwest::Url, url: &reqwest::Url) -> bool {
+    url.scheme() == original.scheme()
+        && url.host_str() == original.host_str()
+        && url.port_or_known_default() == original.port_or_known_default()
+}
+
 /// The request for one hop: `req`'s headers and body against `url`, the
-/// sensitive headers dropped when the redirect crosses to another host.
+/// sensitive headers dropped when the redirect crosses to another origin
+/// (different scheme, host, or port).
 fn request_to(
     client: &reqwest::Client,
     method: &reqwest::Method,
@@ -408,10 +416,10 @@ fn request_to(
     original: &reqwest::Url,
     url: &reqwest::Url,
 ) -> IdeResult<reqwest::Request> {
-    let same_host = url.host_str() == original.host_str();
+    let keep_sensitive = same_origin(original, url);
     let mut builder = client.request(method.clone(), url.clone());
     for (k, v) in &req.headers {
-        if same_host || !SENSITIVE_HEADERS.iter().any(|s| k.eq_ignore_ascii_case(s)) {
+        if keep_sensitive || !SENSITIVE_HEADERS.iter().any(|s| k.eq_ignore_ascii_case(s)) {
             builder = builder.header(k, v);
         }
     }
@@ -475,14 +483,19 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|location| url.join(location).ok());
+            .and_then(|location| url.join(location).ok())
+            .filter(|next| matches!(next.scheme(), "http" | "https"));
         let Some(next) = next else { break };
         redirects.push(RedirectHop {
             status: status.as_u16(),
             status_text: status.canonical_reason().unwrap_or("").to_owned(),
             location: next.to_string(),
         });
-        if status == reqwest::StatusCode::SEE_OTHER {
+        let downgrade = url.scheme() == "https" && next.scheme() == "http";
+        let cross_origin_post = !same_origin(&original, &next)
+            && method == reqwest::Method::POST
+            && matches!(status, reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::FOUND);
+        if status == reqwest::StatusCode::SEE_OTHER || downgrade || cross_origin_post {
             method = reqwest::Method::GET;
             body = None;
         }
@@ -904,7 +917,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cross_host_redirect_keeps_the_method_but_drops_authorization() {
+    async fn cross_host_301_redirect_drops_authorization_and_converts_post_to_get() {
         let (port_b, server_b) = scripted(vec![response("200 OK", "", "moved")]).await;
         let (port_a, server_a) = scripted(vec![response(
             "301 Moved Permanently",
@@ -923,12 +936,41 @@ mod tests {
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
-        assert_eq!(seen_b[0].0.lines().next().unwrap(), "POST /x HTTP/1.1");
+        assert_eq!(seen_b[0].0.lines().next().unwrap(), "GET /x HTTP/1.1");
         assert!(!seen_b[0].0.to_ascii_lowercase().contains("authorization"), "{}", seen_b[0].0);
-        assert_eq!(seen_b[0].1, "{\"a\":1}");
+        assert_eq!(seen_b[0].1, "");
         assert_eq!(r.status, 200);
         assert_eq!(r.body.as_deref(), Some("moved"));
         assert_eq!(r.redirects.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cross_port_redirect_on_same_host_drops_authorization() {
+        let (port_b, server_b) = scripted(vec![response("200 OK", "", "ok")]).await;
+        let (port_a, server_a) =
+            scripted(vec![response("302 Found", &format!("Location: http://127.0.0.1:{port_b}/target\r\n"), "")]).await;
+        let req = PreparedRequest {
+            name: None,
+            method: "GET".into(),
+            url: format!("http://127.0.0.1:{port_a}/start"),
+            headers: vec![("Authorization".into(), "Bearer secret".into())],
+            body: None,
+        };
+        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let seen_a = server_a.await.unwrap();
+        let seen_b = server_b.await.unwrap();
+        assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
+        assert!(!seen_b[0].0.to_ascii_lowercase().contains("authorization"), "{}", seen_b[0].0);
+        assert_eq!(r.status, 200);
+    }
+
+    #[test]
+    fn same_origin_requires_matching_scheme_host_and_port() {
+        let https = reqwest::Url::parse("https://api.example.com/a").unwrap();
+        assert!(same_origin(&https, &reqwest::Url::parse("https://api.example.com:443/b").unwrap()));
+        assert!(!same_origin(&https, &reqwest::Url::parse("http://api.example.com/b").unwrap()));
+        assert!(!same_origin(&https, &reqwest::Url::parse("https://api.example.com:8443/b").unwrap()));
+        assert!(!same_origin(&https, &reqwest::Url::parse("https://other.example.com/b").unwrap()));
     }
 
     #[tokio::test]

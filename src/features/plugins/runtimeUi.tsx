@@ -4,6 +4,7 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
+import { clearDiffReviews } from "@/workbench/review/diffSession";
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
@@ -18,6 +19,7 @@ import {
   contentTabData,
   contentTabKey,
   handleContentTabReplyText,
+  openPluginReviewDiff,
   openPluginDiffRequest,
   PLUGIN_CONTENT_EDITOR_KIND,
   WASM_CONTENT_VIEW,
@@ -957,12 +959,16 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         }),
       );
       return true;
+    case "openReviewDiff":
+      openPluginReviewDiff(e);
+      return true;
     case "openDiff":
       try {
-        const { diff, fileName } = e;
+        const { diff, fileName, at } = e;
         openPluginDiffRequest(
           {
             ...diff,
+            at: at ?? undefined,
             leftLabel: diff.leftLabel ?? undefined,
             rightLabel: diff.rightLabel ?? undefined,
             title: diff.title ?? undefined,
@@ -1147,6 +1153,7 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearDiffReviews();
     clearWebTabs();
     clearPendingWebTabMessages();
     refreshEventKinds();

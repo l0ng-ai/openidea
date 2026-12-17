@@ -119,9 +119,16 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
         } else if let Some(v) = arg.strip_prefix("--home=") {
             home_override = Some(PathBuf::from(v));
         } else if arg == "--token" {
-            auth_token = Some(next_val(&mut i, "--token")?);
+            let token = next_val(&mut i, "--token")?;
+            if token.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
+            auth_token = Some(token);
             no_auth = false;
         } else if let Some(v) = arg.strip_prefix("--token=") {
+            if v.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
             auth_token = Some(v.to_owned());
             no_auth = false;
         } else if arg == "--no-auth" {
@@ -905,7 +912,7 @@ fn build_dispatcher(plugins: &Option<Arc<RemotePlugins>>, plugin_languages: Arc<
     dispatcher.add(SYNC_COMMAND, TrustClass::Trusted, move |c| {
         let remote = plugin_languages.clone();
         async move {
-            let report = remote.sync(c.arg("languages")?);
+            let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
             Ok(report)
         }

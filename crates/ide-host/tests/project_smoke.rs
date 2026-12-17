@@ -312,6 +312,7 @@ fn maven_launch_classpath_uses_the_runner_jdk_classifier() {
         &model,
         root,
         false,
+        false,
         None,
         &root.join("classpath-cache"),
         &ide_core::CancellationToken::new(),

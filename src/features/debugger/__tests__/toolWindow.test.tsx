@@ -9,6 +9,8 @@ const adapterData = vi.hoisted(() => ({
   memoryClasses: vi.fn(),
   /** Value the adapter answers a watch with. */
   watch: "Collecting data…",
+  /** Adds a `rows` list whose children are debugpy's groups and items. */
+  rows: false,
 }));
 
 const debugEvaluateIn = vi.hoisted(() =>
@@ -36,29 +38,45 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         adapterData.scopes();
         return ok([{ name: "Locals", variablesReference: 1, expensive: false }]);
       },
-      debugVariables: () =>
-        ok([
-          ...(adapterData.library == null
-            ? []
-            : [
-                {
-                  name: "library",
-                  value: adapterData.library,
-                  typeName: "Library",
-                  variablesReference: 0,
-                  evaluateName: "library",
-                },
-              ]),
-          { name: "count", value: "3", typeName: "int", variablesReference: 0, evaluateName: "count" },
-          { name: "label", value: "'hi'", typeName: "str", variablesReference: 0, evaluateName: "label" },
-          {
-            name: "bar",
-            value: "high    7.86\nlow     7.66\nName: 772, dtype: object",
-            typeName: "Series",
-            variablesReference: 0,
-            evaluateName: "bar",
-          },
-        ]),
+      debugVariables: (_session: number, reference: number) =>
+        reference === 2
+          ? ok([
+              { name: "special variables", value: "", typeName: "", variablesReference: 3, evaluateName: null },
+              { name: "0", value: "{'A': 1}", typeName: "dict", variablesReference: 0, evaluateName: "rows[0]" },
+            ])
+          : ok([
+              ...(adapterData.rows
+                ? [
+                    {
+                      name: "rows",
+                      value: "[{'A': 1}, ...]",
+                      typeName: "list",
+                      variablesReference: 2,
+                      evaluateName: "rows",
+                    },
+                  ]
+                : []),
+              ...(adapterData.library == null
+                ? []
+                : [
+                    {
+                      name: "library",
+                      value: adapterData.library,
+                      typeName: "Library",
+                      variablesReference: 0,
+                      evaluateName: "library",
+                    },
+                  ]),
+              { name: "count", value: "3", typeName: "int", variablesReference: 0, evaluateName: "count" },
+              { name: "label", value: "'hi'", typeName: "str", variablesReference: 0, evaluateName: "label" },
+              {
+                name: "bar",
+                value: "high    7.86\nlow     7.66\nName: 772, dtype: object",
+                typeName: "Series",
+                variablesReference: 0,
+                evaluateName: "bar",
+              },
+            ]),
     },
   };
 });
@@ -490,6 +508,48 @@ describe("variables the adapter computes after the stop", () => {
           }),
         ],
       ]);
+    });
+
+    it("takes a structure's whole value from the adapter's clipboard form", async () => {
+      executeAction.mockClear();
+      readClipboardPlainText.mockResolvedValueOnce("");
+      debugEvaluateIn.mockImplementationOnce(async () => ({
+        status: "ok" as const,
+        data: {
+          name: "rows",
+          value: "[{'A': 1}, {'A': 2}]",
+          typeName: "list",
+          variablesReference: 2,
+          evaluateName: null,
+        },
+      }));
+      adapterData.rows = true;
+      try {
+        // New frames: the frame's locals are memoized per stack.
+        setup({ ...session, frames: [...session.frames], caps: { clipboardContext: true } as DebugSession["caps"] });
+        await screen.findByText("'hi'");
+        await compare("rows");
+        expect(debugEvaluateIn).toHaveBeenCalledWith(1, expect.anything(), "rows", "clipboard");
+        expect(diffs()[0]?.[1]).toMatchObject({ right: { text: "[{'A': 1}, {'A': 2}]", label: "rows" } });
+      } finally {
+        adapterData.rows = false;
+      }
+    });
+
+    it("lists a structure's children when the adapter has no clipboard form", async () => {
+      executeAction.mockClear();
+      debugEvaluateIn.mockClear();
+      readClipboardPlainText.mockResolvedValueOnce("");
+      adapterData.rows = true;
+      try {
+        setup({ ...session, frames: [...session.frames] });
+        await screen.findByText("'hi'");
+        await compare("rows");
+        expect(debugEvaluateIn).not.toHaveBeenCalledWith(1, expect.anything(), "rows", "clipboard");
+        expect(diffs()[0]?.[1].right.text).toContain("0: {'A': 1}");
+      } finally {
+        adapterData.rows = false;
+      }
     });
 
     it("opens no diff when the clipboard cannot be read", async () => {

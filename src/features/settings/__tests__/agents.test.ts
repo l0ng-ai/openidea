@@ -23,6 +23,7 @@ describe("agent chat settings", () => {
       networkRetryWindow: "1h",
       resumeInterrupted: "ask",
       confirmTerminateOnClose: true,
+      idleReleaseMinutes: 5,
       chatUseUiFont: true,
       chatFontFamily: "Inter",
       chatFontFallback: "",
@@ -103,6 +104,7 @@ describe("agent chat settings", () => {
         networkRetryWindow: "4h",
         resumeInterrupted: "window",
         confirmTerminateOnClose: false,
+        idleReleaseMinutes: 30,
         defaults: { claude: { model: "opus", effort: 3 }, codex: "x" },
       },
     }).agents;
@@ -114,11 +116,18 @@ describe("agent chat settings", () => {
       networkRetryWindow: "4h",
       resumeInterrupted: "window",
       confirmTerminateOnClose: false,
+      idleReleaseMinutes: 30,
       defaults: { claude: { model: "opus" }, codex: {} },
     });
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
     expect(validateSettings({ agents: { networkRetryWindow: "99h" } }).agents.networkRetryWindow).toBe("1h");
     expect(validateSettings({ agents: { resumeInterrupted: "always" } }).agents.resumeInterrupted).toBe("ask");
+    expect(validateSettings({ agents: { idleReleaseMinutes: 0 } }).agents.idleReleaseMinutes).toBe(0);
+    expect(validateSettings({ agents: { idleReleaseMinutes: -1 } }).agents.idleReleaseMinutes).toBe(0);
+    expect(validateSettings({ agents: { idleReleaseMinutes: 1440 } }).agents.idleReleaseMinutes).toBe(1440);
+    expect(validateSettings({ agents: { idleReleaseMinutes: 5000 } }).agents.idleReleaseMinutes).toBe(1440);
+    expect(validateSettings({ agents: { idleReleaseMinutes: 12.6 } }).agents.idleReleaseMinutes).toBe(13);
+    expect(validateSettings({ agents: { idleReleaseMinutes: "off" } }).agents.idleReleaseMinutes).toBe(5);
     expect(
       validateSettings({
         agents: {

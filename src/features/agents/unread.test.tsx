@@ -272,10 +272,17 @@ describe("agent unread activity", () => {
   it("keeps the latest usage limits per provider without marking anything unread", () => {
     const fiveHour = (usedPercent: number) => [{ window: "five_hour", usedPercent, resetsMs: null }];
     emit({ type: "limits", provider: "claude", limits: fiveHour(10) });
-    emit({ type: "limits", provider: "codex", limits: fiveHour(50) });
+    emit({ type: "limits", provider: "codex", limits: fiveHour(50), plan: "pro" });
     emit({ type: "limits", provider: "claude", limits: fiveHour(12) });
     expect(useAgents.getState().limits.get("claude")).toEqual(fiveHour(12));
     expect(useAgents.getState().limits.get("codex")).toEqual(fiveHour(50));
+    expect(useAgents.getState().limitInfo.get("codex")?.plan).toBe("pro");
+    emit({ type: "limits", provider: "codex", task: "a", model: "m", limits: fiveHour(60) });
+    expect(useAgents.getState().limits.get("codex")).toEqual(fiveHour(50));
+    emit({ type: "limits", provider: "codex", limits: [] });
+    expect([...useAgents.getState().limits.keys()]).toEqual(["claude"]);
+    expect(useAgents.getState().limits.has("codex")).toBe(false);
+    expect(useAgents.getState().limitInfo.has("codex")).toBe(false);
     expect(useAgents.getState().unread.size).toBe(0);
   });
 

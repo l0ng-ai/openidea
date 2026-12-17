@@ -114,6 +114,11 @@ export async function stubDesktop(page: Page) {
             return listeners.length;
           }
           const handler = ipc.handlers[cmd];
+          // Mouse hovers ask for the hover plus its plugin source; a spec that stubs only
+          // `lsp_hover` gets that hover with no source, as from a backend without plugins.
+          if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
+            return [await ipc.handlers.lsp_hover(args), null];
+          }
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;
           if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };

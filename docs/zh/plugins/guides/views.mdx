@@ -422,18 +422,19 @@ impl Details for MyPlugin {
 
 以下函数需在窗口的命令或事件中调用：
 
-| 函数                                                    | 打开什么                                                                                                                          |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `host::open_location(path, line, column)`               | 在编辑器中打开项目文件并定位光标（`project.read`；插件私有目录中的文件也可以）。                                                  |
-| `host::open_editor(path, selection)`                    | API 1.4：打开项目文件并选中一个范围。                                                                                             |
-| `host::open_terminal(title, program, args)`             | 在项目根目录运行已批准 `process:<program>` 的终端标签页。                                                                         |
-| `host::open_terminal_session(key, title, &cmd)`         | API 1.4：带 key 的终端；再次使用同一 key 会聚焦它。用 `host::write_terminal(key, text)` 写入；退出时收到 `terminal-exited` 事件。 |
-| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18：同上，但在 `cwd` 中启动；`cwd` 是相对项目根目录的目录，必须位于项目内。                                                 |
-| `host::open_log_tab(key, title, &log)`                  | API 1.3：基于 `ProcessLog` 的只读日志标签页。每个窗口最多 32 个；暂不支持远程项目。                                               |
-| `host::open_content_tab(&ContentTab { .. })`            | API 1.4：不依赖网页视图的内容编辑器标签页；操作以 `content-tab-action` 事件送达，用 `host::reply_content_tab` 回复。              |
-| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7：在差异查看器中对比两段文本，例如评审中某个文件的修改前后；`file_name` 决定语法高亮。                                     |
-| `host::open_file_diff(&diff, file_name)`                | API 1.10：同上，参数为 `FileDiff`，某一侧为 `None` 表示该侧文件不存在；新增或删除的文件只显示存在的一侧。                         |
-| `host::output_append(channel, text)`                    | API 1.4：每个通道一个只读 **输出** 标签页（32 个通道，各 1 MiB）；另有 `output_clear`、`output_reveal`。                          |
+| 函数                                                    | 打开什么                                                                                                                                                                  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host::open_location(path, line, column)`               | 在编辑器中打开项目文件并定位光标（`project.read`；插件私有目录中的文件也可以）。                                                                                          |
+| `host::open_editor(path, selection)`                    | API 1.4：打开项目文件并选中一个范围。                                                                                                                                     |
+| `host::open_terminal(title, program, args)`             | 在项目根目录运行已批准 `process:<program>` 的终端标签页。                                                                                                                 |
+| `host::open_terminal_session(key, title, &cmd)`         | API 1.4：带 key 的终端；再次使用同一 key 会聚焦它。用 `host::write_terminal(key, text)` 写入；退出时收到 `terminal-exited` 事件。                                         |
+| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18：同上，但在 `cwd` 中启动；`cwd` 是相对项目根目录的目录，必须位于项目内。                                                                                         |
+| `host::open_log_tab(key, title, &log)`                  | API 1.3：基于 `ProcessLog` 的只读日志标签页。每个窗口最多 32 个；暂不支持远程项目。                                                                                       |
+| `host::open_content_tab(&ContentTab { .. })`            | API 1.4：不依赖网页视图的内容编辑器标签页；操作以 `content-tab-action` 事件送达，用 `host::reply_content_tab` 回复。                                                      |
+| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7：在差异查看器中对比两段文本，例如评审中某个文件的修改前后；`file_name` 决定语法高亮。                                                                             |
+| `host::open_file_diff(&diff, file_name)`                | API 1.10：同上，参数为 `FileDiff`，某一侧为 `None` 表示该侧文件不存在；新增或删除的文件只显示存在的一侧。                                                                 |
+| `host::open_file_diff_at(&diff, file_name, line, side)` | API 1.24：同 `open_file_diff`，并把差异查看器滚动到 `side`（`ReviewSide::Left` / `Right`）一侧从 0 开始的第 `line` 行，例如评审评论所在的行；超出该侧末尾时显示最后一行。 |
+| `host::output_append(channel, text)`                    | API 1.4：每个通道一个只读 **输出** 标签页（32 个通道，各 1 MiB）；另有 `output_clear`、`output_reveal`。                                                                  |
 
 ```rust
 use openidea_plugin::{ContentAction, ContentTab, host};
@@ -450,6 +451,21 @@ host::open_content_tab(&ContentTab {
 ```
 
 Markdown 标签页（`language` 为 `markdown`，或 `file_name` 以 `.md` 结尾）提供与 Markdown 编辑器相同的布局（仅编辑器、编辑器和预览、仅预览），只读时直接打开渲染后的预览，适合合并请求的描述这类内容。预览中的网页链接在浏览器中打开。
+
+### 在差异视图中评审
+
+API 1.24 新增 `host::open_review_diff(&file_diff, key, path, &review)`。传入版本标识和
+`DiffReview` 快照，其中包含讨论 ID、左右侧、从 0 开始且包含首尾的行范围及操作权限。
+打开差异视图的插件通过 `event.diff_review_action()` 接收行评论、回复和解决状态变更，
+事件带有原版本标识、文件路径和请求 ID。调用
+`host::reply_diff_review(&request_id, Ok(&snapshot))` 返回完整的新快照，或传入
+`Err("消息")` 保留草稿。普通差异视图仍然只读。
+
+从变更评审树激活文件时，调用一次该接口即可，无需再调用普通的差异打开接口。
+此时「定位当前文件」会回到原来的评审树和对比项。通过其他入口打开的评审页独立显示。
+
+评审会话属于打开它的项目窗口。分屏共享草稿，最后一个评审标签关闭前，宿主会保留插件实例。
+关闭后可从插件重新打开评审。评审页暂不支持移至独立的差异窗口。
 
 ## 装饰
 

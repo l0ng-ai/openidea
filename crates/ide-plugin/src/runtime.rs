@@ -403,8 +403,39 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<(), HostError>;
-    /// Opens a diff of two texts in the invoking window; a `None` side doesn't exist.
-    fn open_diff(&self, client: &str, diff: crate::FileDiff, file_name: Option<String>) -> Result<(), HostError>;
+    /// Register the session before presenting it as an activation reply or a standalone event.
+    fn register_diff_review(
+        &self,
+        client: &str,
+        diff: &crate::FileDiff,
+        key: String,
+        path: &str,
+        review: &crate::DiffReview,
+    ) -> Result<String, HostError>;
+    fn show_diff_review(
+        &self,
+        client: &str,
+        session: String,
+        diff: crate::FileDiff,
+        path: String,
+        review: crate::DiffReview,
+    );
+    fn close_diff_review(&self, client: &str, session: &str);
+    fn reply_diff_review(
+        &self,
+        client: &str,
+        request: &str,
+        reply: Result<crate::DiffReview, String>,
+    ) -> Result<(), HostError>;
+    /// Opens a diff of two texts in the invoking window; a `None` side doesn't exist. `at`
+    /// scrolls it to a line.
+    fn open_diff(
+        &self,
+        client: &str,
+        diff: crate::FileDiff,
+        file_name: Option<String>,
+        at: Option<crate::DiffPosition>,
+    ) -> Result<(), HostError>;
     /// Opens the native comparison of two commits in the invoking window.
     fn open_revision_comparison(
         &self,
@@ -1330,6 +1361,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "content-tab-action".into(),
             data: serde_json::to_string(&value).unwrap(),
         }),
+        WorkbenchEvent::DiffReviewAction(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "diff-review-action".into(),
+            data: serde_json::to_string(&value).unwrap(),
+        }),
         WorkbenchEvent::FileClosed(p) => wit_events::Event::Other(wit_types::Extension {
             kind: "file-closed".into(),
             data: serde_json::to_string(&p).expect("path serializes"),
@@ -1974,15 +2009,21 @@ impl Runtime {
         })
     }
 
+    fn invocation_for_path(&self, path: &Path) -> Invocation {
+        Invocation { workspace_root: self.store.data().host.project_of(path), ..Invocation::default() }
+    }
+
     fn provider_call<R>(
         &mut self,
+        path: &Path,
         timeout: Duration,
         f: impl FnOnce(&wit_prov::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.exports.providers.is_none() {
             return Err(CallError::missing_export("providers"));
         }
-        self.call(Invocation::default(), timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
+        let invocation = self.invocation_for_path(path);
+        self.call(invocation, timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
     }
 
     pub fn provide_completion(
@@ -2034,14 +2075,15 @@ impl Runtime {
                 version: doc.version,
                 text: doc.text.clone(),
             };
-            let list = self.call(Invocation::default(), timeout, |exports, store| {
+            let invocation = self.invocation_for_path(&doc.path);
+            let list = self.call(invocation, timeout, |exports, store| {
                 exports.completion_list.as_ref().expect("checked").call_completion(store, &d, pos_to_wit(at), trigger)
             })?;
             let items = list.items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect();
             return Ok((items, list.incomplete));
         }
         let d = doc_to_wit(doc);
-        let items = self.provider_call(timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
+        let items = self.provider_call(&doc.path, timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
         Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
     }
 
@@ -2061,7 +2103,8 @@ impl Runtime {
                 version: doc.version,
                 text: doc.text.clone(),
             };
-            let list = self.call(Invocation::default(), timeout, |exports, store| {
+            let invocation = self.invocation_for_path(&doc.path);
+            let list = self.call(invocation, timeout, |exports, store| {
                 exports.completion_resolve.as_ref().expect("checked").call_completion(
                     store,
                     &d,
@@ -2172,7 +2215,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Option<InlineSuggestion>, CallError> {
         let d = doc_to_wit(doc);
-        let s = self.provider_call(timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
+        let s = self.provider_call(&doc.path, timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
         Ok(s.map(|s| InlineSuggestion {
             insert_text: clip(s.insert_text, 64 << 10),
             replace: s.replace.map(range_from_wit),
@@ -2188,12 +2231,14 @@ impl Runtime {
         let mut out = Vec::new();
         if self.exports.providers.is_some() {
             let d = doc_to_wit(doc);
-            let actions = self.provider_call(timeout, |p, s| p.call_code_actions(s, &d, range_to_wit(selection)))?;
+            let actions =
+                self.provider_call(&doc.path, timeout, |p, s| p.call_code_actions(s, &d, range_to_wit(selection)))?;
             out.extend(actions.into_iter().take(MAX_PROVIDER_ITEMS).map(code_action_from_wit));
         }
         if self.exports.file_actions.is_some() {
             let d = file_action_doc(doc);
-            let actions = self.call(Invocation::default(), timeout, |e, store| {
+            let invocation = self.invocation_for_path(&doc.path);
+            let actions = self.call(invocation, timeout, |e, store| {
                 e.file_actions.as_ref().expect("checked").call_code_actions(store, &d, range_to_wit(selection))
             })?;
             out.extend(actions.into_iter().take(MAX_PROVIDER_ITEMS).map(file_action_from_wit));
@@ -2212,14 +2257,19 @@ impl Runtime {
         invocation: Invocation,
         timeout: Duration,
     ) -> Result<CodeAction, CallError> {
+        let prompt_client = invocation.client.clone();
+        let call_invocation = Invocation {
+            workspace_root: invocation.workspace_root.or_else(|| self.store.data().host.project_of(&doc.path)),
+            ..Invocation::default()
+        };
         if action.file_action {
             if self.exports.file_actions.is_none() {
                 return Err(CallError::missing_export("file-actions"));
             }
             let d = file_action_doc(doc);
             let a = file_action_to_wit(action);
-            let resolved = self.call(Invocation::default(), timeout, |e, store| {
-                store.data_mut().action_prompt_client = invocation.client;
+            let resolved = self.call(call_invocation, timeout, |e, store| {
+                store.data_mut().action_prompt_client = prompt_client;
                 e.file_actions.as_ref().expect("checked").call_resolve(store, &d, &a)
             })?;
             return resolved.map(file_action_from_wit).map_err(|e| CallError::Guest(e.into()));
@@ -2229,8 +2279,8 @@ impl Runtime {
         if self.exports.providers.is_none() {
             return Err(CallError::missing_export("providers"));
         }
-        let resolved = self.call(Invocation::default(), timeout, |e, store| {
-            store.data_mut().action_prompt_client = invocation.client;
+        let resolved = self.call(call_invocation, timeout, |e, store| {
+            store.data_mut().action_prompt_client = prompt_client;
             e.providers.as_ref().expect("checked").call_resolve_code_action(store, &d, &a)
         })?;
         resolved.map(code_action_from_wit).map_err(|e| CallError::Guest(e.into()))
@@ -2243,7 +2293,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
         let d = doc_to_wit(doc);
-        let locations = self.provider_call(timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
+        let locations = self.provider_call(&doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
         Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
     }
 
@@ -2253,7 +2303,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<LineMarker>, CallError> {
         let d = doc_to_wit(doc);
-        let markers = self.provider_call(timeout, |p, s| p.call_line_markers(s, &d))?;
+        let markers = self.provider_call(&doc.path, timeout, |p, s| p.call_line_markers(s, &d))?;
         Ok(markers
             .into_iter()
             .take(MAX_PROVIDER_ITEMS)
@@ -2280,7 +2330,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let tokens = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let tokens = self.call(invocation, timeout, |e, store| {
             e.semantic.as_ref().expect("checked").call_semantic_tokens(store, &d)
         })?;
         Ok(tokens
@@ -2366,7 +2417,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let items = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let items = self.call(invocation, timeout, |e, store| {
             e.diagnostics.as_ref().expect("checked").call_diagnostics(store, &d)
         })?;
         Ok(crate::wit_host::diagnostics_from_wit(items, &self.store.data().plugin_id))
@@ -2407,7 +2459,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let hover = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let hover = self.call(invocation, timeout, |e, store| {
             e.hover.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
         })?;
         Ok(hover
@@ -2431,9 +2484,9 @@ impl Runtime {
             text: doc.text.clone(),
         };
         let r = wit_types::Range { start: pos_to_wit(range.start), end: pos_to_wit(range.end) };
-        let hints = self.call(Invocation::default(), timeout, |e, store| {
-            e.inlay.as_ref().expect("checked").call_inlay_hints(store, &d, r)
-        })?;
+        let invocation = self.invocation_for_path(&doc.path);
+        let hints = self
+            .call(invocation, timeout, |e, store| e.inlay.as_ref().expect("checked").call_inlay_hints(store, &d, r))?;
         Ok(hints
             .into_iter()
             .filter(|h| !h.label.trim().is_empty())
@@ -2471,7 +2524,8 @@ impl Runtime {
                 .map(|n| wit_syn::SyntaxNode { name: n.name.clone(), range: range_to_wit(n.range), parent: n.parent })
                 .collect(),
         };
-        let marks = self.call(Invocation::default(), timeout, |e, store| {
+        let invocation = self.invocation_for_path(&doc.path);
+        let marks = self.call(invocation, timeout, |e, store| {
             e.syntax_decorations.as_ref().expect("checked").call_syntax_decorations(store, &request)
         })?;
         Ok(marks

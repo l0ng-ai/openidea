@@ -353,7 +353,8 @@ pub(crate) struct PathScope {
 
 impl PathScope {
     pub(crate) fn of(call: &Call) -> IdeResult<Self> {
-        Self::new(call.root(), &call.project().content_roots(), &call.str_list("paths")?)
+        let attached = if call.project().is_trusted() { call.project().content_roots() } else { Vec::new() };
+        Self::new(call.root(), &attached, &call.str_list("paths")?)
     }
 
     /// `attached`: the content roots, whose files outside `root` the globs name by absolute path.
@@ -847,7 +848,7 @@ async fn file_search(call: Call) -> IdeResult<Output> {
         .build()
         .map_err(|_| IdeError::invalid(format!("Invalid glob pattern: {q}")))?;
     let root = call.root().to_path_buf();
-    let content = call.project().content_roots();
+    let content = if call.project().is_trusted() { call.project().content_roots() } else { Vec::new() };
     // Where a folder's exclusions are matched from: the content root holding it, or the project.
     let base_of =
         |dir: &Path| content.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()).cloned();
@@ -1023,8 +1024,10 @@ async fn symbol_search(call: Call) -> IdeResult<Output> {
         let budget = MEDIUM_TIMEOUT.saturating_sub(started.elapsed());
         let (symbols, out_of_time) = workspace_symbols(&call, &q, budget).await;
         timed_out = out_of_time;
-        let mut roots = project.content_roots();
-        roots.extend(crate::mcp::tool::attached_projects(call.root()));
+        let mut roots = if project.is_trusted() { project.content_roots() } else { Vec::new() };
+        if project.is_trusted() {
+            roots.extend(crate::mcp::tool::attached_projects(call.root()));
+        }
         for (name, container, location) in symbols {
             let path = location.uri.clone().unwrap_or_else(|| call.display(&location.path));
             // Project files (attached projects' too) obey `paths`; library symbols are what was

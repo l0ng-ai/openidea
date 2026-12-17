@@ -133,7 +133,7 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 
 部分字符串会按其中的语言高亮：Spring Data `@Query` 中的 JPQL 或 SQL、MyBatis `@Select` 等语句注解中的 SQL、Spring 注解中的 SpEL，以及带标签模板字符串中的 CSS、GraphQL、SQL 或 HTML。
 
-与 IntelliJ IDEA 相同，在 Java、JavaScript 或 TypeScript 中，紧挨在声明、赋值、`return` 或参数前的 `// language=<id>` 或 `/* language=<id> */` 注释会让其后的字符串按该语言高亮。用 `+` 连接的字面量视为同一个字符串。id 可以是 IDEA 的 id（`SQL`、`PostgreSQL`、`JSON`、`HTML`、`JPAQL`、`SpEL`…），也可以是编辑器认识的任何语言名；在 `language=` 之后会补全。
+与 IntelliJ IDEA 相同，在 Java、JavaScript、TypeScript、Python、Go 或 Rust 中，紧挨在声明、赋值、`return` 或参数前的 `// language=<id>` 或 `/* language=<id> */` 注释（Python 为 `# language=<id>`）会让其后的字符串按该语言高亮。用 `+` 连接的字面量（Python 中相邻书写的字面量）视为同一个字符串。删除注释或修改 id 后，字符串会随之更新。id 可以是 IDEA 的 id（`SQL`、`PostgreSQL`、`JSON`、`HTML`、`JPAQL`、`SpEL`…），也可以是编辑器认识的任何语言名；在 `language=` 之后会补全。
 
 ```java
 // language=SQL
