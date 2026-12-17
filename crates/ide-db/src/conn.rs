@@ -803,6 +803,8 @@ macro_rules! backend_id {
 }
 
 mod cursor;
+#[cfg(test)]
+mod mysql_cancel_tests;
 mod pg_read_only;
 pub(crate) use cursor::{Cursors, Key as CursorKey};
 pub(crate) use pg_read_only::{leading_word, validate as validate_pg_read_only};
@@ -1296,6 +1298,18 @@ impl Pool {
     }
 
     async fn cancel_query(&self, sql: String) {
+        if let Pool::Mysql(p) = self {
+            // Keep the target checked out until the signal finishes. Never queue a
+            // late KILL behind that same pool, or return a stalled control socket.
+            let signal = async {
+                let mut control = p.inner.dedicated_connection().await?;
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *control).await
+            };
+            if !matches!(tokio::time::timeout(Duration::from_millis(1500), signal).await, Ok(Ok(_))) {
+                tracing::debug!("MySQL did not acknowledge query cancellation; dropping the target connection");
+            }
+            return;
+        }
         if let Pool::Postgres(p) = self
             && p.transaction_read_only
         {
@@ -1429,11 +1443,8 @@ impl Pool {
         if let Pool::Snowflake(p) = self {
             return p.execute_from(sql, skip, max_rows, cancel).await;
         }
-        let mut conn = Held::acquire(self).await?;
-        let r = match conn.apply_context(None).await {
-            Ok(()) => conn.execute_from(self, sql, skip, max_rows, cancel).await,
-            Err(e) => Err(e),
-        };
+        let mut conn = Held::acquire_for_query(self, None, cancel).await?;
+        let r = conn.execute_from(self, sql, skip, max_rows, cancel).await;
         if cancel.is_cancelled() {
             conn.discard().await;
             return Err(IdeError::cancelled());
@@ -1810,6 +1821,22 @@ pub enum Held {
 }
 
 impl Held {
+    pub(crate) async fn acquire_for_query(
+        pool: &Pool,
+        schema: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Self> {
+        let mut conn = cancel.run_until_cancelled(Self::acquire(pool)).await.ok_or_else(IdeError::cancelled)??;
+        match cancel.run_until_cancelled(conn.apply_context(schema)).await {
+            Some(Ok(())) => Ok(conn),
+            Some(Err(e)) => Err(e),
+            None => {
+                conn.discard().await;
+                Err(IdeError::cancelled())
+            }
+        }
+    }
+
     pub async fn acquire(pool: &Pool) -> IdeResult<Self> {
         Ok(match pool {
             Pool::Jdbc(_) => return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported")),
@@ -2074,9 +2101,8 @@ impl Held {
                 }
             }
             Held::Mysql(mut c) => {
-                if let Some(raw) = c.conn.take() {
-                    let _ = raw.close().await;
-                }
+                // Drop the socket without waiting for a flush on an interrupted connection.
+                drop(c.conn.take());
             }
             Held::SqlServer(mut c) => {
                 c.0.take();
@@ -2145,24 +2171,29 @@ impl Held {
         macro_rules! run {
             ($conn:expr, $id:expr, $kill:expr) => {{
                 let backend = match $id {
-                    Some(q) => backend_id!(&mut **$conn, q),
+                    Some(q) => cancel
+                        .run_until_cancelled(async { backend_id!(&mut **$conn, q) })
+                        .await
+                        .ok_or_else(IdeError::cancelled)?,
                     None => None,
                 };
                 let r = tokio::select! {
-                    r = async { fetch!(&mut **$conn, sql, skip, max_rows, Cells::Display) } => r,
+                    biased;
                     () = cancel.cancelled() => Err(IdeError::cancelled()),
+                    r = async { fetch!(&mut **$conn, sql, skip, max_rows, Cells::Display) } => r,
                 };
                 if cancel.is_cancelled() {
                     if let Some(b) = backend {
-                        pool.cancel_query($kill(b)).await;
+                        Box::pin(pool.cancel_query($kill(b))).await;
                     }
                     return Err(IdeError::cancelled());
                 }
                 let mut r = r?;
                 if r.0.is_empty() && looks_like_query(sql) {
-                    r.0 = (&mut **$conn)
-                        .prepare(sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str())
+                    r.0 = cancel
+                        .run_until_cancelled((&mut **$conn).prepare(sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str()))
                         .await
+                        .ok_or_else(IdeError::cancelled)?
                         .map(|s| statement_columns(&s))
                         .unwrap_or_default();
                 }

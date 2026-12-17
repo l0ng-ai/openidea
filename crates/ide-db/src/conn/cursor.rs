@@ -231,7 +231,13 @@ async fn serve(mut held: Held, pool: Arc<Pool>, sql: String, mut reads: mpsc::Re
     macro_rules! serve {
         ($conn:expr, $id:expr, $kill:expr) => {{
             let backend = match $id {
-                Some(q) => backend_id!(&mut **$conn, q),
+                Some(q) => match first.cancel.run_until_cancelled(async { backend_id!(&mut **$conn, q) }).await {
+                    Some(id) => id,
+                    None => {
+                        let _ = first.reply.send(Err(IdeError::cancelled()));
+                        return held.discard().await;
+                    }
+                },
                 None => None,
             };
             let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).fetch_many(&mut **$conn);
@@ -246,7 +252,7 @@ async fn serve(mut held: Held, pool: Arc<Pool>, sql: String, mut reads: mpsc::Re
                 };
                 if cancel.is_cancelled() {
                     if let Some(b) = backend {
-                        pool.cancel_query($kill(b)).await;
+                        Box::pin(pool.cancel_query($kill(b))).await;
                     }
                     let _ = reply.send(Err(IdeError::cancelled()));
                     break;

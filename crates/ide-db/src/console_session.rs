@@ -126,7 +126,10 @@ impl Open {
         let driver = pool.driver();
         // A failed transaction refuses everything but its end, switching the schema included.
         if self.schema.as_deref() != schema && transaction_control(statement, driver) != Some(false) {
-            self.connection.apply_context(schema).await?;
+            cancel
+                .run_until_cancelled(self.connection.apply_context(schema))
+                .await
+                .ok_or_else(IdeError::cancelled)??;
             self.schema = schema.map(str::to_owned);
             self.schema_in_transaction = self.transaction;
         }
@@ -135,7 +138,10 @@ impl Open {
             self.transaction = control;
         }
         if !self.transaction && std::mem::take(&mut self.schema_in_transaction) {
-            self.connection.apply_context(self.schema.as_deref()).await?;
+            cancel
+                .run_until_cancelled(self.connection.apply_context(self.schema.as_deref()))
+                .await
+                .ok_or_else(IdeError::cancelled)??;
         }
         Ok(result)
     }

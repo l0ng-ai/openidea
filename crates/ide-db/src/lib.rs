@@ -2309,7 +2309,13 @@ impl DbManager {
         console: Option<ConsoleId<'_>>,
         paging: bool,
     ) -> IdeResult<QueryResult> {
-        let connection = self.connection(id).await?;
+        // A ready connection may own an existing cursor. Let resume close it even
+        // when the page request was already cancelled before reaching the host.
+        let connection = tokio::select! {
+            biased;
+            connection = self.connection(id) => connection?,
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+        };
         let pool = connection.pool;
         let expected_manual = console.and_then(|console| console.expected_manual);
         if expected_manual.is_some() && !matches!(&*pool, Pool::Postgres(_)) {
@@ -2359,8 +2365,7 @@ impl DbManager {
                             "This read-only result is no longer open at this page. Run the query again.",
                         ));
                     }
-                    let mut held = Held::acquire(&pool).await?;
-                    held.apply_context(schema).await?;
+                    let held = Held::acquire_for_query(&pool, schema, cancel).await?;
                     self.cursors.start(held, pool.clone(), key, skip, max_rows, cancel).await
                 }
             };
@@ -2371,11 +2376,8 @@ impl DbManager {
                 return pool.execute_from(statement, skip, max_rows, cancel).await;
             }
             // Like `Pool::execute_from`, with the schema applied to the connection first.
-            let mut conn = Held::acquire(&pool).await?;
-            let r = match conn.apply_context(schema).await {
-                Ok(()) => conn.execute_from(&pool, statement, skip, max_rows, cancel).await,
-                Err(e) => Err(e),
-            };
+            let mut conn = Held::acquire_for_query(&pool, schema, cancel).await?;
+            let r = conn.execute_from(&pool, statement, skip, max_rows, cancel).await;
             if cancel.is_cancelled() {
                 conn.discard().await;
                 return Err(IdeError::cancelled());

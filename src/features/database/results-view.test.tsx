@@ -54,6 +54,7 @@ const backend = vi.hoisted(() => ({
   setConsoleManualCommit: vi.fn(),
   finishConsoleTransaction: vi.fn(),
   stream: vi.fn(),
+  completion: vi.fn(),
   cancel: vi.fn(),
   connected: vi.fn(),
   schemas: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbSetConsoleManualCommit: backend.setConsoleManualCommit,
       dbFinishConsoleTransaction: backend.finishConsoleTransaction,
       dbExecuteStream: backend.stream,
+      dbCompletion: backend.completion,
       cancelRequest: backend.cancel,
       dbConnected: backend.connected,
       dbSchemas: backend.schemas,
@@ -1019,6 +1021,77 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     );
   });
 
+  it("stops before dispatch even if shared schema completion is stuck", async () => {
+    useDatabase.setState({ completion: {} });
+    let reply!: (value: unknown) => void;
+    backend.completion.mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+    const pending = runIn("a.sql", "SELECT 1");
+    await vi.waitFor(() => expect(backend.completion).toHaveBeenCalledOnce());
+    try {
+      cancelConsole("a.sql");
+      await vi.waitFor(() => expect(useDatabase.getState().running).toEqual({}));
+      expect(useDatabase.getState().executions).toEqual({});
+      expect(backend.cancel).not.toHaveBeenCalled();
+    } finally {
+      reply({ status: "ok", data: { defaultSchema: "public", tables: [], foreignKeys: [] } });
+      await pending;
+    }
+    expect(backend.execute).not.toHaveBeenCalled();
+  });
+
+  it("runs MySQL with its connection default without waiting for schema introspection", async () => {
+    useDatabase.setState({ sources: [{ id: "pg", driver: "mysql", name: "Local", readOnly: false }], completion: {} });
+    backend.completion.mockResolvedValue({ status: "ok", data: { defaultSchema: "db", tables: [], foreignKeys: [] } });
+    await runIn("a.sql", "SELECT DATABASE() AS db_name, 1 AS connectivity_check");
+    expect(backend.completion).not.toHaveBeenCalled();
+    expect(backend.execute.mock.calls[0]?.[5]).toBeNull();
+    useDatabase.setState({ consoleSchemas: { "a.sql": "other" } });
+    await runIn("a.sql", "SELECT DATABASE()");
+    expect(backend.execute.mock.calls[1]?.[5]).toBe("other");
+  });
+
+  it.each(["SELECT stale", "SELECT stale; SELECT later"])(
+    "stops immediately without waiting for an acknowledgment for %s",
+    async (sql) => {
+      vi.useFakeTimers();
+      let reply!: () => void;
+      const driver = sql.includes(";") ? backend.stream : backend.execute;
+      driver.mockImplementationOnce(async (_r, _id, statements, _skip, _max, _schema, channel) => {
+        await new Promise<void>((resolve) => (reply = resolve));
+        const outcome = { statement: statements[0], result: result([{ name: "v" }], [["stale"]]), error: null };
+        if (channel?.onmessage) {
+          channel.onmessage({ type: "completed", index: 0, outcome });
+          channel.onmessage({ type: "done", error: null });
+          return { status: "ok", data: null };
+        }
+        return { status: "ok", data: [outcome] };
+      });
+      const pending = runIn("a.sql", sql);
+      try {
+        await vi.waitFor(() => expect(reply).toBeTypeOf("function"));
+        const request = useDatabase.getState().running["a.sql"];
+        cancelConsole("a.sql");
+        cancelConsole("a.sql");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(useDatabase.getState().running).toEqual({});
+        expect(useDatabase.getState().executions).toEqual({});
+        expect(backend.cancel).toHaveBeenCalledExactlyOnceWith(request);
+        expect(await pending).toEqual([]);
+        await runIn("a.sql", "SELECT fresh");
+        reply();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(strip()).toEqual(["a.sql:SELECT fresh"]);
+        const output = useDatabase.getState().output.map((line) => line.text);
+        expect(output).toContain("Cancelled");
+        expect(output).not.toContain("Transaction rolled back");
+      } finally {
+        reply?.();
+        await pending;
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("checks the SQL after binding parameters and submits only the confirmed text", async () => {
     const text = "DELETE FROM t WHERE :condition";
     let accept!: (value: boolean) => void;
@@ -1165,7 +1238,7 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
   });
 
   it.each([true, false])(
-    "waits for the real terminal event after Stop before the reply (cancelled: %s)",
+    "stops a manual batch immediately and ignores its late terminal event (cancelled: %s)",
     async (cancelled) => {
       useDatabase.setState({ consoleModes: new Map([[JSON.stringify(["pg", "a.sql"]), true]]) });
       let acknowledge!: () => void;
@@ -1199,16 +1272,17 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
       try {
         await vi.waitFor(() => expect(acknowledge).toBeTypeOf("function"));
         cancelConsole("a.sql");
+        expect(await pending).toHaveLength(1);
+        expect(useDatabase.getState().running["a.sql"]).toBeUndefined();
         acknowledge();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(useDatabase.getState().running["a.sql"]).toBeDefined();
         sendDone();
-        await pending;
+        await new Promise((resolve) => setTimeout(resolve, 0));
         const output = useDatabase.getState().output.map((line) => line.text);
-        expect(output.includes("Cancelled")).toBe(cancelled);
-        expect(output.includes("Transaction rolled back")).toBe(cancelled);
-        expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(!cancelled);
-        expect(strip()).toEqual(cancelled ? [] : ["a.sql:SELECT n FROM t"]);
+        expect(output).toContain("Cancelled");
+        expect(output).toContain("SQL execution status is unknown. Check before retrying.");
+        expect(output).not.toContain("Transaction rolled back");
+        expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(true);
+        expect(strip()).toEqual([]);
       } finally {
         acknowledge?.();
         sendDone?.();

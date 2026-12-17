@@ -305,3 +305,82 @@ for (const failed of [false, true]) {
     expect(await ipcCalls(page, "db_execute")).toHaveLength(2);
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Stop on a stalled MySQL console releases the toolbar and ignores late results (${theme})`, async ({
+    workbench: page,
+  }, info) => {
+    await stubDesktop(page);
+    await page.setViewportSize({ width: theme === "light" ? 1240 : 920, height: 740 });
+    await page.evaluate(
+      async ({ path, theme }) => {
+        const themePath = "/src/workbench/theme.ts";
+        await (await import(themePath)).setTheme(theme);
+        const storePath = "/src/features/database/store.ts";
+        const contributions = "/src/workbench/contributions.ts";
+        const { useDatabase, bindConsole } = await import(storePath);
+        useDatabase.setState({
+          loaded: true,
+          sources: [{ id: "db", name: "Local MySQL", driver: "mysql", readOnly: false }],
+          completion: {},
+        });
+        bindConsole(path, "db");
+        let release: (() => void) | undefined;
+        Object.assign(window.__ipc.handlers, {
+          db_connected: () => ["db"],
+          db_completion: () => new Promise(() => {}),
+          db_statements: ({ text }: { text: string }) => [{ text, from: 0, to: text.length }],
+          cancel_request: () => null,
+          db_execute: async ({ statements }: { statements: Array<{ text: string }> }) => {
+            const statement = statements[0]!;
+            const first = !release;
+            if (first) await new Promise<void>((resolve) => (release = resolve));
+            return [
+              {
+                statement,
+                error: null,
+                result: {
+                  columns: [
+                    { name: "db_name", typeName: "text" },
+                    { name: "connectivity_check", typeName: "int" },
+                  ],
+                  rows: [[first ? "stale" : "demo", "1"]],
+                  hasMore: false,
+                  elapsedMs: 1,
+                  executionMs: 1,
+                },
+              },
+            ];
+          },
+          "test:finishStale": () => release?.(),
+        });
+        (await import(contributions)).editorService().openFile(path, { focus: true });
+      },
+      { path: alpha, theme },
+    );
+    const editor = page.locator(".cm-editor:visible .cm-content[contenteditable=true]");
+    await editor.click();
+    await editor.press("Meta+A");
+    await page.keyboard.insertText("SELECT DATABASE() AS db_name, 1 AS connectivity_check;");
+    const toolbar = page.getByRole("toolbar", { name: "Query Console" });
+    const execute = toolbar.getByRole("button", { name: "Execute", exact: true });
+    const stop = toolbar.getByRole("button", { name: "Cancel Running Statement" });
+    const panel = page.locator('section[aria-label="Database Output"]');
+    await execute.click({ timeout: 5000 });
+    await expect.poll(async () => (await ipcCalls(page, "db_execute")).length).toBe(1);
+    await expect(panel.getByText(/Executing in/)).toBeVisible();
+    const request = (await ipcCalls(page, "db_execute"))[0]!.request;
+    await stop.click();
+    await expect(execute).toBeEnabled({ timeout: 1000 });
+    await expect(stop).toBeDisabled();
+    await expect(panel.getByText(/Executing in/)).toHaveCount(0);
+    await expect(panel.getByText("Cancelled", { exact: true })).toBeVisible({ timeout: 2000 });
+    expect(await ipcCalls(page, "cancel_request")).toContainEqual({ id: request });
+    await page.screenshot({ path: info.outputPath(`stopped-${theme}.png`), animations: "disabled" });
+    await execute.click();
+    await expect(panel.getByRole("gridcell", { name: "demo", exact: true })).toBeVisible();
+    await page.evaluate(() => window.__ipc.handlers["test:finishStale"]!({}));
+    await expect(panel.getByRole("gridcell", { name: "demo", exact: true })).toBeVisible();
+    await expect(panel.getByText("stale")).toHaveCount(0);
+  });
+}
