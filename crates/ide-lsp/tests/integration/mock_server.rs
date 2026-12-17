@@ -8538,7 +8538,8 @@ async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
     let range = json!({"start":{"line":0,"character":5},"end":{"line":0,"character":11}});
     let declaration = json!({"uri": uri_of(&cached.join("Declares.java")), "range": range});
     let declared_in_jdk = Arc::new(AtomicBool::new(true));
-    let (in_jdk, archive) = (declared_in_jdk.clone(), uri_of(&sources));
+    let unresolved = Arc::new(AtomicBool::new(false));
+    let (in_jdk, archive, missing) = (declared_in_jdk.clone(), uri_of(&sources), unresolved.clone());
     let project = uri_of(&h.root.join("App.java"));
     *s.responder.lock() = Some(Arc::new(move |s, method, params| match method {
         "textDocument/references" => {
@@ -8552,6 +8553,9 @@ async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
         }
         "java-analyzer/classFile" => {
             let class = params["entry"].as_str().unwrap().rsplit('/').next().unwrap().replace(".class", ".java");
+            if missing.load(Ordering::SeqCst) && class == "Uses.java" {
+                return Some(Value::Null);
+            }
             Some(json!({"uri": uri_of(&cached.join(class))}))
         }
         _ => None,
@@ -8576,12 +8580,21 @@ async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
     assert_eq!(all.incomplete, None);
     assert!(partials.lock().iter().all(|r| names(r) == ["App.java"] && r.libraries_searched));
     assert_eq!(s.requested("java-analyzer/classFile").len(), 2);
+    // The JDK's classes are asked for by the sources they were found in: java-analyzer finds
+    // them by name in its own JDK, whatever the archive.
+    assert_eq!(s.requested("java-analyzer/classFile")[0]["archive"], json!(uri_of(&sources)));
     eventually(|| s.docs.lock().len() == 1).await;
     // Nothing in the JDK uses the project's own symbols, and Project Files leave it out.
     assert_eq!(names(&search(false).await.unwrap()), ["App.java"]);
     declared_in_jdk.store(false, Ordering::SeqCst);
     assert_eq!(names(&search(true).await.unwrap()), ["App.java"]);
     assert_eq!(s.requested("java-analyzer/classFile").len(), 2);
+    // A class the server can't open leaves its usages out: the result says it is incomplete.
+    declared_in_jdk.store(true, Ordering::SeqCst);
+    unresolved.store(true, Ordering::SeqCst);
+    let partial = search(true).await.unwrap();
+    assert_eq!(names(&partial), ["App.java", "Declares.java"]);
+    assert_eq!(partial.incomplete, Some(ReferencesIncomplete::FilesSkipped));
 }
 
 /// The Java command must participate in the same widening contract as standard LSP.

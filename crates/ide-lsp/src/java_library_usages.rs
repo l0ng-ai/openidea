@@ -230,20 +230,20 @@ impl LspManager {
         let (classes, more) = tokio::task::spawn_blocking(move || jdk_candidates(&symbol, &stop))
             .await
             .map_err(|e| IdeError::internal(e.to_string()))??;
-        let files: Vec<PathBuf> = futures::stream::iter(classes)
+        let resolved: Vec<Option<PathBuf>> = futures::stream::iter(classes)
             .map(|class| self.materialized_class(t, &sources, class, cancel))
             .buffered(RESOLVE_AT_ONCE)
-            .filter_map(std::future::ready)
             .collect()
             .await;
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let opened = self.open_transient(t, files, cancel).await;
+        let unresolved = resolved.iter().any(Option::is_none);
+        let opened = self.open_transient(t, resolved.into_iter().flatten().collect(), cancel).await;
         let incomplete = if more {
             Some(ReferencesIncomplete::TooManyFiles)
         } else {
-            opened.skipped.then_some(ReferencesIncomplete::FilesSkipped)
+            (unresolved || opened.skipped).then_some(ReferencesIncomplete::FilesSkipped)
         };
         let mut params = snap.pos_params(t, pos);
         params["context"] = json!({ "includeDeclaration": include_declaration });
@@ -253,8 +253,9 @@ impl LspManager {
         Ok((usages.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect(), incomplete))
     }
 
-    /// The file `t` keeps the source of a JDK class in. `None` for a class this JDK doesn't have:
-    /// its `src.zip` can hold those of other systems.
+    /// The file `t` keeps the source of a JDK class in. `None` when the server can't give one: a
+    /// class its JDK doesn't have (another version's, another system's), or an error. java-analyzer
+    /// finds the class by its name in its own JDK, so `archive` may be the `src.zip` it was found in.
     async fn materialized_class(
         &self,
         t: &Target,
