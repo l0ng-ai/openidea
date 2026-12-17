@@ -325,9 +325,35 @@ impl LspManager {
     /// The document the project's Java server shows for source `entry` of the library archive
     /// `sources` (a JDK's `src.zip`, a `-sources.jar`): the entry itself is a file no server knows.
     /// With it, the `src.zip` it is from when the server uses another JDK than the one asked for.
-    /// Not found for a source without a class of its name, and when the server takes that class
-    /// from another library, which may be another version.
+    /// Not found for a source without a class of its name, when the server takes that class from
+    /// another library, which may be another version, and when its text is not the entry's: the
+    /// class of another JDK version, or one decompiled for want of its source, would show other
+    /// code than the file opened, which then opens as itself, read-only and without navigation.
     pub async fn java_library_source(&self, sources: &Path, entry: &str) -> IdeResult<(String, Option<PathBuf>)> {
+        let found = self.server_library_source(sources, entry).await?;
+        if self.shows_library_source(&found.0, sources, entry).await {
+            Ok(found)
+        } else {
+            let path = ide_vfs::archive_entry_path(sources, entry);
+            Err(IdeError::not_found(format!("the Java server shows other text for {}", path.display())))
+        }
+    }
+
+    /// Whether the server's document `doc` (a path or a `jdt://` URI) has the text of `entry` in
+    /// `sources`, whatever the line ends and byte order mark.
+    async fn shows_library_source(&self, doc: &str, sources: &Path, entry: &str) -> bool {
+        let Some(source) = library_source::read_entry(sources, entry, None) else { return false };
+        let shown = if Path::new(doc).is_absolute() {
+            ide_vfs::load_text(Path::new(doc)).ok().filter(|t| !t.binary).map(|t| t.text)
+        } else {
+            self.virtual_document(doc).await.ok().map(|d| d.text)
+        };
+        let normal = |text: &str| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        shown.is_some_and(|shown| normal(&shown) == normal(&source.text))
+    }
+
+    /// [`Self::java_library_source`] whatever the text of the server's document.
+    async fn server_library_source(&self, sources: &Path, entry: &str) -> IdeResult<(String, Option<PathBuf>)> {
         let path = ide_vfs::archive_entry_path(sources, entry);
         let not_found = || IdeError::not_found(format!("no Java server document for {}", path.display()));
         let class = source_class_entry(entry).ok_or_else(not_found)?;

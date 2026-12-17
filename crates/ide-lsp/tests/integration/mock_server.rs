@@ -6688,8 +6688,21 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
 }
 
+/// Writes the archive `path` with `entries`.
+fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, text) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
 /// A source opened from a library's archive is the server's document of its class, from that very
-/// archive: no server knows the archive entry, so nothing in it could be navigated.
+/// archive: no server knows the archive entry, so nothing in it could be navigated. Only with the
+/// entry's own text: another JDK's class or a decompiled one would show other code.
 #[tokio::test(flavor = "multi_thread")]
 async fn library_sources_open_as_the_class_document_of_jdtls() {
     let mut caps = incremental_caps();
@@ -6698,30 +6711,42 @@ async fn library_sources_open_as_the_class_document_of_jdtls() {
     h.open("App.java", "class App {}\n");
     h.wait_status("jdtls", ServerStatus::Ready).await;
     let s = h.launcher.state("jdtls");
+    let source = "package p.q;\n\n/** A library class. */\npublic class Lib {}\n";
+    let newer = "package p.q;\n\n/** A library class. */\npublic class Lib {\n    public static Lib of() { return new Lib(); }\n}\n";
     for file in [
         "jdk/lib/jrt-fs.jar",
         "other/lib/jrt-fs.jar",
+        "newer/lib/jrt-fs.jar",
         "files-2.1/g/a/1/aa/a-1.jar",
-        "files-2.1/g/a/1/bb/a-1-sources.jar",
+        "files-2.1/g/b/1/aa/b-1.jar",
     ] {
         let file = h.root.join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, "").unwrap();
     }
+    let with_crlf = source.replace('\n', "\r\n");
+    write_zip(&h.root.join("jdk/lib/src.zip"), &[("java.base/p/q/Lib.java", &with_crlf)]);
+    write_zip(&h.root.join("other/lib/src.zip"), &[("java.base/p/q/Lib.java", source)]);
+    write_zip(&h.root.join("newer/lib/src.zip"), &[("java.base/p/q/Lib.java", newer)]);
+    write_zip(&h.root.join("files-2.1/g/a/1/bb/a-1-sources.jar"), &[("p/q/Lib.java", source)]);
+    write_zip(&h.root.join("files-2.1/g/b/1/bb/b-1-sources.jar"), &[("p/q/Lib.java", source)]);
     let jdt = |container: &str, jar: &str, tail: &str| {
         let jar = h.root.join(jar).to_string_lossy().replace('\\', "/").replace('/', "%5C/");
         format!("jdt://contents/{container}/p.q/Lib.class?=demo/{jar}{tail}%3Cp.q%28Lib.class")
     };
     let module = jdt("java.base", "jdk/lib/jrt-fs.jar", "%60java.base");
     let jar = jdt("a-1.jar", "files-2.1/g/a/1/aa/a-1.jar", "");
+    let unattached = jdt("b-1.jar", "files-2.1/g/b/1/aa/b-1.jar", "");
     let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":0}});
     s.respond(
         "workspace/symbol",
         json!([
             {"name":"Lib", "kind":5, "location":{"uri":module,"range":range}},
-            {"name":"Lib", "kind":5, "location":{"uri":jar,"range":range}}
+            {"name":"Lib", "kind":5, "location":{"uri":jar,"range":range}},
+            {"name":"Lib", "kind":5, "location":{"uri":unattached,"range":range}}
         ]),
     );
+    s.respond("java/classFileContents", json!(source));
     let open = |archive: &str, entry: &'static str| {
         let archive = h.root.join(archive);
         let mgr = h.mgr.clone();
@@ -6730,14 +6755,19 @@ async fn library_sources_open_as_the_class_document_of_jdtls() {
     assert_eq!(open("jdk/lib/src.zip", "java.base/p/q/Lib.java").await.unwrap(), module);
     assert_eq!(open("files-2.1/g/a/1/bb/a-1-sources.jar", "p/q/Lib.java").await.unwrap(), jar);
     assert!(open("other/a-2-sources.jar", "p/q/Lib.java").await.is_err());
-    // The server has the classes of its own JDK only.
+    // The server has the classes of its own JDK only: another JDK's source is its class when
+    // they read the same, and else opens as itself.
     let other_jdk = h.mgr.java_library_source(&h.root.join("other/lib/src.zip"), "java.base/p/q/Lib.java").await;
     assert_eq!(other_jdk.unwrap(), (module, Some(h.root.join("jdk/lib/src.zip"))));
+    assert!(open("newer/lib/src.zip", "java.base/p/q/Lib.java").await.is_err());
     assert!(open("jdk/lib/src.zip", "java.base/p/q/package-info.java").await.is_err());
+    // Without the sources attached, jdtls decompiles the class: the source opens as itself.
+    s.respond("java/classFileContents", json!("// Decompiled\npackage p.q;\n\npublic class Lib {\n}\n"));
+    assert!(open("files-2.1/g/b/1/bb/b-1-sources.jar", "p/q/Lib.java").await.is_err());
 }
 
 /// java-analyzer finds a class by its name whatever the archive is, so its answer counts only
-/// when its source comes from the archive the user opened.
+/// when its source comes from the archive the user opened, and reads as the source opened.
 #[tokio::test(flavor = "multi_thread")]
 async fn library_sources_open_as_the_class_document_of_java_analyzer() {
     let caps = json!({"experimental":{"java-analyzer/classFile":true,"java-analyzer/sourceOrigin":true}});
@@ -6745,20 +6775,24 @@ async fn library_sources_open_as_the_class_document_of_java_analyzer() {
     h.open("App.java", "class App {}\n");
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     let s = h.launcher.state("java-analyzer");
-    let (zip, other_jdk) = (h.root.join("src.zip"), h.root.join("other/src.zip"));
-    std::fs::write(&zip, "").unwrap();
+    let entry = "java.base/java/util/Collections.java";
+    let source = "package java.util;\n\npublic class Collections {}\n";
+    let (zip, other_jdk, newer_jdk) =
+        (h.root.join("src.zip"), h.root.join("other/src.zip"), h.root.join("newer/src.zip"));
+    write_zip(&zip, &[(entry, source)]);
+    write_zip(&other_jdk, &[(entry, source)]);
+    write_zip(&newer_jdk, &[(entry, "package java.util;\n\npublic class Collections {\n    void added() {}\n}\n")]);
     let zip = dunce::canonicalize(&zip).unwrap();
     let cached: PathBuf = ["cache", "java", "util", "Collections.java"].iter().fold(h.root.clone(), |p, s| p.join(s));
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, source).unwrap();
     s.respond("java-analyzer/classFile", json!({ "uri": uri_of(&cached) }));
-    s.respond(
-        "java-analyzer/sourceOrigin",
-        json!({ "archive": uri_of(&zip), "entry": "java.base/java/util/Collections.java", "decompiled": false }),
-    );
-    let entry = "java.base/java/util/Collections.java";
+    s.respond("java-analyzer/sourceOrigin", json!({ "archive": uri_of(&zip), "entry": entry, "decompiled": false }));
     let cached = ide_core::ipc_path::to_ipc(&cached);
     assert_eq!(h.mgr.java_library_source(&zip, entry).await.unwrap(), (cached.clone(), None));
     assert_eq!(s.requested("java-analyzer/classFile")[0]["entry"], "java/util/Collections.class");
     assert_eq!(h.mgr.java_library_source(&other_jdk, entry).await.unwrap(), (cached, Some(zip)));
+    assert!(h.mgr.java_library_source(&newer_jdk, entry).await.is_err());
     let other_jar = h.root.join("other/lib-sources.jar");
     assert!(h.mgr.java_library_source(&other_jar, "java/util/Collections.java").await.is_err());
 }
