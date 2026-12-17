@@ -3,11 +3,19 @@ import { useMemo } from "react";
 import type { AgentSettings } from "@/bindings";
 import { useProject } from "./project";
 
-type ResolvedAgentSettings = Required<AgentSettings>;
+/** Stored f32 settings arrive as `number | null` (serde_json has no NaN); the resolved value is a number. */
+export type ResolvedAgentSettings = Required<AgentSettings> & { chatLineHeight: number };
 
 /** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
 export const DEFAULT_AGENT_IDLE_RELEASE_MINUTES = 5;
 export const AGENT_IDLE_RELEASE_LIMITS = { min: 0, max: 1440 };
+
+/** Settings › Agents › General › Layout: defaults and bounds for `agents.chatLineHeight` and `agents.chatSpacing`. */
+export const DEFAULT_AGENT_CHAT_LINE_HEIGHT = 1.4;
+export const AGENT_CHAT_LINE_HEIGHT_LIMITS = { min: 1.2, max: 2.2 };
+/** Base gap between messages in pixels; paragraphs, code blocks and padding scale with it. */
+export const DEFAULT_AGENT_CHAT_SPACING = 12;
+export const AGENT_CHAT_SPACING_LIMITS = { min: 4, max: 40 };
 
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
@@ -16,6 +24,8 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showCost: false,
   smoothText: true,
   fitWindowWidth: false,
+  chatLineHeight: DEFAULT_AGENT_CHAT_LINE_HEIGHT,
+  chatSpacing: DEFAULT_AGENT_CHAT_SPACING,
   dictationButton: true,
   readAloudVoice: "",
   readAloudSpeed: "normal",

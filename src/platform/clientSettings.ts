@@ -127,6 +127,8 @@ export const CLIENT_SETTINGS_KEYS = [
   "agents.showCost",
   "agents.smoothText",
   "agents.fitWindowWidth",
+  "agents.chatLineHeight",
+  "agents.chatSpacing",
   "agents.dictationButton",
   "agents.readAloudVoice",
   "agents.readAloudSpeed",

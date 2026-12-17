@@ -28,6 +28,7 @@ import {
   type RefObject,
 } from "react";
 import { useAgentSettings } from "@/platform/agentSettings";
+import { chatRowLayoutKey } from "../chatLayout";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
 import {
@@ -121,12 +122,13 @@ function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
   enabled: boolean,
-  fitWindowWidth: boolean,
+  layoutKey: string,
   fontZoom: number,
   onRemeasure?: () => void,
 ) {
-  // The row layout width, column mode and font zoom the marked rows were laid out at.
-  const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
+  // The row layout width, column layout (`chatRowLayoutKey`: fit width, spacing, line height) and
+  // font zoom the marked rows were laid out at.
+  const measured = useRef<{ width: number; layoutKey: string; fontZoom: number } | null>(null);
   const onRemeasureRef = useRef(onRemeasure);
   useLayoutEffect(() => {
     onRemeasureRef.current = onRemeasure;
@@ -143,13 +145,13 @@ function useOffscreenRows(
     const width = effectiveRowWidth(el);
     if (
       measured.current?.width === width &&
-      measured.current.fitWindowWidth === fitWindowWidth &&
+      measured.current.layoutKey === layoutKey &&
       measured.current.fontZoom === fontZoom
     )
       return;
-    measured.current = { width, fitWindowWidth, fontZoom };
+    measured.current = { width, layoutKey, fontZoom };
     unmarkMeasuredRows(el);
-  }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, visible, enabled, layoutKey, fontZoom]);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
     visibleRef.current = visible;
@@ -176,11 +178,11 @@ function useOffscreenRows(
       const width = effectiveRowWidth(el);
       if (
         measured.current?.width === width &&
-        measured.current.fitWindowWidth === fitWindowWidth &&
+        measured.current.layoutKey === layoutKey &&
         measured.current.fontZoom === fontZoom
       )
         return false;
-      measured.current = { width, fitWindowWidth, fontZoom };
+      measured.current = { width, layoutKey, fontZoom };
       unmarkMeasuredRows(el);
       return true;
     };
@@ -260,7 +262,7 @@ function useOffscreenRows(
       authors.disconnect();
       resize.disconnect();
     };
-  }, [ref, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, enabled, layoutKey, fontZoom]);
   useEffect(() => {
     const el = ref.current;
     if (!el || !enabled || !visible) return;
@@ -627,7 +629,9 @@ export function Stream({
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [visible, follow]);
-  const { toolCalls, fitWindowWidth } = useAgentSettings();
+  const agentSettings = useAgentSettings();
+  const { toolCalls } = agentSettings;
+  const layoutKey = chatRowLayoutKey(agentSettings);
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -718,7 +722,7 @@ export function Stream({
     },
     [follow, holdShownRow, pinEnd, updateJumpVisibility],
   );
-  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
+  useOffscreenRows(ref, visible, !finding, layoutKey, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
   const takeShownRow = useCallback(() => {
     shownRow.current = null;

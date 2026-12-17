@@ -10,6 +10,8 @@ describe("agent chat settings", () => {
       showCost: false,
       smoothText: true,
       fitWindowWidth: false,
+      chatLineHeight: 1.4,
+      chatSpacing: 12,
       dictationButton: true,
       readAloudVoice: "",
       readAloudSpeed: "normal",
@@ -92,6 +94,20 @@ describe("agent chat settings", () => {
       agents: { readAloudSpeed: "warp", readAloudVoice: 3, readRepliesAloud: "yes" },
     }).agents;
     expect(invalid).toMatchObject({ readAloudSpeed: "normal", readAloudVoice: "", readRepliesAloud: false });
+  });
+
+  it("keeps valid layout choices and clamps the layout numbers", () => {
+    const stored = validateSettings({ agents: { chatLineHeight: 1.7, chatSpacing: 20 } }).agents;
+    expect(stored).toMatchObject({ chatLineHeight: 1.7, chatSpacing: 20 });
+    const clamped = validateSettings({ agents: { chatLineHeight: 9, chatSpacing: 999 } }).agents;
+    expect(clamped).toMatchObject({ chatLineHeight: 2.2, chatSpacing: 40 });
+    expect(validateSettings({ agents: { chatLineHeight: 0.1 } }).agents.chatLineHeight).toBe(1.2);
+    expect(validateSettings({ agents: { chatSpacing: 0 } }).agents.chatSpacing).toBe(4);
+    expect(validateSettings({ agents: { chatSpacing: 20.6 } }).agents.chatSpacing).toBe(21);
+    expect(validateSettings({ agents: { chatLineHeight: "wide", chatSpacing: "wide" } }).agents).toMatchObject({
+      chatLineHeight: 1.4,
+      chatSpacing: 12,
+    });
   });
 
   it("keeps valid chat choices and per-agent defaults", () => {

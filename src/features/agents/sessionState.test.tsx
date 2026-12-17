@@ -3210,6 +3210,49 @@ describe("meters in the task header", () => {
     }
   });
 
+  it("applies conversation layout settings on the session root and remeasures off-screen rows", async () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector(`.${styles.session}`) as HTMLElement;
+      const row = container.querySelector(`.${styles.conversationRow}`)!;
+      act(flushFrames);
+      expect(row).toHaveAttribute("data-measured");
+      // Defaults leave the stylesheet fallbacks in charge.
+      expect(root.style.getPropertyValue("--agent-chat-line-height")).toBe("");
+
+      act(() =>
+        useProject.setState({
+          settings: {
+            agents: {
+              chatLineHeight: 1.7,
+              chatSpacing: 20,
+            },
+          } as never,
+        }),
+      );
+      expect(root.style.getPropertyValue("--agent-chat-line-height")).toBe("1.7");
+      expect(root.style.getPropertyValue("--agent-chat-line-height-phone")).toBe("1.85");
+      expect(root.style.getPropertyValue("--agent-chat-row-gap")).toBe("20px");
+      // Cleared synchronously before paint so content-visibility doesn't keep the old intrinsic height.
+      expect(row).not.toHaveAttribute("data-measured");
+      act(flushFrames);
+      expect(row).toHaveAttribute("data-measured");
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
   it("always renders conversation rows near the view, whatever WebKit decides about off-screen rows", async () => {
     const observers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
     class FakeIntersectionObserver {

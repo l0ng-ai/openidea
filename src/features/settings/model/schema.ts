@@ -4,7 +4,14 @@
  * so `validateSettings` never throws — anything unknown or malformed falls
  * back to the default (mirrors `ide-core::settings` defaults).
  */
-import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
+import {
+  AGENT_CHAT_LINE_HEIGHT_LIMITS,
+  AGENT_CHAT_SPACING_LIMITS,
+  AGENT_IDLE_RELEASE_LIMITS,
+  DEFAULT_AGENT_CHAT_LINE_HEIGHT,
+  DEFAULT_AGENT_SETTINGS,
+  type ResolvedAgentSettings,
+} from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
@@ -188,7 +195,7 @@ export interface ValidSettings extends WorkflowSettings {
   /** Settings › Language Servers, by server name (as the backend sends them). */
   languageServers: Record<string, LanguageServerEntry>;
   /** Tools › Agents › Chat: the meters in an agent task's header. */
-  agents: Required<AgentSettings>;
+  agents: ResolvedAgentSettings;
   /** Agents › IDE MCP Server (global). */
   mcpServer: {
     enabled: boolean;
@@ -667,6 +674,12 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      chatLineHeight: num(
+        agents.chatLineHeight,
+        d.agents.chatLineHeight ?? DEFAULT_AGENT_CHAT_LINE_HEIGHT,
+        AGENT_CHAT_LINE_HEIGHT_LIMITS,
+      ),
+      chatSpacing: num(agents.chatSpacing, d.agents.chatSpacing, AGENT_CHAT_SPACING_LIMITS, true),
       dictationButton: bool(agents.dictationButton, d.agents.dictationButton),
       readAloudVoice: str(agents.readAloudVoice, d.agents.readAloudVoice),
       readAloudSpeed: oneOf(

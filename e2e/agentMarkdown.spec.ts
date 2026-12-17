@@ -781,6 +781,104 @@ test("fits conversation stream, composer, question card and off-screen rows live
   expect(Math.abs(restored.offscreenRowHeight - capped.offscreenRowHeight)).toBeLessThan(1);
 });
 
+test("applies conversation layout settings (spacing, line height) live and remeasures off-screen rows", async ({
+  page,
+}) => {
+  await openReply(page, "Initial reply");
+  await page.evaluate(async (task) => {
+    const storePath = "/src/features/agents/store.ts";
+    const store = await import(storePath);
+    const filler = Array.from({ length: 8 }, (_, i) => ({
+      type: "agent" as const,
+      text: `Earlier paragraph ${i + 1}: ` + "wrapped words across the column ".repeat(35),
+    }));
+    store.useAgents.setState({
+      tasks: new Map([[task.id, { ...task, status: "ready" as const }]]),
+      entries: new Map([
+        [
+          task.id,
+          [
+            ...filler,
+            {
+              type: "user",
+              text: "Long prompt ".repeat(40),
+              attachments: [],
+              sentMs: 1,
+              doneMs: 2,
+              steered: false,
+            },
+            {
+              type: "agent",
+              text: "First paragraph.\n\nSecond paragraph.\n\n- one\n- two\n\n```ts\nconst a = 1;\n```\n\nAfter the code.",
+            },
+          ],
+        ],
+      ]),
+    });
+    store.openTaskInEditorLocation(task.id);
+  }, TASK);
+
+  const stream = page.locator("[class*='_stream_']:visible");
+  await expect(stream.locator("[data-measured]").first()).toBeAttached();
+
+  const measure = () =>
+    stream.evaluate((root) => {
+      const last = [...root.querySelectorAll<HTMLElement>("[class*='_agentMessage_']")].at(-1)!;
+      const reply = last.querySelector<HTMLElement>("[class*='_markdown_']")!;
+      const bubble = root.querySelector<HTMLElement>("[class*='_user_']")!;
+      const rows = [...root.querySelectorAll<HTMLElement>("[class*='_conversationRow_']")];
+      const replyStyle = getComputedStyle(reply);
+      const bubbleStyle = getComputedStyle(bubble);
+      return {
+        lineHeight: Number.parseFloat(replyStyle.lineHeight) / Number.parseFloat(replyStyle.fontSize),
+        bubbleLineHeight: Number.parseFloat(bubbleStyle.lineHeight) / Number.parseFloat(bubbleStyle.fontSize),
+        paragraphGap: Number.parseFloat(getComputedStyle(reply.querySelector("p")!).marginBottom),
+        listGap: Number.parseFloat(getComputedStyle(reply.querySelector("li + li")!).marginTop),
+        codeGap: Number.parseFloat(getComputedStyle(reply.querySelector("[class*='_codeBlock_']")!).marginBottom),
+        bubblePaddingTop: Number.parseFloat(bubbleStyle.paddingTop),
+        bubblePaddingLeft: Number.parseFloat(bubbleStyle.paddingLeft),
+        streamPadding: Number.parseFloat(getComputedStyle(root).paddingTop),
+        offscreenRowHeight: rows[0]!.getBoundingClientRect().height,
+      };
+    });
+
+  const before = await measure();
+  expect(before.lineHeight).toBeCloseTo(1.4, 2);
+  expect(before.bubbleLineHeight).toBeCloseTo(1.4, 2);
+  expect(before.paragraphGap).toBe(8);
+  expect(before.listGap).toBe(0);
+  expect(before.codeGap).toBe(8);
+  expect(before.bubblePaddingTop).toBe(6);
+  expect(before.bubblePaddingLeft).toBe(10);
+  expect(before.streamPadding).toBe(12);
+
+  // Set the two layout options through Settings › Agents › Chat and Apply.
+  await page.evaluate(async () => {
+    const actionsPath = "/src/platform/actions.ts";
+    const { executeAction } = await import(actionsPath);
+    await executeAction("file.settings", "agents.chat");
+  });
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("textbox", { name: "Message spacing" }).fill("20");
+  await dialog.getByRole("textbox", { name: "Line height" }).fill("1.7");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(stream.locator("[data-measured]").first()).toBeAttached();
+
+  const after = await measure();
+  expect(after.lineHeight).toBeCloseTo(1.7, 2);
+  expect(after.bubbleLineHeight).toBeCloseTo(1.7, 2);
+  expect(after.paragraphGap).toBe(12);
+  expect(after.listGap).toBe(2);
+  expect(after.codeGap).toBe(12);
+  expect(after.bubblePaddingTop).toBe(10);
+  expect(after.bubblePaddingLeft).toBe(14);
+  expect(after.streamPadding).toBe(20);
+  expect(Math.abs(after.offscreenRowHeight - before.offscreenRowHeight)).toBeGreaterThan(1);
+
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test("keeps hover actions reachable when the pointer leaves the message body", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const reply = await openReply(page, "A short answer.");

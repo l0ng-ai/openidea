@@ -30,6 +30,7 @@ import {
   useAutomations,
 } from "./automationsModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
+import { chatLayoutStyle } from "./chatLayout";
 import {
   entriesKey,
   findSubagent,
@@ -161,10 +162,12 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [findFocus, setFindFocus] = useState(0);
   const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
-  const { fitWindowWidth } = useAgentSettings();
+  const agentSettings = useAgentSettings();
+  const { fitWindowWidth } = agentSettings;
   const sessionRoot = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
   const { fontZoom, zoomStyle } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
+  const layoutStyle = useMemo(() => chatLayoutStyle(agentSettings), [agentSettings]);
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
     () => ({
@@ -205,7 +208,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     <div
       ref={sessionRoot}
       className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
-      style={zoomStyle}
+      style={{ ...zoomStyle, ...layoutStyle }}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null) && focusedSession() === session) {

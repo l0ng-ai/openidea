@@ -28,7 +28,11 @@ import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
-import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
+import {
+  AGENT_CHAT_LINE_HEIGHT_LIMITS,
+  AGENT_CHAT_SPACING_LIMITS,
+  AGENT_IDLE_RELEASE_LIMITS,
+} from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
@@ -1025,6 +1029,14 @@ export const TOOLS_PAGES: PageSpec[] = [
       "network",
       "offline",
       "width",
+      "layout",
+      "spacing",
+      "gap",
+      "line height",
+      "line-height",
+      "line spacing",
+      "density",
+      "padding",
       "font",
       "voice",
       ...(import.meta.env.VITE_OPENIDEA_PHONE ? [] : ["dictation", "microphone"]),
@@ -1130,6 +1142,29 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.fitWindowWidth",
             label: "Fit conversation to the window width",
+          },
+        ],
+      },
+      {
+        title: "Layout",
+        options: [
+          {
+            kind: "number",
+            key: "agents.chatSpacing",
+            label: "Message spacing",
+            ...AGENT_CHAT_SPACING_LIMITS,
+            step: 1,
+            integer: true,
+            unit: "px",
+            hint: "Space between messages; paragraphs, code blocks and padding scale with it.",
+          },
+          {
+            kind: "number",
+            key: "agents.chatLineHeight",
+            label: "Line height",
+            ...AGENT_CHAT_LINE_HEIGHT_LIMITS,
+            step: 0.05,
+            hint: "Space between lines of text in messages.",
           },
         ],
       },

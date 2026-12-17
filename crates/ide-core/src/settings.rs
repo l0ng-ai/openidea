@@ -110,6 +110,12 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// Space between lines of chat text; 1.4 is the default.
+    pub chat_line_height: f32,
+    /// Space between messages in pixels; paragraphs, code blocks and padding scale with it.
+    #[serde(deserialize_with = "or_chat_spacing")]
+    #[specta(type = u32)]
+    pub chat_spacing: u32,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
     pub dictation_button: bool,
     /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
@@ -220,6 +226,8 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            chat_line_height: DEFAULT_AGENT_CHAT_LINE_HEIGHT,
+            chat_spacing: DEFAULT_AGENT_CHAT_SPACING,
             dictation_button: true,
             read_aloud_voice: String::new(),
             read_aloud_speed: ReadAloudSpeed::Normal,
@@ -255,6 +263,10 @@ impl Default for AgentSettings {
     }
 }
 
+/// Default for [`AgentSettings::chat_line_height`].
+pub const DEFAULT_AGENT_CHAT_LINE_HEIGHT: f32 = 1.4;
+/// Default for [`AgentSettings::chat_spacing`]: 12 px between messages.
+pub const DEFAULT_AGENT_CHAT_SPACING: u32 = 12;
 /// Default for [`AgentSettings::idle_release_minutes`]: stop idle resumable agents after 5 minutes.
 pub const DEFAULT_AGENT_IDLE_RELEASE_MINUTES: u32 = 5;
 /// Upper bound for [`AgentSettings::idle_release_minutes`]: 24 hours (0 disables idle release).
@@ -599,6 +611,15 @@ where
     T: serde::de::DeserializeOwned + Default,
 {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// A hand-edited spacing that is not a whole number of pixels (such as an old preset name)
+/// reads as the default.
+fn or_chat_spacing<'de, D>(d: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or(DEFAULT_AGENT_CHAT_SPACING))
 }
 
 /// The built-in themes that were removed (#2981; the One Dark Pro plugin
@@ -3307,6 +3328,25 @@ mod tests {
         assert_eq!(json["agents"]["fitWindowWidth"], true);
         let restored: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(restored.agents, settings.agents);
+    }
+
+    #[test]
+    fn agent_layout_defaults_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"agents":{"showCost":true}}"#).unwrap();
+        assert_eq!(old.agents.chat_line_height, DEFAULT_AGENT_CHAT_LINE_HEIGHT);
+        assert_eq!(old.agents.chat_spacing, DEFAULT_AGENT_CHAT_SPACING);
+        let mut settings = Settings::default();
+        settings.agents.chat_line_height = 1.65;
+        settings.agents.chat_spacing = 20;
+        let json = serde_json::to_value(&settings).unwrap();
+        let line_height = json["agents"]["chatLineHeight"].as_f64().unwrap();
+        assert!((line_height - 1.65).abs() < 1e-4, "{line_height}");
+        assert_eq!(json["agents"]["chatSpacing"], 20);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.agents, settings.agents);
+        // A hand-edited spacing that is not a whole number of pixels (such as an old preset name) reads as the default.
+        let stale: Settings = serde_json::from_str(r#"{"agents":{"chatSpacing":"comfortable"}}"#).unwrap();
+        assert_eq!(stale.agents.chat_spacing, DEFAULT_AGENT_CHAT_SPACING);
     }
 
     #[test]

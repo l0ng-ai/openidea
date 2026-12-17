@@ -39,6 +39,7 @@ import {
 import { Composer } from "./Composer";
 import { canSend, emptyDraft } from "./composerModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
+import { chatLayoutStyle } from "./chatLayout";
 import { branchLabel, compareKey, isBusy, isInterrupted, sessionKey } from "./model";
 import { ComparisonChangesView, useChangesRefresh } from "./session/ChangesTab";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
@@ -290,7 +291,8 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const history = useAgents((s) => s.history);
   const connected = useAgents((s) => s.loaded);
   const draft = useAgents((s) => s.draft);
-  const { defaults, newTaskApprovals } = useAgentSettings();
+  const agentSettings = useAgentSettings();
+  const { defaults, newTaskApprovals } = agentSettings;
   const project = useProject((s) => s.project);
 
   const {
@@ -322,6 +324,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const composerKey = compareKey(batchId);
   const composer = useAgents((s) => s.composers.get(composerKey)) ?? emptyDraft();
   const { fontZoom, zoomStyle } = useAgentFontZoomSurface(rootRef, composerKey, false, attempts.length > 0);
+  const layoutStyle = useMemo(() => chatLayoutStyle(agentSettings), [agentSettings]);
 
   // Load judge entries whenever a judge task exists.
   useEffect(() => {
@@ -588,7 +591,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   ];
 
   return (
-    <div ref={rootRef} className={styles.root} style={zoomStyle}>
+    <div ref={rootRef} className={styles.root} style={{ ...zoomStyle, ...layoutStyle }}>
       <div
         className={styles.header}
         data-testid="comparison-header"
