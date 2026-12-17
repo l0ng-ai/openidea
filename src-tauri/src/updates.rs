@@ -40,17 +40,46 @@ pub fn rpm_install_args(package: &Path) -> Vec<std::ffi::OsString> {
     ["rpm", "-U", "--nosignature"].map(Into::into).into_iter().chain([package.into()]).collect()
 }
 
+/// Whether an `rpm` executable is on `PATH`. Non-RPM distributions (e.g. Arch, where the AUR
+/// `openidea-bin` package owns the installation) ship none, so the updater cannot install its
+/// RPM package there.
+pub fn rpm_on_path() -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join("rpm").is_file())
+    })
+}
+
+/// The error for an rpm-based build on a system without `rpm` on `PATH` (e.g. an AUR install on
+/// Arch): the updater cannot install the downloaded RPM package, so the user must update through
+/// the package manager that owns the installation instead.
+pub fn rpm_unavailable_error() -> IdeError {
+    IdeError::unavailable(
+        "in-app updates install RPM packages, but no rpm executable is on PATH; update OpenIDEA with this system's package manager instead (e.g. pacman on Arch)",
+    )
+}
+
 /// Installs the verified `bytes` with `pkexec rpm`, keeping rpm's own message in the error and the
 /// log. They go to a new file in a private temporary folder rather than being read again from the
 /// download cache, so what rpm installs as root is what the signature check saw.
 pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
+    if !rpm_on_path() {
+        let error = rpm_unavailable_error();
+        tracing::error!("{error}");
+        return Err(error);
+    }
     let dir = tempfile::Builder::new().prefix("openidea-update-").tempdir()?;
     let package = dir.path().join("update.rpm");
     std::fs::write(&package, bytes)?;
     let output = std::process::Command::new("pkexec")
         .args(rpm_install_args(&package))
         .output()
-        .map_err(|error| IdeError::unavailable(format!("cannot run pkexec: {error}")))?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                rpm_unavailable_error()
+            } else {
+                IdeError::unavailable(format!("cannot run pkexec: {error}"))
+            }
+        })?;
     if output.status.success() {
         return Ok(());
     }
@@ -327,6 +356,22 @@ fn ready_owner(preferred: Option<&str>, live: &[String], ready: &HashSet<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpm_on_path_finds_the_executable() {
+        let dir = tempfile::Builder::new().prefix("openidea-rpm-path-").tempdir().unwrap();
+        std::fs::write(dir.path().join("rpm"), b"").unwrap();
+        let saved = std::env::var_os("PATH");
+        // SAFETY: the test mutates PATH for its own process only and restores it afterwards;
+        // it does not spawn threads that read PATH concurrently.
+        unsafe { std::env::set_var("PATH", dir.path()) };
+        assert!(rpm_on_path());
+        unsafe { std::env::set_var("PATH", "") };
+        assert!(!rpm_on_path());
+        if let Some(saved) = saved {
+            unsafe { std::env::set_var("PATH", saved) };
+        }
+    }
 
     #[test]
     fn rpm_installs_on_linux_skip_the_signature_check_only() {
