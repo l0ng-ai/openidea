@@ -7,7 +7,7 @@ import { updateComposer } from "./store";
 const optimization = {
   provider: "codex",
   config: ["model", "mode"].map((category) => {
-    const value = category === "model" ? "smart" : "read-only";
+    const value = category === "model" ? "smart" : "yolo";
     return {
       id: category,
       category,
@@ -67,7 +67,7 @@ describe("composer optimize prompt", () => {
     expect(screen.getByRole("button", { name: "Optimize Prompt" })).toBeDisabled();
   });
 
-  it("explains why a provider without read-only mode is disabled", () => {
+  it("explains why a provider without a mode is disabled", () => {
     registerOptimize();
     updateComposer(KEY, { text: "add logout" });
     render(
@@ -84,7 +84,7 @@ describe("composer optimize prompt", () => {
       />,
     );
     expect(
-      screen.getByRole("button", { name: "Optimize Prompt requires an agent with a read-only mode" }),
+      screen.getByRole("button", { name: "Select an available model and mode to optimize the prompt" }),
     ).toBeDisabled();
   });
 

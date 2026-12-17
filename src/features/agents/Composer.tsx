@@ -136,7 +136,6 @@ import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
 import {
   optimizerAgent,
-  readOnlyChoice,
   registerOptimizer,
   useLastOptimization,
   useOptimizing,
@@ -1753,11 +1752,7 @@ export function Composer(props: ComposerProps) {
     return registerOptimizer(id, optimizer, () => !!hostRef.current?.getClientRects().length);
   }, [id, optimizer, props.readOnly, props.disabled]);
   const optimizationUnavailable =
-    target && !optimizer
-      ? readOnlyChoice(target.config)
-        ? "Select an available model to optimize the prompt"
-        : "Optimize Prompt requires an agent with a read-only mode"
-      : null;
+    target && !optimizer ? "Select an available model and mode to optimize the prompt" : null;
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {

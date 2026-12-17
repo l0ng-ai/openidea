@@ -16,7 +16,7 @@ const task: AgentTask = {
   createdMs: 0,
   updatedMs: 0,
   config: ["model", "mode"].map((category) => {
-    const value = category === "model" ? "smart" : "read-only";
+    const value = category === "model" ? "smart" : "yolo";
     return {
       id: category,
       category,
@@ -105,7 +105,7 @@ for (const theme of ["light", "dark"] as const) {
       promptOptimization: true,
       config: [
         { id: "model", value: "smart" },
-        { id: "mode", value: "read-only" },
+        { id: "mode", value: "yolo" },
       ],
     });
     await cancel.click();

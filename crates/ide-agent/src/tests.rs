@@ -7973,17 +7973,37 @@ async fn prompt_optimization_denies_even_whitelisted_commands_and_omits_mcp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn prompt_optimization_requires_a_live_read_only_mode_and_the_selected_model() {
-    // The fake acknowledges switching to "small" without reporting the active model.
-    for (model, mode, offers_read_only) in
-        [("big", "ask", false), ("big", "read-only", false), ("gone", "read-only", true), ("small", "read-only", true)]
-    {
+async fn prompt_optimization_accepts_every_selected_mode() {
+    for mode in ["default", "acceptEdits", "auto", "dontAsk", "yolo", "read-only"] {
         let tmp = tempfile::tempdir().unwrap();
         let agent = Arc::new(FakeAgent::default());
-        if offers_read_only {
+        agent.extra_options.lock().push(json!({
+            "id":"mode", "category":"mode", "type":"select", "currentValue":mode,
+            "options":[{"value":mode,"name":mode}]
+        }));
+        let mgr = manager(tmp.path(), agent.clone());
+        let task = mgr.create(optimization_request("big", mode)).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        assert!(!agent.prompts.lock().is_empty(), "{mode}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prompt_optimization_requires_the_live_selected_model_and_mode() {
+    // The fake acknowledges switching to "small" without reporting the active model.
+    for (model, mode, live_mode) in [
+        ("big", "code", None),
+        ("big", "read-only", None),
+        ("gone", "ask", None),
+        ("small", "ask", Some("ask")),
+        ("big", "ask", Some("default")),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        if let Some(live_mode) = live_mode {
             agent.extra_options.lock().push(json!({
-                "id":"mode", "category":"mode", "type":"select", "currentValue":"read-only",
-                "options":[{"value":"read-only","name":"Read Only"}]
+                "id":"mode", "category":"mode", "type":"select", "currentValue":live_mode,
+                "options":[{"value":mode,"name":mode}]
             }));
         }
         let mgr = manager(tmp.path(), agent.clone());

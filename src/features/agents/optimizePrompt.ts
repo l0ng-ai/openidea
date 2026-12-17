@@ -26,6 +26,7 @@ export function optimizePromptPrompt(draft: string): string {
     "- Keep @file references, /commands, [Image #n] placeholders, paths, code and quoted text exactly as written.",
     "- Say what to change and where when the draft implies it, and how to check the result when that is obvious.",
     "- Do not add requirements, files or steps the draft does not imply.",
+    "- Do not edit files or run commands.",
     "- Do not answer the prompt or do the work: only rewrite it.",
     "",
     "Reply with the rewritten prompt only: no preamble, no explanation, no code fence.",
@@ -57,25 +58,26 @@ export interface OptimizationTarget {
 
 type Optimizer = CommitAgent & { projectRoot: string };
 
-export function readOnlyChoice(config: readonly AgentConfigOption[]) {
+export function optimizerModeChoice(config: readonly AgentConfigOption[]) {
   const mode = modeOption(config);
-  const value = mode?.values.find((v) => /^read-?only$/i.test(v.value));
-  return mode && value ? { id: mode.id, value: value.value } : null;
+  return mode?.current && mode.values.some((v) => v.value === mode.current)
+    ? { id: mode.id, value: mode.current }
+    : null;
 }
 
 /** Use the pickers' actual selection, including any pending handoff. Never pick a fallback. */
 export function optimizerAgent(target: OptimizationTarget, projectRoot: string): Optimizer | null {
   const { provider, config } = target;
   const [model] = modelChoice(config);
-  const readOnly = readOnlyChoice(config);
+  const mode = optimizerModeChoice(config);
   if (
     !provider ||
     !model ||
-    !readOnly ||
+    !mode ||
     config.filter((o) => o.category === "model" || o.category === "mode").length !== 2
   )
     return null;
-  return { provider, projectRoot, config: [model, readOnly] };
+  return { provider, projectRoot, config: [model, mode] };
 }
 
 const targets = new Map<string, { agent: Optimizer; visible: () => boolean }>();

@@ -80,7 +80,7 @@ const agent = {
   projectRoot: "/p",
   config: [
     { id: "model", value: "smart" },
-    { id: "mode", value: "read-only" },
+    { id: "mode", value: "ask" },
   ],
 };
 let unregister: (() => void) | undefined;
@@ -92,6 +92,7 @@ describe("optimizePromptPrompt", () => {
     expect(prompt).toContain("<prompt>\nadd logout to settings\n</prompt>");
     expect(prompt).toContain("Keep the draft's language");
     expect(prompt).toContain("Keep @file references");
+    expect(prompt).toContain("Do not edit files or run commands");
     expect(prompt).toContain("only rewrite it");
     expect(prompt).toContain("no code fence");
   });
@@ -121,7 +122,7 @@ describe("optimizedPromptOf", () => {
 });
 
 describe("optimizerAgent", () => {
-  it("uses exactly the displayed recipient, model and an explicit read-only mode", () => {
+  it("uses exactly the displayed recipient, model and selected mode", () => {
     expect(optimizerAgent(target, "/p")).toEqual(agent);
     expect(optimizerAgent({ ...target, provider: "another" }, "/other")).toEqual({
       ...agent,
@@ -130,11 +131,28 @@ describe("optimizerAgent", () => {
     });
   });
 
-  it("never falls back to a different model, an ask mode or another composer", () => {
+  it("accepts every selected mode", () => {
+    for (const value of ["default", "acceptEdits", "auto", "dontAsk", "yolo", "read-only"]) {
+      const config = [
+        modelOption("smart"),
+        { ...modeOption, current: value, values: [{ value, name: value, description: null }] },
+      ];
+      expect(optimizerAgent({ ...target, config }, "/p")).toEqual({
+        ...agent,
+        config: [
+          { id: "model", value: "smart" },
+          { id: "mode", value },
+        ],
+      });
+    }
+  });
+
+  it("never falls back to a different model, an unavailable mode or another composer", () => {
     for (const config of [
       [modelOption(null), modeOption],
       [modelOption("gone"), modeOption],
-      [modelOption("smart"), { ...modeOption, values: modeOption.values.slice(0, 1) }],
+      [modelOption("smart"), { ...modeOption, current: "missing" }],
+      [modelOption("smart")],
     ]) {
       expect(optimizerAgent({ ...target, config }, "/p")).toBeNull();
     }

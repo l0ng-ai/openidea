@@ -518,8 +518,7 @@ pub(crate) fn options_of(result: &Value) -> Vec<AgentConfigOption> {
     out
 }
 
-/// Only a live session's exact model and explicit read-only mode can receive a draft.
-/// In particular, "ask" may allow workspace writes without a permission request.
+/// Only a live session's exact selected model and mode can receive a draft.
 pub(crate) fn verify_optimization(
     selection: &[crate::AgentConfigChoice],
     options: &[AgentConfigOption],
@@ -532,13 +531,10 @@ pub(crate) fn verify_optimization(
             && !value.trim().is_empty()
             && option.values.iter().any(|v| v.value == value)
             && selection.iter().any(|c| c.id == option.id && c.value == value)
-            && (category == "model"
-                || value.eq_ignore_ascii_case("read-only")
-                || value.eq_ignore_ascii_case("readonly"))
         {
             continue;
         }
-        return Err("The agent did not confirm the selected model and read-only mode.".into());
+        return Err("The agent did not confirm the selected model and mode.".into());
     }
     Ok(())
 }
