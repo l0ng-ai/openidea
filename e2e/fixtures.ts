@@ -3,6 +3,18 @@ import { expect, test as base, type Locator, type Page } from "@playwright/test"
 
 export const PROJECT = "acme-api";
 
+/** Boots the workbench and returns a check that no uncaught page error arrived during the test. */
+const bootWorkbench = async (page: Page) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  await page.goto("/");
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
+  // The start-up splash swallows raw mouse presses until it has faded out.
+  await expect(page.locator("#splash")).toHaveCount(0);
+  return () => expect(errors, "uncaught page errors").toEqual([]);
+};
+
 export const test = base.extend<{ workbench: Page }>({
   // Every spec presses ⌘-shortcuts; CodeMirror picks Mod-key bindings from navigator.platform, not the user agent,
   // so without this they silently become Ctrl on the Linux CI.
@@ -11,15 +23,24 @@ export const test = base.extend<{ workbench: Page }>({
     await provide(page);
   },
   workbench: async ({ page }, provide) => {
-    const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
-    await page.goto("/");
-    await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
-    await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
-    // The start-up splash swallows raw mouse presses until it has faded out.
-    await expect(page.locator("#splash")).toHaveCount(0);
+    const done = await bootWorkbench(page);
     await provide(page);
-    expect(errors, "uncaught page errors").toEqual([]);
+    done();
+  },
+});
+
+/** Like `test`, but the page reads as a non-mac host: ⌥ becomes Ctrl, so Ctrl+drag copies from the press. */
+export const testWindows = base.extend<{ workbench: Page }>({
+  page: async ({ page }, provide) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(Navigator.prototype, "userAgent", { get: () => "Mozilla/5.0 (X11; Linux x86_64)" }),
+    );
+    await provide(page);
+  },
+  workbench: async ({ page }, provide) => {
+    const done = await bootWorkbench(page);
+    await provide(page);
+    done();
   },
 });
 
