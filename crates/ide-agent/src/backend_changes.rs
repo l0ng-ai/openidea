@@ -606,7 +606,9 @@ pub(crate) fn turn_changes(
     dir: &Path,
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
-    let mut out = worktree::compare_turn(wc.root(), changed, turn_reader(wc, start, dir)?);
+    let new = new_here(&statuses_by_file(wc)?, &start.before);
+    let existed = |rel: &str| start.before.get(rel).is_some_and(|stamp| stamp.is_some()) || !new.contains(rel);
+    let mut out = worktree::compare_turn(wc.root(), changed, turn_reader(wc, start, dir)?, existed);
     // A folder copied or moved there has no content to compare: it is one row, as in the whole
     // task's list.
     for status in status_files(wc)? {

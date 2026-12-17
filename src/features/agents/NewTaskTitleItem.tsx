@@ -17,7 +17,7 @@ export function NewTaskTitleItem() {
   const [open, setOpen] = useState(false);
   const chevron = useRef<HTMLButtonElement>(null);
   const installed = providers.filter((p) => p.installed);
-  const selected = providers.find((p) => p.id === selectedId) ?? providers[0];
+  const selected = providers.find((p) => p.id === selectedId) ?? installed[0] ?? providers[0];
 
   const items: MenuItem[] = [
     ...installed.map((p) => ({

@@ -11,6 +11,7 @@ import { executeAction, type Action } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, onIdeEvent } from "@/platform/ipc";
+import type { OpenOutcome } from "@/bindings";
 import { ipcPath } from "@/platform/paths";
 import { isWebMode } from "@/platform/webBridge";
 import {
@@ -36,6 +37,7 @@ import { editorSwitching, onEditorEvent } from "@/editor/api";
 import { hasUnsavedChanges } from "./closeGuard";
 import { showWorkspaceDialog } from "./WorkspaceDialog";
 import { sharedWindowActions } from "./sharedWindowActions";
+import type { NewTaskSpec } from "@/features/agents/store";
 
 export const LAUNCH_EVENT = "openidea://launch";
 
@@ -45,7 +47,10 @@ function errorText(e: unknown) {
 
 function desktopOnly(): boolean {
   if (isTauri()) return false;
-  notifications().notify({ level: "warning", title: t("app.window.desktopOnly") });
+  notifications().notify({
+    level: "warning",
+    title: t("app.window.desktopOnly"),
+  });
   return true;
 }
 
@@ -151,14 +156,35 @@ export async function openPaths(
 }
 
 /**
- * `window_open_project`. When that may create a window, the trust question is asked here
- * first (IntelliJ IDEA asks before the project frame opens): the new window would otherwise
- * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
- * window asks about the distribution's folder itself.
+ * `window_open_project`, with the task-bound launch field (`agents.openTaskInWorktreeWindow`).
+ * When that may create a window, the trust question is asked here first (IntelliJ IDEA asks
+ * before the project frame opens): the new window would otherwise show its Welcome screen
+ * under the question. A WSL folder opens as a remote project, whose window asks about the
+ * distribution's folder itself.
  */
-async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
+async function openProjectCommand(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[],
+  inTab: boolean,
+  task: string | null,
+  newTask: NewTaskSpec | null = null,
+): Promise<OpenOutcome> {
+  return call(
+    commands.windowOpenProject(path, newWindow, [...files], inTab, task, newTask ? JSON.stringify(newTask) : null),
+  );
+}
+
+async function openProjectWindow(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[] = [],
+  inTab = false,
+  task: string | null = null,
+  newTask: NewTaskSpec | null = null,
+) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
+  return openProjectCommand(path, newWindow, files, inTab, task, newTask);
 }
 
 /** The phone has one window: a project opens in it, as a recent project does there. */
@@ -185,12 +211,15 @@ async function openOnPhone(path: string, files: readonly string[]): Promise<void
 /**
  * Opens `path`, focusing the window that already has it. `newWindow`: always a
  * new window; otherwise this window unless it already has a project or LightEdit
- * session. `files` then open in the project's editor.
+ * session. `files` then open in the project's editor. `task`: the agent task whose
+ * conversation the new window should show (agents.openTaskInWorktreeWindow).
  */
 export async function openProjectInWindow(
   path: string,
   newWindow: boolean,
   files: readonly string[] = [],
+  task: string | null = null,
+  newTask: NewTaskSpec | null = null,
   failed = openFailed,
 ) {
   if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
@@ -205,7 +234,7 @@ export async function openProjectInWindow(
     if (opened) return;
   }
   try {
-    const outcome = await openProjectWindow(path, inNew, files);
+    const outcome = await openProjectWindow(path, inNew, files, false, task, newTask);
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch (e) {
     failed(path, e);
@@ -221,35 +250,50 @@ export async function openProjectWithPolicy(
   path: string,
   files: readonly string[] = [],
   override?: ProjectWindowOverride | null,
+  newTask: NewTaskSpec | null = null,
   failed = openFailed,
-): Promise<void> {
-  if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
-  if (desktopOnly()) return;
+): Promise<boolean> {
+  if (import.meta.env.VITE_OPENIDEA_PHONE) {
+    await openOnPhone(path, files);
+    return true;
+  }
+  if (desktopOnly()) return false;
   const { project: current, lightEdit } = useProject.getState();
-  if (!current && !lightEdit) return openProjectInWindow(path, override === "new", files, failed);
-  if (!isRemoteWindow() && current?.root === path) return openInEditor(files);
+  if (!current && !lightEdit) {
+    await openProjectInWindow(path, override === "new", files, null, newTask ?? undefined, failed);
+    return true;
+  }
+  if (!isRemoteWindow() && current?.root === path) {
+    await openInEditor(files);
+    return true;
+  }
   if (!isRemoteWindow() && current?.workspace?.projects.includes(path)) {
     await executeAction("project.reveal", path);
-    return openInEditor(files);
+    await openInEditor(files);
+    return true;
   }
   const mode = override ?? (await chooseProjectWindow(basename(path)));
-  if (!mode) return;
-  if (mode === "new") return openProjectInWindow(path, true, files, failed);
+  if (!mode) return false;
+  if (mode === "new") {
+    await openProjectInWindow(path, true, files, null, newTask ?? undefined, failed);
+    return true;
+  }
   if (mode === "attach") {
     await attachProject(path, files, failed);
-    return;
+    return true;
   }
   if (mode === "tab") {
-    await openProjectTab(path, files, failed);
-    return;
+    await openProjectTab(path, files, newTask, failed);
+    return true;
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
+    const outcome = await openProjectCommand(path, false, files, false, null, newTask ?? undefined);
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch {
     if (await openHere(path, failed)) await openInEditor(files);
   }
+  return true;
 }
 
 /** What the recent lists pass to `file.openRecentProject`: the path, plus the window a modifier key picked. */
@@ -257,7 +301,10 @@ function recentProjectArg(arg: unknown): { path: string; window: ProjectWindowOv
   if (typeof arg === "string") return { path: arg, window: null };
   if (!arg || typeof arg !== "object" || !("path" in arg) || typeof arg.path !== "string") return null;
   const { window } = arg as { window?: unknown };
-  return { path: arg.path, window: window === "new" || window === "same" ? window : null };
+  return {
+    path: arg.path,
+    window: window === "new" || window === "same" ? window : null,
+  };
 }
 
 async function attachProject(path: string, files: readonly string[] = [], failed = openFailed): Promise<void> {
@@ -305,7 +352,10 @@ async function attachDroppedFolders(paths: readonly string[]): Promise<void> {
     message:
       attach.length === 1
         ? t("app.window.attachDropBody", { name: basename(attach[0]!) })
-        : t("app.window.attachDropBodyMany", { count: attach.length, names: attach.map(basename).join("\n") }),
+        : t("app.window.attachDropBodyMany", {
+            count: attach.length,
+            names: attach.map(basename).join("\n"),
+          }),
     ok: t("app.window.askAttach"),
   });
   if (!ok) return;
@@ -324,9 +374,14 @@ function skipped(path: string, key: string) {
 }
 
 /** Opens `path` as a new project tab of this window: a window of its own, joined into this window's group. */
-async function openProjectTab(path: string, files: readonly string[], failed = openFailed): Promise<void> {
+async function openProjectTab(
+  path: string,
+  files: readonly string[],
+  newTask: NewTaskSpec | null = null,
+  failed = openFailed,
+): Promise<void> {
   try {
-    await openProjectWindow(path, true, files, true);
+    await openProjectWindow(path, true, files, true, null, newTask);
   } catch (e) {
     failed(path, e);
   }
@@ -346,14 +401,24 @@ export function defaultProjectDirectory(): string | undefined {
 
 async function pickFolder(title: string): Promise<string | null> {
   const { open } = await import("@/platform/dialog");
-  const picked = await open({ directory: true, multiple: false, title, defaultPath: defaultProjectDirectory() });
+  const picked = await open({
+    directory: true,
+    multiple: false,
+    title,
+    defaultPath: defaultProjectDirectory(),
+  });
   const path = Array.isArray(picked) ? picked[0] : picked;
   return path ?? null;
 }
 
 async function pickFiles(title: string): Promise<string[]> {
   const { open } = await import("@/platform/dialog");
-  const picked = await open({ directory: false, multiple: true, title, defaultPath: defaultProjectDirectory() });
+  const picked = await open({
+    directory: false,
+    multiple: true,
+    title,
+    defaultPath: defaultProjectDirectory(),
+  });
   return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
 }
 
@@ -399,9 +464,71 @@ async function consumePendingLaunch(): Promise<void> {
       await connectRemote(target, path).catch((e) => openFailed(path, e));
     }
     if (launch.diff && !launch.diffBeforeFiles) await openCliDiff(launch.diff);
+    const launchedTask = (launch as { task?: string | null }).task;
+    if (launchedTask) await showLaunchedTask(launchedTask);
+    const newTaskSpec = (launch as { newTask?: string | null }).newTask;
+    if (newTaskSpec) await startTaskFromSpec(newTaskSpec);
   } finally {
     await call(commands.windowCompleteLaunch());
   }
+}
+
+/**
+ * A New Task draft carried by the launch (`agents.newTask` Where picker): the opened project
+ * starts it as a task in this window. A failure (provider missing, not trusted) keeps the
+ * composer pre-filled instead of losing the typed prompt.
+ */
+async function startTaskFromSpec(spec: string): Promise<void> {
+  const { openHome, startCarriedTask } = await import("@/features/agents/store");
+  let parsed: NewTaskSpec;
+  try {
+    parsed = JSON.parse(spec) as NewTaskSpec;
+  } catch {
+    return;
+  }
+  openHome(parsed.prompt.text);
+  try {
+    await startCarriedTask(parsed);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: t("app.window.taskStartFailed"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
+/**
+ * A task-bound launch (`agents.openTaskInWorktreeWindow`): once the window's agents store has
+ * the task, its conversation opens as the focused session tab. Until the backend shares the
+ * owning project's tasks with a worktree window, the wait times out quietly.
+ */
+async function showLaunchedTask(task: string): Promise<void> {
+  const { openTask, useAgents } = await import("@/features/agents/store");
+  await new Promise<void>((resolve) => {
+    let opened = false;
+    const stop = useAgents.subscribe((state) => {
+      if (opened || !state.loaded || state.error) return;
+      if (!state.tasks.has(task)) return;
+      opened = true;
+      stop();
+      clearTimeout(timer);
+      openTask(task);
+      resolve();
+    });
+    const timer = setTimeout(() => {
+      stop();
+      resolve();
+    }, 30_000);
+    const state = useAgents.getState();
+    if (state.loaded && !state.error && state.tasks.has(task)) {
+      opened = true;
+      stop();
+      clearTimeout(timer);
+      openTask(task);
+      resolve();
+    }
+  });
 }
 
 /**
@@ -745,7 +872,10 @@ export function windowActions(): Action[] {
         if (!recent) return;
         // Open Recent lists Remote Development projects by their location (`ssh://host/path`).
         const remote = parseRemoteLocation(recent.path);
-        if (!remote) return openProjectWithPolicy(recent.path, [], recent.window);
+        if (!remote) {
+          await openProjectWithPolicy(recent.path, [], recent.window);
+          return;
+        }
         try {
           await openRemoteProject(remote.target, remote.path, undefined, recent.window);
         } catch (e) {
@@ -760,12 +890,18 @@ export function windowActions(): Action[] {
       category: t("app.category.file"),
       hidden: true,
       run: async (c) => {
-        if (typeof c.arg === "string") return openProjectWithPolicy(c.arg);
+        if (typeof c.arg === "string") {
+          await openProjectWithPolicy(c.arg);
+          return;
+        }
         const arg = c.arg as { path?: unknown; newWindow?: unknown; onFailed?: (error: unknown) => void } | null;
         if (!arg || typeof arg.path !== "string") return;
         // A caller that reports a failure in its own words ("Cloned, but…") instead of this one's.
         const { onFailed } = arg;
-        if (onFailed) return openProjectWithPolicy(arg.path, [], null, (_, error) => onFailed(error));
+        if (onFailed) {
+          await openProjectWithPolicy(arg.path, [], null, null, (_, error) => onFailed(error));
+          return;
+        }
         if (typeof arg.newWindow !== "boolean") return;
         if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(arg.path, []);
         try {
@@ -783,7 +919,11 @@ export function windowActions(): Action[] {
       run: async () => {
         if (desktopOnly()) return;
         await call(commands.windowNew()).catch((e) =>
-          notifications().notify({ level: "error", title: t("app.action.newWindow"), body: errorText(e) }),
+          notifications().notify({
+            level: "error",
+            title: t("app.action.newWindow"),
+            body: errorText(e),
+          }),
         );
       },
     },

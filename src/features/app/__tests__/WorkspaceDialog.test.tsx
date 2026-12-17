@@ -396,7 +396,7 @@ it.each(["focused", "current"] as const)("shows the window of an open workspace 
   expect(within(question).queryByRole("button", { name: "Replace" })).not.toBeInTheDocument();
   fireEvent.click(within(question).getByRole("button", { name: "Open Existing" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(show).toHaveBeenCalledWith("/work/shop", false, [], false);
+  expect(show).toHaveBeenCalledWith("/work/shop", false, [], false, null, null);
   // Closed while the question was shown: it opens like any other project.
   expect(openProjectWithPolicy).toHaveBeenCalledTimes(kind === "focused" ? 0 : 1);
 });

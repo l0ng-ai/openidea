@@ -291,11 +291,16 @@ export async function doubleShift(page: Page) {
 /** Opens a top-level sample file from the Project tree and waits for the editor. */
 export async function openFromTree(page: Page, name: string) {
   await page.getByRole("treeitem", { name, exact: true }).dblclick();
-  await expect(page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  const editor = page.locator(".cm-editor").first();
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  // Scope to the tab's own panel: other CodeMirror instances (the agent composer) may
+  // sit before the file editor in the DOM. The panel id is `editor-<pane>-panel-<tabId>`
+  // and the tab id is a document URI, so the id holds characters a `#id` selector cannot
+  // take raw; an attribute selector takes any characters, and a missing panel falls
+  // back to the first editor instead of resolving to nothing.
+  const panelId = await tab.getAttribute("aria-controls");
+  const panel = panelId ? page.locator(`[id="${panelId}"]`) : page.locator("[data-panel-missing]");
+  const editor = (await panel.count()) ? panel.locator(".cm-editor").first() : page.locator(".cm-editor").first();
   await expect(editor.locator(".cm-content")).not.toBeEmpty();
   return editor;
 }

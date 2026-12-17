@@ -1447,12 +1447,12 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
     // Lease failover: stop whichever host holds the lease, advance 1 hour, and verify standby takes over!
     let next_due = scheduler_host.automations.get(&sched_auto.id).unwrap().next_run_ms.unwrap() as u64;
     if scheduler_host.automations.holds_lease() {
-        scheduler_host.automations.stop();
+        scheduler_host.automations.stop(ide_agent::AgentShutdownReason::Quit);
         desktop_host.automations.set_clock_override_ms(next_due + 1_000);
         desktop_host.automations.clone().tick_once(&desktop_host).await;
         assert!(desktop_host.automations.holds_lease());
     } else {
-        desktop_host.automations.stop();
+        desktop_host.automations.stop(ide_agent::AgentShutdownReason::Quit);
         scheduler_host.automations.set_clock_override_ms(next_due + 1_000);
         scheduler_host.automations.clone().tick_once(&scheduler_host).await;
         assert!(scheduler_host.automations.holds_lease());
@@ -1479,8 +1479,8 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
     assert!(err.to_string().contains("unsupported schema version 99"));
     assert_eq!(std::fs::read_to_string(&state_path).unwrap(), future_json);
 
-    desktop_host.automations.stop();
-    scheduler_host.automations.stop();
+    desktop_host.automations.stop(ide_agent::AgentShutdownReason::Quit);
+    scheduler_host.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1489,7 +1489,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     impl Drop for StopGuard {
         fn drop(&mut self) {
             for h in &self.0 {
-                h.automations.stop();
+                h.automations.stop(ide_agent::AgentShutdownReason::Quit);
                 for p in h.projects() {
                     p.agents.shutdown();
                 }
@@ -1803,7 +1803,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     .await
     .unwrap();
     desktop_host.close_project("main");
-    desktop_host.automations.stop();
+    desktop_host.automations.stop(ide_agent::AgentShutdownReason::Quit);
 
     // `worker_host` claims and starts `worker_auto`, pausing in `NeedsInput`!
     worker_host.automations.set_clock_override_ms(t0 + 35_000);
@@ -1916,7 +1916,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     assert!(paused_sess.paused_reason.as_deref().unwrap_or_default().contains("Restricted Mode"));
 
     // 6. Abandoned `Running` claim from a crashed worker is reconciled on takeover so `has_running_runs()` clears!
-    worker_host.automations.stop();
+    worker_host.automations.stop(ide_agent::AgentShutdownReason::Quit);
     let state_path = base.join("data").join("automations").join("state.json");
     let mut raw_state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     raw_state["runs"].as_array_mut().unwrap().insert(
@@ -1950,7 +1950,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     assert_eq!(crashed_settled.status, AutomationRunStatus::Failed);
     assert!(crashed_settled.error.as_deref().unwrap_or_default().contains("Interrupted"));
 
-    desktop2.automations.stop();
+    desktop2.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }
 
 #[cfg(unix)]
@@ -2054,7 +2054,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     impl Drop for HostGuard {
         fn drop(&mut self) {
             for h in &self.0 {
-                h.automations.stop();
+                h.automations.stop(ide_agent::AgentShutdownReason::Quit);
                 h.close_project("main");
                 h.close_project("win_b");
             }
@@ -2539,7 +2539,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     let step5_due = ok_auto.next_run_ms.unwrap() as u64;
 
     // 5. Headless `--scheduler` worker stops claiming new work when `autoStartService` is false!
-    host.automations.stop();
+    host.automations.stop(ide_agent::AgentShutdownReason::Quit);
     host.close_project("main");
     host.close_project("win_b");
     let worker = Arc::new(Host::new(common::host_config(&base)));
@@ -2580,7 +2580,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     })
     .await;
 
-    worker.automations.stop();
+    worker.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3082,7 +3082,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     assert!(!host.automations.has_enabled_schedules(), "Manual automation after done: true must be idle");
 
     host.mcp.stop(&host);
-    host.automations.stop();
+    host.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3391,7 +3391,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     assert!(cleared.next_run_ms.is_some_and(|ms| ms > ov_ms), "next_run_ms must fall back to Daily 08:30");
 
     host.mcp.stop(&host);
-    host.automations.stop();
+    host.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3399,7 +3399,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
     struct HostGuard(Arc<Host>);
     impl Drop for HostGuard {
         fn drop(&mut self) {
-            self.0.automations.stop();
+            self.0.automations.stop(ide_agent::AgentShutdownReason::Quit);
             self.0.close_project("main");
         }
     }
@@ -3887,5 +3887,5 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
         "SameTask live session must apply updated model, effort, and context_tier on each run while holding Ask ceiling"
     );
 
-    host.automations.stop();
+    host.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }

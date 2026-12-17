@@ -775,7 +775,7 @@ export const modeOption = (config: readonly AgentConfigOption[]) => config.find(
 
 /**
  * An icon per permission mode, by what it lets the agent do (mode ids differ per agent:
- * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask. Codex's
+ * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes fall back to the lock icon. Codex's
  * `auto-review` has its own icon: a reviewer agent answers the requests `auto` puts to the user.
  */
 export function modeIcon(mode: string): string {

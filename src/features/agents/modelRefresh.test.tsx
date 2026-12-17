@@ -63,6 +63,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentSetConfig: (task: string, id: string, value: string) => backend.setConfig(task, id, value),
     agentPrompt: backend.prompt,
     settingsSet: (scope: string, key: string, value: string) => backend.setSetting(scope, key, value),
+    recentProjects: async () => [],
   },
 }));
 vi.mock("@/workbench/contributions", async (original) => ({

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentProvider_Serialize, AgentTask } from "@/bindings";
 import {
   dropOnEditor,
@@ -13,7 +13,9 @@ import { AgentsView } from "./AgentsView";
 import { AgentsStatus } from "./AgentsStatus";
 import { activate } from "./index";
 import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
+import { taskActions } from "./taskActions";
 import { openChangeDiff } from "./session/ChangesTab";
+import { registerActions } from "@/platform/actions";
 import * as actions from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { commands } from "@/platform/ipc";
@@ -118,6 +120,7 @@ const finished = (id = "one") => {
   emit({ type: "attention", task: id, eventId: `${id}:finished:1`, reason: "finished" });
 };
 const visible: Array<() => void> = [];
+let disposeActions: () => void;
 const show = (id = "one") => {
   let hide!: () => void;
   act(() => {
@@ -132,6 +135,7 @@ beforeEach(async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   disconnect();
+  disposeActions = registerActions(taskActions);
   backend.active = null;
   backend.tabs = [];
   useAgents.setState({ sessionLocation: "editor" });
@@ -141,6 +145,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   visible.splice(0).forEach((hide) => hide());
+  disposeActions();
   disconnect();
   vi.restoreAllMocks();
 });
@@ -156,8 +161,11 @@ it("keeps a prompt rewrite off the task list and status bar while awaiting the r
       </>,
     );
     expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
-    expect(screen.getByText("two")).toBeVisible();
-    expect(screen.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
+    // The panel and the all-projects section both list this project's tasks, so the panel's
+    // own tree is what this asserts on.
+    const tree = within(screen.getByRole("tree", { name: "Agent tasks" }));
+    expect(tree.getByText("two")).toBeVisible();
+    expect(tree.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "1 running" })).not.toBeInTheDocument();
   } finally {
     act(release);

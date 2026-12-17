@@ -12,6 +12,8 @@ const windowOpenRemote = vi.fn();
 const windowGroupJoin = vi.fn();
 const workspaceAttach = vi.fn();
 const projectCurrent = vi.fn();
+const remoteWindow = vi.hoisted(() => ({ value: false }));
+const webMode = vi.hoisted(() => ({ value: false }));
 const remoteSession: RemoteSession = {
   target: { kind: "ssh", config: "devbox" },
   root: "/a",
@@ -21,8 +23,14 @@ const remoteSession: RemoteSession = {
 };
 vi.mock("./messages", () => ({ ask: vi.fn() }));
 vi.mock("@/platform/projectTrust", () => ({ confirmProjectTrust: vi.fn() }));
+vi.mock("@/platform/webBridge", () => ({
+  isWebMode: () => webMode.value,
+}));
 vi.mock("@/platform/remote", async (original) => ({
   ...(await original<typeof import("@/platform/remote")>()),
+  // Like the real one: a remote session makes this a remote window (the flag stays for the
+  // tests that force it off, mirroring an unset session).
+  isRemoteWindow: () => useRemote.getState().session !== null || remoteWindow.value,
   connectRemote: vi.fn(),
 }));
 vi.mock("@/platform/ipc", () => ({
@@ -38,29 +46,40 @@ vi.mock("@/platform/ipc", () => ({
 }));
 beforeEach(() => {
   vi.clearAllMocks();
-  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
+  useRemote.setState({
+    session: null,
+    lost: null,
+    takenOver: false,
+    reconnecting: false,
+  });
   windowOpenRemote.mockReset().mockResolvedValue({ kind: "current" });
+  remoteWindow.value = false;
+  webMode.value = false;
   useProject.setState({
-    project: { root: "/a", name: "A", settings: {}, trusted: true, isGit: false },
+    project: {
+      root: "/a",
+      name: "A",
+      settings: {},
+      trusted: true,
+      isGit: false,
+    },
     settings: {},
     lightEdit: false,
   });
 });
-it("offers attach for this open without remembering it", async () => {
+it("offers attach for this open; Don't ask again remembers it", async () => {
   const button = "attach";
   vi.mocked(ask).mockResolvedValue({ button, checked: true });
   expect(await chooseProjectWindow("B")).toBe(button);
   const prompt = vi.mocked(ask).mock.calls[0]![0];
   expect(prompt.buttons.map((b) => b.id)).toEqual(["cancel", "attach", "tab", "new", "same"]);
   expect(prompt.buttons.filter((b) => b.primary).map((b) => b.id)).toEqual(["same"]);
-  expect(commands.settingsSet).not.toHaveBeenCalled();
-  expect(openPolicy()).toBe("ask");
-  expect(await chooseProjectWindow("C")).toBe(button);
-  expect(ask).toHaveBeenCalledTimes(2);
+  expect(commands.settingsSet).toHaveBeenCalledWith("global", "general.openProjectIn", JSON.stringify("attach"));
+  expect(openPolicy()).toBe("attach");
 });
 it("offers a new tab but no attach for a remote project or from a remote window", async () => {
   useProject.setState({
-    settings: { general: { openProjectIn: "attach" } } as never,
+    settings: { general: { openProjectIn: "ask" } } as never,
   });
   vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
   expect(await chooseProjectWindow("remote", false)).toBeNull();
@@ -76,15 +95,23 @@ it("offers a new tab but no attach for a remote project or from a remote window"
 });
 
 describe("attaching a remote project", () => {
-  const containerTarget: RemoteTarget = { kind: "devContainer", folder: "/a", config: "" };
+  const containerTarget: RemoteTarget = {
+    kind: "devContainer",
+    folder: "/a",
+    config: "",
+  };
 
   it.each<RemoteTarget>([remoteSession.target, { kind: "wsl", distro: "Ubuntu" }])(
     "adds a project on the current $kind target to the workspace",
     async (target) => {
       useRemote.setState({ session: { ...remoteSession, target } });
-      const project = { ...useProject.getState().project, workspace: { projects: ["/a", "/b"] } };
+      const project = {
+        ...useProject.getState().project,
+        workspace: { projects: ["/a", "/b"] },
+      };
       projectCurrent.mockResolvedValue(project);
-      vi.mocked(ask).mockResolvedValue({ button: "attach", checked: true });
+      // This open only: the Don't-ask-again checkbox stays for the remember-attach test above.
+      vi.mocked(ask).mockResolvedValue({ button: "attach", checked: false });
       const here = vi.fn();
 
       expect(await openRemoteProject(target, "/b", here)).toBe(true);
@@ -105,10 +132,19 @@ describe("attaching a remote project", () => {
   );
 
   it.each([
-    { session: remoteSession, target: { kind: "ssh", config: "other" } as const },
-    { session: { ...remoteSession, commands: [] }, target: remoteSession.target },
+    {
+      session: remoteSession,
+      target: { kind: "ssh", config: "other" } as const,
+    },
+    {
+      session: { ...remoteSession, commands: [] },
+      target: remoteSession.target,
+    },
     { session: remoteSession, target: remoteSession.target, path: "~/b" },
-    { session: { ...remoteSession, target: containerTarget }, target: containerTarget },
+    {
+      session: { ...remoteSession, target: containerTarget },
+      target: containerTarget,
+    },
   ])("omits Attach when the selected folder cannot be attached", async ({ session, target, path = "/b" }) => {
     useRemote.setState({ session });
     vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
@@ -156,18 +192,46 @@ describe("attaching a remote project", () => {
   );
 });
 
-it("treats a stored attach policy as ask", () => {
-  useProject.setState({ settings: { general: { openProjectIn: "attach" } } } as never);
-  expect(openPolicy()).toBe("ask");
-});
-it.each(["new", "same", "tab"] as const)("remembers %s", async (mode) => {
-  vi.mocked(ask).mockResolvedValue({ button: mode, checked: true });
+it("names the in-app tab differently from the browser tab in web mode", async () => {
+  webMode.value = true;
+  vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
   await chooseProjectWindow("B");
-  expect(commands.settingsSet).toHaveBeenCalledWith("global", "general.openProjectIn", JSON.stringify(mode));
+  const labels = vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.label);
+  const ids = vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.id);
+  expect(ids).toEqual(["cancel", "attach", "tab", "new", "same"]);
+  expect(labels[ids.indexOf("tab")]).not.toBe(labels[ids.indexOf("new")]);
+  expect(new Set(labels).size).toBe(labels.length);
+  webMode.value = false;
+  await chooseProjectWindow("B");
+  const desktop = vi.mocked(ask).mock.calls[1]![0].buttons.map((b) => b.label);
+  expect(desktop[ids.indexOf("tab")]).toBe("New Tab");
+});
+
+it("attaches by policy without asking, or falls back to this window where it can't attach", async () => {
+  useProject.setState({
+    settings: { general: { openProjectIn: "attach" } },
+  } as never);
+  expect(openPolicy()).toBe("attach");
+  expect(await chooseProjectWindow("B")).toBe("attach");
+  expect(ask).not.toHaveBeenCalled();
+  remoteWindow.value = true;
+  expect(await chooseProjectWindow("B")).toBe("same");
+  remoteWindow.value = false;
+  useProject.setState({ project: null, lightEdit: true });
+  expect(await chooseProjectWindow("B")).toBe("same");
+  expect(ask).not.toHaveBeenCalled();
+  useProject.setState({ project: null, lightEdit: false });
+});
+it("attaches from the ask dialog and remembers it", async () => {
+  vi.mocked(ask).mockResolvedValue({ button: "attach", checked: true });
+  expect(await chooseProjectWindow("B")).toBe("attach");
+  expect(commands.settingsSet).toHaveBeenCalledWith("global", "general.openProjectIn", JSON.stringify("attach"));
 });
 
 it("opens a project tab by policy, or a new window when this one can't take one", async () => {
-  useProject.setState({ settings: { general: { openProjectIn: "tab" } } } as never);
+  useProject.setState({
+    settings: { general: { openProjectIn: "tab" } },
+  } as never);
   expect(openPolicy()).toBe("tab");
   expect(await chooseProjectWindow("B")).toBe("tab");
   expect(await chooseProjectWindow("remote", false)).toBe("tab");
@@ -177,7 +241,12 @@ it("opens a project tab by policy, or a new window when this one can't take one"
 });
 
 describe("a recent project opened with a modifier key", () => {
-  const mods = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+  const mods = {
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+  };
   const target: RemoteTarget = { kind: "wsl", distro: "Ubuntu" };
 
   it("sends Shift or Ctrl to a new window and Alt to this one", () => {
@@ -199,7 +268,9 @@ describe("a recent project opened with a modifier key", () => {
   it("opens a remote project as a project tab of this window", async () => {
     windowOpenRemote.mockResolvedValueOnce({ kind: "current" }).mockResolvedValueOnce({ kind: "opened", label: "w2" });
     const here = vi.fn(async () => {});
-    useProject.setState({ settings: { general: { openProjectIn: "tab" } } as never });
+    useProject.setState({
+      settings: { general: { openProjectIn: "tab" } } as never,
+    });
     expect(await openRemoteProject(target, "/home/me/app", here)).toBe(true);
     expect(windowOpenRemote).toHaveBeenNthCalledWith(1, target, "/home/me/app", false, false);
     expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true, true);
@@ -210,11 +281,15 @@ describe("a recent project opened with a modifier key", () => {
   it("opens a remote project in that window without asking", async () => {
     windowOpenRemote.mockResolvedValue({ kind: "opened" });
     const here = vi.fn(async () => {});
-    useProject.setState({ settings: { general: { openProjectIn: "same" } } as never });
+    useProject.setState({
+      settings: { general: { openProjectIn: "same" } } as never,
+    });
     expect(await openRemoteProject(target, "/home/me/app", here, "new")).toBe(true);
     expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", true, false);
     expect(here).not.toHaveBeenCalled();
-    useProject.setState({ settings: { general: { openProjectIn: "new" } } as never });
+    useProject.setState({
+      settings: { general: { openProjectIn: "new" } } as never,
+    });
     expect(await openRemoteProject(target, "/home/me/app", here, "same")).toBe(true);
     expect(windowOpenRemote).toHaveBeenLastCalledWith(target, "/home/me/app", false, false);
     expect(here).toHaveBeenCalledOnce();
