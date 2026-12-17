@@ -27,7 +27,7 @@ use specta::Type;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tauri::utils::config::{Color, WindowConfig};
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuilder};
 
@@ -357,6 +357,10 @@ pub struct WindowsState {
     pub groups_persist: tokio::sync::Mutex<Option<Vec<ide_workspace::window_groups::SavedWindows>>>,
     dormant_tabs: Mutex<HashMap<String, DormantTab>>,
     dormant_serial: AtomicU64,
+    /// Windows woken as the successor of a closing tab skip auto-merge into another window.
+    skip_auto_merge: Mutex<HashSet<String>>,
+    /// Successor wakes currently in progress; keeps the app alive until the replacement window exists.
+    waking_successor: AtomicUsize,
     launches: Mutex<HashMap<String, Launch>>,
     /// A taken launch still owns its window until the frontend finishes opening it.
     opening: Mutex<HashMap<String, Launch>>,
@@ -648,10 +652,31 @@ impl WindowsState {
             launches.remove(label);
             opening.remove(label);
         }
+        self.skip_auto_merge.lock().remove(label);
         let mut last = self.last_focused.lock();
         if last.as_deref() == Some(label) {
             *last = None;
         }
+    }
+
+    pub fn mark_skip_auto_merge(&self, label: &str) {
+        self.skip_auto_merge.lock().insert(label.to_owned());
+    }
+
+    pub fn take_skip_auto_merge(&self, label: &str) -> bool {
+        self.skip_auto_merge.lock().remove(label)
+    }
+
+    pub fn begin_successor_wake(&self) {
+        self.waking_successor.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn end_successor_wake(&self) {
+        self.waking_successor.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub fn is_waking_successor(&self) -> bool {
+        self.waking_successor.load(Ordering::SeqCst) > 0
     }
 
     pub fn last_focused(&self) -> Option<String> {

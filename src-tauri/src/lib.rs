@@ -385,7 +385,7 @@ pub fn run() {
         match &event {
             tauri::RunEvent::ExitRequested { code: None, api, .. }
                 if (app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
-                    || app.state::<WindowsState>().dormant_count() > 0)
+                    || app.state::<WindowsState>().is_waking_successor())
                     && !app.state::<WindowsState>().quitting() =>
             {
                 api.prevent_exit();

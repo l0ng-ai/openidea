@@ -62,6 +62,12 @@ pub fn ensure_merged_into_existing(app: &AppHandle, label: &str) -> IdeResult<bo
     if !open_in_tab_enabled(app) || !is_project_window(app, label) {
         return Ok(false);
     }
+    if let Some(state) = app.try_state::<WindowsState>() {
+        let skip = state.take_skip_auto_merge(label);
+        if skip || state.groups.lock().group(label).is_some() {
+            return Ok(false);
+        }
+    }
     let Some(anchor) = merge_anchor(app, Some(label)) else {
         return Ok(false);
     };
@@ -145,6 +151,11 @@ pub(crate) fn dormant_tab_from_path_with_name(
     windows::DormantTab { path: path.to_path_buf(), name, remote_host: None }
 }
 
+pub(crate) fn dormant_custom_name(path: &std::path::Path, recent_name: Option<String>) -> Option<String> {
+    ide_host::ops::project::own_name(path)
+        .or_else(|| recent_name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()))
+}
+
 pub(crate) fn dormant_tab_from_path(app: &AppHandle, path: &std::path::Path) -> windows::DormantTab {
     if windows::saved_remote(path).is_some() {
         return dormant_tab_from_path_with_name(path, None);
@@ -153,8 +164,7 @@ pub(crate) fn dormant_tab_from_path(app: &AppHandle, path: &std::path::Path) -> 
         (windows::same_saved_project(&entry.path, path) && !entry.name.trim().is_empty())
             .then(|| entry.name.trim().to_owned())
     });
-    let custom_name = recent_name.or_else(|| ide_host::ops::project::own_name(path));
-    dormant_tab_from_path_with_name(path, custom_name)
+    dormant_tab_from_path_with_name(path, dormant_custom_name(path, recent_name))
 }
 
 pub fn current(app: &AppHandle, caller: &str) -> Vec<WindowTab> {
@@ -267,9 +277,68 @@ pub fn select(app: &AppHandle, caller: &str, target: &str) -> IdeResult<()> {
     select_returning_label(app, caller, target).map(|_| ())
 }
 
+trait SuccessorWake: Send {
+    fn begin(&self);
+    fn end(&self);
+}
+
+impl SuccessorWake for AppHandle {
+    fn begin(&self) {
+        self.state::<WindowsState>().begin_successor_wake();
+    }
+
+    fn end(&self) {
+        if let Some(state) = self.try_state::<WindowsState>() {
+            state.end_successor_wake();
+        }
+    }
+}
+
+impl SuccessorWake for &WindowsState {
+    fn begin(&self) {
+        self.begin_successor_wake();
+    }
+
+    fn end(&self) {
+        self.end_successor_wake();
+    }
+}
+
+/// Keeps `WindowsState::waking_successor` raised for as long as a successor wake runs.
+struct SuccessorWakeGuard<O: SuccessorWake = AppHandle> {
+    owner: O,
+}
+
+impl<O: SuccessorWake> SuccessorWakeGuard<O> {
+    fn new(owner: O) -> Self {
+        owner.begin();
+        Self { owner }
+    }
+}
+
+impl<O: SuccessorWake> Drop for SuccessorWakeGuard<O> {
+    fn drop(&mut self) {
+        self.owner.end();
+    }
+}
+
+fn next_untried_dormant_in(members: &[String], state: &WindowsState, tried: &HashSet<String>) -> Option<String> {
+    members.iter().find(|member| !tried.contains(*member) && state.is_dormant(member)).cloned()
+}
+
+fn next_untried_dormant(state: &WindowsState, anchor: &str, tried: &HashSet<String>) -> Option<String> {
+    let members = state.groups.lock().group(anchor).map(|group| group.members.clone())?;
+    next_untried_dormant_in(&members, state, tried)
+}
+
 /// Wakes a dormant tab's window and puts it in the place of the dormant entry. Returns `None`
 /// if its project folder no longer exists; the dormant tab is left for the caller to clean up.
-fn wake_dormant_in_place(app: &AppHandle, target: &str, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
+fn wake_dormant_in_place(
+    app: &AppHandle,
+    target: &str,
+    hidden: bool,
+    skip_auto_merge: bool,
+) -> IdeResult<Option<WebviewWindow>> {
     let state = app.state::<WindowsState>();
     let Some(dormant) = state.dormant(target) else {
         return Ok(app.get_webview_window(target));
@@ -277,17 +346,31 @@ fn wake_dormant_in_place(app: &AppHandle, target: &str, hidden: bool) -> IdeResu
     let Some(window) = windows::wake_dormant_window(app, &dormant.path, hidden)? else {
         return Ok(None);
     };
+    if skip_auto_merge {
+        state.mark_skip_auto_merge(window.label());
+    }
     let new_label = window.label().to_owned();
-    let accepted = {
+    let (accepted, grouped) = {
         let mut groups = state.groups.lock();
-        if groups.group(target).is_some() { groups.replace_member(target, &new_label) } else { true }
+        if state.quitting() {
+            (false, false)
+        } else if groups.group(target).is_some() {
+            (groups.replace_member(target, &new_label), true)
+        } else {
+            (state.take_dormant(target).is_some(), false)
+        }
     };
     if accepted {
-        state.take_dormant(target);
+        if grouped {
+            state.take_dormant(target);
+        }
         Ok(Some(window))
     } else {
+        if skip_auto_merge {
+            state.take_skip_auto_merge(window.label());
+        }
         let _ = window.close();
-        Err(IdeError::not_found("This window is not grouped"))
+        if grouped { Err(IdeError::not_found("This window is not grouped")) } else { Ok(None) }
     }
 }
 
@@ -295,7 +378,9 @@ fn wake_dormant_in_place(app: &AppHandle, target: &str, hidden: bool) -> IdeResu
 /// folder is gone and returning the live window that should take its place.
 fn wake_dormant_successor(app: &AppHandle, first: &str) -> Option<WebviewWindow> {
     let state = app.state::<WindowsState>();
+    let _guard = SuccessorWakeGuard::new(&*state);
     let mut current = first.to_owned();
+    let mut tried = HashSet::new();
     loop {
         if state.quitting() {
             return None;
@@ -303,29 +388,50 @@ fn wake_dormant_successor(app: &AppHandle, first: &str) -> Option<WebviewWindow>
         if !state.is_dormant(&current) {
             return app.get_webview_window(&current);
         }
-        match wake_dormant_in_place(app, &current, false) {
-            Ok(Some(window)) => return Some(window),
-            Ok(None) => {}
-            Err(err) => {
-                tracing::warn!(label = %current, error = %err.message, "cannot wake dormant window");
+        if !tried.insert(current.clone()) {
+            match next_untried_dormant(&state, &current, &tried) {
+                Some(next) => {
+                    current = next;
+                    continue;
+                }
+                None => return None,
             }
         }
-        let next = state.groups.lock().detach(&current);
-        state.take_dormant(&current);
-        changed(app);
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = persist(&app_clone).await;
-        });
-        let next_label = next?;
-        if state.is_dormant(&next_label) {
-            current = next_label;
-            continue;
+        match wake_dormant_in_place(app, &current, false, true) {
+            Ok(Some(window)) => return Some(window),
+            Ok(None) => {
+                let group_members =
+                    state.groups.lock().group(&current).map(|group| group.members.clone()).unwrap_or_default();
+                let next = state.groups.lock().detach(&current);
+                state.take_dormant(&current);
+                changed(app);
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = persist(&app_clone).await;
+                });
+                match next {
+                    Some(next_label) if state.is_dormant(&next_label) && !tried.contains(&next_label) => {
+                        current = next_label;
+                        continue;
+                    }
+                    Some(next_label) if state.is_dormant(&next_label) => {}
+                    Some(next_label) if state.is_closing(&next_label) => return None,
+                    Some(next_label) => return app.get_webview_window(&next_label),
+                    None => {}
+                }
+                match next_untried_dormant_in(&group_members, &state, &tried) {
+                    Some(next) => current = next,
+                    None => return None,
+                }
+            }
+            Err(err) => {
+                tracing::warn!(label = %current, error = %err.message, "cannot wake dormant window");
+                match next_untried_dormant(&state, &current, &tried) {
+                    Some(next) => current = next,
+                    None => return None,
+                }
+            }
         }
-        if state.is_closing(&next_label) {
-            return None;
-        }
-        return app.get_webview_window(&next_label);
     }
 }
 
@@ -336,7 +442,7 @@ fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeRes
         if !state.groups.lock().in_same_group(caller, target) {
             return Err(IdeError::invalid("The window is not in this group"));
         }
-        match wake_dormant_in_place(app, target, true)? {
+        match wake_dormant_in_place(app, target, true, false)? {
             Some(window) => window.label().to_owned(),
             None => {
                 state.groups.lock().detach(target);
@@ -396,12 +502,19 @@ pub(crate) fn wake_dormant_by_path(
         return Ok(None);
     };
     let group_selected = state.groups.lock().group(&dormant_label).map(|g| g.selected.clone());
-    let Some(caller) = tab_anchor
+    if group_selected.is_none() {
+        // Stale dormant entry outside any group: drop it so the caller opens normally.
+        state.take_dormant(&dormant_label);
+        return Ok(None);
+    }
+    let (live_label, used_select) = if let Some(caller) = tab_anchor
         .map(str::to_owned)
         .filter(|a| state.groups.lock().in_same_group(a, &dormant_label))
         .or(group_selected)
         .filter(|l| app.get_webview_window(l).is_some())
-    else {
+    {
+        (select_returning_label(app, &caller, &dormant_label)?, true)
+    } else {
         // No window of its group is open to show it: wake it as the group's window.
         let Some(window) = windows::wake_dormant_window(app, &dormant.path, false)? else {
             state.groups.lock().detach(&dormant_label);
@@ -410,18 +523,25 @@ pub(crate) fn wake_dormant_by_path(
             return Ok(None);
         };
         let label = window.label().to_owned();
-        if state.groups.lock().replace_member(&dormant_label, &label) {
-            state.take_dormant(&dormant_label);
-        }
-        if !files.is_empty() {
-            windows::send_files(app, &window, files.to_vec());
-        } else {
-            windows::focus(&window);
-        }
+        state.groups.lock().replace_member(&dormant_label, &label);
+        state.take_dormant(&dormant_label);
         changed(app);
-        return Ok(Some(label));
+        (label, false)
     };
-    let live_label = select_returning_label(app, &caller, &dormant_label)?;
+    let anchor = tab_anchor.map(str::to_owned).or_else(|| {
+        open_in_tab_enabled(app).then(|| merge_anchor(app, Some(&live_label)).map(|a| a.label().to_owned())).flatten()
+    });
+    if let Some(anchor) = anchor
+        && live_label != anchor
+        && !in_same_group(app, &anchor, &live_label)
+    {
+        join(app, &anchor, &live_label)?;
+    } else if !used_select
+        && files.is_empty()
+        && let Some(window) = app.get_webview_window(&live_label)
+    {
+        windows::focus(&window);
+    }
     if !files.is_empty()
         && let Some(window) = app.get_webview_window(&live_label)
     {
@@ -699,9 +819,10 @@ pub fn detach_deferred(app: &AppHandle) {
     }
 }
 
-async fn wake_next_dormant(app: AppHandle, first: String) {
+async fn wake_next_dormant(app: AppHandle, first: String, _guard: SuccessorWakeGuard) {
     let state = app.state::<WindowsState>();
     let mut current = first;
+    let mut tried = HashSet::new();
     loop {
         if state.quitting() {
             return;
@@ -709,8 +830,10 @@ async fn wake_next_dormant(app: AppHandle, first: String) {
         let Some(dormant) = state.dormant(&current) else {
             return;
         };
+        tried.insert(current.clone());
         match windows::wake_dormant_window(&app, &dormant.path, false) {
             Ok(Some(window)) => {
+                state.mark_skip_auto_merge(window.label());
                 let accepted = {
                     let mut groups = state.groups.lock();
                     if state.quitting() || state.dormant(&current).is_none() {
@@ -727,6 +850,7 @@ async fn wake_next_dormant(app: AppHandle, first: String) {
                     }
                 };
                 if !accepted {
+                    state.take_skip_auto_merge(window.label());
                     let _ = window.close();
                     return;
                 }
@@ -738,8 +862,16 @@ async fn wake_next_dormant(app: AppHandle, first: String) {
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!(label = %current, error = %err.message, "cannot wake dormant window");
+                match next_untried_dormant(&state, &current, &tried) {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => return,
+                }
             }
         }
+        let group_members = state.groups.lock().group(&current).map(|group| group.members.clone()).unwrap_or_default();
         let next = {
             let mut groups = state.groups.lock();
             let next = groups.detach(&current);
@@ -748,15 +880,24 @@ async fn wake_next_dormant(app: AppHandle, first: String) {
         };
         changed(&app);
         let _ = persist(&app).await;
-        if let Some(next_label) = next {
-            if state.is_dormant(&next_label) {
+        match next {
+            Some(next_label) if state.is_dormant(&next_label) && !tried.contains(&next_label) => {
                 current = next_label;
                 continue;
-            } else if let Some(window) = app.get_webview_window(&next_label) {
-                windows::focus(&window);
             }
+            Some(next_label) if state.is_dormant(&next_label) => {}
+            Some(next_label) => {
+                if let Some(window) = app.get_webview_window(&next_label) {
+                    windows::focus(&window);
+                }
+                return;
+            }
+            None => {}
         }
-        return;
+        match next_untried_dormant_in(&group_members, &state, &tried) {
+            Some(next) => current = next,
+            None => return,
+        }
     }
 }
 
@@ -800,7 +941,8 @@ pub fn destroyed(app: &AppHandle, caller: &str) {
             }
         } else if !next_closing && let Some(next_label) = next.as_deref() {
             if state.is_dormant(next_label) {
-                tauri::async_runtime::spawn(wake_next_dormant(app.clone(), next_label.to_owned()));
+                let guard = SuccessorWakeGuard::new(app.clone());
+                tauri::async_runtime::spawn(wake_next_dormant(app.clone(), next_label.to_owned(), guard));
             } else if let Some(window) = app.get_webview_window(next_label) {
                 windows::focus(&window);
             }
@@ -867,7 +1009,7 @@ pub fn close_tabs(app: &AppHandle, caller: &str, keep: &str, labels: Vec<String>
     }
     let woken_keep = state.is_dormant(keep);
     let live_keep = if woken_keep {
-        match wake_dormant_in_place(app, keep, false)? {
+        match wake_dormant_in_place(app, keep, false, false)? {
             Some(window) => {
                 let label = window.label().to_owned();
                 windows::focus(&window);
@@ -1130,17 +1272,29 @@ fn finish_cohort_visuals(
         if !has_live_survivor && !dormant_survivors.is_empty() {
             // Closing the last live window of a group that still has dormant tabs: wake a dormant
             // sibling in place before hiding the closing windows, so a live window stays on screen.
-            let mut woken = keep_label
-                .and_then(|k| dormant_survivors.iter().find(|d| d.as_str() == k).cloned())
-                .and_then(|survivor| wake_dormant_successor(app, &survivor));
-            if woken.is_none() {
-                for candidate in &dormant_survivors {
-                    if state.is_dormant(candidate)
-                        && let Some(window) = wake_dormant_successor(app, candidate)
-                    {
-                        woken = Some(window);
-                        break;
-                    }
+            let keep_candidate = keep_label.and_then(|k| dormant_survivors.iter().find(|d| d.as_str() == k).cloned());
+            let neighbour = group.members.iter().position(|m| m == label).and_then(|pos| {
+                group
+                    .members
+                    .iter()
+                    .skip(pos + 1)
+                    .chain(group.members[..pos].iter().rev())
+                    .find(|m| !cohort_set.contains(m.as_str()) && dormant_survivors.contains(*m))
+                    .cloned()
+            });
+            let mut ordered: Vec<String> = Vec::new();
+            for candidate in keep_candidate.into_iter().chain(neighbour).chain(dormant_survivors.iter().cloned()) {
+                if !ordered.contains(&candidate) {
+                    ordered.push(candidate);
+                }
+            }
+            let mut woken = None;
+            for candidate in &ordered {
+                if state.is_dormant(candidate)
+                    && let Some(window) = wake_dormant_successor(app, candidate)
+                {
+                    woken = Some(window);
+                    break;
                 }
             }
             if let Some(window) = woken {
@@ -1433,12 +1587,53 @@ mod tests {
 
     #[test]
     fn renamed_project_name_is_preserved_in_dormant_tab() {
-        use super::dormant_tab_from_path_with_name;
+        use super::{dormant_custom_name, dormant_tab_from_path_with_name};
         use std::path::Path;
 
         let renamed = dormant_tab_from_path_with_name(Path::new("/projects/traffic-core"), Some("Payments".into()));
         assert_eq!(renamed.name, "Payments");
         let blank = dormant_tab_from_path_with_name(Path::new("/projects/traffic-core"), Some("  ".into()));
         assert_eq!(blank.name, "traffic-core");
+
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".openidea")).unwrap();
+        std::fs::write(project.path().join(".openidea/settings.toml"), "[general]\nprojectName = \"Payments\"\n")
+            .unwrap();
+        assert_eq!(dormant_custom_name(project.path(), Some("traffic-core".into())), Some("Payments".to_owned()));
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(dormant_custom_name(plain.path(), Some("Stale Recent".into())), Some("Stale Recent".to_owned()));
+    }
+
+    #[test]
+    fn skip_auto_merge_is_consumed_once_and_forgotten() {
+        use crate::windows::WindowsState;
+
+        let state = WindowsState::default();
+        assert!(!state.take_skip_auto_merge("project-1"));
+        state.mark_skip_auto_merge("project-1");
+        assert!(state.take_skip_auto_merge("project-1"));
+        assert!(!state.take_skip_auto_merge("project-1"));
+        state.mark_skip_auto_merge("project-1");
+        state.forget("project-1");
+        assert!(!state.take_skip_auto_merge("project-1"));
+    }
+
+    #[test]
+    fn waking_successor_guard_tracks_nested_wakes() {
+        use super::SuccessorWakeGuard;
+        use crate::windows::WindowsState;
+
+        let state = WindowsState::default();
+        assert!(!state.is_waking_successor());
+        {
+            let _guard = SuccessorWakeGuard::new(&state);
+            assert!(state.is_waking_successor());
+            {
+                let _nested = SuccessorWakeGuard::new(&state);
+                assert!(state.is_waking_successor());
+            }
+            assert!(state.is_waking_successor());
+        }
+        assert!(!state.is_waking_successor());
     }
 }
