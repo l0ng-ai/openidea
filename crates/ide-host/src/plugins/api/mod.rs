@@ -4,6 +4,7 @@
 use super::http_secrets::{ResponseSecrets, percent_encode_form_value};
 use super::{CommitAnswer, CommitRequest, CommitSelection, PluginContextKey, PluginEvent, PluginEventSink};
 use ide_core::ipc_path::to_ipc;
+use ide_core::real_path::strip_real_prefix;
 use ide_core::{CancellationToken, TextEdit};
 use ide_extension::Capability;
 use ide_extension::Package;
@@ -4914,8 +4915,11 @@ impl HostApi for PluginApi {
 /// Approved write paths are already resolved. Refuse substitutions since approval.
 fn check_write_path(path: &Path) -> Result<(), HostError> {
     let parent = path.parent().ok_or_else(|| HostError::Invalid("no directory to put it in".into()))?;
-    let checked = ide_plugin::resolve_writable_in_root(parent, &to_ipc(path)).map_err(HostError::Invalid)?;
-    if checked != path {
+    // IPC slash conversion breaks Windows verbatim paths. Creating the parent after approval
+    // can also make canonicalization add a verbatim prefix. Every other component must match.
+    let native = path.to_str().ok_or_else(|| HostError::Invalid("invalid UTF-8 in write path".into()))?;
+    let checked = ide_plugin::resolve_writable_in_root(parent, native).map_err(HostError::Invalid)?;
+    if strip_real_prefix(&checked, path) != Some(Path::new("")) {
         return Err(HostError::Invalid(format!("{}: file path changed before writing", path.display())));
     }
     Ok(())
