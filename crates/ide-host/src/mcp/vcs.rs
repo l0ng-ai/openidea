@@ -410,8 +410,8 @@ fn set_log_filter() -> Tool {
             }
             call.project().sink.emit(ide_core::IdeEvent::VcsLogFilterChanged {
                 root: call.root().to_path_buf().into(),
-                branches,
-                repositories,
+                branches: branches.clone(),
+                repositories: repositories.clone(),
             });
             Output::json(json!({ "branches": branches, "repositories": repositories }))
         },
