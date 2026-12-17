@@ -222,6 +222,35 @@ fn configure_clangd_database(
     }
 }
 
+/// The libraries java-analyzer gets: Project Structure's, plus the `WEB-INF/lib` of each Web
+/// facet, or of the web folder holding `WEB-INF/web.xml` in a project that configures none. A
+/// build puts those JARs on the classpath and jdtls gets them as referenced libraries.
+fn java_analyzer_libraries(
+    root: &Path,
+    structure: &ide_core::settings::ProjectStructureSettings,
+) -> Vec<ide_core::settings::ProjectLibrary> {
+    let mut libraries = structure.libraries.clone();
+    let mut web: Vec<String> = structure.facets.iter().filter(|f| f.kind == "web").map(|f| f.web_dir()).collect();
+    if web.is_empty()
+        && let Some(dir) = ide_workspace::roots::eclipse::web_root(root)
+    {
+        web.push(dir);
+    }
+    let classes: Vec<String> = web
+        .iter()
+        .map(|dir| format!("{}/WEB-INF/lib", dir.trim_end_matches('/')))
+        .filter(|lib| root.join(lib).is_dir())
+        .collect();
+    if !classes.is_empty() {
+        libraries.push(ide_core::settings::ProjectLibrary {
+            name: "WEB-INF/lib".into(),
+            classes,
+            ..Default::default()
+        });
+    }
+    libraries
+}
+
 /// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
 fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
     let name = ide_tools::vue::SERVER;
@@ -500,7 +529,10 @@ impl Host {
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
-                ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &effective.project_structure.libraries);
+                if cfg.name == "java-analyzer" {
+                    let libraries = java_analyzer_libraries(root, &effective.project_structure);
+                    ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
+                }
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
@@ -5451,5 +5483,35 @@ mod framework_root_tests {
         assert_eq!(found, PathBuf::from("/side/app"));
         let loose = framework_root(Path::new("/p"), &roots, Path::new("/elsewhere/a.html"));
         assert_eq!(loose, PathBuf::from("/p"));
+    }
+}
+
+#[cfg(test)]
+mod java_analyzer_library_tests {
+    use ide_core::settings::{FacetConfig, ProjectLibrary, ProjectStructureSettings};
+
+    #[test]
+    fn java_analyzer_gets_the_web_inf_lib_jars_of_a_web_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("WebRoot/WEB-INF/lib")).unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/lib/hutool.jar"), "").unwrap();
+        let configured =
+            ProjectLibrary { name: "own".into(), classes: vec!["libs/a.jar".into()], ..Default::default() };
+        // No facet configured: the folder holding WEB-INF/web.xml.
+        let structure = ProjectStructureSettings { libraries: vec![configured.clone()], ..Default::default() };
+        let libraries = super::java_analyzer_libraries(root, &structure);
+        assert_eq!(libraries[0], configured);
+        assert_eq!(libraries[1].classes, ["WebRoot/WEB-INF/lib"]);
+        // A configured facet names the web folder.
+        std::fs::create_dir_all(root.join("site/WEB-INF/lib")).unwrap();
+        let facet =
+            FacetConfig { kind: "web".into(), module: ".".into(), web_root: "site".into(), ..Default::default() };
+        let structure = ProjectStructureSettings { facets: vec![facet], ..Default::default() };
+        assert_eq!(super::java_analyzer_libraries(root, &structure)[0].classes, ["site/WEB-INF/lib"]);
+        // Nothing to add without a WEB-INF/lib folder.
+        let plain = tempfile::tempdir().unwrap();
+        assert!(super::java_analyzer_libraries(plain.path(), &ProjectStructureSettings::default()).is_empty());
     }
 }
