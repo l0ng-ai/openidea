@@ -465,9 +465,9 @@ pub fn runtimes(jdks: &[Jdk]) -> Vec<serde_json::Value> {
             // Only the compact-profile containers m2e picks (#10686) get the full JDK 8;
             // modules with a regular `JavaSE-N` container keep their own runtime.
             if major == 8 {
-                entries.extend(COMPACT_PROFILES.map(|profile| {
-                    json!({ "name": profile, "path": j.home.to_string_lossy() })
-                }));
+                entries.extend(
+                    COMPACT_PROFILES.map(|profile| json!({ "name": profile, "path": j.home.to_string_lossy() })),
+                );
             }
             entries
         })
@@ -1383,12 +1383,8 @@ echo 'openjdk version 1.8'
         compact.sort_by(|a, b| a["name"].as_str().unwrap().cmp(b["name"].as_str().unwrap()));
         assert_eq!(
             compact,
-            [
-                "JavaSE/compact1-1.8",
-                "JavaSE/compact2-1.8",
-                "JavaSE/compact3-1.8",
-            ]
-            .map(|name| json!({ "name": name, "path": jdk8.home }))
+            ["JavaSE/compact1-1.8", "JavaSE/compact2-1.8", "JavaSE/compact3-1.8",]
+                .map(|name| json!({ "name": name, "path": jdk8.home }))
         );
 
         // Without a JDK 8 there is nothing to map the compact profiles to; no entry
