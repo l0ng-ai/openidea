@@ -134,6 +134,22 @@
   // IDE shortcuts (Save, Close, Find Action…) pressed while the page has focus:
   // the ones the page left alone go to the workbench. Editing keys stay here.
   const EDITING_KEYS = new Set(["a", "c", "v", "x", "z", "y"]);
+  const forwardKey = (e) => {
+    const { key, code, metaKey, ctrlKey, altKey, shiftKey, repeat } = e;
+    window.parent.postMessage({ tag: TAG, key: { key, code, metaKey, ctrlKey, altKey, shiftKey, repeat } }, "*");
+  };
+  // Switcher (Ctrl+Tab / Ctrl+Shift+Tab) must be prevented synchronously in capture phase
+  // so browser/WebKit Tab focus traversal or a page's plain-Tab handler cannot consume it.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.isComposing || !e.ctrlKey || e.metaKey || e.altKey || e.key !== "Tab") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      forwardKey(e);
+    },
+    true,
+  );
   window.addEventListener("keydown", (e) => {
     const fn = /^F\d{1,2}$/.test(e.key);
     const mod = (e.metaKey || e.ctrlKey || e.altKey) && !EDITING_KEYS.has(e.key.toLowerCase());
@@ -143,8 +159,7 @@
     // After every handler of the page has seen it.
     setTimeout(() => {
       if (e.defaultPrevented) return;
-      const { key, code, metaKey, ctrlKey, altKey, shiftKey, repeat } = e;
-      window.parent.postMessage({ tag: TAG, key: { key, code, metaKey, ctrlKey, altKey, shiftKey, repeat } }, "*");
+      forwardKey(e);
     }, 0);
   });
   window.addEventListener("message", (e) => {
