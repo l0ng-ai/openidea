@@ -51,6 +51,7 @@ function Chooser() {
     hint: s.udid,
     performOnSelect: true,
     run: () => selectIosSimulator(s.udid),
+    submenuIcon: "more",
     submenu: [
       booted(s)
         ? { label: tx("Shut Down"), disabled: !!busy, run: () => void shutDownIosSimulator(s) }
@@ -74,6 +75,7 @@ function Chooser() {
       hint: s.udid,
       performOnSelect: true,
       run: () => selectIosSimulator(s.udid),
+      submenuIcon: "more",
       submenu: [pinItem(s)],
     };
   };
@@ -83,6 +85,7 @@ function Chooser() {
     label: `${p.name} · ${p.runtime} · ${tx("Not connected")}`,
     verbatim: true,
     hint: p.udid,
+    submenuIcon: "more",
     submenu: [{ label: "Unpin", icon: "pin", run: () => togglePinnedIosSimulator(p) }],
   });
   const listed = new Map((list ?? []).map((s) => [s.udid, s]));
