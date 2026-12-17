@@ -7707,5 +7707,6 @@
   "1 run": "1 run",
   "{runCountDisplay} runs": "{runCountDisplay} runs",
   "Resize inspector": "Resize inspector",
+  "— none in {scopeLabel}": "— none in {scopeLabel}",
   "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server."
 }

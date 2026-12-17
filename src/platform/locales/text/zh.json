@@ -14345,6 +14345,7 @@
   "— no callers found": "— 未找到调用方",
   "— no subtypes found": "— 未找到子类型",
   "— no supertypes found": "— 未找到超类型",
+  "— none in {scopeLabel}": "— 在 {scopeLabel} 中无结果",
   "“{expression}” is not an address. Enter a pointer or an address, such as &buffer[0].": "“{expression}”不是地址。请输入指针或地址，例如 &buffer[0]。",
   "“{name}” can't be debugged": "无法调试“{name}”",
   "“{name}” can't be watched": "无法监视“{name}”",
