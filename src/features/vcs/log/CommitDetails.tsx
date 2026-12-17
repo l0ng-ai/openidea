@@ -1,3 +1,4 @@
+import { useFileColors } from "@/workbench/fileColors";
 import type { ChangedFile, Commit, LinkTarget, VcsKind } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -245,6 +246,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
 
   const groupByDirectory = useLogOptions((s) => s.groupByDirectory);
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const fileColors = useFileColors("navigation");
   const treeRef = useRef<TreeHandle>(null);
   const [diffToReveal, setDiffToReveal] = useState<{ key: string } | null>(null);
   const syncingDiff = useRef(false);
@@ -281,7 +283,9 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
   );
   const tree = useMemo(() => {
     const build = (files: readonly LogChange[]) =>
-      groupByDirectory ? buildFileTree(files, changeTreePath) : flatFileNodes(files, changeTreePath);
+      groupByDirectory
+        ? buildFileTree(files, changeTreePath, undefined, (f) => f.diff.path)
+        : flatFileNodes(files, changeTreePath);
     const parents = [...new Set(changes.flatMap((f) => (f.group ? [f.group] : [])))];
     if (!parents.length) return build(changes);
     // A merge with Show Changes to Parents (IDEA): its own changes, then a node per parent.
@@ -594,6 +598,13 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
             <Tree<FileTreeNode<LogChange>>
               handleRef={treeRef}
               roots={tree}
+              rowTint={(n) =>
+                n.file
+                  ? fileColors?.(n.file.diff.path)
+                  : n.directoryPath
+                    ? fileColors?.(n.directoryPath, true)
+                    : undefined
+              }
               getKey={(n) => n.key}
               getLabel={(n) => n.name}
               getChildren={(n) => (n.file ? undefined : n.children)}

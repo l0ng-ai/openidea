@@ -3,6 +3,7 @@
  * filters), an optional code preview and "Open in Find Tool Window", which moves
  * the found usages to the Find Usages tool window.
  */
+import { useFileColors } from "@/workbench/fileColors";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { create } from "zustand";
 import type { PanelImperativeHandle } from "react-resizable-panels";
@@ -137,6 +138,7 @@ export function UsagesPopup() {
 const ROW = 24;
 
 function UsagesPopupInner() {
+  const fileColors = useFileColors("navigation");
   const { anchor, symbol, groups, note, loading, scope } = useUsagesPopup();
   const preview = useUsagesPopupPreview((s) => s.preview);
   const rowHeight = useRowHeight(ROW);
@@ -580,6 +582,7 @@ function UsagesPopupInner() {
             >
               <List
                 items={items}
+                rowTint={(usage) => fileColors?.(usage.path)}
                 getKey={(u) =>
                   `${u.path}:${u.line}:${u.col}:${u.sourceLocation?.range.end.line ?? u.line}:${u.sourceLocation?.range.end.col ?? u.endCol}`
                 }

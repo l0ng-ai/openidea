@@ -10,6 +10,25 @@ describe("buildFileTree", () => {
     expect(dirKeys(tree)).toEqual(["d:docs/x/y", "d:src/app"]);
   });
 
+  it("retains the absolute package at the end of every compressed directory chain", () => {
+    const base = "/work/module/src/test/java/com/example";
+    const tree = buildFileTree(
+      ["service/base/orders/impl/Fixture.java", "service/orders/Contract.java", "application/Worker.java"],
+      (f) => "display-name/src/test/java/com/example/" + f,
+      undefined,
+      (f) => base + "/" + f,
+    );
+    expect(tree[0]!.directoryPath).toBe(base);
+    const [app, service] = tree[0]!.children;
+    expect(app!.directoryPath).toBe(base + "/application");
+    expect(service!.directoryPath).toBe(base + "/service");
+    expect(service!.children[0]).toMatchObject({
+      name: "base/orders/impl",
+      directoryPath: base + "/service/base/orders/impl",
+    });
+    expect(service!.children[1]!.directoryPath).toBe(base + "/service/orders");
+  });
+
   it("retains explicit empty directories and their entries for subtree operations", () => {
     const entries = [
       { path: "empty", dir: true },

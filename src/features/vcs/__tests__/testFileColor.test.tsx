@@ -24,6 +24,8 @@ const change = (relPath: string) => ({
 /** The tree row (`role=treeitem`) showing `name`. */
 const row = (name: string) => screen.getByText(name).closest('[role="treeitem"]') as HTMLElement;
 
+const tint = (name: string) => row(name).style.getPropertyValue("--row-tint");
+
 describe("test files in the changes tree (#931)", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -50,16 +52,27 @@ describe("test files in the changes tree (#931)", () => {
 
   it("tints files under a test root or named like a test, as IDEA's Tests scope does", () => {
     render(<ChangesTree mode="local" />);
-    expect(row("AppTest.java").className).toMatch(/testFile/);
-    expect(row("button.test.ts").className).toMatch(/testFile/);
-    expect(row("App.java").className).not.toMatch(/testFile/);
-    expect(row("button.ts").className).not.toMatch(/testFile/);
+    expect(tint("AppTest.java")).toBe("var(--file-color-green)");
+    expect(tint("button.test.ts")).toBe("var(--file-color-green)");
+    expect(tint("App.java")).toBe("");
+    expect(tint("button.ts")).toBe("");
+  });
+
+  it("updates when Tests has a custom color or file colors are disabled", () => {
+    render(<ChangesTree mode="commit" />);
+    const settings = (enabled: boolean) =>
+      ({ fileColors: { enabled, colors: [{ scope: "Tests", color: "violet" }] } }) as never;
+    act(() => useProject.setState({ settings: settings(true) }));
+    expect(tint("AppTest.java")).toBe("var(--file-color-violet)");
+    expect(tint("App.java")).toBe("");
+    act(() => useProject.setState({ settings: settings(false) }));
+    expect(tint("AppTest.java")).toBe("");
   });
 
   it("follows a folder being marked as test sources", () => {
     render(<ChangesTree mode="local" />);
-    expect(row("App.java").className).not.toMatch(/testFile/);
+    expect(tint("App.java")).toBe("");
     act(() => useProjectRoots.setState({ detected: [{ path: "src/main/java", kind: "test", detectedFrom: null }] }));
-    expect(row("App.java").className).toMatch(/testFile/);
+    expect(tint("App.java")).toBe("var(--file-color-green)");
   });
 });

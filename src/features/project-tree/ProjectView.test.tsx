@@ -256,6 +256,47 @@ describe("ProjectView", () => {
 
     const content = (tree: HTMLElement, path: string) => tree.querySelector(`[data-project-path="${path}"]`);
 
+    it.each([false, true])("tints test packages, source sets and classes (compact=%s)", async (compact) => {
+      const project = useProject.getState().project;
+      useProject.setState({ project: { root: ROOT, name: "acme" } as ProjectInfo });
+      const pkg = testSource + "/com/example/application";
+      const file = pkg + "/Fixture.java";
+      fs = new MemoryFs({ [file]: "x", [foo]: "x" }, ROOT);
+      setProjectFsForTests(fs, ROOT);
+      initProjectTree(ROOT, "acme");
+      setViewOption("compact", compact);
+      useProjectTree.setState({
+        expanded: new Set([
+          ROOT,
+          ROOT + "/src",
+          ROOT + "/src/main",
+          source,
+          ROOT + "/src/test",
+          testSource,
+          testSource + "/com",
+          testSource + "/com/example",
+          pkg,
+        ]),
+      });
+      const { tree, unmount } = setup();
+      const tint = (path: string) =>
+        content(tree, path)?.closest<HTMLElement>('[role="treeitem"]')?.style.getPropertyValue("--row-tint");
+      try {
+        await waitFor(() => expect(tint(file)).toBe("var(--file-color-green)"));
+        expect(tint(pkg)).toBe("var(--file-color-green)");
+        expect(tint(testSource)).toBe("var(--file-color-green)");
+        if (!compact) {
+          expect(tint(ROOT + "/src/test")).toBe("var(--file-color-green)");
+          expect(tint(testSource + "/com")).toBe("var(--file-color-green)");
+        }
+        expect(tint(ROOT + "/src")).toBe("");
+        expect(tint(foo)).toBe("");
+      } finally {
+        unmount();
+        useProject.setState({ project });
+      }
+    });
+
     it("shortens valid Java filenames in source roots and preserves the other row names", async () => {
       const { tree } = setup();
       await waitFor(() => {

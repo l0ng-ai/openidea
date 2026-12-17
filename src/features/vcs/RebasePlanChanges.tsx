@@ -45,7 +45,15 @@ export function RebasePlanChanges({ repo, selection }: { repo: string | null; se
   }, [repo, selection]);
 
   const tree = useMemo(
-    () => (Array.isArray(result) ? buildFileTree(toLogChanges(result, null, repo, true), (change) => change.path) : []),
+    () =>
+      Array.isArray(result)
+        ? buildFileTree(
+            toLogChanges(result, null, repo, true),
+            (change) => change.path,
+            undefined,
+            (change) => change.diff.path,
+          )
+        : [],
     [repo, result],
   );
   return (
