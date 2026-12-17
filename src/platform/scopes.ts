@@ -8,7 +8,7 @@
  * any folders in between. `file[module]:` also requires the file to be in a module of that name.
  */
 import { useMemo } from "react";
-import { normalizeFolder, type RootFolder } from "./languageSettings";
+import { normalizeFolder, rootFor, type RootFolder } from "./languageSettings";
 import { useProject } from "./project";
 import {
   inFileSet,
@@ -213,9 +213,17 @@ export function inScope(name: string, path: string, ctx: ScopeContext, dir = fal
     case "Project Files":
       return inFileSet("all", path, ctx.roots, scopeRelative(path, ctx));
     case "Production":
-      return inFileSet("production", path, ctx.roots, scopeRelative(path, ctx));
-    case "Tests":
-      return inFileSet("test", path, ctx.roots, scopeRelative(path, ctx));
+    case "Tests": {
+      const rel = scopeRelative(path, ctx);
+      // Gradle/Maven mark src/test/java and src/test/resources separately.
+      // Include their shared src/test directory, never src or the module.
+      if (dir && rel && /(^|\/)src\/test$/.test(rel) && !rootFor(ctx.roots, rel)) {
+        const children = ctx.roots.filter((r) => r.path.startsWith(rel + "/"));
+        if (children.length && children.every((r) => r.kind === "test" || r.kind === "testResources"))
+          return name === "Tests";
+      }
+      return inFileSet(name === "Tests" ? "test" : "production", path, ctx.roots, rel);
+    }
     case "Non-Project Files":
       return scopeRelative(path, ctx) === null && !ctx.ownFolders?.some((d) => path === d || path.startsWith(`${d}/`));
   }

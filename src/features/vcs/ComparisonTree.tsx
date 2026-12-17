@@ -1,3 +1,4 @@
+import { useFileColors } from "@/workbench/fileColors";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   HighlightedText,
@@ -122,6 +123,7 @@ export function ComparisonTree<F>({
     if (reveal) treeRef.current?.reveal(reveal.key);
   }, [reveal]);
   // The lead file, else the first file under the selected rows, else the tree's first file.
+  const fileColors = useFileColors("navigation");
   const pick = (): F | undefined => {
     const all = filesUnder(tree);
     return (current !== null && all.includes(current) ? current : undefined) ?? filesUnder(tree, selected)[0] ?? all[0];
@@ -148,6 +150,11 @@ export function ComparisonTree<F>({
       <Tree<FileTreeNode<F>>
         handleRef={treeRef}
         roots={tree}
+        rowTint={(n) => {
+          if (n.directoryPath) return fileColors?.(n.directoryPath, true);
+          const path = n.file && fileColors ? diffFor(n.file)?.path : undefined;
+          return path ? fileColors?.(path) : undefined;
+        }}
         getKey={(n) => n.key}
         getLabel={(n) => n.name}
         getChildren={(n) => (n.file ? undefined : n.children)}

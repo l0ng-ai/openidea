@@ -7,6 +7,8 @@ export interface FileTreeNode<F> {
   file: F | null;
   /** An explicit directory entry, including empty directories. */
   directory?: F;
+  /** Actual folder at the end of a compacted chain. Group headings have none. */
+  directoryPath?: string;
   children: FileTreeNode<F>[];
   /** Number of files below (1 for a file). */
   count: number;
@@ -16,11 +18,13 @@ export function buildFileTree<F>(
   files: readonly F[],
   relPath: (f: F) => string,
   isDirectory?: (f: F) => boolean,
+  absolutePath?: (f: F) => string,
 ): FileTreeNode<F>[] {
   interface Dir {
     dirs: Map<string, Dir>;
     files: { name: string; file: F; rel: string }[];
     entry?: F;
+    path?: string;
   }
   const root: Dir = { dirs: new Map(), files: [] };
   for (const f of files) {
@@ -28,15 +32,29 @@ export function buildFileTree<F>(
     const parts = rel.split("/").filter(Boolean);
     const name = parts.pop() ?? rel;
     let d = root;
+    const parents: Dir[] = [];
     for (const p of parts) {
       let next = d.dirs.get(p);
       if (!next) d.dirs.set(p, (next = { dirs: new Map(), files: [] }));
       d = next;
+      if (absolutePath) parents.push(d);
+    }
+    // Work back from the actual file, not the displayed path: multi-repo
+    // trees prepend a repository label and merge-parent trees prefix keys.
+    if (absolutePath && parents.length && !d.path) {
+      let path = absolutePath(f);
+      for (let i = parents.length - 1; i >= 0 && !parents[i]!.path; i--) {
+        const slash = path.lastIndexOf("/");
+        if (slash < 0) break;
+        path = path.slice(0, slash);
+        parents[i]!.path = path;
+      }
     }
     if (isDirectory?.(f)) {
       let sub = d.dirs.get(name);
       if (!sub) d.dirs.set(name, (sub = { dirs: new Map(), files: [] }));
       sub.entry = f;
+      sub.path = absolutePath?.(f);
     } else d.files.push({ name, file: f, rel });
   }
 
@@ -58,6 +76,7 @@ export function buildFileTree<F>(
         name: label,
         file: null,
         directory: cur.entry,
+        directoryPath: cur.path,
         children,
         count: children.reduce((n, c) => n + c.count, 0),
       });

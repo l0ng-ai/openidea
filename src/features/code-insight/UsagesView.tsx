@@ -2,6 +2,7 @@
  * "usages" tool window: Find Usages results grouped by file with line
  * previews, one tab per search (pinnable, as the Find tool window's tabs).
  */
+import { useFileColors } from "@/workbench/fileColors";
 import { openCodeLocation } from "@/editor/api";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
@@ -262,6 +263,7 @@ function openUsage(u: Usage, focus: boolean) {
 export function UsagesView() {
   const tx = useTx();
   const search = useUsages(activeUsageSearch);
+  const fileColors = useFileColors("navigation");
   const root = useProject((s) => s.project?.root ?? "");
   const [collapsed, setCollapsed] = useState<{ id: number | null; keys: ReadonlySet<string> }>({
     id: null,
@@ -447,6 +449,9 @@ export function UsagesView() {
             aria-label="Usages"
             handleRef={tree}
             roots={roots}
+            rowTint={(n) =>
+              n.kind === "summary" ? undefined : fileColors?.(n.kind === "file" ? n.group.path : n.usage.path)
+            }
             getKey={(n) => n.key}
             getLabel={(n) =>
               n.kind === "summary"

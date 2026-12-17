@@ -71,6 +71,7 @@ import { useCommit } from "../commitStore";
 import type { FileStatus } from "@/bindings";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { useVcs } from "../store";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
@@ -669,6 +670,26 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     screen.getByRole("button", { name: "Compare Previous File" }),
     screen.getByRole("button", { name: "Compare Next File" }),
   ];
+
+  it("uses the project test roots for the diff file chooser", async () => {
+    const { project } = useProject.getState();
+    const roots = useProjectRoots.getState();
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: [{ path: "b.ts", kind: "test", detectedFrom: null }] });
+    const view = render(<DiffEditor input={chained(0)} />);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "1/3 files" }));
+      const popup = await screen.findByRole("dialog", { name: "Changed files" });
+      const tint = (name: string) =>
+        within(popup).getByText(name).closest<HTMLElement>('[role="treeitem"]')!.style.getPropertyValue("--row-tint");
+      expect(tint("b.ts")).toBe("var(--file-color-green)");
+      expect(tint("c.ts")).toBe("");
+    } finally {
+      view.unmount();
+      useProjectRoots.setState(roots);
+      useProject.setState({ project });
+    }
+  });
 
   it("follows Next Difference in the toolbar and steps to the next file at once", async () => {
     render(<DiffEditor input={chained(1)} />);

@@ -126,6 +126,13 @@ describe("Show Usages popup", () => {
       }),
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
+    const tint = (file: string) =>
+      screen
+        .getAllByRole("option")
+        .find((row) => row.textContent?.includes(file))!
+        .style.getPropertyValue("--row-tint");
+    expect(tint("A.java")).toBe("");
+    expect(tint("ATest.java")).toBe("var(--file-color-green)");
     const calls = lspReferences.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Scope" }));
     fireEvent.click(screen.getByRole("option", { name: "Project Test Files" }));

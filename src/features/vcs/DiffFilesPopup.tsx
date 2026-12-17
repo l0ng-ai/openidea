@@ -5,6 +5,7 @@
  * By options, Expand All / Collapse All and speed search. Picking one shows it in place of the
  * current diff.
  */
+import { useFileColors } from "@/workbench/fileColors";
 import { useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import type { FileStatus } from "@/bindings";
@@ -120,6 +121,7 @@ export function DiffFilesPopup({
   onPick: (data: DiffData) => void;
   onClose: () => void;
 }) {
+  const fileColors = useFileColors("navigation");
   const root = useVcs((s) => s.root) ?? useProject.getState().project?.root ?? "";
   const repos = useVcs((s) => s.roots);
   const heads = useVcs((s) => s.heads);
@@ -203,6 +205,7 @@ export function DiffFilesPopup({
         className={styles.filesPopupTree}
         aria-label={tx("Changed files")}
         roots={roots}
+        rowTint={(n) => (n.type !== "group" && n.path ? fileColors?.(n.path, n.type === "dir") : undefined)}
         getKey={(n) => n.key}
         getLabel={nodeLabel}
         getChildren={(n) => (n.type === "file" ? undefined : n.children)}

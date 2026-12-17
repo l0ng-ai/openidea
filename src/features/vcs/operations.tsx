@@ -1305,7 +1305,13 @@ export function ChangesBetweenDialog({
   }, [fromRev, toRev, repo, root, scope, repositories, loads, refreshToken]);
   const files = useMemo(() => result?.repositories.flatMap((repo) => repo.files) ?? null, [result]);
   const tree = useMemo(() => {
-    if (!grouped) return buildFileTree(files ?? [], (f) => f.path);
+    if (!grouped)
+      return buildFileTree(
+        files ?? [],
+        (f) => f.path,
+        undefined,
+        (f) => repositoryPath(f.root, f.path),
+      );
     const results = result?.repositories ?? [];
     return (scope ? results : results.filter((r) => r.files.length)).map((r): FileTreeNode<ComparisonFile> => {
       const prefix = (nodes: FileTreeNode<ComparisonFile>[]): FileTreeNode<ComparisonFile>[] =>
@@ -1315,7 +1321,14 @@ export function ChangesBetweenDialog({
         name: repoName(r.root),
         file: null,
         count: r.files.length,
-        children: prefix(buildFileTree(r.files, (f) => f.path)),
+        children: prefix(
+          buildFileTree(
+            r.files,
+            (f) => f.path,
+            undefined,
+            (f) => repositoryPath(f.root, f.path),
+          ),
+        ),
       };
     });
   }, [files, result, grouped, scope]);

@@ -68,7 +68,17 @@ export function PushChanges({
   }, [repo, commits]);
 
   const tree = useMemo(
-    () => (!changes ? [] : byDirectory ? buildFileTree(changes, (f) => f.path) : flatFileNodes(changes, (f) => f.path)),
+    () =>
+      !changes
+        ? []
+        : byDirectory
+          ? buildFileTree(
+              changes,
+              (f) => f.path,
+              undefined,
+              (f) => f.diff.path,
+            )
+          : flatFileNodes(changes, (f) => f.path),
     [changes, byDirectory],
   );
   const toggleGrouping = () => {

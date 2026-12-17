@@ -891,3 +891,88 @@ test("Tab and Shift+Tab move between the Git Log panes without changing the sele
   await commits.press("Tab");
   await expect(files).toBeFocused();
 });
+for (const theme of ["light", "dark"] as const) {
+  test(`test package backgrounds match class rows in Project and Git Log (${theme})`, async ({ workbench: page }) => {
+    await page.setViewportSize({ width: theme === "light" ? 1320 : 1040, height: 940 });
+    await page.evaluate(async (theme) => {
+      const root = "/dev/acme-api";
+      const themes = "/src/workbench/theme.ts";
+      await (await import(themes)).setTheme(theme);
+      const options = "/src/features/vcs/logOptions.ts";
+      (await import(options)).setLogOptions({ groupByDirectory: true, showDetails: true, showBranches: false });
+      const base = "demo-service/src/test/java/com/example/demo";
+      const changes = [
+        "demo-service/src/main/java/com/example/demo/OrderService.java",
+        base + "/application/impl/RuleFixture.java",
+        base + "/application/RestScenario.java",
+        base + "/service/base/orders/impl/WorkStatus.java",
+        base + "/service/orders/RestContract.java",
+        "README.md",
+      ];
+      window.__ipc.handlers.vcs_commit_files = () => changes.map((path) => ({ path, oldPath: null, kind: "modified" }));
+      const roots = "/src/platform/projectRoots.ts";
+      (await import(roots)).useProjectRoots.setState({
+        root,
+        detected: [
+          { path: "demo-service/src/test/java", kind: "test", detectedFrom: null },
+          { path: "demo-service/src/main/java", kind: "source", detectedFrom: null },
+        ],
+      });
+      const fs = "/src/features/project-tree/fs.ts";
+      const { MemoryFs } = await import(fs);
+      const memory = new MemoryFs(Object.fromEntries(changes.map((path) => [root + "/" + path, "x"])), root);
+      window.__ipc.handlers.fs_read_dir = ({ path }) => memory.readDir(String(path));
+      const store = "/src/features/project-tree/store.ts";
+      const { initProjectTree, useProjectTree, setViewOption } = await import(store);
+      initProjectTree(root, "acme-api");
+      setViewOption("compact", true);
+      const expanded = new Set([root]);
+      for (const path of changes) {
+        let parent = root;
+        for (const part of path.split("/").slice(0, -1)) {
+          parent += "/" + part;
+          expanded.add(parent);
+        }
+      }
+      useProjectTree.setState({ expanded });
+    }, theme);
+    const project = page.getByRole("tree", { name: "Project", exact: true });
+    const projectRow = (name: string) =>
+      project.locator('[data-project-path$="' + name + '"]').locator('xpath=ancestor-or-self::*[@role="treeitem"][1]');
+    const pkg = projectRow("/test/java/com/example/demo");
+    await expect(pkg).toBeVisible();
+    const bg = (row: ReturnType<typeof projectRow>) =>
+      row.evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+    const green = await bg(projectRow("/RestContract.java"));
+    expect(green).not.toEqual("rgba(0, 0, 0, 0)");
+    for (const name of ["/com/example/demo/application", "/service", "/base/orders/impl", "/service/orders"])
+      expect(await bg(projectRow(name))).toBe(green);
+    expect(await bg(pkg)).toBe(green);
+    expect(await bg(projectRow("/OrderService.java"))).not.toBe(green);
+    await project.screenshot({ path: test.info().outputPath(`project-${theme}.png`), animations: "disabled" });
+    await page.evaluate(async () => {
+      const store = "/src/workbench/toolwindows/store.ts";
+      (await import(store)).setToolWindowSize("bottom", 800);
+    });
+    await page.getByRole("listbox", { name: "Commits" }).getByRole("option").nth(1).click();
+    const git = page.getByRole("tree", { name: "Changed files" });
+    await expect(git.getByText("RestContract.java", { exact: true })).toBeVisible();
+    const row = (name: string) =>
+      git.getByText(name, { exact: true }).locator('xpath=ancestor-or-self::*[@role="treeitem"][1]');
+    for (const name of [
+      "test/java/com/example/demo",
+      "application",
+      "impl",
+      "service",
+      "base/orders/impl",
+      "orders",
+      "RestContract.java",
+    ]) {
+      await expect(row(name)).toBeVisible();
+      expect(await bg(row(name))).toBe(green);
+    }
+    expect(await bg(row("OrderService.java"))).not.toBe(green);
+    expect(await bg(row("demo-service/src"))).not.toBe(green);
+    await git.screenshot({ path: test.info().outputPath(`git-${theme}.png`), animations: "disabled" });
+  });
+}
