@@ -916,6 +916,60 @@ describe("language modes", () => {
     ]);
   });
 
+  it("honours backslash escapes in properties keys and at the end of a value", async () => {
+    const support = await loadSupport(findLanguageDescription("Properties files", "/p/app.properties")!);
+    const source = [
+      // `Properties.store` escapes `:` and `=` in keys.
+      "http\\://example.com\\=1=home",
+      // An escaped backslash before the separator does not escape it.
+      "a\\\\=b",
+      // An escaped backslash ends the value; an odd one continues it.
+      "dir=C:\\\\",
+      "next=1",
+      "odd=a\\\\\\",
+      "  b",
+      "last=\\",
+      "  \\\\",
+      "z=2",
+      // An escaped `#` starts a key, not a comment; a comment never continues.
+      "\\#k=v",
+      "# note\\",
+      "y=3",
+    ].join("\n");
+    expect(highlightProperties(support!.language, source)).toEqual([
+      ["http\\://example.com\\=1", "keyword"],
+      ["=", "operator"],
+      ["home", "string"],
+      ["a\\\\", "keyword"],
+      ["=", "operator"],
+      ["b", "string"],
+      ["dir", "keyword"],
+      ["=", "operator"],
+      ["C:\\\\", "string"],
+      ["next", "keyword"],
+      ["=", "operator"],
+      ["1", "string"],
+      ["odd", "keyword"],
+      ["=", "operator"],
+      ["a\\\\\\", "string"],
+      ["  b", "string"],
+      ["last", "keyword"],
+      ["=", "operator"],
+      ["\\", "string"],
+      ["  \\\\", "string"],
+      ["z", "keyword"],
+      ["=", "operator"],
+      ["2", "string"],
+      ["\\#k", "keyword"],
+      ["=", "operator"],
+      ["v", "string"],
+      ["# note\\", "comment"],
+      ["y", "keyword"],
+      ["=", "operator"],
+      ["3", "string"],
+    ]);
+  });
+
   it("colours properties keys in ```ini and ```properties code blocks", async () => {
     await Promise.all(
       ["ini", "properties"].map(async (info) => {
