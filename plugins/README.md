@@ -127,6 +127,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `themes`            | `path` (theme JSON), `editor-scheme?`                                                                                                                                                                                                                                                                                                                                                      | no            |
 | `iconThemes`        | `id`, `label`, `path` (icon theme JSON, see §5)                                                                                                                                                                                                                                                                                                                                            | no            |
 | `languages`         | `path` (`languages/<id>.toml` format, see §6)                                                                                                                                                                                                                                                                                                                                              | no            |
+| `languageServers`   | a `[[language-servers]]` entry plus `languages` (1–64 ids it serves; API 1.24; §6.3) — a server for languages the plugin doesn't define, its `command` runs behind a `process:` grant, appended after the definition's own servers (same-name ones win)                                                                                                                                    | no            |
 | `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?` (API 1.4; §6.2)                                                                                                                                                                                                                                                                                                           | no            |
 | `runConfigurations` | `files`: marker files for the optional `run-configurations` export (API 1.4)                                                                                                                                                                                                                                                                                                               | yes           |
 | `javaAgents`        | `path` (a jar in the package), `args?`, `vmOptions?`, `jdk?`, `executor?` — a Java agent for Java run configurations, behind `java.agent` (API 1.10; `vmOptions`/`jdk` in 1.14; `executor` in 1.18; _Java agents_)                                                                                                                                                                         | no            |
@@ -445,6 +446,10 @@ built-in `generators/<id>.toml`, with an optional package SVG `icon` and
 `[[remote-fields]]` (choices from an HTTPS JSON endpoint, with offline `fallback`
 options). A program a generator runs derives a `process:<program>` capability and a
 remote field's host a `net:<host>` capability.
+
+`[[contributes.languageServers]]` (§6.3) gives a language the plugin doesn't
+define a server: one `[[language-servers]]` entry plus `languages`, the ids it
+serves. The entry's `command` derives a `process:<command>` capability.
 
 Declare `modeless = true` on a `[[contributes.dialogs]]` entry to keep the
 workbench interactive while the dialog is open, and to reveal it from a
@@ -4407,6 +4412,29 @@ test = true                  # results go to the test tree
 
 The configuration appears among the detected ones while `process:<command>` is
 granted, and starts the approved program.
+
+### 6.3 Language servers (API 1.24)
+
+A plugin that doesn't define a language can still give one a server: one
+`[[language-servers]]` entry (the same table as in a language definition, §6)
+plus `languages`, the ids it serves (1–64, lowercased and deduped):
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"     # needs process:gh-actions-ls
+languages = ["yaml"]          # ids of languages it serves
+args = ["--stdio"]
+root-markers = [".github"]
+```
+
+The server is appended after the definition's own ones; a definition server
+with the same name wins, so a plugin can't replace a built-in server. Until
+`process:<command>` is granted the server is left out, and with the grant it
+runs the approved file (a remote server pins the same file there). Disabling
+the plugin removes its servers; Settings › Language Servers can disable one
+by name like any other. A plugin can contribute the same server name only
+once.
 
 ## 7. Installing and developing
 
