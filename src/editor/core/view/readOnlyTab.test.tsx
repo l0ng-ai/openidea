@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { setLibraryRoots } from "@/editor/api";
+import { useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import { useDocMeta } from "../model/document";
 import { useTabs } from "../controller";
 import type { Tab } from "../model/tabs";
@@ -30,6 +31,7 @@ afterEach(() => {
   disposeRoots();
   useTabs.setState(original, true);
   useDocMeta.setState({}, true);
+  useLibrarySourceOrigins.setState({ byPath: {}, version: 0 });
 });
 
 describe("read-only badge on editor tabs", () => {
@@ -54,10 +56,38 @@ describe("read-only badge on editor tabs", () => {
     expect(locks[0]!.closest('[role="tab"]')?.textContent).toContain("A.class");
   });
 
-  it("shows library sources as .class in the tab", () => {
+  it("keeps attached Maven sources as .java in the tab, like IDEA", () => {
     disposeRoots = setLibraryRoots("test", [LIB]);
     const path = `${LIB}/x/A.java`;
     act(() => {
+      useTabs.setState({
+        layout: { kind: "pane", paneId: "p1" },
+        panes: { p1: { id: "p1", tabs: [tab("lib", path)], active: "lib", mru: ["lib"] } },
+        activePane: "p1",
+        closed: [],
+      });
+    });
+    render(<EditorAreaView />);
+    const label = screen.getAllByRole("tab")[0]!.textContent ?? "";
+    expect(label).toContain("A.java");
+    expect(label).not.toContain("A.class");
+  });
+
+  it("names only a decompiled library class .class in the tab", () => {
+    disposeRoots = setLibraryRoots("test", [LIB]);
+    const path = `${LIB}/x/A.java`;
+    act(() => {
+      useLibrarySourceOrigins.setState({
+        byPath: {
+          [path]: {
+            archive: "/m2/demo-1.0-sources.jar",
+            entry: "x/A.java",
+            binaryArchive: "/m2/demo-1.0.jar",
+            decompiled: true,
+          },
+        },
+        version: 0,
+      });
       useTabs.setState({
         layout: { kind: "pane", paneId: "p1" },
         panes: { p1: { id: "p1", tabs: [tab("lib", path)], active: "lib", mru: ["lib"] } },
