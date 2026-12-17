@@ -4401,7 +4401,9 @@ command?: string | null;
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
-attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[] } | 
+attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[]; 
+/**  What the plan works toward, when the agent states it (Codex's plan explanation). */
+explanation?: string | null } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */

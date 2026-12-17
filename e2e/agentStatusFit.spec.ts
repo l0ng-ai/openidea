@@ -57,6 +57,15 @@ async function openTask(page: Page) {
   }, task);
 }
 
+test("a changed-file row keeps the arrow cursor", async ({ workbench: page }) => {
+  await openTask(page);
+  const activity = page.locator("[data-testid='activity-bar']:visible");
+  await activity.getByRole("button", { name: /3 changed files/ }).click();
+  const row = activity.getByRole("button", { name: /a\.ts/ });
+  await expect(row).toBeVisible();
+  await expect(row).toHaveCSS("cursor", "default");
+});
+
 test("the session header and activity bar fit a narrow session instead of overflowing", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
   await openTask(page);

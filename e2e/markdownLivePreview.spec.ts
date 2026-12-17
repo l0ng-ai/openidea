@@ -192,3 +192,86 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   expect(rawSource).toContain("| Tables | In-place cells edited | GFM alignment |");
   expect(rawSource).toContain("| :--- | ---: | ---: |");
 });
+
+test("matches Preview Only typography and block styling in Live Preview", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const sample = [
+    "# `storage_bench` Workload & `Create Session`",
+    "",
+    "- **Author:** Alex Rivera (`alex@example.com`)",
+    "- **Code:** [`lib/blobfile`](https://example.com/blobfile) (commit `4f81dfeb`)",
+    "",
+    "> Blockquote comparing typography and spacing.",
+    "",
+    "| Metric | Value |",
+    "| :--- | ---: |",
+    "| **Latency** | `12.4 ms` |",
+    "",
+    "```ts",
+    "export const x = 1;",
+    "```",
+    "",
+  ].join("\n");
+
+  await page.evaluate(async (doc) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const apiModule = "/src/editor/api.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    const path = "/dev/acme-api/README.md";
+    docBackend().files.set(path, doc);
+    const ed = editorsFor(path)[0];
+    if (ed) {
+      ed.view.dispatch({
+        changes: { from: 0, to: ed.view.state.doc.length, insert: doc },
+        selection: { anchor: 0 },
+      });
+    }
+  }, sample);
+
+  const measure = async (rootSelector: string) =>
+    page.locator(rootSelector).evaluate((root) => {
+      const styleOf = (sel: string) => getComputedStyle(root.querySelector(sel)!);
+      const h1 = styleOf("h1");
+      const h1Code = styleOf("h1 code");
+      const strong = styleOf("li strong");
+      const code = styleOf("li code");
+      const link = styleOf("li a");
+      const list = styleOf("ul");
+      const items = [...root.querySelectorAll("ul > li")];
+      const itemPitch = Math.round(items[1]!.getBoundingClientRect().top - items[0]!.getBoundingClientRect().top);
+      const quote = styleOf("blockquote");
+      const th = styleOf("th");
+      const preCode = styleOf("pre code");
+      return {
+        h1: {
+          fontFamily: h1.fontFamily,
+          fontSize: h1.fontSize,
+          fontWeight: h1.fontWeight,
+          lineHeight: h1.lineHeight,
+          paddingBottom: h1.paddingBottom,
+        },
+        h1Code: { fontFamily: h1Code.fontFamily, fontSize: h1Code.fontSize, fontWeight: h1Code.fontWeight },
+        strong: { fontWeight: strong.fontWeight },
+        code: { fontFamily: code.fontFamily, fontSize: code.fontSize },
+        link: { textDecorationLine: link.textDecorationLine },
+        list: { paddingInlineStart: list.paddingInlineStart, itemPitch },
+        quote: { opacity: quote.opacity, paddingTop: quote.paddingTop, paddingBottom: quote.paddingBottom },
+        th: { fontSize: th.fontSize, fontWeight: th.fontWeight, paddingTop: th.paddingTop },
+        preCode: { fontSize: preCode.fontSize, lineHeight: preCode.lineHeight },
+      };
+    });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(page.getByRole("document", { name: "Markdown preview" }).locator("h1")).toBeVisible();
+  const previewMetrics = await measure('[role="document"][aria-label="Markdown preview"]');
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator("[data-markdown-rich-editor] h1")).toBeVisible();
+  const liveMetrics = await measure('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
+
+  expect(liveMetrics).toEqual(previewMetrics);
+  expect(liveMetrics.h1.fontWeight).toBe("700");
+  expect(liveMetrics.strong.fontWeight).toBe("700");
+  expect(liveMetrics.link.textDecorationLine).toBe("none");
+});

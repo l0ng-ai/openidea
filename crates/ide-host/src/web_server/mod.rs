@@ -943,7 +943,7 @@ fn login_page_response(password: bool) -> Response<Full<Bytes>> {
   h1 { margin: 0; font-size: 16px; font-weight: 600; }
   p { margin: 0; font-size: 13px; color: #9da0a8; }
   input { background: #1e1f22; border: 1px solid #4e5157; border-radius: 4px; color: #dfe1e5; padding: 8px 10px; font-size: 13px; }
-  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; cursor: pointer; }
+  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; }
   #err { color: #f75464; font-size: 12px; min-height: 16px; }
 </style>
 </head>
@@ -984,7 +984,7 @@ document.getElementById("f").addEventListener("submit", async (e) => {
   h1 { margin: 0; font-size: 16px; font-weight: 600; }
   p { margin: 0; font-size: 13px; color: #9da0a8; }
   input { background: #1e1f22; border: 1px solid #4e5157; border-radius: 4px; color: #dfe1e5; padding: 8px 10px; font-size: 13px; }
-  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; cursor: pointer; }
+  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; }
   #err { color: #f75464; font-size: 12px; min-height: 16px; }
 </style>
 </head>

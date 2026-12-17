@@ -212,7 +212,7 @@ export const ProcessRun = memo(function ProcessRun({
               onDiagramDrawn={onDiagramDrawn}
             />
           ) : entry.type === "plan" ? (
-            <PlanEntry key={index} items={entry.items} foldId={`plan:${index}`} />
+            <PlanEntry key={index} items={entry.items} explanation={entry.explanation} foldId={`plan:${index}`} />
           ) : null,
         )}
       </div>

@@ -206,7 +206,6 @@
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .memberMain:disabled {
@@ -412,7 +411,6 @@
   color: var(--fg-secondary);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .graphPost:hover,
 .disclosure:hover {
@@ -547,9 +545,6 @@
   padding-bottom: var(--space-1);
   font-weight: 600;
 }
-.workCard summary {
-  cursor: pointer;
-}
 .workCard small {
   font-weight: 400;
   color: var(--fg-muted);
@@ -563,7 +558,6 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  cursor: pointer;
 }
 .workRow {
   display: flex;

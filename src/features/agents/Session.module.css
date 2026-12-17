@@ -299,7 +299,6 @@
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
 }
 .turnRailTick:focus-visible {
   outline: 1px solid var(--focus-ring);
@@ -407,7 +406,6 @@
   font-size: var(--fs-small);
   line-height: 1.4;
   text-align: left;
-  cursor: pointer;
 }
 .turnOutlineItem:hover {
   background: var(--bg-tree-hover);
@@ -1283,6 +1281,13 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+.planGoal {
+  color: var(--fg);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .planItem {
   display: flex;
   align-items: flex-start;
@@ -1300,7 +1305,7 @@
   --icon-color: currentColor;
 }
 .planStepActive {
-  color: var(--accent);
+  color: var(--fg-secondary);
 }
 .planStepDone {
   color: var(--fg-muted);
@@ -2914,7 +2919,8 @@
   background: var(--bg-app);
   font-size: var(--fs-small);
 }
-.activityDrawer .planItem {
+.activityDrawer .planItem,
+.activityDrawer .planGoal {
   font-size: inherit;
 }
 .activityFileRow {
@@ -2940,7 +2946,6 @@
   color: var(--fg);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .activityFileActions {
   flex: none;
@@ -3156,7 +3161,6 @@
   text-align: left;
   white-space: pre;
   color: var(--fg-secondary);
-  cursor: pointer;
 }
 .previewLine:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
@@ -3229,7 +3233,6 @@
   border: 0;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .inlineDiffHunkBtn:hover,
 .inlineDiffHunkBtn:focus-visible {
@@ -3262,7 +3265,6 @@
   font-family: var(--agent-font-code, var(--font-mono));
   font-size: var(--agent-fs-small, var(--fs-small));
   text-align: left;
-  cursor: pointer;
 }
 .searchMatchRow:hover {
   background: var(--bg-tree-hover);
