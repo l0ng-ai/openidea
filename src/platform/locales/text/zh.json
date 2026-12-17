@@ -14508,5 +14508,6 @@
   "No runs yet": "暂无运行",
   "1 run": "1 次运行",
   "{runCountDisplay} runs": "{runCountDisplay} 次运行",
-  "Resize inspector": "调整检查器宽度"
+  "Resize inspector": "调整检查器宽度",
+  "Use small font for labels": "标签使用小字体"
 }

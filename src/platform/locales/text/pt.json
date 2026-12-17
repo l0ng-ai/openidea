@@ -6103,5 +6103,6 @@
   "Show Bytecode": "Mostrar bytecode",
   "Shows the javap output of the compiled class at the caret": "Mostra a saída do javap da classe compilada no cursor",
   "{name} is not compiled yet": "{name} ainda não foi compilada",
-  "{name} changed since it was compiled": "{name} mudou desde que foi compilada"
+  "{name} changed since it was compiled": "{name} mudou desde que foi compilada",
+  "Use small font for labels": "Usar fonte pequena para os rótulos"
 }
