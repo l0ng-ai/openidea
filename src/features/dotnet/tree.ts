@@ -160,10 +160,15 @@ export function dependencies(
     : [];
 }
 
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+/** Names as the project tree orders them: natural and case-insensitive, `App` before `app` on a tie. */
+const compareNames = (a: string, b: string) => collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * A solution's children (#7431): its solution folders as nested virtual folder nodes, each with
  * its projects and its solution items (files that open in the editor), then the projects that sit
- * outside every folder. A solution without folders lists its projects flat, as before.
+ * outside every folder. A solution without folders lists its projects flat, as before. Each level
+ * is sorted as in Rider's Solution Explorer, not in the solution file's order.
  */
 export function solutionChildren(
   solution: DotnetSolution,
@@ -204,7 +209,13 @@ export function solutionChildren(
     foldersByPath.get(pathId(folder.path))?.push(...folder.projects.map(leaf), ...folder.files.map(file));
   }
   for (const { node, projects } of counted.values()) if (projects.size) node.detail = projectCount(projects.size);
-  return [...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)];
+  // Rider's order on each level: solution folders, then projects, then solution items, each by name.
+  const folderNodes = new Set([...counted.values()].map(({ node }) => node));
+  const rank = (entry: ProjectViewRootEntry) => (folderNodes.has(entry) ? 0 : entry.file ? 2 : 1);
+  const sorted = (entries: ProjectViewRootEntry[]) =>
+    entries.sort((x, y) => rank(x) - rank(y) || compareNames(x.label, y.label));
+  for (const children of foldersByPath.values()) sorted(children);
+  return sorted([...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)]);
 }
 
 /**

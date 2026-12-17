@@ -257,6 +257,7 @@ describe("the .NET solution tree", () => {
       e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : e.path ? "dir" : "node"];
     const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
     expect(solution.children!.map(shape)).toEqual([
+      ["empty", []],
       [
         "src",
         [
@@ -264,11 +265,10 @@ describe("the .NET solution tree", () => {
           ["README.md", "file"],
         ],
       ],
-      ["empty", []],
       ["App", "dir"],
     ]);
     // As Rider: a badged folder icon, and the projects of the folder and its subfolders after its name.
-    const [src, empty] = solution.children!;
+    const [empty, src] = solution.children!;
     expect([src!.icon, src!.detail, src!.children![0]!.detail, empty!.detail]).toEqual([
       "project-solution-folder",
       "1 project",
@@ -276,6 +276,35 @@ describe("the .NET solution tree", () => {
       undefined,
     ]);
     expect(solution.detail).toBe("2 projects");
+  });
+
+  it("sorts folders, then projects, then files by name, as Rider, case breaking a tie", async () => {
+    indexed(["/repo/App.sln"]);
+    const paths = [
+      "/repo/web/web.csproj",
+      "/repo/Web/Web.csproj",
+      "/repo/App10/App10.csproj",
+      "/repo/api/api.csproj",
+      "/repo/App9/App9.csproj",
+    ];
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: paths.map((path) => project(path, path.split("/")[2]!)),
+      solutions: [
+        {
+          path: "/repo/App.sln",
+          projects: [...paths, "/repo/Lib/Lib.csproj"],
+          folders: [
+            { path: ["Zeta"], files: ["/repo/b.txt", "/repo/A.txt"], projects: ["/repo/Lib/Lib.csproj"] },
+            { path: ["alpha"], files: [], projects: [] },
+          ],
+        },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect(solution.children!.map((e) => e.label)).toEqual(["alpha", "Zeta", "api", "App9", "App10", "Web", "web"]);
+    expect(solution.children![1]!.children!.map((e) => e.label)).toEqual(["Lib", "A.txt", "b.txt"]);
   });
 
   it("lists a solution that only has folders", async () => {
