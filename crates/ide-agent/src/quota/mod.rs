@@ -34,12 +34,15 @@ impl Source {
         if spec.driver != Driver::Acp {
             return Some(Self::Native);
         }
-        if remote || (spec.source != AgentSource::Builtin && spec.base.is_none()) {
+        if remote || (spec.source == AgentSource::Custom && spec.base.is_none()) {
             return None;
         }
         match spec.base_id() {
-            "codex-acp" | "claude-acp" | "opencode" | "cursor" | "kimi" | "gemini" | "hermes" | "omp" | "jcode"
-            | "antigravity-acp" => Some(Self::Agent(Box::new(spec))),
+            "codex-acp" | "claude-acp" | "opencode" | "cursor" | "kimi" | "gemini" | "hermes" | "omp" | "jcode" => {
+                Some(Self::Agent(Box::new(spec)))
+            }
+            // Legacy ACP Registry builds shipped `agy_acp_server.par` (no `acp` subcommand or `usage`).
+            "antigravity-acp" if spec.args.iter().any(|a| a == "acp") => Some(Self::Agent(Box::new(spec))),
             _ => None,
         }
     }
@@ -57,6 +60,22 @@ impl Source {
                     "codex-acp" => account::codex(&env).await,
                     "claude-acp" => account::claude(&env).await,
                     "gemini" => account::gemini(&env).await,
+                    "antigravity-acp" => {
+                        let home = env.home()?;
+                        let run = |args: &[&str]| {
+                            let mut command = tokio::process::Command::new(&spec.command);
+                            command.envs(spec.env.iter().map(|(k, v)| (k, v))).current_dir(&home);
+                            command.args(args);
+                            output(command)
+                        };
+                        let bytes = match run(&["usage", "--json"]).await {
+                            Some(bytes) => bytes,
+                            // Antigravity CLIs before 1.5.22 lack the `usage` subcommand.
+                            None => run(&["-p", "/usage", "--output-format", "json"]).await?,
+                        };
+                        let data = serde_json::from_slice(&bytes).ok()?;
+                        parse::cli("antigravity-acp", &data, model)
+                    }
                     id => {
                         let mut command = tokio::process::Command::new(&spec.command);
                         command.envs(spec.env.iter().map(|(k, v)| (k, v))).current_dir(env.home()?);

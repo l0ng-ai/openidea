@@ -225,8 +225,16 @@ pub(super) fn cli(id: &str, data: &Value, model: Option<&str>) -> Option<Value> 
     match id {
         "antigravity-acp" if data["status"] == "SUCCESS" && data["command"]["name"] == "usage" => {
             for group in items(&data["command"]["data"]["groups"]) {
-                let name = group["name"].as_str().unwrap_or("Antigravity");
+                let raw = group["name"].as_str().unwrap_or("Antigravity").trim();
+                let name = raw
+                    .rsplit_once(' ')
+                    .filter(|(head, tail)| !head.is_empty() && tail.eq_ignore_ascii_case("models"))
+                    .map_or(raw, |(head, _)| head.trim_end());
+                let name = if name.is_empty() { "Antigravity" } else { name };
                 for w in items(&group["buckets"]) {
+                    if w["disabled"].as_bool() == Some(true) {
+                        continue;
+                    }
                     let window = match w["window"].as_str() {
                         Some("5h") => "five_hour",
                         Some("weekly") => "seven_day",
