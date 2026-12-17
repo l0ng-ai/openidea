@@ -667,6 +667,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      optimizePromptButton: bool(agents.optimizePromptButton, d.agents.optimizePromptButton),
       dictationButton: bool(agents.dictationButton, d.agents.dictationButton),
       readAloudVoice: str(agents.readAloudVoice, d.agents.readAloudVoice),
       readAloudSpeed: oneOf(
