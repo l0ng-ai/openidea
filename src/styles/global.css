@@ -141,6 +141,16 @@ button {
   cursor: default;
 }
 
+summary,
+[role="button"] {
+  cursor: default;
+}
+
+a[href],
+[role="link"] {
+  cursor: pointer;
+}
+
 input,
 textarea,
 select {

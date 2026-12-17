@@ -214,7 +214,6 @@
 }
 
 .scheduleRow {
-  cursor: pointer;
   transition: background var(--dur-fast) var(--ease);
 }
 
@@ -230,7 +229,6 @@
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .rowTitleButton:focus-visible {
@@ -356,7 +354,6 @@
 
 .tagButton {
   border: 0;
-  cursor: pointer;
   font: inherit;
   font-size: var(--fs-tiny);
   font-weight: 600;
@@ -1226,10 +1223,6 @@
   align-items: flex-start;
   gap: var(--space-2);
   padding: var(--space-3) 0;
-}
-
-.inspectorRunRow {
-  cursor: pointer;
 }
 
 .inspectorFooter {

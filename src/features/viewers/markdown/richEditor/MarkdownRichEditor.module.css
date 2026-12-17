@@ -61,7 +61,6 @@
   font-family: var(--font-ui);
   font-size: 12px;
   line-height: 1;
-  cursor: pointer;
   white-space: nowrap;
 }
 
@@ -146,7 +145,6 @@
   font-family: var(--font-ui);
   font-size: 12px;
   text-align: left;
-  cursor: pointer;
 }
 
 .dropdownItem:hover {
@@ -210,7 +208,6 @@
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
 }
 
 .popoverGhostBtn {
@@ -222,7 +219,6 @@
   color: var(--fg-secondary);
   font-family: var(--font-ui);
   font-size: 12px;
-  cursor: pointer;
 }
 
 .popoverGhostBtn:hover {
@@ -377,7 +373,6 @@
   accent-color: var(--accent);
   width: 14px;
   height: 14px;
-  cursor: pointer;
 }
 
 .prose ul[data-type="taskList"] li > div {
@@ -490,7 +485,6 @@
   color: var(--fg-secondary);
   font-family: var(--font-ui);
   font-size: 11px;
-  cursor: pointer;
 }
 
 .nodeActionBtn:hover {
@@ -609,7 +603,6 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  cursor: pointer;
 }
 
 .mathSourceButton:disabled {

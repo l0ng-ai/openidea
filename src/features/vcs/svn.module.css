@@ -109,7 +109,6 @@
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-control, 4px);
   font-size: var(--fs-ui);
-  cursor: pointer;
 }
 
 .eligibleRow:hover {
