@@ -11,7 +11,7 @@ import { docOf, lspRequest } from "./lsp";
 import { comparePos, rangeToOffsets } from "./positions";
 import { closePopup, openPopup, useLspPopup, type LspPopup } from "./popupStore";
 import { actionsForDiagnostic } from "./intentions";
-import { CSHARP_USING_FIX } from "./autoImport";
+import { CSHARP_USING_FIX, LOCALIZED_IMPORT_FIX } from "./autoImport";
 
 const WAIT_MS = 8000;
 const SETTLE_MS = 200;
@@ -19,7 +19,7 @@ const IMPORT_FIX = /^(?:(?:add|insert|update) (?:an? )?import\b|import\b|add .+ 
 const UNRESOLVED =
   /cannot find (?:name|namespace|type|value|function|macro|trait|module)|cannot be resolved|failed to resolve|unresolved (?:reference|name|type|symbol|import)|use of undeclared|undeclared (?:name|identifier)|undefined(?::| (?:name|variable))|not defined|unknown (?:identifier|symbol|type|name)|does not exist in (?:the )?current context|type or namespace name .+ could not be found/i;
 const UNRESOLVED_CODE =
-  /^(?:2304|2552|2503|reportUndefinedVariable|UNRESOLVED_REFERENCE|undeclared_var_use|E0405|E0412|E0422|E0425|E0432|E0433|CS0103|CS0246)$/;
+  /^(?:2304|2552|2503|reportUndefinedVariable|UNRESOLVED_REFERENCE|undeclared_var_use|E0405|E0412|E0422|E0425|E0432|E0433|CS0103|CS0246|unresolved-type|unresolved-name)$/;
 
 interface PastedRange {
   from: number;
@@ -48,7 +48,7 @@ export function pastedImport(actions: readonly CodeAction[]): CodeAction | null 
     (a) =>
       a.disabledReason == null &&
       (!a.kind || a.kind === "quickfix" || a.kind.startsWith("quickfix.")) &&
-      (IMPORT_FIX.test(a.title) || CSHARP_USING_FIX.test(a.title)) &&
+      (IMPORT_FIX.test(a.title) || CSHARP_USING_FIX.test(a.title) || LOCALIZED_IMPORT_FIX.test(a.title)) &&
       !/^import (?:all|missing)\b/i.test(a.title),
   );
   return imports.length === 1 ? imports[0]! : null;

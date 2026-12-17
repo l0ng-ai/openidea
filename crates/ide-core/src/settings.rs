@@ -1475,6 +1475,8 @@ pub struct AppearanceSettings {
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
     pub project_colors_in_toolbar: bool,
+    /// Spread the project colour across the toolbar instead of centring it on the project icon.
+    pub project_color_full_width: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
     pub dnd_with_alt_only: bool,
@@ -1658,6 +1660,7 @@ impl Default for AppearanceSettings {
             full_path_in_title: false,
             project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
+            project_color_full_width: false,
             project_color_strength: 22,
             dnd_with_alt_only: false,
             menu_icons: true,
@@ -1916,6 +1919,8 @@ impl Default for FileSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LanguagesSettings {
+    /// User-registered installations by SDK kind. JDK and Python keep their existing lists.
+    pub sdks: BTreeMap<String, Vec<String>>,
     /// Explicit plugin formatter, by language id. Empty entries use the normal formatter policy.
     pub plugin_formatters: BTreeMap<String, String>,
     pub python: PythonSettings,
@@ -1947,6 +1952,7 @@ pub struct LanguagesSettings {
 impl Default for LanguagesSettings {
     fn default() -> Self {
         Self {
+            sdks: BTreeMap::new(),
             plugin_formatters: BTreeMap::new(),
             python: PythonSettings::default(),
             node: NodeSettings::default(),

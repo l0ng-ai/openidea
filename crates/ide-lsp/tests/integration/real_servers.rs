@@ -781,6 +781,23 @@ async fn rust_analyzer_end_to_end() {
     let tokens = mgr.semantic_tokens(doc).await.unwrap().unwrap();
     assert!(!tokens.data.is_empty() && tokens.data.len() % 5 == 0);
 
+    // Undo the edit. Asked for deltas from then on (rust-analyzer answers the first after an
+    // edit in full, the next with edits), the tokens must match a fresh document's full answer.
+    mgr.did_change(
+        doc,
+        3,
+        &[AppliedChange { range: Range::new(insert_at, Pos::new(14, 0)), text: String::new() }],
+        &|| unreachable!(),
+    );
+    let updated = mgr.semantic_tokens(doc).await.unwrap().unwrap();
+    assert_eq!(mgr.semantic_tokens(doc).await.unwrap().unwrap().data, updated.data);
+    mgr.did_close(doc);
+    let fresh = DocId::next();
+    mgr.did_open(fresh, &main, &LanguageId::new("rust"), 1, MAIN_RS);
+    let full = mgr.semantic_tokens(fresh).await.unwrap().unwrap();
+    assert_eq!(updated.data, full.data);
+    assert_ne!(updated.data, tokens.data);
+
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
     assert_eq!(last_status(&events, "rust-analyzer").unwrap().0, ServerStatus::Stopped);
 }

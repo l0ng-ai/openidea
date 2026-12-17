@@ -235,6 +235,7 @@ export interface TerminalSettingsValid {
   rightClickPaste: boolean;
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
+  useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
@@ -481,6 +482,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     rightClickPaste: false,
     overrideIdeShortcuts: true,
     shellIntegration: true,
+    useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
     optionAsMeta: false,
@@ -764,6 +766,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     rightClickPaste: bool(v.rightClickPaste, d.rightClickPaste),
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
+    useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),

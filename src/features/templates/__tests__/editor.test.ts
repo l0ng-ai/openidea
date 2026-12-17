@@ -37,6 +37,7 @@ import {
   templateEditorExtension,
   templatesAt,
 } from "../editor";
+import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
@@ -258,6 +259,44 @@ describe("Tab expansion", () => {
     expect(expandLiveTemplateAtCaret(v)).toBe(true);
     await tick();
     expect(v.state.doc.toString()).toBe("x = 1\n# TODO: ");
+  });
+
+  it("expands $user$ from a home-style path with either separator", async () => {
+    expect(userNameFromPath("/Users/ann/proj")).toBe("ann");
+    expect(userNameFromPath("/home/ann/proj")).toBe("ann");
+    expect(userNameFromPath("C:\\Users\\ann\\proj")).toBe("ann");
+    expect(userNameFromPath("C:/Users/ann/proj")).toBe("ann");
+    expect(userNameFromPath("D:/app/proj")).toBe("");
+
+    const { project } = useProject.getState();
+    useProject.setState({ project: { root: "D:/app/proj" } as never });
+    const id = "test.user-macro";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "by",
+      description: "User",
+      body: "// by $user$",
+      contexts: ["typescript"],
+      variables: [{ name: "user", expression: "user()" }],
+    });
+    try {
+      // Outside a home folder the project path gives nothing, so the expression stays empty.
+      const v = await editor("typescript", "by");
+      expect(tab(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe("// by ");
+      v.destroy();
+
+      useProject.setState({ project: { root: "C:/Users/ann/proj" } as never });
+      const w = await editor("typescript", "by");
+      expect(tab(w)).toBe(true);
+      await tick();
+      expect(w.state.doc.toString()).toBe("// by ann");
+    } finally {
+      removeTemplate(id);
+      useProject.setState({ project });
+    }
   });
 
   it("expands postfix templates replacing the expression", async () => {

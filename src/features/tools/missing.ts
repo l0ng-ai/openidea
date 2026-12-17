@@ -11,7 +11,7 @@ import { expiredKey } from "./expired";
 import { VUE_LANGUAGE_SERVER } from "./serverChoice";
 import { jdkRequiredKey } from "./jdk";
 import { installTool, refreshTools, SETTINGS_PAGE_ID, toolByName, useTools } from "./store";
-import { tx } from "@/platform/i18n";
+import { tx, txTemplate } from "@/platform/i18n";
 
 export const missingKey = (name: string) => `lsp-missing-${name}`;
 
@@ -120,7 +120,7 @@ export function installServerReadyExpiry(): () => void {
 export function installServerWarningPrompts(): () => void {
   const prompted = new Set<string>();
   return onIdeEvent("languageServerWarning", (e) => {
-    const key = `lsp-warning-${e.name}-${e.installTool}`;
+    const key = e.installTool ? `lsp-warning-${e.name}-${e.installTool}` : `lsp-warning-${e.name}-${e.message}`;
     if (prompted.has(key)) return;
     prompted.add(key);
     void (async () => {
@@ -130,7 +130,7 @@ export function installServerWarningPrompts(): () => void {
         group: "lsp",
         level: "warning",
         title: e.name,
-        body: tx(e.message),
+        body: txTemplate(e.message),
         key,
         sticky: true,
         actions: [

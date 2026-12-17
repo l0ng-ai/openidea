@@ -2388,6 +2388,7 @@ export const commands = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 } | null>("remote_current"),
 	remoteDelete: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_delete", { connection, path })),
 	/**
@@ -2471,6 +2472,19 @@ export const commands = {
 	remoteTrustSet: (trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted, folder })),
 	/**  This machine's trust decision for the window's remote project (see [`Connection::authorize`]). */
 	remoteTrustStatus: () => typedError<TrustStatus, IdeError>(__TAURI_INVOKE("remote_trust_status")),
+	/**
+	 *  Updates `openidea-server` on the active P2P (`iroh://`) remote host, restarts the daemon, and
+	 *  waits until the upgraded server is ready to accept a P2P reconnect.
+	 * 
+	 *  Order of strategies:
+	 *  1. Release builds without a local/dogfood override ask the host to download and verify the
+	 *     signed release binary directly (`host_upgrade_release`), falling back to QUIC upload if the
+	 *     host cannot reach GitHub/CNB.
+	 *  2. Dogfood/local builds stream the desktop's staged binary over a dedicated QUIC bi-stream
+	 *     (`host_upgrade_begin`/`chunk`/`apply`).
+	 *  3. Older servers that predate P2P self-upgrade fall back to the host's linked SSH config.
+	 */
+	remoteUpgradeServer: (onProgress: Channel<RemoteProgress>) => typedError<RemoteUpgradeResult, IdeError>(__TAURI_INVOKE("remote_upgrade_server", { onProgress })),
 	remoteUploadInto: (connection: FsConnection, paths: IpcPath[], target: string, replace: boolean, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_upload_into", { connection, paths, target, replace, request })),
 	removeRecent: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remove_recent", { path })),
 	removeRecentProject: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remove_recent_project", { path })),
@@ -2712,6 +2726,26 @@ export const commands = {
 	channel?: string | null,
 	dartSdkVersion?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_flutter_at", { path })),
+	/**  Inspect a path chosen in the SDK dialog before applying settings. */
+	sdkInspect: (kind: SdkKind, path: string) => typedError<{
+	/**
+	 *  Executable (`python`, `node`, `pnpm`) or directory (Rust toolchain bin
+	 *  dir, GOROOT, TypeScript `lib` dir) that the setting stores.
+	 */
+	path: IpcPath,
+	/**  Display name, e.g. `Python 3.12 (.venv)` or `stable-aarch64-apple-darwin`. */
+	name: string,
+	version: string | null,
+	/**
+	 *  Where it was found: `venv` | `system` | `pyenv` | `conda` | `uv` | `nvm` |
+	 *  `rustup` | `bundled` | `workspace` | `path` …
+	 */
+	source: string,
+	/**  Environment / toolchain root (virtualenv dir, rustup toolchain dir, GOROOT). */
+	home: IpcPath | null,
+	/**  Rust standard library sources, Go default GOPATH. */
+	extra: IpcPath | null,
+} | null, IdeError>(__TAURI_INVOKE("sdk_inspect", { kind, path })),
 	/**
 	 *  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
 	 *  are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
@@ -6581,6 +6615,8 @@ export type AppearanceSettings_Deserialize = {
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
 	projectColorsInToolbar?: boolean,
+	/**  Spread the project colour across the toolbar instead of centring it on the project icon. */
+	projectColorFullWidth?: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength?: number,
 	dndWithAltOnly?: boolean,
@@ -6680,6 +6716,8 @@ export type AppearanceSettings_Serialize = {
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,
 	projectColorsInToolbar: boolean,
+	/**  Spread the project colour across the toolbar instead of centring it on the project icon. */
+	projectColorFullWidth: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength: number,
 	dndWithAltOnly: boolean,
@@ -14490,6 +14528,8 @@ export type LanguageServerSettings_Serialize = {
 export type LanguagesSettings = LanguagesSettings_Serialize | LanguagesSettings_Deserialize;
 
 export type LanguagesSettings_Deserialize = {
+	/**  User-registered installations by SDK kind. JDK and Python keep their existing lists. */
+	sdks?: { [key in string]: string[] },
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
@@ -14519,6 +14559,8 @@ export type LanguagesSettings_Deserialize = {
 };
 
 export type LanguagesSettings_Serialize = {
+	/**  User-registered installations by SDK kind. JDK and Python keep their existing lists. */
+	sdks: { [key in string]: string[] },
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters: { [key in string]: string },
 	python: PythonSettings,
@@ -18551,6 +18593,7 @@ export type RemoteProject_Deserialize = {
 	serverVersion: string,
 	os: string,
 	idlePolicy?: RemoteIdlePolicy | null,
+	serverMismatch?: RemoteServerMismatch_Deserialize | null,
 	/**  Commands routed to the server (the rest run locally). */
 	commands: string[],
 	project: ProjectInfo_Deserialize,
@@ -18564,6 +18607,7 @@ export type RemoteProject_Serialize = {
 	serverVersion: string,
 	os: string,
 	idlePolicy?: RemoteIdlePolicy | null,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 	/**  Commands routed to the server (the rest run locally). */
 	commands: string[],
 	project: ProjectInfo_Serialize,
@@ -18582,6 +18626,22 @@ export type RemoteRecent = {
 	openedAtMs: number | null,
 };
 
+export type RemoteServerMismatch = RemoteServerMismatch_Serialize | RemoteServerMismatch_Deserialize;
+
+export type RemoteServerMismatch_Deserialize = {
+	serverVersion: string,
+	appVersion: string,
+	serverBuild?: string | null,
+	expectedBuild?: string | null,
+};
+
+export type RemoteServerMismatch_Serialize = {
+	serverVersion: string,
+	appVersion: string,
+	serverBuild?: string | null,
+	expectedBuild?: string | null,
+};
+
 export type RemoteSession = RemoteSession_Serialize | RemoteSession_Deserialize;
 
 export type RemoteSession_Deserialize = {
@@ -18593,6 +18653,7 @@ export type RemoteSession_Deserialize = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Deserialize | null,
 };
 
 export type RemoteSession_Serialize = {
@@ -18604,6 +18665,7 @@ export type RemoteSession_Serialize = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 };
 
 export type RemoteSkillBrowseResult = {
@@ -18665,6 +18727,21 @@ export type RemoteTarget =
 { kind: "devContainer"; folder: string; config: string } | 
 /**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
 { kind: "iroh"; host: string };
+
+/**  How an active P2P host's `openidea-server` was updated. */
+export type RemoteUpgradeMethod = 
+/**  Downloaded and verified directly from GitHub/CNB releases on the remote host. */
+"release" | 
+/**  Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream. */
+"upload" | 
+/**  Installed and restarted in the background through the host's linked SSH configuration. */
+"ssh";
+
+export type RemoteUpgradeResult = {
+	version: string,
+	build: string,
+	method: RemoteUpgradeMethod,
+};
 
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */
@@ -21407,6 +21484,8 @@ export type TerminalOptions = {
 	rows: number,
 	/**  Make zsh / bash / fish report their working directory (OSC 7) at every prompt. */
 	shellIntegration?: boolean,
+	/**  Only interactive project shells opt into the selected local SDKs. */
+	useProjectSdks?: boolean,
 };
 
 /**  Live terminal session state for reattaching across window reconnects. */
@@ -21449,6 +21528,7 @@ export type TerminalSettings = {
 	rightClickPaste?: boolean,
 	overrideIdeShortcuts?: boolean,
 	shellIntegration?: boolean,
+	useProjectSdks?: boolean,
 	highlightHyperlinks?: boolean,
 	/**  Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it. */
 	runCommandsUsingIde?: boolean,

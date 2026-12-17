@@ -144,6 +144,13 @@ describe("paste import selection", () => {
     ).toEqual([inside, warning]);
   });
 
+  it("takes java-analyzer's unresolved symbols by code, whatever the UI language", () => {
+    const doc = Text.of(["@Slf4j", "class B {}"]);
+    const zh = diagnostic({ range: range(0, 1, 6), message: "无法解析符号 `Slf4j`", code: "unresolved-type" });
+    const en = diagnostic({ range: range(0, 1, 6), message: "Cannot resolve symbol `Slf4j`", code: "unresolved-name" });
+    expect(pastedDiagnostics(doc, [{ from: 0, to: 6 }], [zh, en])).toEqual([zh, en]);
+  });
+
   it.each([
     "Import 'ArrayList' (java.util)",
     'Add import from "react"',
@@ -153,6 +160,8 @@ describe("paste import selection", () => {
     "Add 'useState' to existing import declaration from 'react'",
     "using UnityEngine.SceneManagement;",
     "using static System.Math;",
+    "Import lombok.extern.slf4j.Slf4j",
+    "导入 lombok.extern.slf4j.Slf4j",
   ])("recognizes the import quick fix %s", (title) => {
     expect(pastedImport([action({ title }), action({ title: "Create class ArrayList" })])?.title).toBe(title);
   });

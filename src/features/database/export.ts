@@ -152,7 +152,7 @@ export function exportData(
     case "where":
       return sqlStatements(format, d, numeric);
     case "markdown": {
-      const cell = (v: Cell) => (v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+      const cell = (v: Cell) => (v ?? "").replace(/\|/g, "\\|").replace(/\r\n?|\n/g, " ");
       const t = laidOut(d, options);
       const width = t.head?.length ?? t.rows[0]?.length ?? 0;
       // A Markdown table always has a header row: blank when left out.

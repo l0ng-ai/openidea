@@ -15,6 +15,7 @@ import { pythonTargets } from "./pythonTargets";
 import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
+import { pytestSelection } from "./testing/pytest";
 import { frameworkFor } from "./testing";
 import { goTestParts } from "./goArguments";
 import { goBuildType } from "./goTypes";
@@ -271,7 +272,7 @@ function applyPytestTemplate(config: RunConfig): RunConfig {
   if (!type || !params) return config;
   const line = type.commandLine(params);
   if (!line) return config;
-  return { ...config, command: line.command, args: line.args };
+  return { ...config, command: line.command, args: line.args, params };
 }
 
 /**
@@ -374,6 +375,7 @@ export function testConfigFor(
       return derived(base, relPath, { args: [...base.args, file] });
     case "pytest":
     case "python":
+      return derived(base, relPath, pytestSelection(base, [file]));
     case "rspec":
       return derived(base, relPath, { args: [...base.args, file] });
     case "unittest":

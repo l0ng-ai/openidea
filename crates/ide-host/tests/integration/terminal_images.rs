@@ -24,6 +24,7 @@ async fn storage_requires_a_registered_terminal() {
                 cols: 80,
                 rows: 24,
                 shell_integration: false,
+                use_project_sdks: false,
             },
             ("main".into(), "main".into()),
             Arc::new(NullSink),

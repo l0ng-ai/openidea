@@ -17,6 +17,7 @@ fn options(root: &std::path::Path) -> ide_terminal::TerminalOptions {
         cols: 80,
         rows: 24,
         shell_integration: false,
+        use_project_sdks: false,
     }
 }
 

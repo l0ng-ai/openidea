@@ -37,6 +37,7 @@ fn terminal_activation_uses_the_resolved_default_shell() {
                     cols: 80,
                     rows: 24,
                     shell_integration: false,
+                    use_project_sdks: false,
                 },
                 ops::Channel::new(|_| {}),
             )
