@@ -11206,7 +11206,12 @@ export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "inv
 "unavailable" | "io" | "protocol" | "internal";
 
 /**  Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`). */
-export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | 
+/**
+ *  The OS keyboard layout or IME open state changed (API 1.25):
+ *  JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
+ */
+"input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**  A project was closed (or its window closed): the project root path. */
@@ -13557,6 +13562,16 @@ export type InlineCompletionSettings = {
 	onlyOnPause?: boolean,
 	pauseMs?: number,
 	disabledLanguages?: string[],
+};
+
+/**  OS input-method state delivered to `input-method-changed` subscribers (API 1.25). */
+export type InputMethodChangedEvent = {
+	/**  `CN` while a Chinese layout's IME is open, `EN` otherwise. */
+	language: string,
+	/**  Active keyboard layout, as 8 hex digits of its Win32 HKL value. */
+	hkl: string,
+	/**  Whether the IME is open. */
+	imeOpen: boolean,
 };
 
 /**  One installed keyboard layout, identified by the Win32 HKL pointer value. */
@@ -22881,7 +22896,9 @@ export type WindowTab_Serialize = {
 /**  A workbench event delivered to plugins. */
 export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "diffReviewAction"; value: DiffReviewEvent } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
-{ kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
+{ kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | 
+/**  The OS keyboard layout or IME open state changed (API 1.25). */
+{ kind: "inputMethodChanged"; value: InputMethodChangedEvent } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */
 { kind: "problemsChanged" } | 
 /**  A project closed (API 1.18); payload is the canonical absolute root path. */
