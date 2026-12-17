@@ -5,6 +5,7 @@ import { inForeground } from "@/editor/lsp/foreground";
 const calls: string[] = [];
 /** The editor at the caret (`null`: none, as for a search from outside an editor). */
 let caretView: import("@codemirror/view").EditorView | null = null;
+let caretPath = "/p/a.ts";
 const referenceResponse = vi.fn(
   async (): Promise<{ locations: (typeof loc)[]; incomplete: null; librariesSkipped?: boolean }> => ({
     locations: [loc],
@@ -28,7 +29,7 @@ vi.mock("@/platform/keymap", async (orig) => ({
 }));
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
-  caretContext: () => ({ doc: 1, path: "/p/a.ts", line: 0, col: 0, word: "used", view: caretView }),
+  caretContext: () => ({ doc: 1, path: caretPath, line: 0, col: 0, word: "used", view: caretView }),
   lspRequest: (request: () => unknown) => {
     request();
     return referenceResponse();
@@ -690,6 +691,32 @@ it("offers no libraries option while a search that can't be widened takes a whil
   expect(screen.queryByRole("option", { name: "Project and Libraries" })).toBeNull();
   await act(async () => finish({ locations: [at(1), at(2)], incomplete: null }));
   act(() => dismissUsagesPopup());
+});
+
+it("shows a library class's usages in Project and Libraries, and can leave the libraries while they are searched", async () => {
+  render(<UsagesPopup />);
+  const { markLibraryFile } = await import("@/editor/api");
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  const libraries = () => (lspReferences.mock.lastCall as unknown[])[5];
+  markLibraryFile("/lib/List.java");
+  caretPath = "/lib/List.java";
+  try {
+    referenceResponse.mockReturnValueOnce(new Promise(() => {}));
+    channels.length = 0;
+    await act(async () => void showUsagesPopup());
+    await vi.waitFor(() => expect(libraries()).toBe(true));
+    act(() => channels[0]!.onmessage({ locations: [at(1), at(2)], incomplete: null, librariesSearched: true }));
+    await act(() => new Promise((r) => setTimeout(r, 350)));
+    expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true, scope: "libraries" });
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2)], incomplete: null, librariesSkipped: true });
+    await act(async () => setUsagesPopupScope("project"));
+    await vi.waitFor(() => expect(useUsagesPopup.getState()).toMatchObject({ loading: false, scope: "project" }));
+    expect(libraries()).toBe(false);
+  } finally {
+    caretPath = "/p/a.ts";
+    act(() => dismissUsagesPopup());
+  }
 });
 
 it("searches Project Files, and Project and Libraries when invoked again", async () => {

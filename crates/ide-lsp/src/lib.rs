@@ -3292,7 +3292,8 @@ impl LspManager {
             .await;
             match r {
                 Ok(Some(r)) => {
-                    let locs = convert::goto_response(&self.conv(t.enc()), r);
+                    let mut locs = convert::goto_response(&self.conv(t.enc()), r);
+                    locs.iter_mut().for_each(|l| self.use_open_jdt_source(snap, l));
                     let locs = library_sources(snap, &self.project_root, pos, locs).await;
                     // Only explicit Go to Implementation: gutter markers ask for every line.
                     let locs = if method == "textDocument/implementation" && partial.is_some() {
@@ -3447,12 +3448,9 @@ impl LspManager {
                     Ok(rows
                         .into_iter()
                         .filter_map(|r| {
-                            conv.location(&r.location).map(|location| ClassifiedReference {
-                                location,
-                                kind: r.kind,
-                                access: r.access,
-                                text: r.text,
-                            })
+                            let mut location = conv.location(&r.location)?;
+                            self.use_open_jdt_source(snap, &mut location);
+                            Some(ClassifiedReference { location, kind: r.kind, access: r.access, text: r.text })
                         })
                         .collect::<Vec<_>>())
                 };
@@ -3473,6 +3471,7 @@ impl LspManager {
                                 classified: first.clone(),
                                 incomplete: None,
                                 libraries_skipped: false,
+                                libraries_searched: libraries,
                             });
                         }
                     };
@@ -3500,6 +3499,7 @@ impl LspManager {
                                 classified: found.clone(),
                                 incomplete: sources.incomplete,
                                 libraries_skipped: false,
+                                libraries_searched: true,
                             });
                         }
                         query(false).await?
@@ -3533,7 +3533,13 @@ impl LspManager {
                 let locations: Vec<Location> = classified.iter().map(|r| r.location.clone()).collect();
                 self.note_virtual(&t.server, locations.iter().map(|l| l.uri.as_deref()));
                 self.note_arduino_sources(&t.server, &locations);
-                Ok(References { locations, classified, incomplete: widened.incomplete, libraries_skipped })
+                Ok(References {
+                    locations,
+                    classified,
+                    incomplete: widened.incomplete,
+                    libraries_skipped,
+                    libraries_searched: !libraries_skipped,
+                })
             }
             .await;
             match classified {
@@ -3564,6 +3570,7 @@ impl LspManager {
                 // The Angular server searches the file's own project only: more open
                 // files don't widen it.
                 let angular = t.server.name == angular::SERVER;
+                let in_libraries = java && libraries && java_library_usages::supported(t);
                 let query = || async move {
                     let mut params = snap.pos_params(t, pos);
                     params["context"] = json!({ "includeDeclaration": include_declaration });
@@ -3583,7 +3590,11 @@ impl LspManager {
                         && !first.is_empty()
                     {
                         self.note_virtual(&t.server, first.iter().map(|l| l.uri.as_deref()));
-                        partial(References { locations: first.clone(), ..Default::default() });
+                        partial(References {
+                            locations: first.clone(),
+                            libraries_searched: in_libraries,
+                            ..Default::default()
+                        });
                     }
                 };
                 let mut result = if project_wide && !angular {
@@ -3594,17 +3605,13 @@ impl LspManager {
                         scope::Widened::only(first, empty, &t.server)
                     })
                 };
-                if java
-                    && libraries
-                    && java_library_usages::supported(t)
-                    && let Ok(found) = result
-                {
+                if in_libraries && let Ok(found) = result {
                     if single && partial.is_some() {
                         let mut first = found.first.clone();
                         first.extend(found.second.iter().flatten().cloned());
                         shown(&first);
                     }
-                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
+                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found, &shown).await;
                 }
                 (t, result)
             }
@@ -3630,7 +3637,10 @@ impl LspManager {
             match r {
                 Ok(w) => {
                     let acc = out.value.get_or_insert_with(References::default);
-                    acc.libraries_skipped |= java && !libraries && java_library_usages::supported(t);
+                    if java && java_library_usages::supported(t) {
+                        acc.libraries_skipped |= !libraries;
+                        acc.libraries_searched |= libraries;
+                    }
                     let mut locs: Vec<Location> = w.first.into_iter().chain(w.second.into_iter().flatten()).collect();
                     if t.server.name == angular::SERVER {
                         locs.retain(|l| !declarations.contains(l));
@@ -5410,6 +5420,29 @@ impl LspManager {
 
     /// Remembers which server returned virtual URIs, so their contents and
     /// requests inside them go back to it.
+    /// A library source that is open keeps its URI in jdtls' answers, which can come from another
+    /// project of the workspace: the declaration at the caret would be a jump to itself in a
+    /// second tab, and the file's own usages would be another file's.
+    fn use_open_jdt_source(&self, snap: &DocSnap, location: &mut Location) {
+        let Some(uri) = location.uri.as_deref().filter(|u| u.starts_with("jdt:") && *u != snap.uri.as_str()) else {
+            return;
+        };
+        let open = if virtual_doc::same_jdt_source(snap.uri.as_str(), uri) {
+            snap.uri.to_string()
+        } else {
+            let docs = self.docs.lock();
+            let mut same = docs.values().map(|d| d.uri.as_str()).filter(|u| virtual_doc::same_jdt_source(u, uri));
+            let Some(first) = same.next() else { return };
+            // The one it names comes first when several are open.
+            if first == uri || same.any(|u| u == uri) {
+                return;
+            }
+            first.to_owned()
+        };
+        location.path = PathBuf::from(&open).into();
+        location.uri = Some(open);
+    }
+
     fn note_virtual<'u>(&self, server: &Arc<Server>, uris: impl Iterator<Item = Option<&'u str>>) {
         let mut origins = None;
         for uri in uris.flatten() {
