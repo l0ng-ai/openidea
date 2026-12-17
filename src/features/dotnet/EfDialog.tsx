@@ -56,8 +56,6 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
     </>
   );
 
-  const hasContexts = request.contexts.length > 0;
-
   return (
     <Dialog
       open
@@ -111,25 +109,15 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
           <T>DbContext</T>,
           <>
             <div style={{ display: "flex", gap: "var(--space-1)", alignItems: "center" }}>
-              {hasContexts ? (
-                <Select
-                  aria-label="DbContext"
-                  value={s.context}
-                  options={[
-                    { value: "", label: tx("Default (single DbContext)") },
-                    ...request.contexts.map((c) => ({ value: c.fullName, label: c.safeName, verbatim: true })),
-                  ]}
-                  onChange={(context) => set({ context })}
-                />
-              ) : (
-                <Input
-                  mono
-                  aria-label="DbContext"
-                  value={s.context}
-                  placeholder={tx("Default (single DbContext)")}
-                  onChange={(e) => set({ context: e.target.value })}
-                />
-              )}
+              <Select
+                aria-label="DbContext"
+                value={s.context}
+                options={[
+                  { value: "", label: tx("Default (single DbContext)") },
+                  ...request.contexts.map((c) => ({ value: c.fullName, label: c.safeName, verbatim: true })),
+                ]}
+                onChange={(context) => set({ context })}
+              />
               <IconButton
                 icon="refresh"
                 aria-label={tx("Discover DbContexts")}
