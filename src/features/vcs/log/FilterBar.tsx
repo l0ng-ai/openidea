@@ -31,7 +31,7 @@ import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
 import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
-import { fetchLogUsers, knownLogUsers } from "./logUsers";
+import { fetchLogUsers, groupLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
 
 // --- filters ----------------------------------------------------------------
@@ -217,10 +217,12 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     // Listing every author of a large history takes seconds: open with the authors known so far
     // (loaded commits and earlier lists) and let only Select… wait for the full list.
     const fetching = Promise.all(roots.map((repo) => fetchLogUsers(repo)));
+    // Newest first, so each person shows as the identity they last committed with.
+    const loaded = [...commits]
+      .sort((a, b) => (b.timeMs ?? 0) - (a.timeMs ?? 0))
+      .map((c) => authorLabel(c.author, c.email));
     const authorsOf = (users: readonly (readonly string[])[]) =>
-      [...new Set(users.flat().concat(commits.map((c) => authorLabel(c.author, c.email))))].sort((a, b) =>
-        a.localeCompare(b),
-      );
+      groupLogUsers([...loaded, ...users.flat()]).map((g) => g.label);
     const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
     const recent: MenuItem[] = recentFilterValues("authors").map((authors) => ({
       verbatim: true,
@@ -616,6 +618,8 @@ export function graphOptionsMenu(o: LogOptions): MenuItem[] {
 export function viewOptionsMenu(o: LogOptions): MenuItem[] {
   return [
     { kind: "header", label: "Show" },
+    // IDEA offers Root Names only when the log shows several repositories.
+    ...(useVcs.getState().roots.length > 1 ? [toggle("Root Names", o, "showRootNames")] : []),
     toggle("Compact References View", o, "compactRefs"),
     toggle("Tag Names", o, "tagNames"),
     toggle("Long Edges", o, "longEdges"),

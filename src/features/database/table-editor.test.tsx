@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
-import { getAction, isActionEnabled } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled, registerAction } from "@/platform/actions";
 import { activate } from "./index";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
@@ -223,6 +223,137 @@ describe("table editor capabilities", () => {
     expect(screen.getByRole("textbox", { name: "Edit name" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add Row" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" })).toBeTruthy();
+  });
+
+  it("prefers Go to Column over a later File Structure override only in the table (#10270)", async () => {
+    const previous = useKeymap.getState().overrides;
+    const deactivate = activate();
+    const fileStructure = vi.fn();
+    const unregister = registerAction({ id: "navigate.fileStructure", title: "File Structure", run: fileStructure });
+    const uninstall = installKeyboardDispatcher();
+    try {
+      useKeymap.setState({ overrides: { "db.goToColumn": ["Meta+F12"], "navigate.fileStructure": ["Meta+F12"] } });
+      render(
+        <>
+          <TableEditor input={tableInput("source", "app", "users")} />
+          <button>Outside</button>
+        </>,
+      );
+      const shortcut = { key: "F12", code: "F12", metaKey: true };
+      const outside = screen.getByRole("button", { name: "Outside" });
+      act(() => outside.focus());
+      fireEvent.keyDown(outside, shortcut);
+      expect(fileStructure).toHaveBeenCalledTimes(1);
+
+      const grid = await screen.findByRole("grid");
+      act(() => grid.focus());
+      fireEvent.keyDown(grid, shortcut);
+      expect(fileStructure).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText("Search columns")).toBeTruthy();
+    } finally {
+      uninstall();
+      unregister();
+      deactivate();
+      useKeymap.setState({ overrides: previous });
+    }
+  });
+
+  it("focuses the WHERE and ORDER BY fields from actions and Escape returns to the grid (#10268)", async () => {
+    const uninstallFocus = installTableEditorFocus();
+    const deactivate = activate();
+    try {
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      const grid = await screen.findByRole("grid");
+      const where = screen.getByRole("textbox", { name: "WHERE filter" }) as HTMLInputElement;
+      const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
+      fireEvent.change(where, { target: { value: "name = 'Ann'", selectionStart: 0 } });
+      act(() => grid.focus());
+      expect(isActionEnabled(getAction("db.editFilterCriteria")!)).toBe(true);
+      expect(isActionEnabled(getAction("db.editOrdering")!)).toBe(true);
+
+      await act(() => executeAction("db.editFilterCriteria"));
+      expect(document.activeElement).toBe(where);
+      expect([where.selectionStart, where.selectionEnd]).toEqual([0, where.value.length]);
+      // An empty field opens its column list on focus: the first Escape closes it.
+      fireEvent.keyDown(where, { key: "Escape" });
+      if (document.activeElement === where) fireEvent.keyDown(where, { key: "Escape" });
+      expect(document.activeElement).toBe(grid);
+
+      act(() => grid.focus());
+      await act(() => executeAction("db.editOrdering"));
+      expect(document.activeElement).toBe(order);
+      fireEvent.keyDown(order, { key: "Escape" });
+      if (document.activeElement === order) fireEvent.keyDown(order, { key: "Escape" });
+      expect(document.activeElement).toBe(grid);
+    } finally {
+      deactivate();
+      uninstallFocus();
+    }
+  });
+
+  it("remembers a table's applied WHERE filters and ORDER BY expressions (#10269)", async () => {
+    localStorage.removeItem("openidea.database.filterHistory");
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+      const where = screen.getByRole("textbox", { name: "WHERE filter" }) as HTMLInputElement;
+      const order = screen.getByRole("textbox", { name: "ORDER BY" }) as HTMLInputElement;
+
+      const apply = (input: HTMLElement, value: string, caret: number) => {
+        fireEvent.change(input, { target: { value, selectionStart: caret } });
+        // A SQL completion popup takes the first Enter; close it like a user does before applying.
+        if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(input, { key: "Escape" });
+        fireEvent.keyDown(input, { key: "Enter" });
+      };
+      apply(where, "status = 'active'", 18);
+      apply(where, "id > 100", 8);
+
+      const whereHistory = screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement;
+      expect(whereHistory.disabled).toBe(false);
+      fireEvent.click(whereHistory);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id > 100", "status = 'active'"]);
+      fireEvent.click(screen.getByRole("option", { name: "id > 100" }));
+      expect(where.value).toBe("id > 100");
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+
+      fireEvent.keyDown(where, { key: "ArrowDown" });
+      expect(screen.getByRole("listbox", { name: "Filter History" })).toBeTruthy();
+      fireEvent.keyDown(where, { key: "Escape" });
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+
+      fireEvent.click(whereHistory);
+      fireEvent.click(screen.getAllByRole("button", { name: "Remove from History" })[0]!);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["status = 'active'"]);
+      fireEvent.click(screen.getByRole("button", { name: "Clear History" }));
+      expect(screen.queryByRole("listbox", { name: "Filter History" })).toBeNull();
+      expect(whereHistory.disabled).toBe(true);
+
+      apply(order, "id desc", 7);
+      const orderHistory = screen.getByRole("button", { name: "Order by History" });
+      fireEvent.click(orderHistory);
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["id desc"]);
+      fireEvent.click(screen.getByRole("option", { name: "id desc" }));
+      expect(order.value).toBe("id desc");
+
+      // The history is read from storage when the table mounts again.
+      view.unmount();
+      _resetTableViewStates();
+      await act(async () => {
+        view = render(<TableEditor input={tableInput("source", "app", "users")} />);
+      });
+      await screen.findByRole("grid");
+      expect((screen.getByRole("button", { name: "Order by History" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "Filter History" }) as HTMLButtonElement).disabled).toBe(true);
+      view.unmount();
+      _resetTableViewStates();
+    } finally {
+      localStorage.removeItem("openidea.database.filterHistory");
+    }
   });
 
   it("offers Submit and Revert to the keyboard while the grid has focus and edits are pending (#1549)", async () => {

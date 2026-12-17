@@ -46,6 +46,7 @@ pub mod endpoints;
 pub mod file_actions;
 pub mod host;
 pub mod hover;
+pub mod hover_append;
 pub mod indexing;
 pub mod inlay_hints;
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +61,30 @@ pub mod syntax_decorations;
 pub mod text;
 mod types;
 pub mod views;
+
+/// Native change review (API 1.24). Export a Guest with `change_review::export!`.
+#[cfg(target_arch = "wasm32")]
+pub mod change_review {
+    wit_bindgen::generate!({
+        world: "change-review",
+        path: "wit",
+        pub_export_macro: true,
+        default_bindings_module: "openidea_plugin::change_review",
+        with: {
+            "openidea:plugin/types@1.24.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.24.0": crate::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor@1.24.0": crate::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation@1.24.0": crate::bindings::openidea::plugin::invocation,
+            "openidea:plugin/views@1.24.0": crate::bindings::openidea::plugin::views,
+            "openidea:plugin/view-types@1.24.0": crate::views_bindings::openidea::plugin::view_types,
+            "openidea:plugin/change-review-types@1.24.0": generate,
+        },
+    });
+    pub use exports::openidea::plugin::change_review_provider::{
+        Error, Guest, GuestReviewView, Invocation, ReviewView,
+    };
+    pub use openidea::plugin::{change_review_types::*, change_review_views::open_diff};
+}
 
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
@@ -90,6 +115,19 @@ pub mod syntax_bindings {
         pub_export_macro: true,
         export_macro_name: "__export_syntax_world",
         default_bindings_module: "openidea_plugin::syntax_bindings",
+    });
+}
+
+/// The optional deferred mouse-hover export.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod hover_append_bindings {
+    wit_bindgen::generate!({
+        world: "hover-append-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_hover_append_world",
+        default_bindings_module: "openidea_plugin::hover_append_bindings",
     });
 }
 
@@ -356,7 +394,7 @@ pub mod project_view_bindings {
 }
 
 /// The plugin API version this SDK targets.
-pub const API_VERSION: &str = "1.22";
+pub const API_VERSION: &str = "1.24";
 
 /// A plugin. One instance lives as long as the plugin's Wasm instance (until
 /// it is disabled, crashes or is reclaimed when idle).
@@ -449,6 +487,9 @@ macro_rules! __optional_exports {
     };
     (diagnostics, $plugin:ty, $component:ident) => {
         $crate::__diagnostics_exports!($plugin, $component);
+    };
+    (hover_append, $plugin:ty, $component:ident) => {
+        $crate::__hover_append_exports!($plugin, $component);
     };
     (hover, $plugin:ty, $component:ident) => {
         $crate::__hover_exports!($plugin, $component);
@@ -887,6 +928,21 @@ macro_rules! __diagnostics_exports {
             }
         }
         $crate::diagnostics_bindings::__export_diagnostics_world!($component with_types_in $crate::diagnostics_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hover_append_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::hover_append_bindings::exports::openidea::plugin::hover_append_provider::Guest for $component {
+            fn append(
+                doc: $crate::hover_append_bindings::exports::openidea::plugin::hover_append_provider::Documentation,
+            ) -> ::core::option::Option<::std::string::String> {
+                $crate::__rt::hover_append::<$plugin>(doc)
+            }
+        }
+        $crate::hover_append_bindings::__export_hover_append_world!($component with_types_in $crate::hover_append_bindings);
     };
 }
 
@@ -1335,6 +1391,13 @@ pub mod __rt {
     ) -> Vec<b::diagnostics::Diagnostic> {
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.diagnostics(&doc)).iter().map(crate::host::__diagnostic_to).collect()
+    }
+
+    pub fn hover_append<T: Plugin + crate::hover_append::HoverAppendProvider + Default>(
+        doc: crate::hover_append_bindings::exports::openidea::plugin::hover_append_provider::Documentation,
+    ) -> Option<String> {
+        let doc = crate::hover_append::HoverDocumentation { language: doc.language, kind: doc.kind, value: doc.value };
+        with::<T, _>(|p| p.append_hover(&doc))
     }
 
     pub fn hover<T: Plugin + crate::hover::HoverProvider + Default>(

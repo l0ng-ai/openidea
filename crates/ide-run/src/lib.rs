@@ -22,6 +22,8 @@ pub mod scope;
 pub mod simulator;
 pub mod tomcat;
 mod utf8;
+#[cfg(windows)]
+mod windows_console;
 pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
@@ -33,6 +35,8 @@ pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_
 pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
 pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, StartOptions};
+#[cfg(windows)]
+pub use windows_console::run_interrupt_helper;
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -303,6 +307,11 @@ pub use external::{EXTERNAL_PREFIX, ExternalDetection, is_plugin_owned, set_exte
 /// interpreter, `PYTHONUNBUFFERED` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
     matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
+}
+
+/// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).
+pub fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    detect::hides_detected_kind(root, kind)
 }
 
 /// Detects configs from package.json scripts, Cargo.toml targets, build.gradle(.kts),

@@ -220,6 +220,68 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+for (const theme of ["light", "dark"] as const) {
+  test(`turns inline-code URLs into flat links with Copy Link Address (${theme})`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const url = "https://status.example.org/app";
+    const reply = await openReply(
+      page,
+      `Endpoints\n\n1. **Web Dashboard (\`${url}\`)** — not \`curl ${url}\` or \`https://<host>/api/{id}\`.`,
+      undefined,
+      theme,
+    );
+    const link = reply.getByRole("link", { name: url, exact: true });
+    await expect(link).toHaveAttribute("href", url);
+    await expect(link).toHaveAttribute("title", url);
+    await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(link.locator("code")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(link.locator("code")).toHaveCSS("box-shadow", "none");
+    await link.hover();
+    await expect(link).toHaveCSS("text-decoration-line", "underline");
+    await expect(link).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+
+    const plain = reply.locator("code").filter({ hasText: `curl ${url}` });
+    await expect(plain).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(reply.getByRole("link")).toHaveCount(1);
+
+    await link.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy Link Address" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+
+    await page.evaluate(() => {
+      const opened: string[] = [];
+      (window as unknown as { __opened: string[] }).__opened = opened;
+      window.open = ((u?: string | URL) => {
+        opened.push(String(u ?? ""));
+        return null;
+      }) as typeof window.open;
+    });
+    const box = (await link.boundingBox())!;
+    await page.mouse.move(box.x + 6, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 60, box.y + box.height / 2);
+    await page.mouse.up();
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([]);
+
+    await link.click();
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([url]);
+
+    // A non-collapsed selection outside the link must still allow clicking the link.
+    await reply
+      .locator("p")
+      .first()
+      .evaluate((p) => {
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection()!;
+        sel.removeAllRanges();
+        sel.addRange(range);
+      });
+    await link.dispatchEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([url, url]);
+  });
+}
+
 test("keeps icons with short references and wraps long labels in narrow tables", async ({ page }) => {
   const labels = ["#1234567", "#8869", "README.md", "docs/", "a1b2c3d"];
   const path = "src/features/agents/markdown/".repeat(3) + "renderer.ts";
@@ -468,8 +530,8 @@ test("keeps latest reply actions visible and quotes into the draft without shift
   await reply.hover();
   await expect(actions).toHaveCSS("opacity", "1");
   expect(await reply.boundingBox()).toEqual(before);
-  // Copy Markdown, Read Aloud, Quote Reply, Regenerate Response, Fork.
-  await expect(actions.getByRole("button")).toHaveCount(5);
+  // Copy Markdown, Read Aloud, Quote Reply, Regenerate Response, Fork, View Trace.
+  await expect(actions.getByRole("button")).toHaveCount(6);
   await page.mouse.move(0, 0);
   await expect(actions).toHaveCSS("opacity", "1");
   const userCopy = page.getByRole("button", { name: "Copy", exact: true });

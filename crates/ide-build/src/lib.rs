@@ -6,6 +6,8 @@
 //! Maven / Gradle in the background) cached for the project.
 
 pub mod android;
+pub mod android_attrs;
+pub mod android_resources;
 pub mod application_update;
 pub mod compile;
 pub mod gradle;
@@ -75,6 +77,7 @@ pub fn load(root: &Path, cache_dir: &Path, maven_repo: Option<PathBuf>) -> Build
         maven_repo,
         &ide_core::settings::MavenSettings::default(),
         &ide_core::settings::GradleSettings::default(),
+        &ide_core::settings::SbtSettings::default(),
     )
 }
 
@@ -85,22 +88,37 @@ pub fn load_linked(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
+    sbt_settings: &ide_core::settings::SbtSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None, |_| false)
+    load_linked_with_jdk(
+        root,
+        cache_dir,
+        maven_repo,
+        settings,
+        gradle_settings,
+        sbt_settings,
+        None,
+        &Default::default(),
+        |_| false,
+    )
 }
 
-/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
+/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles, and the Android
+/// build variants (`languages.android.buildVariants`) whose unit test tasks come first.
+#[allow(clippy::too_many_arguments)]
 pub fn load_linked_with_jdk(
     root: &Path,
     cache_dir: &Path,
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
+    sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
-    skip_maven_dir: impl Fn(&Path) -> bool,
+    android_variants: &std::collections::BTreeMap<String, String>,
+    skip_build_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
     let maven =
-        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, skip_maven_dir).map(|mut m| {
+        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, &skip_build_dir).map(|mut m| {
             // The user settings' profiles can be chosen too (`-P` applies to them as well).
             if let Some(settings_file) = maven::user_settings_file(root, settings) {
                 for p in maven::settings_profiles(&settings_file) {
@@ -114,14 +132,16 @@ pub fn load_linked_with_jdk(
             sync::apply_maven_cache(root, cache_dir, &mut m);
             m
         });
-    let gradle = gradle::load_linked(root, gradle_settings)
+    let gradle = gradle::load_linked_skipping(root, gradle_settings, skip_build_dir)
         .into_iter()
         .map(|mut g| {
-            sync::apply_gradle_cache(root, &gradle::cache_dir(cache_dir, &g.dir), &mut g);
+            let cache = gradle::cache_dir(cache_dir, &g.dir);
+            sync::apply_gradle_cache(root, &cache, &mut g);
+            android::add_unit_test_tasks(root, &mut g, &sync::reported_gradle_projects(&cache), android_variants);
             g
         })
         .collect();
-    let mut sbt: Vec<_> = sbt::load(root)
+    let mut sbt: Vec<_> = sbt::load_linked(root, sbt_settings)
         .into_iter()
         .map(|mut b| {
             sync::apply_sbt_cache(root, cache_dir, &mut b);
@@ -199,6 +219,17 @@ pub fn maven_external_roots(
     gradle::external_roots(root, owned.iter().map(String::as_str))
 }
 
+/// Linked sbt build folders outside `root` (builds linked from outside the project):
+/// extra content roots, as Gradle's and Maven's. Discovery without links only finds
+/// builds under `root`, so there are none then.
+pub fn sbt_external_roots(root: &Path, settings: &ide_core::settings::SbtSettings) -> Vec<PathBuf> {
+    let Some(linked) = &settings.linked_projects else {
+        return Vec::new();
+    };
+    let owned: Vec<String> = linked.iter().map(|dir| root.join(dir).to_string_lossy().into_owned()).collect();
+    gradle::external_roots(root, owned.iter().map(String::as_str))
+}
+
 /// Source, resource and build folders of the last Gradle sync, with the folder of the
 /// project reporting each; all absolute. Android modules give the folders of the build variant
 /// `variants` maps their Gradle path to (else their first `debug` one).
@@ -217,9 +248,26 @@ pub fn reported_gradle_projects(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<gradle::ReportedProject> {
+    reported_gradle_builds(root, cache_dir, settings).iter().flat_map(|b| b.projects.iter().cloned()).collect()
+}
+
+/// A linked Gradle build and the projects it reported at its last sync.
+pub struct ReportedBuild {
+    /// [`GradleModel::dir`].
+    pub dir: String,
+    pub projects: std::sync::Arc<Vec<gradle::ReportedProject>>,
+}
+
+/// [`reported_gradle_projects`] by linked build: two builds may each have an `:app`, and a
+/// project's folder may lie outside its build's.
+pub fn reported_gradle_builds(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<ReportedBuild> {
     gradle::linked_dirs_cached(root, settings)
-        .iter()
-        .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
+        .into_iter()
+        .map(|dir| ReportedBuild { projects: sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, &dir)), dir })
         .collect()
 }
 
@@ -264,10 +312,14 @@ pub fn android_modules(
     )
 }
 
-/// Source, resource and build folders of the last sbt sync of every build under `root`,
+/// Source, resource and build folders of the last sbt sync of every linked build,
 /// with the folder of the project reporting each; all absolute.
-pub fn sbt_source_roots(root: &Path, cache_dir: &Path) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = sbt::load(root)
+pub fn sbt_source_roots(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::SbtSettings,
+) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    let reported = sbt::load_linked(root, settings)
         .iter()
         .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
         .collect::<Vec<_>>();
@@ -468,6 +520,49 @@ mod tests {
     }
 
     #[test]
+    fn jvm_discovery_skips_nested_git_files_but_accepts_an_opened_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "lib", "wt1", "sub/wt2/app", "src"] {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+            std::fs::write(dir.join("settings.gradle"), "").unwrap();
+        }
+        for dir in ["wt1", "sub/wt2", "src"] {
+            std::fs::write(root.join(dir).join(".git"), "gitdir: ../.git/worktrees/topic").unwrap();
+        }
+        std::fs::create_dir(root.join("app/.git")).unwrap();
+        // A submodule's .git file points into `modules/`: it is part of the project.
+        std::fs::write(root.join("lib/.git"), "gitdir: ../.git/modules/lib").unwrap();
+        let model = load(root, &root.join("cache"), None);
+        let maven = model.maven.unwrap();
+        assert_eq!(maven.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["app/pom.xml", "lib/pom.xml"]);
+        assert_eq!(model.gradle.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["app", "lib"]);
+        assert_eq!(gradle::linked_dirs_cached(root, &Default::default()), ["app", "lib"]);
+        assert_eq!(maven::load(&root.join("wt1")).projects[0].pom, "pom.xml");
+        assert_eq!(gradle::build_dir(&root.join("wt1")), Some(root.join("wt1")));
+    }
+
+    #[test]
+    fn maven_root_keeps_its_module_beside_a_nested_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["wt1", "core"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+        }
+        std::fs::write(root.join("wt1/.git"), "gitdir: ../.git/worktrees/wt1").unwrap();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let model = maven::load(root);
+        assert_eq!(model.projects.len(), 1);
+        assert_eq!(model.projects[0].pom, "pom.xml");
+        std::fs::write(root.join("pom.xml"), "<project><modules><module>core</module></modules></project>").unwrap();
+        let model = maven::load(root);
+        assert_eq!(model.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["pom.xml", "core/pom.xml"]);
+    }
+
+    #[test]
     fn maven_discovery_can_be_disabled_without_losing_explicit_reactors() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -479,9 +574,17 @@ mod tests {
             serde_json::from_value(serde_json::json!({"autoDiscover": false})).unwrap();
         assert!(!maven::has_projects(root, &settings));
         let load = |settings: &ide_core::settings::MavenSettings| {
-            load_linked_with_jdk(root, &root.join("cache"), None, settings, &Default::default(), None, |_| {
-                panic!("automatic discovery is off")
-            })
+            load_linked_with_jdk(
+                root,
+                &root.join("cache"),
+                None,
+                settings,
+                &Default::default(),
+                &Default::default(),
+                None,
+                &Default::default(),
+                |_| panic!("automatic discovery is off"),
+            )
         };
         assert!(load(&settings).maven.is_none());
         std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
@@ -581,7 +684,8 @@ mod tests {
             user_settings: root.join("settings.xml").to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let load = || load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let load =
+            || load_linked(root, &cache, None, &settings, &Default::default(), &Default::default()).maven.unwrap();
         let flags =
             |m: &maven::MavenModel| m.profiles.iter().map(|p| (p.id.clone(), p.active_by_default)).collect::<Vec<_>>();
         let pair = |id: &str, on: bool| (id.to_owned(), on);
@@ -613,7 +717,10 @@ mod tests {
         let cache = root.join("cache");
         let settings = ide_core::settings::MavenSettings { active_profiles: "extra".into(), ..Default::default() };
         let modules = |settings: &ide_core::settings::MavenSettings| {
-            load_linked(root, &cache, None, settings, &Default::default()).maven.unwrap().projects[0].modules.clone()
+            load_linked(root, &cache, None, settings, &Default::default(), &Default::default()).maven.unwrap().projects
+                [0]
+            .modules
+            .clone()
         };
         assert!(modules(&Default::default()).is_empty());
         assert_eq!(modules(&settings), ["extra/pom.xml"]);
@@ -655,7 +762,7 @@ mod tests {
             user_settings: settings_xml.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let model = load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let model = load_linked(root, &cache, None, &settings, &Default::default(), &Default::default()).maven.unwrap();
         let flags: Vec<(&str, bool)> = model.profiles.iter().map(|p| (p.id.as_str(), p.active_by_default)).collect();
         assert!(
             flags.contains(&("test3", true)),

@@ -15,7 +15,7 @@ use ide_host::plugins::{
 use ide_plugin::Limits;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -36,41 +36,130 @@ const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
 const REMOTE_SYNC_DELAY: Duration = Duration::from_millis(800);
 
-/// Window label → its event channel.
-static SUBSCRIBERS: LazyLock<Mutex<HashMap<String, Channel<PluginEvent>>>> = LazyLock::new(Default::default);
+const MAX_PENDING_DIALOGS: usize = 32;
 
-fn deliver(client: Option<&str>, event: PluginEvent) {
-    let mut subs = SUBSCRIBERS.lock();
-    match client {
-        Some(label) => {
-            if let Some(ch) = subs.get(label)
-                && ch.send(event).is_err()
-            {
-                subs.remove(label);
-            }
-        }
-        None => subs.retain(|_, ch| ch.send(event.clone()).is_ok()),
+#[derive(Default)]
+struct Subscribers {
+    channels: BTreeMap<String, Channel<PluginEvent>>,
+    pending_dialogs: Vec<PluginEvent>,
+}
+
+impl Subscribers {
+    fn subscribe(&mut self, label: &str, channel: Channel<PluginEvent>) {
+        self.pending_dialogs.retain(|event| channel.send(event.clone()).is_err());
+        self.channels.insert(label.to_owned(), channel);
     }
+
+    /// Sends `event` to `client`, or without one to every window `allowed` accepts. A modeless
+    /// dialog revealed from a background event opens in one window: `preferred` (the last
+    /// focused) when it can take it, else the first that can; with none subscribed yet it
+    /// waits for the next window.
+    fn deliver(
+        &mut self,
+        client: Option<&str>,
+        event: PluginEvent,
+        allowed: &dyn Fn(&str) -> bool,
+        preferred: Option<&str>,
+    ) {
+        match client {
+            Some(label) => {
+                if !allowed(label) {
+                    return;
+                }
+                if let Some(channel) = self.channels.get(label)
+                    && channel.send(event).is_err()
+                {
+                    self.channels.remove(label);
+                }
+            }
+            // The host only allows a declared modeless dialog to be revealed without a window.
+            None if matches!(event, PluginEvent::RevealView { .. }) => {
+                let mut labels: Vec<String> = self.channels.keys().filter(|l| allowed(l)).cloned().collect();
+                if let Some(first) = preferred.and_then(|p| labels.iter().position(|l| l == p)) {
+                    labels[..=first].rotate_right(1);
+                }
+                let delivered = labels.into_iter().any(|label| {
+                    let sent = self.channels.get(&label).is_some_and(|ch| ch.send(event.clone()).is_ok());
+                    if !sent {
+                        self.channels.remove(&label);
+                    }
+                    sent
+                });
+                if !delivered
+                    && self.pending_dialogs.len() < MAX_PENDING_DIALOGS
+                    && !self.pending_dialogs.contains(&event)
+                {
+                    self.pending_dialogs.push(event);
+                }
+            }
+            None => self.channels.retain(|label, ch| !allowed(label) || ch.send(event.clone()).is_ok()),
+        }
+    }
+}
+
+static SUBSCRIBERS: LazyLock<Mutex<Subscribers>> = LazyLock::new(Default::default);
+
+fn window_project_scope(state: &AppState, window: &str) -> (Option<PathBuf>, Option<String>) {
+    let owner = AppState::owner_window(window);
+    if let Some(c) = state.remote_dev.get(owner) {
+        return (None, Some(c.project_key()));
+    }
+    if let Ok(p) = state.project(owner) {
+        let key = ide_host::plugins::local_project_key(&p.root);
+        return (Some(p.root.clone()), Some(key));
+    }
+    (None, None)
+}
+
+fn active_remote_project_keys(state: &AppState) -> std::collections::BTreeSet<String> {
+    state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect()
+}
+
+fn deliver_filtered(app: Option<&AppHandle>, client: Option<&str>, event: PluginEvent) {
+    let plugin_id = event.plugin_id().map(str::to_owned);
+    let state = app.and_then(|a| a.try_state::<AppState>());
+    let allowed = |label: &str| -> bool {
+        let (Some(pid), Some(state)) = (plugin_id.as_deref(), state.as_deref()) else {
+            return true;
+        };
+        let (_, project_key) = window_project_scope(state, label);
+        state.plugins.is_enabled_for_key(pid, project_key.as_deref())
+    };
+    let preferred = app.and_then(|a| a.try_state::<crate::windows::WindowsState>()).and_then(|w| w.last_focused());
+    SUBSCRIBERS.lock().deliver(client, event, &allowed, preferred.as_deref());
 }
 
 /// Delivers a plugin event to one window (remote windows: from their server).
 pub(crate) fn deliver_to(window: &str, event: PluginEvent) {
-    deliver(Some(window), event);
+    deliver_filtered(None, Some(window), event);
 }
 
-/// Re-syncs remote servers' plugins once plugin changes settle.
+/// Re-syncs remote servers' plugins once plugin changes settle, coalescing bursts so at most
+/// one sync runs at a time and any changes arriving mid-sync trigger one trailing pass.
 fn schedule_remote_sync(app: &AppHandle) {
-    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    PENDING.store(true, Ordering::Release);
+    if RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(REMOTE_SYNC_DELAY).await;
-        SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
-        let Some(state) = app.try_state::<crate::state::AppState>() else { return };
-        for (window, connection) in state.remote_dev.all() {
-            crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+        loop {
+            tokio::time::sleep(REMOTE_SYNC_DELAY).await;
+            PENDING.store(false, Ordering::Release);
+            if let Some(state) = app.try_state::<crate::state::AppState>() {
+                for (window, connection) in state.remote_dev.all() {
+                    crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+                }
+            }
+            if !PENDING.load(Ordering::Acquire) {
+                RUNNING.store(false, Ordering::Release);
+                if !PENDING.load(Ordering::Acquire) || RUNNING.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+            }
         }
     });
 }
@@ -101,7 +190,16 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
                 }
             }
         }
-        deliver(client, event);
+        // A local path can also exist on a remote server. Its windows get their own events via deliver_to.
+        if matches!(event, PluginEvent::LineMarkersChanged { .. }) {
+            if let Some(projects) = projects.upgrade() {
+                for window in projects.windows() {
+                    deliver_filtered(Some(&app), Some(&window), event.clone());
+                }
+            }
+            return;
+        }
+        deliver_filtered(Some(&app), client, event);
     };
     let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(sink), Limits::default())?);
     project_host.set_plugin_host(&host);
@@ -175,7 +273,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_subscribe(window: Window, on_event: Channel<PluginEvent>) {
-    SUBSCRIBERS.lock().insert(window.label().to_owned(), on_event);
+    SUBSCRIBERS.lock().subscribe(window.label(), on_event);
 }
 
 /// Installed and linked plugins plus the project plugins of this window's
@@ -186,15 +284,17 @@ pub fn plugin_subscribe(window: Window, on_event: Channel<PluginEvent>) {
 #[specta::specta]
 pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResult<PluginsSnapshot> {
     let host = state.plugins.clone();
-    let root = state.project(window.label()).ok().map(|p| p.root.clone());
+    let (dev_root, project_key) = window_project_scope(&state, window.label());
+    let remote_keys = active_remote_project_keys(&state);
     blocking(move || {
         // A window opened at startup would otherwise see no plugins and drop the selected theme.
         host.wait_initial_load(INITIAL_LOAD_WAIT);
         host.sync_links();
-        if let Some(root) = &root {
+        host.set_remote_projects(remote_keys);
+        if let Some(root) = &dev_root {
             host.sync_project(root);
         }
-        Ok(host.list(root.as_deref()))
+        Ok(host.list_for_scope(dev_root.as_deref(), project_key.as_deref()))
     })
     .await
 }
@@ -202,9 +302,45 @@ pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResul
 #[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> IdeResult<()> {
+pub async fn plugin_set_enabled(
+    window: Window,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> IdeResult<()> {
     let host = state.plugins.clone();
-    blocking(move || host.set_enabled(&id, enabled)).await
+    let (_, project_key) = window_project_scope(&state, window.label());
+    let remote_keys = active_remote_project_keys(&state);
+    blocking(move || {
+        host.set_remote_projects(remote_keys);
+        host.set_enabled_in_scope(&id, enabled, project_key.as_deref())
+    })
+    .await
+}
+
+/// Sets or clears a per-project enablement override for `id` in this window's project.
+/// When `only_this_project` is true, disables `id` globally and enables it exclusively for this project.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_set_project_enabled(
+    window: Window,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: Option<bool>,
+    only_this_project: bool,
+) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    let (_, project_key) = window_project_scope(&state, window.label());
+    let Some(project_key) = project_key else {
+        return Err(IdeError::invalid("per-project plugin enablement requires an open project"));
+    };
+    let remote_keys = active_remote_project_keys(&state);
+    blocking(move || {
+        host.set_remote_projects(remote_keys);
+        host.set_enabled_for_project(&id, &project_key, enabled, only_this_project)
+    })
+    .await
 }
 
 /// Validates the package in `path` for the install page (nothing is copied).
@@ -718,6 +854,7 @@ ide_command::desktop_domain!(
     plugin_set_capability,
     plugin_set_enabled,
     plugin_set_market_url,
+    plugin_set_project_enabled,
     plugin_set_secret,
     plugin_set_theme,
     plugin_set_theme_frame,
@@ -730,3 +867,81 @@ ide_command::desktop_domain!(
     plugin_web_read_file,
     plugin_web_save_file,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+
+    fn recording_channel() -> (Channel<PluginEvent>, Receiver<PluginEvent>) {
+        let (sender, receiver) = channel();
+        let ipc_channel = Channel::new(move |message| {
+            sender.send(message.deserialize().unwrap()).unwrap();
+            Ok(())
+        });
+        (ipc_channel, receiver)
+    }
+
+    fn reveal_dialog() -> PluginEvent {
+        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned() }
+    }
+
+    #[test]
+    fn queues_one_reveal_until_a_window_subscribes() {
+        let mut subscribers = Subscribers::default();
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
+        assert_eq!(second.try_iter().count(), 0);
+
+        subscribers.deliver(Some("second"), event.clone(), &|_| true, None);
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(first.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn background_reveal_reaches_one_live_window() {
+        let mut subscribers = Subscribers::default();
+        subscribers.subscribe("closed", Channel::new(|_| Err(tauri::Error::WebviewNotFound)));
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(second.try_iter().count(), 0);
+        assert!(!subscribers.channels.contains_key("closed"));
+        assert!(subscribers.pending_dialogs.is_empty());
+    }
+
+    #[test]
+    fn background_reveal_prefers_the_last_focused_window_that_has_the_plugin() {
+        let mut subscribers = Subscribers::default();
+        let (main_channel, main) = recording_channel();
+        subscribers.subscribe("main", main_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+        let (third_channel, third) = recording_channel();
+        subscribers.subscribe("third", third_channel);
+
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
+        assert_eq!(main.try_iter().count() + third.try_iter().count(), 0);
+
+        // The last focused window's project has the plugin disabled: the next window takes it.
+        subscribers.deliver(None, event.clone(), &|label| label != "second", Some("second"));
+        assert_eq!(main.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(second.try_iter().count() + third.try_iter().count(), 0);
+    }
+}

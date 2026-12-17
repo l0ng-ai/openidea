@@ -54,14 +54,58 @@ describe("caret mouse bindings", () => {
     const [caret, column] = styles(event({ clientX: 2 }));
     expect(column).toBeNull();
     expect(caret!.get(event({ clientX: 2 }), false, false).ranges.map((r) => r.head)).toEqual([0, 2]);
+    // Alt+Button1 now also matches the rectangular gesture, so the drag delegates to a
+    // rectangle instead of a caret range. Zero-width here: both points sit at column 2.
     const drag = caret!.get(event({ clientX: 8 }), false, false);
     expect(drag.ranges.map((r) => [r.anchor, r.head])).toEqual([
       [0, 0],
-      [2, 8],
+      [2, 2],
+      [8, 8],
     ]);
     view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(2)]) });
     const remove = styles(event({ clientX: 2 }))[0]!;
     expect(remove.get(event({ clientX: 2 }), false, false).ranges.map((r) => r.head)).toEqual([0]);
+  });
+
+  it("shared stroke keeps the rectangular drag reachable while carets are present", () => {
+    useKeymap.setState({ overrides: { "editor.addOrRemoveCaret": ["Alt+Button1"] } });
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(6)]) });
+    view.contentDOM.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 0, altKey: true }),
+    );
+    document.dispatchEvent(
+      new MouseEvent("mousemove", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 16 }),
+    );
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, buttons: 0, detail: 1, clientX: 16 }));
+    expect(view.state.selection.ranges.map((r) => [r.from, r.to])).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
+  });
+
+  it("double-click selects the word under the click with a new caret", () => {
+    const press = (detail: number) =>
+      view.contentDOM.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          altKey: true,
+          shiftKey: true,
+          clientX: 8,
+          detail,
+        }),
+      );
+    // The first click of the double-click adds an empty caret at the click position,
+    // inside "second" (6..12).
+    press(1);
+    expect(view.state.selection.ranges.map((r) => r.head)).toEqual([0, 8]);
+    // The second click selects the word with a new caret instead of removing that caret.
+    press(2);
+    expect(view.state.selection.ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [0, 0],
+      [6, 12],
+    ]);
   });
 
   it("honours removal and restores Alt-drag column selection", () => {
@@ -132,5 +176,138 @@ describe("rectangular mouse bindings", () => {
     useKeymap.setState({ overrides: { [id]: ["Alt+Button3", "Alt+Button4"] } });
     expect(styles(event({ button: 2 }))[1]).toBeNull();
     expect(styles(event({ button: 3 }))[1]).toBeNull();
+  });
+});
+
+describe("Mid-drag modifier change", () => {
+  const press = (x: number, init: MouseEventInit = {}) =>
+    view.contentDOM.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: x, ...init }),
+    );
+  const move = (x: number) =>
+    document.dispatchEvent(
+      new MouseEvent("mousemove", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: x }),
+    );
+  const release = (x: number) =>
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, buttons: 0, detail: 1, clientX: x }));
+  const selection = () => view.state.selection.ranges.map((r) => [r.anchor, r.head]);
+
+  beforeEach(() => {
+    // The plain-drag style hit-tests through `posAndSideAtCoords`.
+    vi.spyOn(view, "posAndSideAtCoords").mockImplementation((coords) => ({ pos: coords.x, assoc: 1 }));
+  });
+
+  it("switches a linear drag to a rectangle anchored at the press point", () => {
+    press(0); // line 1, column 0
+    move(3);
+    expect(selection()).toEqual([[0, 3]]); // linear while Alt is up
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    move(16); // line 3, column 3
+    release(16);
+    expect(selection()).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
+  });
+
+  it("switches a Multi-Caret drag to a rectangle when its extra modifier is released", () => {
+    press(0, { altKey: true, shiftKey: true }); // Alt+Shift+Button1: Multi-Caret, so the drag starts as carets
+    move(3);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", altKey: true, bubbles: true }));
+    move(16); // line 3, column 3
+    release(16);
+    expect(selection()).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
+  });
+
+  it("keeps carets placed before the drag when the Multi-Caret drag becomes a rectangle", () => {
+    view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(11)]),
+    });
+    press(6, { altKey: true, shiftKey: true }); // Alt+Shift+Button1 at "second": drag starts as carets
+    move(9);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", altKey: true, bubbles: true }));
+    move(16); // line 3, column 3
+    release(16);
+    const sel = selection();
+    // The dragged range became the rectangle (rows "seco" and "thir"); the two carets placed
+    // before the drag survived, and the dragged range was not left behind as a duplicate.
+    expect(sel).toHaveLength(4);
+    expect(sel).toContainEqual([0, 0]);
+    expect(sel).toContainEqual([11, 11]);
+    expect(sel).toContainEqual([6, 9]);
+    expect(sel).toContainEqual([13, 16]);
+  });
+
+  it.each([false, true])("returns to a linear drag on Alt release (Alt at press: %s)", (altKey) => {
+    press(0, { altKey });
+    move(16);
+    const alt = (down: boolean) =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent(down ? "keydown" : "keyup", { key: "Alt", altKey: down, bubbles: true }),
+      );
+    if (!altKey) alt(true);
+    expect(selection()).toHaveLength(3);
+    alt(false);
+    expect(selection()).toEqual([[0, 16]]);
+    alt(true);
+    expect(selection()).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
+    alt(false);
+    move(14);
+    release(14);
+    expect(selection()).toEqual([[0, 14]]);
+  });
+
+  it("leaves the text being dragged untouched when Alt is pressed to copy it", () => {
+    view.dispatch({ selection: EditorSelection.single(0, 5) });
+    document.getSelection()?.removeAllRanges();
+    press(0);
+    expect(selection()).toEqual([[0, 5]]);
+    view.contentDOM.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    release(0);
+    expect(selection()).toEqual([[0, 5]]);
+  });
+
+  it("keeps an Alt-first drag rectangular", () => {
+    press(0, { altKey: true });
+    move(16);
+    release(16);
+    expect(selection()).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
+  });
+
+  it("follows the keymap: a rebound modifier switches and the old one no longer does", () => {
+    useKeymap.setState({ overrides: { "editor.createRectangularSelectionOnMouseDrag": ["ctrl+button1"] } });
+    // Alt is no longer the rectangular modifier: pressing it mid-drag leaves the drag linear.
+    press(0);
+    move(3);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    move(16);
+    release(16);
+    expect(selection()).toEqual([[0, 16]]);
+    // Ctrl is: the same drag now switches to a rectangle anchored at the press point.
+    view.dispatch({ selection: EditorSelection.single(0) });
+    press(0);
+    move(3);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true }));
+    move(16);
+    release(16);
+    expect(selection()).toEqual([
+      [0, 3],
+      [6, 9],
+      [13, 16],
+    ]);
   });
 });

@@ -30,7 +30,8 @@ pub async fn term_spawn(
     on_output: Channel<String>,
 ) -> IdeResult<TerminalInfo> {
     apply_output_rate(host, window);
-    if !host.project(window).is_ok_and(|p| p.is_trusted()) {
+    let project = host.project(window).ok().filter(|p| p.is_trusted());
+    if project.is_none() {
         // Project terminal settings can otherwise start a command as soon as a tab restores.
         let global = host.global_settings.effective().terminal;
         options.shell = None;
@@ -40,12 +41,28 @@ pub async fn term_spawn(
     let (shell, args) = ide_terminal::resolve_shell(options.shell.as_deref(), &options.args);
     options.shell = Some(shell.clone());
     options.args = args;
-    // Python › "Activate virtualenv": typed into the same shell the PTY starts.
-    let activation = host
-        .project(window)
-        .ok()
-        .filter(|p| p.is_trusted())
-        .and_then(|p| ide_sdk::apply::terminal_activation(&p.root, &p.settings.effective(), &shell));
+    let (options, activation) = if let Some(project) = project {
+        let tools = ide_tools::tools_dir(&host.local_data_dir);
+        host.blocking(move || {
+            let settings = project.settings.effective();
+            if options.use_project_sdks {
+                ide_sdk::apply::apply_terminal_sdks(
+                    &project.root,
+                    &options.cwd,
+                    &tools,
+                    &settings,
+                    &shell,
+                    &mut options.env,
+                );
+            }
+            // Python activation is typed into the same shell the PTY starts.
+            let activation = ide_sdk::apply::terminal_activation(&project.root, &settings, &shell);
+            Ok((options, activation))
+        })
+        .await?
+    } else {
+        (options, None)
+    };
     let info = host.terminals.spawn(
         options,
         (host.terminal_key(window), host.owner_window(window).to_owned()),
@@ -105,7 +122,7 @@ pub async fn spawn_ssh(
     let out = feed.clone();
     let process = session
         .spawn(
-            &ssh_shell_command(cwd),
+            &ssh_shell_command(session_dir(cwd, &config)),
             Some(size),
             Box::new(move |chunk| match chunk {
                 ide_ssh::Output::Stdout(data) | ide_ssh::Output::Stderr(data) => out.output(data),
@@ -151,6 +168,11 @@ pub async fn spawn_ssh(
 /// The exec command of an SSH terminal: empty for the account's shell, or a `cd` into `cwd` that
 /// then replaces itself with the login shell. A `cd` that fails prints its error and leaves the
 /// shell in the home folder.
+/// An explicit folder (Start SSH Session in Directory) wins over the configuration's start directory.
+fn session_dir<'a>(cwd: Option<&'a str>, config: &'a ide_core::remote_settings::SshConfiguration) -> Option<&'a str> {
+    cwd.filter(|d| !d.trim().is_empty()).or(Some(config.start_directory.as_str()))
+}
+
 fn ssh_shell_command(cwd: Option<&str>) -> String {
     match cwd.map(str::trim).filter(|d| !d.is_empty()) {
         None => String::new(),
@@ -282,6 +304,19 @@ mod tests {
         let error = term_store_image(&host, id, vec![0; MAX_IMAGE_BYTES].into(), "image/png".into()).await.unwrap_err();
         assert_eq!(error.message, "terminal session not found");
         assert!(!host.data_dir.join("terminal-images").exists());
+    }
+
+    #[test]
+    fn an_ssh_session_starts_in_the_chosen_folder_then_the_configured_one() {
+        let config = ide_core::remote_settings::SshConfiguration {
+            start_directory: "/var/www/app".into(),
+            ..Default::default()
+        };
+        assert_eq!(ssh_shell_command(session_dir(None, &config)), "cd -- /var/www/app; exec \"${SHELL:-/bin/sh}\" -l");
+        assert_eq!(session_dir(Some("/srv/other"), &config), Some("/srv/other"));
+        assert_eq!(session_dir(Some(" "), &config), Some("/var/www/app"));
+        // No start directory: the login shell in the home directory, as before.
+        assert_eq!(ssh_shell_command(session_dir(None, &Default::default())), "");
     }
 }
 

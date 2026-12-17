@@ -271,10 +271,6 @@
 .hunkGutter {
   min-width: var(--h-row);
 }
-.host :global(.cm-openidea-withOverview .cm-gutters-after):has(> .hunkGutter) {
-  inset-inline-end: var(--space-3);
-  margin-inline-end: var(--space-3);
-}
 .hunkButtons {
   display: inline-flex;
   vertical-align: top;
@@ -313,7 +309,7 @@
   color: var(--fg);
 }
 .select {
-  height: var(--h-control-small);
+  height: var(--h-control);
   font-size: var(--fs-small);
 }
 .host :global(.cm-diffArrows) {
@@ -569,7 +565,6 @@
   font: inherit;
   font-size: var(--fs-small);
   border-radius: var(--radius-small);
-  cursor: pointer;
 }
 .filesCounter:hover,
 .filesCounter[aria-expanded="true"] {

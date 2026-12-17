@@ -5,13 +5,15 @@
  * Editor / Editor and Preview / Preview layouts around the text editor.
  */
 import { registerActions, type Action } from "@/platform/actions";
-import { call, commands, type FileProbe } from "@/platform/ipc";
-import { activeEditor } from "@/editor/api";
+import { getContext } from "@/platform/context";
+import { call, commands, isErrorKind, type FileProbe } from "@/platform/ipc";
+import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
 import {
+  provideMarkdownDraftEditor,
   registerEditorKind,
   registerExternalFileOpenHandler,
   registerFileEditorProvider,
@@ -32,6 +34,7 @@ import {
   isImagePath,
   isMarkdownPath,
   isMarkdownRevision,
+  isMdxPath,
   isRstPath,
   isSvgPath,
   wantsHexView,
@@ -108,7 +111,9 @@ function imageActions(): Action[] {
  * The tab whose layout an Editor Only / Editor and Preview / Preview Only action sets: the one its
  * tab button passes, else the focused editor's when it's a Markdown, reStructuredText or SVG file.
  */
-function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode: LayoutMode) => void } | null {
+function layoutTarget(
+  arg: unknown = getContext().markdownDraftTab,
+): { tabId: string; set: (tabId: string, mode: LayoutMode) => void } | null {
   if (typeof arg === "string") {
     const set = svgModes.useModes.getState().byTab[arg]
       ? svgModes.set
@@ -127,6 +132,21 @@ function layoutTarget(arg: unknown): { tabId: string; set: (tabId: string, mode:
   return null;
 }
 
+function markdownLiveTarget(arg: unknown = getContext().markdownDraftTab): string | null {
+  if (typeof arg === "string") {
+    if (svgModes.useModes.getState().byTab[arg] || rstModes.useModes.getState().byTab[arg]) return null;
+    for (const ed of useEditorRegistry.getState().editors) {
+      if (ed.tabId === arg && isMdxPath(ed.ctx.path)) return null;
+    }
+    return arg;
+  }
+  const editor = activeEditor();
+  const path = editor?.ctx.path ?? "";
+  if (!editor?.tabId || isMdxPath(path)) return null;
+  if (isMarkdownPath(path) || useMarkdownModes.getState().byTab[editor.tabId]) return editor.tabId;
+  return null;
+}
+
 function markdownActions(): Action[] {
   const mode = (id: string, title: string, m: LayoutMode, icon: string): Action => ({
     id,
@@ -134,7 +154,7 @@ function markdownActions(): Action[] {
     category: "Markdown",
     icon,
     keywords: ["markdown", "svg", "preview", "layout"],
-    when: "textEditorActive",
+    when: "textEditorActive || markdownDraftTab",
     enabled: ({ arg }) => !!layoutTarget(arg),
     run: ({ arg }) => {
       const target = layoutTarget(arg);
@@ -144,6 +164,19 @@ function markdownActions(): Action[] {
   return [
     mode("markdown.editorOnly", "Editor Only", "editor", "editor-only"),
     mode("markdown.editorAndPreview", "Editor and Preview", "split", "editor-preview"),
+    {
+      id: "markdown.livePreview",
+      title: "Live Preview",
+      category: "Markdown",
+      icon: "live-preview",
+      keywords: ["markdown", "live", "preview", "wysiwyg", "layout"],
+      when: "textEditorActive || markdownDraftTab",
+      enabled: ({ arg }) => !!markdownLiveTarget(arg),
+      run: ({ arg }) => {
+        const tabId = markdownLiveTarget(arg);
+        if (tabId) setMarkdownMode(tabId, "live");
+      },
+    },
     mode("markdown.previewOnly", "Preview Only", "preview", "preview-only"),
     {
       id: EXTRACT_IMAGES,
@@ -221,8 +254,12 @@ export function activate(): () => void {
       id: "viewers.hex",
       order: 50,
       resolve: async (path) => {
-        const found = await probe(path);
-        return wantsHexView(found) ? binaryInput(path, found) : null;
+        // A file that doesn't exist yet (one a template is about to create) isn't binary.
+        const found = await probe(path).catch((e: unknown) => {
+          if (isErrorKind(e, "notFound")) return null;
+          throw e;
+        });
+        return found && wantsHexView(found) ? binaryInput(path, found) : null;
       },
     }),
     registerTextEditorWrapper({
@@ -238,6 +275,9 @@ export function activate(): () => void {
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
+    provideMarkdownDraftEditor(
+      lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),
+    ),
     registerTextEditorWrapper({
       id: "viewers.svg",
       fallback: true,

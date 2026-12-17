@@ -1,15 +1,89 @@
 /** Settings › Editor › Postfix Completion. */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import clsx from "clsx";
-import { Checkbox, T } from "@/ui";
+import { Checkbox, IconButton, Input, T } from "@/ui";
 import { listNavigate } from "@/ui/List";
-import { expandTemplate } from "../live/model";
-import { POSTFIX_GROUPS, POSTFIX_TEMPLATES, type PostfixTemplate } from "../postfix/model";
-import { setPostfixTemplateEnabled, updatePostfixSettings, usePostfixSettings } from "../postfix/store";
+import { bodyVariables, expandTemplate, type TemplateVariable } from "../live/model";
+import {
+  POSTFIX_GROUPS,
+  POSTFIX_TEMPLATES,
+  customPostfixTemplate,
+  isPostfixKey,
+  type CustomPostfixTemplate,
+  type PostfixTemplate,
+} from "../postfix/model";
+import {
+  removeCustomPostfixTemplate,
+  saveCustomPostfixTemplate,
+  setPostfixTemplateEnabled,
+  updatePostfixSettings,
+  usePostfixSettings,
+} from "../postfix/store";
+import { TemplateFunctionsHint, TemplateVariablesTable } from "./TemplateVariables";
 import styles from "./Settings.module.css";
 import { tx } from "@/platform/i18n";
 
+/** Variables a postfix template gets without declaring them. */
+const PREDEFINED = new Set(["EXPR"]);
+
 const EXAMPLE_EXPRESSION = "expr";
+
+function CustomPostfixEditor({ template: t }: { template: CustomPostfixTemplate }) {
+  const bodyId = useId();
+  const update = (patch: Partial<CustomPostfixTemplate>) => saveCustomPostfixTemplate({ ...t, ...patch });
+  const vars = bodyVariables(t.body)
+    .filter((name) => !PREDEFINED.has(name))
+    .map((name) => t.variables?.find((v) => v.name === name) ?? { name });
+  const setVar = (name: string, patch: Partial<TemplateVariable>) =>
+    update({ variables: vars.map((v) => (v.name === name ? { ...v, ...patch } : v)) });
+  return (
+    <section className={styles.postfixEditor} aria-label={tx("Edit postfix template")}>
+      <label className={styles.row}>
+        <span className={styles.label}>
+          <T>Key</T>
+        </span>
+        <Input
+          className={styles.grow}
+          mono
+          value={t.key}
+          invalid={!isPostfixKey(t.key)}
+          onChange={(e) => update({ key: e.target.value.trim() })}
+        />
+      </label>
+      <label className={styles.row}>
+        <span className={styles.label}>
+          <T>Description</T>
+        </span>
+        <Input
+          className={styles.grow}
+          value={t.description}
+          onChange={(e) => update({ description: e.target.value })}
+        />
+      </label>
+      <label htmlFor={bodyId}>
+        <T>Template text</T>
+      </label>
+      <textarea
+        id={bodyId}
+        className={styles.body}
+        value={t.body}
+        spellCheck={false}
+        onChange={(e) => update({ body: e.target.value })}
+      />
+      <div className={styles.hint}>
+        <code>$EXPR$</code> <T>the expression before the dot,</T> <code>$END$</code> <T>caret,</T> <code>$NAME$</code>{" "}
+        <T>other variables (repeated ones are linked).</T>
+      </div>
+      <Checkbox
+        checked={!!t.statement}
+        onChange={(statement) => update({ statement })}
+        label="Only for an expression at the start of a statement"
+      />
+      <TemplateVariablesTable variables={vars} onChange={setVar} />
+      {vars.length > 0 && <TemplateFunctionsHint />}
+    </section>
+  );
+}
 
 function PostfixPreview({ template }: { template: PostfixTemplate }) {
   const preview = expandTemplate(template, {
@@ -48,13 +122,29 @@ export function PostfixPage() {
   const disabled = useMemo(() => new Set(settings.disabled), [settings.disabled]);
   const [group, setGroup] = useState(POSTFIX_GROUPS[0]!.id);
   const [selections, setSelections] = useState<Record<string, string>>({});
-  const list = POSTFIX_TEMPLATES.filter((t) => t.id.startsWith(`${group}.`));
+  const customOfGroup = settings.custom.filter((t) => t.group === group);
+  const list = [
+    ...POSTFIX_TEMPLATES.filter((t) => t.id.startsWith(`${group}.`)),
+    ...customOfGroup.map(customPostfixTemplate),
+  ];
   const selectedIndex = Math.max(
     0,
     list.findIndex((t) => t.id === selections[group]),
   );
   const selected = list[selectedIndex];
+  const selectedCustom = customOfGroup.find((t) => t.id === selected?.id);
   const select = (id: string) => setSelections((current) => ({ ...current, [group]: id }));
+  const add = () => {
+    const id = `custom.${group}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    saveCustomPostfixTemplate({ id, group, key: "key", description: "", body: "$EXPR$$END$" });
+    select(id);
+  };
+  const remove = () => {
+    if (!selectedCustom) return;
+    const next = list[selectedIndex + 1] ?? list[selectedIndex - 1];
+    removeCustomPostfixTemplate(selectedCustom.id);
+    if (next) select(next.id);
+  };
   const revealSelected = useCallback((button: HTMLButtonElement | null) => {
     button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, []);
@@ -105,6 +195,10 @@ export function PostfixPage() {
               </button>
             ))}
           </div>
+          <div className={styles.toolbar}>
+            <IconButton icon="plus" size="small" title="Add Template" onClick={add} />
+            <IconButton icon="minus" size="small" title="Remove Template" disabled={!selectedCustom} onClick={remove} />
+          </div>
           <div
             className={styles.list}
             role="list"
@@ -151,7 +245,12 @@ export function PostfixPage() {
             })}
           </div>
         </div>
-        {selected && <PostfixPreview template={selected} />}
+        {selected && (
+          <div className={styles.postfixDetails}>
+            {selectedCustom && <CustomPostfixEditor template={selectedCustom} />}
+            <PostfixPreview template={selected} />
+          </div>
+        )}
       </div>
     </div>
   );

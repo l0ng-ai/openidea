@@ -15,7 +15,6 @@ import type {
 import type { ComposerDraft } from "./composerModel";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
 import {
-  DRAFT_KEY,
   HISTORY_KEY,
   HOME,
   PINNED_MODELS_KEY,
@@ -23,7 +22,7 @@ import {
   load,
   loadSavedComposerDrafts,
   loadSavedStashes,
-  savedDraft,
+  lastDraft,
   type Draft,
   type QueuedEditState,
   type SessionLocation,
@@ -36,6 +35,11 @@ export { HOME };
 /** Where sessions open now: on a phone always its Agents page, never an editor tab. */
 export function sessionLocation(): SessionLocation {
   return useFormFactor.getState().formFactor === "phone" ? "toolWindow" : useAgents.getState().sessionLocation;
+}
+
+/** Native account reports span sessions. A CLI may switch accounts with its model. */
+export function limitKey(provider: string, task?: string | null, model?: string | null) {
+  return task ? provider + "\0" + JSON.stringify([task, model ?? null]) : provider;
 }
 
 export interface AgentsState {
@@ -73,6 +77,7 @@ export interface AgentsState {
   modelRequestTargets: Map<string, string | null>;
   /** The usage limits each agent last reported for its account, by provider. */
   limits: Map<string, AgentLimit[]>;
+  limitInfo: Map<string, { plan?: string | null; updated: number }>;
   draft: Draft;
   composers: Map<string, ComposerDraft>;
   /** Active non-destructive edits of queued messages, preserving any in-progress draft. */
@@ -121,10 +126,11 @@ export const useAgents = create<AgentsState>(() => ({
   turnChanges: new Map(),
   providers: [],
   limits: new Map(),
+  limitInfo: new Map(),
   modelCatalogs: new Map(),
   modelRequests: new Set(),
   modelRequestTargets: new Map(),
-  draft: savedDraft(load<Partial<Draft>>(DRAFT_KEY, {})),
+  draft: lastDraft(),
   composers: loadSavedComposerDrafts(),
   queuedEdits: new Map(),
   stashes: loadSavedStashes(),

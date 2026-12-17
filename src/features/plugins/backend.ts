@@ -8,6 +8,8 @@ import { sandboxFrameUrl } from "@/platform/sandboxFrame";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ActiveTheme,
+  ReviewRequest,
+  ReviewReply,
   RunAnythingItem,
   CapabilityInfo,
   CatalogPlugin,
@@ -54,6 +56,8 @@ import { editorContext } from "./editorContext";
 export interface PluginsBackend {
   list(): Promise<PluginsSnapshot>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  /** Sets or clears a per-project enablement override for this window's project. */
+  setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
   previewInstall(path: string): Promise<InstallPreview>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
@@ -137,6 +141,11 @@ export interface PluginsBackend {
     output: Channel<string>,
   ): Promise<import("@/bindings").TerminalInfo>;
   finishOperation(id: string, status: number | null, stopped: boolean): Promise<void>;
+  diffReviewAction(
+    session: string,
+    action: import("@/bindings").DiffReviewAction,
+  ): Promise<import("@/bindings").DiffReview>;
+  closeDiffReview(session: string): Promise<void>;
   contentTabAction(pluginId: string, action: import("@/bindings").ContentTabAction): Promise<void>;
   answerCommit(requestId: string, answer: CommitAnswer): Promise<void>;
   /** This window's clipboard for a plugin's `clipboardRequested`. */
@@ -164,6 +173,7 @@ export interface PluginsBackend {
   installedIntellijThemes(): Promise<InstalledIntellijTheme[]>;
   /** Writes a generated package (`name`: its id); the folder to install from. */
   stagePackage(name: string, files: { path: string; text: string }[]): Promise<string>;
+  review(pluginId: string, view: string, mount: string, request: ReviewRequest): Promise<ReviewReply>;
   /** Content of a plugin view (`doc`: the document of a custom editor). */
   renderView(pluginId: string, view: string, viewport: Viewport | null, doc: number | null): Promise<View>;
   viewEvent(pluginId: string, view: string, event: ViewEvent, doc: number | null, editor?: PluginEditor): Promise<void>;
@@ -244,6 +254,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   list: () => call(commands.pluginList()),
   setEnabled: async (id, enabled) => {
     await call(commands.pluginSetEnabled(id, enabled));
+  },
+  setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+    await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
   previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
@@ -345,6 +358,10 @@ export const tauriPluginsBackend: PluginsBackend = {
   finishOperation: async (id, status, stopped) => {
     await call(commands.pluginFinishOperation(id, status, stopped));
   },
+  diffReviewAction: (session, action) => call(commands.pluginDiffReviewAction(session, action)),
+  closeDiffReview: async (session) => {
+    await call(commands.pluginCloseDiffReview(session));
+  },
   contentTabAction: async (pluginId, action) => {
     await call(commands.pluginContentTabAction(pluginId, action));
   },
@@ -390,6 +407,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   readIntellijTheme: (path) => call(commands.pluginReadIntellijTheme(path)),
   installedIntellijThemes: () => call(commands.pluginInstalledIntellijThemes()),
   stagePackage: (name, files) => call(commands.pluginStagePackage(name, files)),
+  review: (pluginId, view, mount, request) => call(commands.pluginReview(pluginId, view, mount, request)),
   // A tool window's calls (no `doc`) carry the window's active editor.
   renderView: (pluginId, view, viewport, doc) =>
     call(commands.pluginViewRender(pluginId, view, viewport, doc, doc == null ? editorContext() : null)),
@@ -535,6 +553,8 @@ function samplePlugins(): PluginInfo[] {
     javaAgent: null,
     source: "installed" as const,
     enabled: true,
+    globalEnabled: true,
+    projectOverride: null as boolean | null,
     error: null,
     capabilities: [],
     netHosts: [],
@@ -676,8 +696,31 @@ export function createMemoryPluginsBackend(
     list: async () => ({ plugins: plugins.map((p) => ({ ...p })), activeTheme: activeTheme(), ui: ui() }),
     setEnabled: async (id, enabled) => {
       const p = find(id);
+      p.globalEnabled = enabled;
+      p.projectOverride = null;
       p.enabled = enabled;
       p.status = enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
+      p.error = null;
+      emit({ type: "commandsChanged" });
+      if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
+    },
+    setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+      const p = find(id);
+      if (onlyThisProject) {
+        p.globalEnabled = false;
+        p.projectOverride = true;
+        p.enabled = true;
+      } else {
+        const globalEnabled = p.globalEnabled ?? p.enabled;
+        if (enabled === null || enabled === globalEnabled) {
+          p.projectOverride = null;
+          p.enabled = globalEnabled;
+        } else {
+          p.projectOverride = enabled;
+          p.enabled = enabled;
+        }
+      }
+      p.status = p.enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
       p.error = null;
       emit({ type: "commandsChanged" });
       if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
@@ -818,6 +861,7 @@ export function createMemoryPluginsBackend(
     stagePackage: async () => {
       throw new IpcError({ kind: "unavailable", message: "installing a generated plugin requires the desktop app" });
     },
+    review: async () => ({ kind: "fallback" }),
     renderView: async (pluginId, view) => ({
       toolbar: [],
       body: { kind: "message", value: `${pluginId} · ${view} (plugin views need the desktop app)` },
@@ -837,6 +881,10 @@ export function createMemoryPluginsBackend(
     },
     parseTestResults: async () => null,
     selectTests: async () => null,
+    diffReviewAction: async () => {
+      throw new Error("Unknown review session");
+    },
+    closeDiffReview: async () => {},
     contentTabAction: async () => {},
     answerCommit: async () => {},
     answerClipboard: async () => {},

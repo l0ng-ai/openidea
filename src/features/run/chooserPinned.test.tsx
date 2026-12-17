@@ -12,7 +12,7 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { cmakeConfigName } from "./cmake";
 import { buildRows, ConfigChooserOverlay } from "./ConfigChooser";
-import { loadConfigs, resetRuns, toggleAllConfigurations, togglePinned, useRun } from "./store";
+import { loadConfigs, resetRuns, selectConfig, toggleAllConfigurations, togglePinned, useRun } from "./store";
 
 const config = (id: string, kind = "npm"): RunConfig => ({
   id,
@@ -66,6 +66,26 @@ it("lists pinned configurations first, in pin order, and not again in their grou
   ]);
   // A search keeps the pinned matches on top.
   expect(names(buildRows(configs, "s", null, [], ["serve"]))).toEqual(["[Pinned]", "serve", "---", "edit"]);
+});
+
+it("moves a selection the IDE made to an Android app the Gradle sync found, never a chosen one", async () => {
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+  // The Gradle sync found an Android app.
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("app", "android")] }));
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("app");
+  selectConfig("serve");
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+});
+
+it("keeps the selection the IDE made when a better configuration of another kind appears", async () => {
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("boot", "spring-boot")] }));
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
 });
 
 it("adds and selects a Unity attach configuration without hiding other configurations", async () => {
@@ -366,4 +386,16 @@ it("marks a configuration recent when a run or debug session starts", async () =
   resetRuns();
   await loadConfigs();
   expect(useRun.getState().recent[0]).toBe(`c${MAX_RECENT + 1}`);
+});
+
+it("keeps row keys unique when a configuration's id equals its type", () => {
+  const same = [config("phpunit", "phpunit"), config("other", "phpunit"), config("serve")];
+  for (const rows of [
+    buildRows(same, ""),
+    buildRows(same, "", null, [], ["serve"], [], true),
+    buildRows([...same, config("a"), config("b"), config("c"), config("d")], "", null, [], ["serve"], [], true),
+  ]) {
+    const keys = rows.map((r) => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  }
 });

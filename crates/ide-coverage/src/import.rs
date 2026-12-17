@@ -38,16 +38,18 @@ pub(crate) fn detect(text: &str) -> Option<Format> {
 
 /// Reads the report at `path` for the project at `root`. Blocking.
 pub fn import(path: &Path, root: &Path) -> IdeResult<CoverageSuite> {
-    let text = std::fs::read_to_string(path)?;
+    let text = crate::read_bounded(path)?;
     let mut suite = match detect(&text) {
         Some(Format::Lcov) => lcov::parse(&text, root).finish("lcov"),
         Some(Format::SimpleCov) => simplecov::parse(&text, root)?.finish("SimpleCov"),
         Some(Format::GoProfile) => {
             let (module, module_dir) = go_module_for(root, &text);
-            goprofile::parse(&text, &module, &module_dir).finish("go test -cover")
+            goprofile::parse(&text, &module, &module_dir)
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?
+                .finish("go test -cover")
         }
         Some(Format::Cobertura) => cobertura::parse(&text, root)
-            .map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?
+            .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?
             .finish("Cobertura"),
         Some(Format::Jacoco) => {
             // A report inside the project (`<module>/target/site/jacoco/…`) knows its module.
@@ -60,7 +62,7 @@ pub fn import(path: &Path, root: &Path) -> IdeResult<CoverageSuite> {
                 };
             let mut acc = Accumulator { has_branches: true, ..Default::default() };
             jacoco::parse_into(&text, &module, &mut acc)
-                .map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?;
             acc.finish("JaCoCo")
         }
         None if text.starts_with("!coverage.py: This is a private format") => {
@@ -288,6 +290,34 @@ mod tests {
 	</packages>
 </coverage>
 "#;
+
+    #[test]
+    fn rejects_incomplete_reports_instead_of_returning_partial_coverage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("partial.report");
+        for text in [
+            r#"<report><sourcefile name="A.java"><line nr="1" ci="1"/></sourcefile>"#,
+            r#"<coverage><class filename="a.py"><line number="1" hits="1"/></class>"#,
+            "mode: set\nx.go:1.1,2.1 1 1\nx.go:3.1,4.",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let err = import(&path, tmp.path()).unwrap_err();
+            assert!(err.message.contains("partial.report"));
+            assert!(err.message.contains("incomplete"));
+        }
+    }
+
+    #[test]
+    fn rejects_go_profiles_over_budget_even_with_repeated_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let report = tmp.path().join("cover.out");
+        let block = format!("x.go:1.1,{}.1 1 1\n", crate::MAX_BLOCK_LINES);
+        let count = crate::MAX_WORK / (2 * crate::MAX_BLOCK_LINES) + 1;
+        std::fs::write(&report, format!("mode: set\n{}", block.repeat(count as usize))).unwrap();
+        let err = import(&report, tmp.path()).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        assert!(err.message.contains("cover.out"));
+    }
 
     #[test]
     fn imports_go_profiles_of_nested_modules() {

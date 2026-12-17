@@ -221,18 +221,20 @@ fn blocks<'a>(text: &'a str, cancel: &CancellationToken) -> IdeResult<Vec<Block<
     Ok(out)
 }
 
-/// The block parser stops at the first close. Reject ambiguous tails even when a
-/// separator put them in another block. An unclosed legacy handler ends at ###.
-fn validate_boundaries(text: &str, cancel: &CancellationToken) -> IdeResult<()> {
+/// A pre-request script's first close can leave an ambiguous tail even in a later
+/// block. Only that check carries over a separator, never a script or body template.
+fn validate_boundaries(
+    lines: &[&str],
+    first: u32,
+    body_start: usize,
+    pre_script_closed: &mut bool,
+    cancel: &CancellationToken,
+) -> IdeResult<()> {
     let mut open = None;
-    let mut closed = false;
-    for (i, line) in text.lines().enumerate() {
+    let mut template_open = false;
+    for (i, line) in lines.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
-        }
-        if is_separator(line) {
-            open = None;
-            continue;
         }
         let mut rest = line.trim_start();
         if open.is_none() {
@@ -244,32 +246,43 @@ fn validate_boundaries(text: &str, cancel: &CancellationToken) -> IdeResult<()> 
                 }
             }
         }
-        if rest.contains("%}") {
-            if let Some(marker) = open.take() {
-                closed |= marker == '<';
-            } else if closed && !is_comment(rest) && unmatched_close(rest) {
+        if let Some(marker) = open {
+            template_open = false;
+            if rest.contains("%}") {
+                *pre_script_closed |= marker == '<';
+                open = None;
+            }
+        } else if *pre_script_closed {
+            let literal = i >= body_start && !["< ", "> ", "<>", ">>"].iter().any(|&prefix| rest.starts_with(prefix));
+            let Some(pending) = scan_template(rest, literal && template_open) else {
                 return Err(IdeError::invalid(format!(
                     "unexpected closing `%}}` after inline script (line {})",
-                    i + 1
+                    first as usize + i + 1
                 )));
-            }
+            };
+            template_open = literal && pending;
         }
     }
     Ok(())
 }
 
-// A literal body template such as `{% raw %}` is balanced on its own.
-fn unmatched_close(mut line: &str) -> bool {
+/// Whether a literal `{%` is still open at the end of this line. An unmatched
+/// script-like close is ambiguous, but a lone opener remains literal text.
+fn scan_template(mut line: &str, mut pending: bool) -> Option<bool> {
+    let comment = is_comment(line);
     while let Some((before, tail)) = line.split_once("%}") {
         let suffix = tail.trim_start();
-        if !before.contains("{%")
+        if !comment
+            && !pending
+            && !before.contains("{%")
             && (before.trim().is_empty() || suffix.is_empty() || suffix.starts_with("//") || suffix.starts_with("/*"))
         {
-            return true;
+            return None;
         }
+        pending = false;
         line = tail;
     }
-    false
+    Some(pending || line.contains("{%"))
 }
 
 pub fn parse(text: &str) -> IdeResult<HttpFile> {
@@ -279,6 +292,7 @@ pub fn parse(text: &str) -> IdeResult<HttpFile> {
 pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeResult<HttpFile> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut file = HttpFile::default();
+    let mut pre_script_closed = false;
     for (block_index, (start, title, lines)) in blocks(text, cancel)?.into_iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -365,6 +379,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                     line + 1
                 )));
             }
+            validate_boundaries(&lines, start, lines.len(), &mut pre_script_closed, cancel)?;
             if let Some(Entry::Run(run)) = file.entries.get_mut(first_entry) {
                 run.block.start_line = start;
             }
@@ -434,6 +449,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                     .map(|(offset, path)| Import { path, line: start + (body_start + offset) as u32 }),
             );
         }
+        validate_boundaries(&lines, start, body_start, &mut pre_script_closed, cancel)?;
         handlers.extend(more_handlers);
         // Trailing blank lines are not part of the block's visible extent.
         let mut last = lines.len();
@@ -458,7 +474,6 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             handlers,
         }));
     }
-    validate_boundaries(text, cancel)?;
     Ok(file)
 }
 
@@ -864,6 +879,19 @@ https://example.com/health
     fn ignores_literal_closing_markers_in_preamble_comments() {
         let f = parse("< {% %}\nGET /a\n###\n# literal marker %}\n// another %}\nGET /b");
         assert_eq!(f.entries.len(), 2);
+    }
+
+    #[test]
+    fn multiline_body_templates_after_a_pre_script_stay_literal() {
+        let f = parse(
+            "< {% client.log('ready'); %}\r\nPOST /echo\r\nContent-Type: text/plain\r\n\r\n\
+             {% if enabled\r\n%}\r\nhello\r\n{% endif %}\r\n",
+        );
+        assert_eq!(f.request_len(), 1);
+        let request = f.request(0);
+        assert_eq!(request.pre_scripts, [Script::Inline("client.log('ready');".into())]);
+        assert!(request.handlers.is_empty());
+        assert_eq!(request.body, ["{% if enabled", "%}", "hello", "{% endif %}"].map(|s| BodyPart::Text(s.into())));
     }
 
     #[test]

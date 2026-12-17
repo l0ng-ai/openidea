@@ -239,6 +239,15 @@ describe("completion helpers", () => {
   it("detects trigger characters", () => {
     expect(triggerCharacter("a.")).toBe(".");
     expect(triggerCharacter("..")).toBeNull();
+    expect(triggerCharacter('text="@string/', "xml")).toBe("/");
+    expect(triggerCharacter("</", "xml")).toBeNull();
+    expect(triggerCharacter('id="@+id/', "xml")).toBeNull();
+    expect(triggerCharacter("  android:", "xml")).toBe(":");
+    expect(triggerCharacter('android:gravity="', "xml")).toBe('"');
+    expect(triggerCharacter('android:gravity="top|', "xml")).toBe("|");
+    expect(triggerCharacter('app:srcCompat="', "xml")).toBeNull();
+    expect(triggerCharacter('android:gravity="', "html")).toBeNull();
+    expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
     expect(triggerCharacter("a->")).toBe(">");
@@ -1196,6 +1205,24 @@ describe("sort suggestions alphabetically", () => {
     const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
     // A candidate with no known declaration (a builtin) ranks after every measured one.
     expect(sorted.options.map((o) => o.label)).toEqual(["bar_arg", "z_param", "m_local", "a_global", "abs"]);
+  });
+
+  it("ranks exact and prefix matches above scattered middle fuzzy matches (#10076)", () => {
+    const opts = [
+      { label: "baseUserInfoService", type: "field", sortText: "0001", distance: 1 },
+      { label: "getCarInfo", type: "method", sortText: "0002", distance: 2 },
+      { label: "smsVerifyCode", type: "method", sortText: "0003", distance: 3 },
+      { label: "ifState", type: "variable", sortText: "0010", distance: 5 },
+      { label: "if", type: "keyword", sortText: "0099" },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "if");
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "if",
+      "ifState",
+      "smsVerifyCode",
+      "baseUserInfoService",
+      "getCarInfo",
+    ]);
   });
 
   it("keeps the server's own groups: a keyword argument beats an excluded library name", () => {

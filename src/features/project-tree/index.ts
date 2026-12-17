@@ -11,6 +11,7 @@ import {
   validateProjectStructure,
   type RootFolder,
 } from "@/platform/languageSettings";
+import { registerNativeFolderMenu } from "./nativeFolders";
 import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
@@ -41,6 +42,7 @@ import { NewPopupHost } from "./NewPopup";
 import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { FileNestingDialogHost } from "./FileNestingDialog";
+import { watchUnityTreeDecorations } from "./unityDecorations";
 import { loadHomeDir } from "./home";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
@@ -331,6 +333,7 @@ export function activate(): () => void {
 
   const disposers = [
     () => provideProjectItemMenu(undefined),
+    registerNativeFolderMenu(),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },
@@ -400,6 +403,7 @@ export function activate(): () => void {
       if (opened.length) notifyProjectViewExpanded(opened);
     }),
     initProjectTypes(),
+    watchUnityTreeDecorations(),
     onIdeEvent("fsChanged", (e) => {
       clearLibraryProbeCache([...e.created, ...e.removed]);
       void applyFsChange(e);

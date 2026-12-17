@@ -468,7 +468,6 @@ export function scrollMarks(state: EditorState): ScrollbarMark[] {
 }
 
 const laneTheme = EditorView.baseTheme({
-  ".cm-openidea-lane .cm-gutterElement:has(.cm-openidea-laneBar, .cm-openidea-laneDeleted)": { cursor: "pointer" },
   ".cm-openidea-laneBar[data-git-staging=staged], .cm-openidea-laneBar[data-git-staging=both]": {
     boxSizing: "border-box",
     border: "1px solid var(--lane-color)",

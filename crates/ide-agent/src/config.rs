@@ -246,7 +246,7 @@ pub(crate) fn clamp_automation_permissions(
             let cur_wanted = wanted_val(wanted, "mode");
             let target = if allow_bypass {
                 match cur_wanted.as_deref() {
-                    Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    Some("read-only" | "ask" | "auto" | "auto-review") => cur_wanted.as_deref().unwrap().to_owned(),
                     _ => "full-access".to_owned(),
                 }
             } else if mode == Some(AutomationPermissionMode::Default) {
@@ -258,9 +258,11 @@ pub(crate) fn clamp_automation_permissions(
                     _ => "ask".to_owned(),
                 }
             } else {
-                // Scheduled /loop or Send Later under interactive Ask: never full-access.
+                // Scheduled /loop or Send Later under interactive Ask: never full-access, and requests
+                // to leave the sandbox go to the user, so Auto review becomes Workspace access.
                 match cur_wanted.as_deref() {
                     Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    Some("auto-review") => "auto".to_owned(),
                     _ => "ask".to_owned(),
                 }
             };
@@ -771,6 +773,10 @@ pub(crate) fn tokens_of(result: &Value) -> Option<AgentTokens> {
     (tokens != AgentTokens::default()).then_some(tokens)
 }
 
+pub(crate) fn reset_date_ms(value: &Value) -> Option<f64> {
+    Some(value.as_str()?.parse::<jiff::Timestamp>().ok()?.as_millisecond() as f64)
+}
+
 /// The usage-limit windows a [`crate::LIMITS_UPDATE`] carries; malformed entries are skipped.
 pub(crate) fn limits_of(update: &Value) -> Vec<AgentLimit> {
     let limits = update.get("limits").and_then(Value::as_array).into_iter().flatten();
@@ -1222,6 +1228,46 @@ mod tests {
             assert_eq!(opts[0].current.as_deref(), Some(expected), "{perm:?} + {interactive:?}");
             assert!(w.iter().any(|c| c.id == "mode" && c.value == expected));
         }
+    }
+
+    /// Auto review keeps Workspace access's sandbox but lets a reviewer agent answer instead of
+    /// the user, so only a ceiling that allows approving everything keeps it.
+    #[test]
+    fn codex_auto_review_stays_only_under_a_ceiling_that_allows_full_access() {
+        use crate::automation::AutomationPermissionMode;
+        use crate::model::AgentConfigChoice;
+        use ide_core::settings::NewTaskApprovals;
+
+        let opts = || {
+            options_of(&json!({"configOptions": [{
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "auto-review",
+                "defaultValue": "ask",
+                "options": [{"value": "read-only"}, {"value": "ask"}, {"value": "auto"}, {"value": "auto-review"},
+                    {"value": "full-access"}]
+            }]}))
+        };
+        for (perm, interactive, expected) in [
+            (None, NewTaskApprovals::Ask, "auto"),
+            (Some(AutomationPermissionMode::AllowAll), NewTaskApprovals::Bypass, "auto-review"),
+            (Some(AutomationPermissionMode::AllowAll), NewTaskApprovals::Ask, "ask"),
+            (Some(AutomationPermissionMode::Assisted), NewTaskApprovals::Bypass, "ask"),
+            (Some(AutomationPermissionMode::Default), NewTaskApprovals::Bypass, "read-only"),
+        ] {
+            let mut c = opts();
+            let mut w = vec![AgentConfigChoice { id: "mode".into(), value: "auto-review".into() }];
+            clamp_automation_permissions("codex", perm, interactive, &mut c, &mut w);
+            assert_eq!(c[0].current.as_deref(), Some(expected), "{perm:?} + {interactive:?}");
+            assert!(w.iter().any(|c| c.id == "mode" && c.value == expected), "{perm:?} + {interactive:?}");
+            assert!(verify_automation_ceiling("codex", perm, interactive, &c).is_ok(), "{perm:?} + {interactive:?}");
+            assert_eq!(
+                verify_automation_ceiling("codex", perm, interactive, &opts()).is_ok(),
+                expected == "auto-review",
+                "an unclamped auto-review under {perm:?} + {interactive:?}"
+            );
+        }
+        let mut c = opts();
+        ask_for_approvals(&mut c);
+        assert_eq!(c[0].current.as_deref(), Some("auto-review"), "auto review is a mode that asks");
     }
 
     #[test]

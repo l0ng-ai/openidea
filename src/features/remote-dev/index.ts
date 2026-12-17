@@ -3,12 +3,29 @@
  * dev container. The backend (`openidea-server`) runs there and this window routes its commands
  * to it (platform/remote.ts).
  */
-import { registerActions } from "@/platform/actions";
-import { disconnectRemote, provideBackendBusyPrompt, stopRemoteBackend, useRemote } from "@/platform/remote";
+import { executeAction, registerActions } from "@/platform/actions";
+import { call, commands, type RemoteTarget } from "@/platform/ipc";
+import {
+  connectRemote,
+  disconnectRemote,
+  provideBackendBusyPrompt,
+  provideRemoteRetryPrompt,
+  stopRemoteBackend,
+  switchRemoteTransport,
+  upgradeRemoteServer,
+  useRemote,
+} from "@/platform/remote";
 import { lazyComponent } from "@/ui";
-import { maybeEditorService, registerOverlay, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  registerOverlay,
+  registerStatusItem,
+  registerToolWindow,
+  registerWorkbenchBanner,
+} from "@/workbench/contributions";
 import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
@@ -18,6 +35,7 @@ import { installDevContainerNotifications, registerDevContainerBanner, reopenInC
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
 import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
+import { ServerMismatchBanner } from "./ServerMismatchBanner";
 import { closeConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
@@ -30,7 +48,10 @@ function trackPortsWindow(): () => void {
   const sync = () => {
     const next = useRemote.getState().session;
     const connected =
-      next?.target.kind === "ssh" || next?.target.kind === "wsl" || next?.target.kind === "devContainer";
+      next?.target.kind === "ssh" ||
+      next?.target.kind === "wsl" ||
+      next?.target.kind === "devContainer" ||
+      next?.target.kind === "iroh";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });
       void restorePorts();
@@ -60,6 +81,24 @@ function trackPortsWindow(): () => void {
   };
 }
 
+async function switchTransport(target: RemoteTarget) {
+  const { session, reconnecting } = useRemote.getState();
+  if (!session || reconnecting || !(await confirmLeaveProject(false))) return;
+  try {
+    if (session !== useRemote.getState().session) {
+      maybeEditorService()?.cancelClose?.();
+      return;
+    }
+    await switchRemoteTransport(target);
+  } catch (error) {
+    maybeEditorService()?.cancelClose?.();
+    throw error;
+  }
+  if (session.target.kind === "iroh" && target.kind === "ssh") {
+    await call(commands.irohLinkSsh(session.target.host, target.config));
+  }
+}
+
 export function activate(): () => void {
   const syncResourcesWidget = () => {
     const { session, lost } = useRemote.getState();
@@ -76,6 +115,14 @@ export function activate(): () => void {
       offResourcesAvailability();
       setStatusWidgetAvailable(REMOTE_RESOURCES_WIDGET.id, false);
     },
+    provideRemoteRetryPrompt(() =>
+      confirm({
+        title: tx("Opening the remote project timed out"),
+        message: tx("The remote host did not respond. Check your connection and try again."),
+        ok: tx("Retry"),
+        icon: "error",
+      }),
+    ),
     provideBackendBusyPrompt(() =>
       confirm({
         title: tx("Stop Remote Backend"),
@@ -91,6 +138,7 @@ export function activate(): () => void {
     installDirenvNotifications(),
     installDevContainerNotifications(),
     registerDevContainerBanner(),
+    registerWorkbenchBanner({ id: "remote.serverMismatch", component: ServerMismatchBanner }),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
     registerOverlay({ id: "remote.devcontainerLimits", component: DevContainerLimitsDialogHost }),
     installConnectHandoff(),
@@ -126,12 +174,220 @@ export function activate(): () => void {
         },
       },
       {
+        id: "remote.settings",
+        title: "Remote Development Settings…",
+        description: "Configure idle timeout and P2P pairing.",
+        category: "File",
+        keywords: ["remote", "settings", "p2p", "iroh", "pairing", "ssh"],
+        when: "projectRemote",
+        run: () => void executeAction("file.settings", "tools.remoteDevelopment"),
+      },
+      {
+        id: "remote.pairP2p",
+        title: "Pair Remote Host for P2P",
+        description: "Pairs the active SSH remote host for encrypted P2P (iroh) access in one click.",
+        category: "File",
+        keywords: ["remote", "p2p", "iroh", "pair", "ssh"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async () => {
+          const paired = await call(commands.irohPairCurrentSsh());
+          notifications().notify({
+            level: "info",
+            title: tx("P2P Host Paired"),
+            body: tx`Paired ${paired.name}. You can now switch to P2P from the status bar.`,
+          });
+        },
+      },
+      {
+        id: "remote.unpairP2p",
+        title: "Unpair Remote Host from P2P",
+        description: "Forgets the paired P2P (iroh) entry for the current remote host.",
+        category: "File",
+        keywords: ["remote", "p2p", "iroh", "unpair", "forget"],
+        when: "projectRemote",
+        run: async ({ arg }) => {
+          let hostId = typeof arg === "string" && arg ? arg : null;
+          if (!hostId) {
+            const session = useRemote.getState().session;
+            if (session?.target.kind === "ssh") {
+              const sshConfig = session.target.config;
+              const hosts = await commands.irohHosts();
+              hostId = hosts.find((h) => h.sshConfig === sshConfig)?.id ?? null;
+            } else if (session?.target.kind === "iroh") {
+              hostId = session.target.host;
+            }
+          }
+          if (hostId) await call(commands.irohForgetHost(hostId));
+        },
+      },
+      {
+        id: "remote.switchToP2p",
+        title: "Switch Remote Connection to P2P",
+        description: "Switches this remote window from SSH to iroh P2P on the same running host daemon.",
+        category: "File",
+        keywords: ["remote", "p2p", "iroh", "switch", "transport"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async ({ arg }) => {
+          const session = useRemote.getState().session;
+          let hostId = typeof arg === "string" && arg ? arg : null;
+          if (!hostId && session?.target.kind === "ssh") {
+            const sshConfig = session.target.config;
+            const hosts = await commands.irohHosts();
+            hostId = hosts.find((h) => h.sshConfig === sshConfig)?.id ?? null;
+          }
+          if (!hostId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Switch to P2P"),
+              body: tx("Pair this SSH host for P2P first before switching transports."),
+            });
+            return;
+          }
+          if (session?.target.kind === "ssh") {
+            useRemote.setState({ reconnecting: true });
+            let probe;
+            try {
+              probe = await call(commands.irohProbeHost(hostId));
+            } finally {
+              useRemote.setState({ reconnecting: false });
+            }
+            if (!probe.direct) {
+              const choice = await ask({
+                title: tx("Switch to Relayed P2P?"),
+                body: probe.customRelay
+                  ? tx(
+                      "Direct UDP P2P could not be established. Traffic will route through your configured custom iroh relay. Keep SSH or continue over the relay?",
+                    )
+                  : tx(
+                      "Direct UDP P2P could not be established (NAT or firewall blocked hole-punching). Switching will route traffic through the public iroh relay, which may throttle bulk transfers and increase latency. Keep SSH or continue over the relay?",
+                    ),
+                icon: "warning",
+                cancel: false,
+                buttons: [
+                  { id: "ssh", label: tx("Keep SSH"), primary: true },
+                  { id: "relay", label: tx("Continue over Relay") },
+                ],
+              });
+              if (choice.button !== "relay") return;
+            }
+          }
+          await switchTransport({ kind: "iroh", host: hostId });
+        },
+      },
+      {
+        id: "remote.switchToSsh",
+        title: "Switch Remote Connection to SSH",
+        description: "Switches this remote window from iroh P2P back to SSH on the same running host daemon.",
+        category: "File",
+        keywords: ["remote", "ssh", "p2p", "iroh", "switch", "transport"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async ({ arg }) => {
+          const session = useRemote.getState().session;
+          let sshId = typeof arg === "string" && arg ? arg : null;
+          if (!sshId && session?.target.kind === "iroh") {
+            const hostId = session.target.host;
+            const hosts = await commands.irohHosts();
+            sshId = hosts.find((h) => h.id === hostId)?.sshConfig ?? null;
+          }
+          if (!sshId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Switch to SSH"),
+              body: tx("Link an SSH configuration in Remote Development Settings before switching to SSH."),
+            });
+            return;
+          }
+          await switchTransport({ kind: "ssh", config: sshId });
+        },
+      },
+      {
+        id: "remote.reconnectViaSsh",
+        title: "Reconnect via SSH to Update Server",
+        description: "Reconnects this P2P remote project over SSH so the matching openidea-server build is installed.",
+        category: "File",
+        keywords: ["remote", "ssh", "p2p", "iroh", "update", "upgrade", "server", "mismatch", "reconnect"],
+        when: "projectRemote && !remoteConnectionLost",
+        enabled: () => useRemote.getState().session?.target.kind === "iroh",
+        run: async ({ arg }) => {
+          const { session, reconnecting } = useRemote.getState();
+          if (!session || session.target.kind !== "iroh" || reconnecting) return;
+          let sshId = typeof arg === "string" && arg ? arg : null;
+          if (!sshId) {
+            const hostId = session.target.host;
+            const hosts = await commands.irohHosts();
+            sshId = hosts.find((h) => h.id === hostId)?.sshConfig ?? null;
+          }
+          if (!sshId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Reconnect via SSH"),
+              body: tx("Link an SSH configuration in Remote Development Settings before reconnecting via SSH."),
+            });
+            return;
+          }
+          if (!(await confirmLeaveProject(false))) return;
+          try {
+            if (session !== useRemote.getState().session) {
+              maybeEditorService()?.cancelClose?.();
+              return;
+            }
+            await connectRemote({ kind: "ssh", config: sshId }, session.root);
+          } catch (error) {
+            maybeEditorService()?.cancelClose?.();
+            throw error;
+          }
+        },
+      },
+      {
+        id: "remote.upgradeServer",
+        title: "Update Remote Server…",
+        description: "Updates openidea-server on the active P2P remote host and reconnects.",
+        category: "File",
+        icon: "refresh",
+        keywords: ["remote", "p2p", "iroh", "server", "update", "upgrade", "backend", "restart"],
+        when: "projectRemote && !remoteConnectionLost",
+        enabled: () => useRemote.getState().session?.target.kind === "iroh",
+        run: async () => {
+          const { session, reconnecting } = useRemote.getState();
+          if (!session || session.target.kind !== "iroh" || reconnecting) return;
+          if (!(await confirmLeaveProject(false))) return;
+          const ok = await confirm({
+            title: tx("Update Remote Server"),
+            message: tx`Update openidea-server on ${session.host} to match this OpenIDEA build? The remote backend will restart, ending its running terminals, runs, and agent sessions, and this window will reconnect automatically.`,
+            ok: tx("Update and Restart"),
+            icon: "warning",
+          });
+          if (!ok) {
+            maybeEditorService()?.cancelClose?.();
+            return;
+          }
+          try {
+            const result = await upgradeRemoteServer();
+            if (!result) return;
+            notifications().notify({
+              group: "remote",
+              level: "info",
+              title: tx("Remote Server Updated"),
+              body: tx`Updated openidea-server on ${session.host} to ${result.version} and reconnected.`,
+            });
+          } catch (error) {
+            maybeEditorService()?.cancelClose?.();
+            notifications().notify({
+              group: "remote",
+              level: "error",
+              title: tx("Could not update remote server"),
+              body: error instanceof Error ? error.message : String(error),
+            });
+          }
+        },
+      },
+      {
         id: "remote.connect",
         title: "Remote Development…",
         description: "Opens a project on an SSH host, in WSL, or in a dev container.",
         category: "File",
         icon: "remote",
-        keywords: ["ssh", "remote", "server", "gateway", "connect", "host"],
+        keywords: ["ssh", "remote", "server", "gateway", "connect", "host", "p2p", "iroh"],
         run: () => showConnect(),
       },
       {

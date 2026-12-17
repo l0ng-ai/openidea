@@ -593,20 +593,51 @@ describe("Composer links", () => {
 });
 
 describe("Composer current file", () => {
-  it("does not auto-offer or silently attach the focused editor's file", async () => {
-    const view = new EditorView({ doc: "a\nb\nc\nd\n" });
-    act(() =>
-      useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
-    );
+  function editor(path: string | null) {
+    const view = new EditorView({ doc: "private buffer contents" });
+    const select = (next: string | null) =>
+      act(() =>
+        useEditorRegistry.setState({
+          active: next ? { view, ctx: { path: next, doc: 42 } as TextEditorHandle["ctx"] } : null,
+        }),
+      );
+    select(path);
+    return {
+      select,
+      dispose: () => {
+        select(null);
+        view.destroy();
+      },
+    };
+  }
+
+  it("keeps the focused file out of the composer and the prompt when switching tabs", async () => {
+    const file = editor("/p/src/main.ts");
     try {
-      renderComposer();
-      expect(screen.queryByText("Current File")).toBeNull();
-      updateComposer(ID, { text: "explain" });
-      await sendMessage(ID, false);
+      const box = renderComposer();
+      expect(screen.queryByText("main.ts")).toBeNull();
+      typeIn(box, "explain");
+      file.select("/p/src/lib.ts");
+      expect(screen.queryByText("lib.ts")).toBeNull();
+      await act(() => sendMessage(ID, false));
       expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
     } finally {
-      act(() => useEditorRegistry.setState({ active: null }));
-      view.destroy();
+      file.dispose();
+    }
+  });
+
+  it("does not attach the last text tab from an agent editor", async () => {
+    provideEditorService({
+      activeInput: () => ({ kind: "agent-session", key: "agent:one" }),
+      lastTextEditor: () => ({ path: "/p/lib/test.ts" }),
+    } as unknown as EditorService);
+    try {
+      const box = renderComposer();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
+    } finally {
+      provideEditorService(undefined);
     }
   });
 });

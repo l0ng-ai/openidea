@@ -173,6 +173,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "run-exited",
     "terminal-exited",
     "content-tab-action",
+    "diff-review-action",
     "file-closed",
     "settings-changed",
     "input-mode-changed",
@@ -435,6 +436,9 @@ impl Manifest {
             if matches!(cap, Capability::BuildRun) {
                 self.needs_api(&format!("capability `{cap}`"), 23)?;
             }
+            if matches!(cap, Capability::ProjectStructure) {
+                self.needs_api(&format!("capability `{cap}`"), 24)?;
+            }
             if matches!(cap, Capability::ClipboardRead) {
                 self.needs_api(&format!("capability `{cap}`"), 11)?;
             }
@@ -497,7 +501,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "agent-limits-changed") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "agent-limits-changed" | "diff-review-action"))
+            {
                 self.needs_api(&format!("`{event}`"), 24)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))

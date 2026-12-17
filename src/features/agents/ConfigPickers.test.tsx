@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { setLocale, useI18n } from "@/platform/i18n";
 import {
   ComposerConfigPickers,
@@ -424,6 +425,45 @@ it("edits secondary settings from the compact popup and restores focus when dism
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Agent settings" })).not.toBeInTheDocument();
   expect(trigger).toHaveFocus();
+});
+
+it.each([
+  ["mode", "Mode", "full-access", "Full Access", "ask"],
+  ["permissions", "Allow All", "on", "On", "off"],
+  ["approval", "Approvals", "bypass", "Bypass approvals", "ask"],
+])("keeps %s in the phone's model sheet with a single toolbar button", (category, name, on, label, off) => {
+  const previous = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  try {
+    const onChange = vi.fn();
+    const model = { ...config([value("gpt", "GPT")]), current: "gpt" };
+    const permission = { ...config([value(off), value(on, label)], category), id: category, name, current: off };
+    const view = render(
+      <ComposerConfigPickers
+        agentName="Codex"
+        agentPicker={() => null}
+        config={[model, permission]}
+        values={{ [category]: on }}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByRole("button");
+    expect(trigger).toHaveAccessibleName("Agent settings: GPT");
+    expect(trigger).toHaveAccessibleDescription();
+    trigger.focus();
+    fireEvent.click(trigger);
+    const sheet = screen.getByRole("dialog", { name: "Agent settings" });
+    const picker = within(sheet).getByRole("button", { name });
+    expect(picker).toHaveTextContent(label);
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: off }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(category, off);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    view.unmount();
+  } finally {
+    useFormFactor.setState(previous);
+  }
 });
 
 describe("model settings", () => {

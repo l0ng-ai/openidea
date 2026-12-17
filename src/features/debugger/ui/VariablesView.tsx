@@ -35,6 +35,7 @@ import {
   setVariableValue,
   useDebug,
 } from "../state";
+import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { openTableView } from "./popoverStore";
 import { isTableType } from "../tableView";
@@ -386,12 +387,19 @@ export function VariablesView({
     const node = await resolve(row);
     let text = node.value;
     const paused = session != null ? useDebug.getState().sessions[session] : undefined;
-    if (paused?.status === "paused" && node.reference <= 0 && node.evaluateName) {
-      // A long string arrives cut short; evaluating it for the clipboard returns all of it.
-      text = await evaluate(node.evaluateName, "clipboard", paused).then(
-        (v) => v.value || text,
-        () => text,
-      );
+    // A long string, or a structure's summary, arrives cut short; evaluating it for the
+    // clipboard returns all of it (a structure only where the adapter has a clipboard form).
+    const clipboard =
+      paused?.status === "paused" &&
+      !!node.evaluateName &&
+      (node.reference <= 0 || sessionSupports("clipboardContext", paused))
+        ? await evaluate(node.evaluateName, "clipboard", paused).then(
+            (v) => v.value || null,
+            () => null,
+          )
+        : null;
+    if (clipboard != null) {
+      text = clipboard;
     } else if (session != null && node.reference > 0) {
       try {
         text = await valueText(node, (ref) => call(commands.debugVariables(session, ref)));
@@ -473,7 +481,11 @@ export function VariablesView({
 
     items.push(
       { kind: "separator" },
-      { label: "Jump to Source", shortcut: "F4", run: () => void jumpToDeclaration(node) },
+      {
+        label: "Jump to Source",
+        shortcut: shortcutLabel("debug.jumpToSource", "F4"),
+        run: () => void jumpToDeclaration(node),
+      },
     );
     showContextMenu(e, items);
   };
@@ -499,6 +511,7 @@ export function VariablesView({
       }}
     >
       <Tree<VarNode>
+        jumpToSourceAction="debug.jumpToSource"
         roots={nodes}
         getKey={(n) => n.key}
         getLabel={(n) => n.name}

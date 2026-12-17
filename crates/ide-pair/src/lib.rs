@@ -15,9 +15,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+pub use iroh::Endpoint;
 pub use iroh::EndpointAddr;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
+pub use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::{RelayMode, RelayUrl, SecretKey};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -95,7 +96,16 @@ impl Ticket {
     }
 }
 
-/// A paired phone, known by its endpoint id.
+/// Role of a paired peer connected over iroh.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerRole {
+    #[default]
+    Mobile,
+    Desktop,
+}
+
+/// A paired peer (phone or remote desktop), known by its endpoint id.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
@@ -103,6 +113,8 @@ pub struct Device {
     pub name: String,
     /// Seconds since the Unix epoch.
     pub paired_at: u64,
+    #[serde(default)]
+    pub role: PeerRole,
 }
 
 /// The paired phones, kept in a JSON file.
@@ -175,47 +187,93 @@ pub fn load_or_create_key(file: &Path) -> std::io::Result<SecretKey> {
     Ok(key)
 }
 
-const OPENIDEA_RELAY: &str = "https://122.51.164.233";
+/// The default pairing relay (`https://122.51.164.233`): also the default value of the
+/// `mobile.relayUrls` setting, so an unconfigured setup pairs through it.
+pub const OPENIDEA_RELAY: &str = "https://122.51.164.233";
 
-fn pairing_relays(mode: RelayMode) -> RelayMode {
+/// Optional custom relay URL overriding the default relay map (`OPENIDEA_IROH_RELAY_URL`).
+pub const RELAY_URL_ENV: &str = "OPENIDEA_IROH_RELAY_URL";
+
+/// Parses the configured relay URLs (`Tools › Mobile Pairing`, separated by commas or
+/// whitespace); invalid ones are skipped with a warning so one bad URL cannot take pairing down.
+pub fn parse_relays(value: &str) -> Vec<RelayUrl> {
+    value
+        .split([',', ' ', '\t', '\n', '\r'])
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .filter_map(|url| match url.parse::<RelayUrl>() {
+            Ok(url) => Some(url),
+            Err(e) => {
+                tracing::warn!("ignoring invalid pairing relay {url:?}: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Parses configured relay URLs and falls back to [`OPENIDEA_RELAY`] when nothing usable is set,
+/// so desktop, `openidea-server`, and the phone app stay consistent on empty or invalid config.
+pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
+    let relays = parse_relays(value);
+    if relays.is_empty() { vec![OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL")] } else { relays }
+}
+
+fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
     if mode != RelayMode::Default {
         return mode;
     }
     let map = mode.relay_map();
-    let url: RelayUrl = OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL");
-    map.insert(url.clone(), Arc::new(url.into()));
+    for url in configured {
+        map.insert(url.clone(), Arc::new(url.clone().into()));
+    }
     RelayMode::Custom(map)
 }
 
-/// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let
-/// iroh measure the OpenIDEA relay alongside the default production relays.
-pub fn endpoint_builder(key: SecretKey) -> iroh::endpoint::Builder {
+/// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let iroh measure the
+/// configured relays alongside the default production relays.
+pub fn endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> iroh::endpoint::Builder {
     Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(key)
-        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode()))
+        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode(), relays))
 }
 
-/// The desktop's endpoint: its key from `key_file`, accepting phones.
-pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
+fn configured_endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> Result<iroh::endpoint::Builder, PairError> {
+    let mut builder = endpoint_builder(key, relays);
+    if let Ok(raw) = std::env::var(RELAY_URL_ENV)
+        && !raw.trim().is_empty()
+    {
+        let url: RelayUrl =
+            raw.trim().parse().map_err(|e| PairError::Connect(format!("invalid {RELAY_URL_ENV} {raw:?}: {e}")))?;
+        builder = builder.relay_mode(RelayMode::Custom(iroh::RelayMap::from(url)));
+    }
+    Ok(builder)
+}
+
+/// The host/desktop's listening endpoint: its key from `key_file`, relays and address lookup,
+/// accepting paired phones and desktops over the configured `relays` (the setting's value,
+/// whose default is [`OPENIDEA_RELAY`]).
+pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    let builder = || endpoint_builder(key.clone()).alpns(vec![ALPN.to_vec()]);
-    // Keep direct LAN addresses usable across desktop restarts, even when the relay is offline.
+    let make_builder = || -> Result<iroh::endpoint::Builder, PairError> {
+        Ok(configured_endpoint_builder(key.clone(), relays)?.alpns(vec![ALPN.to_vec()]))
+    };
+    // Keep direct LAN addresses usable across restarts, even when the relay is offline.
     let port_file = key_file.with_extension("ports.json");
     let saved: Vec<SocketAddr> =
         std::fs::read(&port_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    let mut preferred = builder();
+    let mut preferred = make_builder()?;
     for addr in saved.iter().filter(|addr| addr.ip().is_unspecified() && addr.port() != 0) {
         match preferred.bind_addr(*addr) {
             Ok(next) => preferred = next,
             Err(_) => {
-                preferred = builder();
+                preferred = make_builder()?;
                 break;
             }
         }
     }
     let endpoint = match preferred.bind().await {
         Ok(endpoint) => endpoint,
-        Err(_) if !saved.is_empty() => builder().bind().await.map_err(|e| PairError::Connect(e.to_string()))?,
+        Err(_) if !saved.is_empty() => make_builder()?.bind().await.map_err(|e| PairError::Connect(e.to_string()))?,
         Err(e) => return Err(PairError::Connect(e.to_string())),
     };
     if let Ok(bytes) = serde_json::to_vec(&endpoint.bound_sockets())
@@ -224,6 +282,12 @@ pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
         tracing::warn!("could not remember mobile pairing ports: {e}");
     }
     Ok(endpoint)
+}
+
+/// Outbound client endpoint (desktop or mobile) backed by a persistent key in `key_file`.
+pub async fn bind_client(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
+    let key = load_or_create_key(key_file)?;
+    configured_endpoint_builder(key, relays)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))
 }
 
 /// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:
@@ -268,15 +332,60 @@ fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(file, bytes)
 }
 
-/// The phone's first line.
+/// The peer's first line.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
     pub v: u32,
-    /// The phone's name, shown in the desktop's device list.
+    /// The peer's name, shown in the host's device list.
     pub name: String,
     /// The ticket's code, when pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Whether this peer is a mobile client or a desktop remote-dev client.
+    #[serde(default)]
+    pub role: PeerRole,
+    /// When `true` (Desktop multiplexed mode), the first bi-stream only performs the
+    /// handshake/keepalive and all RPC / TCP streams are opened as secondary bi-streams.
+    #[serde(default)]
+    pub control: bool,
+}
+
+/// Header written on secondary bi-streams of a multiplexed [`PeerRole::Desktop`] connection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum StreamRequest {
+    /// Starts an independent JSON-RPC remote-development session (e.g. a desktop window or folder browse).
+    Rpc,
+    /// Opens a bidirectional TCP tunnel to `host:port` as seen from the remote host.
+    Tcp { host: String, port: u16 },
+}
+
+/// Reply to a [`StreamRequest`] before raw protocol / TCP bytes flow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamReply {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Summary of an active QUIC connection's path (`relayed` vs direct, round-trip time).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkSummary {
+    pub relayed: bool,
+    pub rtt_ms: u32,
+}
+
+/// Returns the active selected path's relay status and RTT in milliseconds.
+pub fn link_summary(connection: &Connection) -> LinkSummary {
+    let paths = connection.paths();
+    if let Some(selected) = paths.iter().find(|p| p.is_selected()) {
+        return LinkSummary {
+            relayed: selected.is_relay(),
+            rtt_ms: selected.rtt().as_millis().min(u128::from(u32::MAX)) as u32,
+        };
+    }
+    LinkSummary { relayed: true, rtt_ms: 0 }
 }
 
 /// The desktop's answer to a [`Hello`].
@@ -320,14 +429,17 @@ pub struct Session {
 pub type SessionHandler = Arc<dyn Fn(Session) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 struct Pending {
+    id: u64,
     code: [u8; 16],
     expires: Instant,
+    mobile_only: bool,
 }
 
 struct Shared {
     store: DeviceStore,
     desktop: String,
-    pending: Mutex<Option<Pending>>,
+    pending: Mutex<Vec<Pending>>,
+    paired: Mutex<HashMap<u64, (Instant, Device)>>,
     /// Connected phones by device id.
     online: Mutex<HashMap<String, Connection>>,
     handler: SessionHandler,
@@ -336,14 +448,15 @@ struct Shared {
 
 impl Shared {
     /// Uses up the pairing code when `code` matches it in time.
-    fn redeem(&self, code: &str) -> bool {
-        let Ok(given) = URL_SAFE_NO_PAD.decode(code) else { return false };
+    fn redeem(&self, code: &str, role: PeerRole) -> Option<u64> {
+        let given = URL_SAFE_NO_PAD.decode(code).ok()?;
         let mut pending = self.pending.lock();
-        let valid = pending.as_ref().is_some_and(|p| p.expires > Instant::now() && constant_time_eq(&p.code, &given));
-        if valid {
-            *pending = None;
-        }
-        valid
+        let index = pending.iter().position(|p| {
+            (!p.mobile_only || role == PeerRole::Mobile)
+                && p.expires > Instant::now()
+                && constant_time_eq(&p.code, &given)
+        })?;
+        Some(pending.swap_remove(index).id)
     }
 }
 
@@ -375,7 +488,8 @@ impl Listener {
         let shared = Arc::new(Shared {
             store,
             desktop,
-            pending: Mutex::new(None),
+            pending: Mutex::default(),
+            paired: Mutex::default(),
             online: Mutex::new(HashMap::new()),
             handler,
             on_change,
@@ -396,22 +510,47 @@ impl Listener {
         Self { endpoint, shared }
     }
 
-    /// A new ticket valid for `ttl`; any earlier one stops working.
+    /// A ticket valid for `ttl`, reusing the current one until it expires.
     pub async fn ticket(&self, ttl: Duration) -> (Ticket, Duration) {
+        let (ticket, left, _) = self.tracked_ticket(ttl).await;
+        (ticket, left)
+    }
+
+    pub fn paired_device(&self, id: u64) -> Option<Device> {
+        self.shared.paired.lock().get(&id).map(|(_, device)| device.clone())
+    }
+
+    pub async fn tracked_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
+        self.issue_ticket(ttl, false).await
+    }
+
+    /// Each remote dialog owns a separate phone-only invitation.
+    pub async fn mobile_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
+        self.issue_ticket(ttl, true).await
+    }
+
+    pub fn cancel_mobile_ticket(&self, request_id: u64) {
+        self.shared.pending.lock().retain(|p| !p.mobile_only || p.id != request_id);
+    }
+
+    async fn issue_ticket(&self, ttl: Duration, mobile_only: bool) -> (Ticket, Duration, u64) {
         // Without the relay (offline, or a firewall) the address still has the direct ones.
         let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
-        let (code, expires) = {
+        let (code, expires, id) = {
             let mut pending = self.shared.pending.lock();
-            match pending.as_ref() {
-                // Asked again while the shown code still works (a second dialog, a re-render): the same code.
-                Some(p) if p.expires > Instant::now() => (p.code, p.expires),
-                _ => {
-                    let mut code = [0u8; 16];
-                    getrandom::fill(&mut code).expect("system randomness");
-                    let expires = Instant::now() + ttl;
-                    *pending = Some(Pending { code, expires });
-                    (code, expires)
-                }
+            let now = Instant::now();
+            pending.retain(|p| p.expires > now);
+            // Only the desktop and CLI reuse their current code.
+            if let Some(p) = pending.iter().find(|p| !mobile_only && !p.mobile_only) {
+                (p.code, p.expires, p.id)
+            } else {
+                let mut code = [0u8; 16];
+                getrandom::fill(&mut code).expect("system randomness");
+                let expires = now + ttl;
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                pending.push(Pending { id, code, expires, mobile_only });
+                (code, expires, id)
             }
         };
         let ticket = Ticket {
@@ -420,12 +559,12 @@ impl Listener {
             addr: self.endpoint.addr(),
             code: URL_SAFE_NO_PAD.encode(code),
         };
-        (ticket, expires.saturating_duration_since(Instant::now()))
+        (ticket, expires.saturating_duration_since(Instant::now()), id)
     }
 
-    /// Stops the current ticket from pairing anything.
+    /// Cancels the desktop or CLI invitation without affecting mobile dialogs.
     pub fn cancel_pairing(&self) {
-        *self.shared.pending.lock() = None;
+        self.shared.pending.lock().retain(|p| p.mobile_only);
     }
 
     /// The paired devices, each with whether it is connected now.
@@ -494,10 +633,11 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
         let _ = send.finish();
         return;
     };
+    let receipt = hello.code.as_deref().and_then(|code| shared.redeem(code, hello.role));
     let device = if let Some(known) = shared.store.get(&id) {
         known
-    } else if hello.code.as_deref().is_some_and(|code| shared.redeem(code)) {
-        let device = Device { id: id.clone(), name: hello.name.clone(), paired_at: now_secs() };
+    } else if receipt.is_some() {
+        let device = Device { id: id.clone(), name: hello.name.clone(), paired_at: now_secs(), role: hello.role };
         if let Err(e) = shared.store.add(device.clone()) {
             tracing::warn!("cannot save the paired device: {e}");
         }
@@ -514,12 +654,73 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
     if write_line(&mut send, &welcome).await.is_err() {
         return;
     }
+    if let Some(request) = receipt {
+        // Each dialog polls independently, including after another phone has paired.
+        let mut paired = shared.paired.lock();
+        paired.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+        paired.insert(request, (Instant::now(), device.clone()));
+    }
     // One connection per device: a reconnect replaces the one it left behind.
     if let Some(old) = shared.online.lock().insert(id.clone(), connection.clone()) {
         old.close(0u32.into(), b"replaced");
     }
     (shared.on_change)();
-    (shared.handler)(Session { device, connection: connection.clone(), send, recv }).await;
+
+    match device.role {
+        PeerRole::Mobile => {
+            (shared.handler)(Session { device, connection: connection.clone(), send, recv }).await;
+        }
+        PeerRole::Desktop => {
+            if !hello.control {
+                let handler = shared.handler.clone();
+                let dev = device.clone();
+                let conn = connection.clone();
+                tokio::spawn(async move {
+                    (handler)(Session { device: dev, connection: conn, send, recv }).await;
+                });
+            } else {
+                let _ = send.finish();
+            }
+            while let Ok((mut s_send, mut s_recv)) = connection.accept_bi().await {
+                let shared_stream = shared.clone();
+                let dev = device.clone();
+                let conn = connection.clone();
+                tokio::spawn(async move {
+                    let req = match tokio::time::timeout(HELLO_TIMEOUT, read_line(&mut s_recv)).await {
+                        Ok(Ok(line)) => serde_json::from_slice::<StreamRequest>(&line).ok(),
+                        _ => None,
+                    };
+                    let Some(req) = req else {
+                        let _ = write_line(
+                            &mut s_send,
+                            &StreamReply { ok: false, error: Some("invalid stream header".into()) },
+                        )
+                        .await;
+                        let _ = s_send.finish();
+                        return;
+                    };
+                    match req {
+                        StreamRequest::Rpc => {
+                            if write_line(&mut s_send, &StreamReply { ok: true, error: None }).await.is_err() {
+                                return;
+                            }
+                            (shared_stream.handler)(Session {
+                                device: dev,
+                                connection: conn,
+                                send: s_send,
+                                recv: s_recv,
+                            })
+                            .await;
+                        }
+                        StreamRequest::Tcp { host, port } => {
+                            serve_tcp_stream(conn, s_send, s_recv, &host, port).await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     {
         let mut online = shared.online.lock();
         if online.get(&id).is_some_and(|c| c.stable_id() == connection.stable_id()) {
@@ -527,6 +728,39 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
         }
     }
     (shared.on_change)();
+}
+
+async fn serve_tcp_stream(connection: Connection, mut send: SendStream, mut recv: RecvStream, host: &str, port: u16) {
+    let target = host.trim();
+    if target.is_empty() || port == 0 {
+        let _ = write_line(&mut send, &StreamReply { ok: false, error: Some("invalid tcp target".into()) }).await;
+        let _ = send.finish();
+        return;
+    }
+    let mut tcp = match tokio::net::TcpStream::connect((target, port)).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            let _ = write_line(&mut send, &StreamReply { ok: false, error: Some(e.to_string()) }).await;
+            let _ = send.finish();
+            return;
+        }
+    };
+    if write_line(&mut send, &StreamReply { ok: true, error: None }).await.is_err() {
+        return;
+    }
+    let (mut tcp_r, mut tcp_w) = tcp.split();
+    let c2s = async {
+        let _ = tokio::io::copy(&mut recv, &mut tcp_w).await;
+        let _ = tcp_w.shutdown().await;
+    };
+    let s2c = async {
+        let _ = tokio::io::copy(&mut tcp_r, &mut send).await;
+        let _ = send.finish();
+    };
+    tokio::select! {
+        _ = connection.closed() => {}
+        _ = async { tokio::join!(c2s, s2c); } => {}
+    }
 }
 
 /// The phone's side: connects to `addr`, pairing with `code` or as a paired device.
@@ -546,8 +780,33 @@ pub async fn hello(
     name: &str,
     code: Option<&str>,
 ) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
+    hello_with_role(connection, name, code, PeerRole::Mobile, false).await
+}
+
+/// Connects a multiplexed Desktop remote-dev client to `addr` (control handshake only;
+/// open RPC windows and TCP port-forward streams via [`open_rpc_stream`] and [`open_tcp_stream`]).
+pub async fn connect_desktop(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    name: &str,
+    code: Option<&str>,
+) -> Result<(Connection, Welcome), PairError> {
+    let connection = endpoint.connect(addr, ALPN).await.map_err(|e| PairError::Connect(e.to_string()))?;
+    let (connection, welcome, mut send, _recv) =
+        hello_with_role(connection, name, code, PeerRole::Desktop, true).await?;
+    let _ = send.finish();
+    Ok((connection, welcome))
+}
+
+async fn hello_with_role(
+    connection: Connection,
+    name: &str,
+    code: Option<&str>,
+    role: PeerRole,
+    control: bool,
+) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(|e| PairError::Connect(e.to_string()))?;
-    let hello = Hello { v: PROTOCOL, name: name.into(), code: code.map(str::to_owned) };
+    let hello = Hello { v: PROTOCOL, name: name.into(), code: code.map(str::to_owned), role, control };
     write_line(&mut send, &hello).await?;
     let line = read_line(&mut recv).await?;
     let welcome: Welcome =
@@ -556,6 +815,33 @@ pub async fn hello(
         return Err(PairError::Refused(welcome.error.unwrap_or_default()));
     }
     Ok((connection, welcome, send, recv))
+}
+
+/// Opens a new independent JSON-RPC stream on an authenticated [`PeerRole::Desktop`] connection.
+pub async fn open_rpc_stream(connection: &Connection) -> Result<(SendStream, RecvStream), PairError> {
+    open_stream(connection, &StreamRequest::Rpc).await
+}
+
+/// Opens a bidirectional TCP tunnel stream to `host:port` on the remote host over an
+/// authenticated [`PeerRole::Desktop`] connection.
+pub async fn open_tcp_stream(
+    connection: &Connection,
+    host: &str,
+    port: u16,
+) -> Result<(SendStream, RecvStream), PairError> {
+    open_stream(connection, &StreamRequest::Tcp { host: host.to_owned(), port }).await
+}
+
+async fn open_stream(connection: &Connection, req: &StreamRequest) -> Result<(SendStream, RecvStream), PairError> {
+    let (mut send, mut recv) = connection.open_bi().await.map_err(|e| PairError::Connect(e.to_string()))?;
+    write_line(&mut send, req).await?;
+    let line = read_line(&mut recv).await?;
+    let reply: StreamReply =
+        serde_json::from_slice(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if !reply.ok {
+        return Err(PairError::Refused(reply.error.unwrap_or_else(|| "stream rejected".into())));
+    }
+    Ok((send, recv))
 }
 
 #[cfg(test)]

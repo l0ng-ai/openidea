@@ -14,6 +14,9 @@ import type {
 import { IpcError, commands as ipcCommands } from "@/platform/ipc";
 import * as openUrlMod from "@/platform/openUrl";
 import { disableRemote, enableRemote } from "@/platform/remote";
+import { setMachineRoute } from "@/platform/tauriCore";
+import { usePairedHost } from "@/platform/hostCommands";
+import { ModelServicesPage } from "./ModelServicesPage";
 import { setLocale, tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui/icons";
 import { MessagesHost } from "@/workbench/messages";
@@ -480,6 +483,68 @@ const claudeProvider = (command: string): AgentProvider => ({
   source: { kind: "builtin" },
 });
 
+describe("Providers on the phone", () => {
+  function Providers() {
+    const form = useSettingsFormFor("agents.modelServices", "global");
+    return (
+      <SettingsFormContext.Provider value={form}>
+        <ModelServicesPage />
+      </SettingsFormContext.Provider>
+    );
+  }
+
+  afterEach(() => {
+    setMachineRoute(null);
+    usePairedHost.setState(null, true);
+    vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("identifies the host to update and loads after reconnect (direct: %s)", async (host) => {
+    const load = vi.spyOn(ipcCommands, "agentModelServices").mockResolvedValue({
+      status: "ok",
+      data: { revision: "r", services: [], bindings: {} },
+    });
+    const providers = vi.spyOn(ipcCommands, "agentProviders").mockResolvedValue({ status: "ok", data: [] });
+    setMachineRoute(() => null);
+    usePairedHost.setState({ host, commands: ["agent_providers"] }, true);
+    render(<Providers />);
+    expect(
+      screen.getByText(host ? /Update the remote OpenIDEA server/ : /Update OpenIDEA on the paired computer/),
+    ).toBeVisible();
+    expect(load).not.toHaveBeenCalled();
+
+    // Recovery clears the session while the phone route remains installed.
+    act(() => usePairedHost.setState(null, true));
+    expect(load).not.toHaveBeenCalled();
+    expect(providers).not.toHaveBeenCalled();
+    act(() =>
+      usePairedHost.setState(
+        {
+          host,
+          commands: [
+            "agent_model_services",
+            "agent_set_model_services",
+            "agent_test_model_service",
+            "agent_test_model",
+          ],
+        },
+        true,
+      ),
+    );
+    expect(await screen.findByText("No providers")).toBeVisible();
+    expect(load).toHaveBeenCalledOnce();
+    expect(providers).toHaveBeenCalledOnce();
+
+    const session = usePairedHost.getState()!;
+    act(() => usePairedHost.setState(null, true));
+    expect(screen.queryByText("No providers")).toBeNull();
+    act(() => usePairedHost.setState({ ...session }, true));
+    expect(await screen.findByText("No providers")).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(providers).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("Built-in executable overrides", () => {
   let dispose = () => {};
   beforeEach(() => openSettings(REGISTRY_PAGE));
@@ -781,7 +846,11 @@ describe("Built-in executable overrides", () => {
     await openCommands(commands);
     const picker = await screen.findByRole("button", { name: "Provider" });
     fireEvent.click(picker);
-    expect(screen.queryByRole("option", { name: /Other/ })).toBeNull();
+    const other = await screen.findByRole("option", { name: /Other/ });
+    expect(other.querySelector('[aria-disabled="true"]')).not.toBeNull();
+    expect(other).toHaveTextContent("Needs Anthropic Messages");
+    fireEvent.click(other);
+    expect(picker).toHaveTextContent("Use agent settings");
     fireEvent.click(await screen.findByRole("option", { name: /Team/ }));
     expect(save).not.toHaveBeenCalled();
     expect(picker).toHaveTextContent("Team");
@@ -795,6 +864,54 @@ describe("Built-in executable overrides", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Use agent settings" }));
     await act(async () => fireEvent.click(apply()));
     expect(save).toHaveBeenLastCalledWith(data);
+  });
+
+  it("explains required protocol when a provider has no compatible models for Codex", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("codex"),
+        id: "codex",
+        name: "Codex",
+        command: "codex app-server",
+        defaultProgram: "codex",
+      },
+    ];
+    const data: AiCatalog = {
+      revision: "r",
+      services: [
+        {
+          id: "new-api",
+          name: "New API",
+          protocol: "chatCompletions",
+          baseUrl: "https://example.org",
+          preset: "newApi",
+          openaiPath: "/v1",
+          anthropicPath: "",
+          geminiPath: "",
+          timeoutSeconds: 12,
+          models: [{ id: "gpt-6.3-astra", protocol: "chatCompletions", enabled: true }],
+          hasKey: true,
+          apiKey: null,
+        },
+      ],
+      bindings: {},
+    };
+    commands.modelServices = {
+      load: async () => data,
+      save: vi.fn(async (services: AiCatalog) => services),
+      test: vi.fn(),
+      testModel: vi.fn(),
+    };
+    await openCommands(commands, vi.fn(), "Codex");
+    expect(await screen.findByText("Requires an OpenAI Responses model in Providers.")).toBeInTheDocument();
+    const picker = screen.getByRole("button", { name: "Provider" });
+    fireEvent.click(picker);
+    const incompatible = await screen.findByRole("option", { name: /New API/ });
+    expect(incompatible.querySelector('[aria-disabled="true"]')).not.toBeNull();
+    expect(incompatible).toHaveTextContent("Needs OpenAI Responses");
+    fireEvent.click(incompatible);
+    expect(picker).toHaveTextContent("Use agent settings");
   });
 
   it("writes the agent's environment variables on Apply and shows them again", async () => {

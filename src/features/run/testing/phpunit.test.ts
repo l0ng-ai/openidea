@@ -13,6 +13,24 @@ const run = (lines: string[]): TestEvent[] => {
 const SUITE = "App\\Tests\\CalcTest";
 
 describe("phpunitParser", () => {
+  it("keeps a large Pest comparison failure when the test finishes", () => {
+    const parser = phpunitParser();
+    const results: TestEvent[] = [];
+    const stdout = new TeamcityOutput((line) => {
+      for (const event of parser.feed(line)) if (event.type === "result") results.push(event);
+    });
+    const name = "it lists every parcel of a large shipment";
+    const actual = "x".repeat(10 * 1024 * 1024);
+    stdout.feed(`##teamcity[testStarted name='${name}']\r\n`);
+    stdout.feed(`##teamcity[testFailed name='${name}' type='comparisonFailure' actual='${actual}|`);
+    expect(stdout.feed("n' expected='empty']\r\n")).toEqual([]);
+    stdout.feed(`##teamcity[testFinished name='${name}']`);
+    stdout.end();
+    expect(results).toEqual([
+      { type: "result", path: [name], status: "failed", comparison: { actual: actual + "\n", expected: "empty" } },
+    ]);
+  });
+
   it("reports passed, failed and skipped tests with locations", () => {
     const events = run([
       "PHPUnit 11.0.0 by Sebastian Bergmann and contributors.",
@@ -43,6 +61,53 @@ describe("phpunitParser", () => {
     expect(events).toContainEqual({ type: "output", path: sub, line: "Failed asserting that 1 matches expected 2." });
     // The finish of a failed test doesn't turn it into a pass.
     expect(events.filter((e) => e.type === "result" && e.path.join() === sub.join())).toHaveLength(1);
+  });
+
+  it.each([
+    ["/workspace/Shipping App/tests/OrderTest.php:24|n", "/workspace/Shipping App/tests/OrderTest.php"],
+    [" C:\\Shipping App\\tests\\OrderTest.php:24|r|n", "C:\\Shipping App\\tests\\OrderTest.php"],
+    ["at tests/Shipping Rates/OrderTest.php:24", "tests/Shipping Rates/OrderTest.php"],
+    ["tests/Shipping Rates/OrderTest.php:24", "tests/Shipping Rates/OrderTest.php"],
+  ])("keeps the complete failure path in %s", (details, file) => {
+    const events = run([
+      "##teamcity[testStarted name='testRates']",
+      `##teamcity[testFailed name='testRates' details='${details}']`,
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["testRates"],
+      location: { path: file, line: 24, resolve: "path" },
+    });
+  });
+
+  it.each([
+    "at vendor/pestphp/Assert.php:10",
+    "C:\\app\\vendor\\Shipping Rates\\Assert.php:10",
+    "Could not load tests/OrderTest.php:10",
+    "I/O error while including /app/tests/OrderTest.php:10",
+    "Shipping Rates/OrderTest.php:10",
+  ])("falls back to the test hint when details contain only %s", (details) => {
+    const events = run([
+      "##teamcity[testStarted name='rates' locationHint='pest_qn://tests/Shipping Rates/OrderTest.php::rates']",
+      `##teamcity[testFailed name='rates' details='${details}']`,
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["rates"],
+      location: { path: "tests/Shipping Rates/OrderTest.php", resolve: "path" },
+    });
+  });
+
+  it("locates an ignored Pest test after a vendor frame when the first directory contains spaces", () => {
+    const events = run([
+      "##teamcity[testStarted name='rates']",
+      "##teamcity[testIgnored name='rates' details='at vendor/Shipping Rates/Assert.php:10|r|nat Shipping Rates/OrderTest.php:24']",
+    ]);
+    expect(events).toContainEqual({
+      type: "location",
+      path: ["rates"],
+      location: { path: "Shipping Rates/OrderTest.php", line: 24, resolve: "path" },
+    });
   });
 
   it("nests data sets under their method", () => {
@@ -310,6 +375,26 @@ describe("command lines", () => {
       "/x/",
       "a.php",
     ]);
+  });
+
+  it("keeps coverage options when selecting a file or a single test", () => {
+    for (const options of [
+      ["--coverage-filter", "src"],
+      ["--coverage-filter=src"],
+      ["--coverage-cobertura", "my report.xml"],
+    ]) {
+      const args = ["vendor/bin/pest", ...options, "tests"];
+      const target = "tests/DutyTest.php";
+      expect(phpunitArgs(args, { target })).toEqual(["vendor/bin/pest", ...options, target]);
+      expect(withTeamcity(phpunitArgs(args, { target, filter: "/duty/" }))).toEqual([
+        "vendor/bin/pest",
+        "--teamcity",
+        ...options,
+        "--filter",
+        "/duty/",
+        target,
+      ]);
+    }
   });
 
   it("filters by class and method", () => {

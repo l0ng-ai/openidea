@@ -17,6 +17,7 @@ fn options(root: &std::path::Path) -> ide_terminal::TerminalOptions {
         cols: 80,
         rows: 24,
         shell_integration: false,
+        use_project_sdks: false,
     }
 }
 
@@ -128,4 +129,65 @@ fn assert_close_frees_documents(detached: bool) {
         languages.upgrade().is_none(),
         "detached={detached}: the language registry of a closed project is still alive"
     );
+}
+
+#[test]
+fn switching_projects_closes_active_tasks_and_prompts_in_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let project_a = base.join("java-app");
+    let project_b = base.join("branchlog");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    std::fs::write(project_b.join("README.md"), "# branchlog\n").unwrap();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let seen: Arc<std::sync::Mutex<Vec<ide_core::IdeEvent>>> = Arc::default();
+    let record = seen.clone();
+    let host = Arc::new(Host::new(ide_host::HostConfig {
+        sink_for: Box::new(move |_| {
+            let record = record.clone();
+            Arc::new(move |event: ide_core::IdeEvent| record.lock().unwrap().push(event))
+        }),
+        ..common::host_config(&base)
+    }));
+    host.trust.decide(&project_a, true, false).unwrap();
+    host.trust.decide(&project_b, true, false).unwrap();
+
+    let a = host.open_project("main", &project_a).unwrap();
+    let import_task = ide_core::TaskId::next();
+    a.sink.emit(ide_core::IdeEvent::Task {
+        id: import_task,
+        title: "Importing project".into(),
+        message: None,
+        fraction: None,
+        done: false,
+        cancellable: false,
+    });
+    a.sink.emit(ide_core::IdeEvent::LspMessageRequest {
+        id: 42,
+        server: "dart".into(),
+        message: "Rename anyway?".into(),
+        actions: vec!["Rename".into()],
+    });
+    seen.lock().unwrap().clear();
+
+    // Switching in place detaches "main" from project_a before project_a finishes shutting down.
+    host.open_project("main", &project_b).unwrap();
+
+    let events = seen.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            ide_core::IdeEvent::Task { id, title, done: true, cancellable: false, .. }
+                if *id == import_task && title == "Importing project"
+        )),
+        "switching projects must end the previous project's active task in this window: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, ide_core::IdeEvent::LspMessageRequestDone { id: 42 })),
+        "switching projects must close the previous project's open LSP prompt: {events:?}"
+    );
+    host.close_project("main");
 }

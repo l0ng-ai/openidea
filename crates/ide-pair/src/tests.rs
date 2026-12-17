@@ -2,18 +2,47 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
-fn openidea_extends_only_the_production_relay_map() {
+fn empty_relays_leave_the_production_relay_map_untouched() {
     let default = RelayMode::Default.relay_map();
-    let map = pairing_relays(RelayMode::Default).relay_map();
-    assert_eq!(map.len(), default.len() + 1);
+    let map = pairing_relays(RelayMode::Default, &[]).relay_map();
+    assert_eq!(map.len(), default.len());
     for url in default.urls::<Vec<_>>() {
         assert_eq!(map.get(&url), default.get(&url));
     }
-    let relay = map.get(&OPENIDEA_RELAY.parse().unwrap()).unwrap();
-    assert_eq!(relay.url.scheme(), "https");
-    assert_eq!(relay.quic.as_ref().unwrap().port, iroh::defaults::DEFAULT_RELAY_QUIC_PORT);
-    assert_eq!(pairing_relays(RelayMode::Staging), RelayMode::Staging);
-    assert_eq!(pairing_relays(RelayMode::Disabled), RelayMode::Disabled);
+    assert_eq!(pairing_relays(RelayMode::Staging, &[]), RelayMode::Staging);
+    assert_eq!(pairing_relays(RelayMode::Disabled, &[]), RelayMode::Disabled);
+}
+
+#[test]
+fn configured_relays_are_added_and_the_default_one_is_not_implied() {
+    let default = RelayMode::Default.relay_map();
+    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
+    assert!(!default.urls::<Vec<_>>().contains(&builtin));
+
+    let configured = parse_relays("https://relay.example.net, not-a-url,, https://relay2.example:3340");
+    assert_eq!(configured.len(), 2);
+    let map = pairing_relays(RelayMode::Default, &configured).relay_map();
+    assert_eq!(map.len(), default.len() + 2);
+    assert!(map.get(&builtin).is_none());
+    for url in &configured {
+        assert!(map.get(url).is_some());
+    }
+}
+
+#[test]
+fn parse_relays_takes_commas_and_whitespace() {
+    assert!(parse_relays("").is_empty());
+    assert!(parse_relays("  ,\t ").is_empty());
+    assert_eq!(parse_relays("https://a.example https://b.example").len(), 2);
+}
+
+#[test]
+fn configured_relays_falls_back_to_builtin_when_empty_or_invalid() {
+    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
+    assert_eq!(configured_relays(""), vec![builtin.clone()]);
+    assert_eq!(configured_relays("  , not-a-url "), vec![builtin]);
+    let custom = configured_relays("https://relay.example.net");
+    assert_eq!(custom, vec!["https://relay.example.net".parse::<RelayUrl>().unwrap()]);
 }
 
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {
@@ -95,7 +124,7 @@ async fn a_direct_connection_survives_desktop_restart() {
             Arc::new(|| {}),
         )
     };
-    let first = bind_desktop(&key_file).await.unwrap();
+    let first = bind_desktop(&key_file, &[]).await.unwrap();
     let port = first.bound_sockets().into_iter().find(SocketAddr::is_ipv4).unwrap().port();
     let addr = EndpointAddr::new(first.id()).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port)));
     let first = start(first);
@@ -120,7 +149,7 @@ async fn a_direct_connection_survives_desktop_restart() {
     .await
     .expect("old desktop released its ports");
 
-    let second = start(bind_desktop(&key_file).await.unwrap());
+    let second = start(bind_desktop(&key_file, &[]).await.unwrap());
     assert_eq!(second.endpoint.id(), addr.id);
     assert!(second.endpoint.bound_sockets().iter().any(|socket| socket.is_ipv4() && socket.port() == port));
     let (_conn, _, mut send, mut recv) = connect(&phone, addr, "Pixel", None).await.unwrap();
@@ -193,6 +222,43 @@ async fn removing_a_device_drops_its_connection_and_its_pairing() {
 }
 
 #[tokio::test]
+async fn a_mobile_invitation_is_independent_of_desktop_pairing_and_cancels_by_request() {
+    let host = desktop().await;
+    let ttl = Duration::from_secs(60);
+    let (ordinary, _) = host.listener.ticket(ttl).await;
+    let (first, _, id) = host.listener.mobile_ticket(ttl).await;
+    host.listener.cancel_mobile_ticket(id);
+    let (mobile, _, next) = host.listener.mobile_ticket(ttl).await;
+    assert_ne!(mobile.code, first.code);
+    host.listener.cancel_mobile_ticket(id);
+    let laptop = endpoint(vec![]).await;
+    assert!(connect_desktop(&laptop, mobile.addr.clone(), "Laptop", Some(&mobile.code)).await.is_err());
+    let phone = endpoint(vec![]).await;
+    let (_link, ..) = connect(&phone, mobile.addr, "Pixel", Some(&mobile.code)).await.unwrap();
+    assert_eq!(host.listener.paired_device(next).unwrap().name, "Pixel");
+    assert_ne!(host.listener.mobile_ticket(ttl).await.0.code, mobile.code);
+    assert_eq!(host.listener.ticket(ttl).await.0.code, ordinary.code);
+}
+
+#[tokio::test]
+async fn concurrent_mobile_dialogs_cancel_and_report_results_independently() {
+    let host = desktop().await;
+    let ttl = Duration::from_secs(60);
+    let (cancelled, _, first) = host.listener.mobile_ticket(ttl).await;
+    let (a, _, second) = host.listener.mobile_ticket(ttl).await;
+    host.listener.cancel_mobile_ticket(first);
+    let phone = endpoint(vec![]).await;
+    assert!(connect(&phone, cancelled.addr, "Pixel", Some(&cancelled.code)).await.is_err());
+    let (b, _, third) = host.listener.mobile_ticket(ttl).await;
+    let (_link, ..) = connect(&phone, a.addr, "Pixel", Some(&a.code)).await.unwrap();
+    let other = endpoint(vec![]).await;
+    let (_other, ..) = connect(&other, b.addr, "Galaxy", Some(&b.code)).await.unwrap();
+    assert!(host.listener.paired_device(first).is_none());
+    assert_eq!(host.listener.paired_device(second).unwrap().name, "Pixel");
+    assert_eq!(host.listener.paired_device(third).unwrap().name, "Galaxy");
+}
+
+#[tokio::test]
 async fn asking_again_while_the_code_works_gives_the_same_code() {
     let desktop = desktop().await;
     let (first, _) = desktop.listener.ticket(Duration::from_secs(60)).await;
@@ -214,4 +280,91 @@ fn a_phone_window_belongs_to_its_device_scope() {
     // Short and multi-byte UTF-8 ids do not panic.
     assert_eq!(scope_for("abc"), "mobile-abc-");
     assert_eq!(scope_for("ééééééééééééé"), "mobile-éééééééééééé-");
+}
+
+#[test]
+fn legacy_device_json_without_role_defaults_to_mobile() {
+    let legacy = r#"[{"id":"dev-1","name":"iPhone","pairedAt":1700000000}]"#;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("devices.json");
+    std::fs::write(&file, legacy).unwrap();
+    let store = DeviceStore::load(&file);
+    let dev = store.get("dev-1").unwrap();
+    assert_eq!(dev.role, PeerRole::Mobile);
+}
+
+#[tokio::test]
+async fn desktop_peer_multiplexes_rpc_windows_and_tcp_forwards_over_one_connection() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+
+    let (conn, welcome) = connect_desktop(&laptop, ticket.addr.clone(), "MacBook", Some(&ticket.code)).await.unwrap();
+    assert_eq!(welcome.desktop, "Workstation");
+    let devices = host.listener.devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].0.role, PeerRole::Desktop);
+
+    // Two concurrent RPC streams (e.g. Window 1 & Window 2); closing Window 1 keeps Window 2 alive.
+    let (mut s1, mut r1) = open_rpc_stream(&conn).await.unwrap();
+    let (mut s2, mut r2) = open_rpc_stream(&conn).await.unwrap();
+    assert_eq!(echo(&mut s1, &mut r1).await, b"ping");
+    let _ = s1.finish();
+    assert_eq!(echo(&mut s2, &mut r2).await, b"ping");
+
+    // Bidirectional TCP tunnel over a third bi-stream on the same QUIC connection.
+    let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_port = tcp_listener.local_addr().unwrap().port();
+    let server_task = tokio::spawn(async move {
+        let (mut sock, _) = tcp_listener.accept().await.unwrap();
+        let mut buf = [0u8; 5];
+        sock.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello");
+        sock.write_all(b"world").await.unwrap();
+    });
+    let (mut ts, mut tr) = open_tcp_stream(&conn, "127.0.0.1", tcp_port).await.unwrap();
+    ts.write_all(b"hello").await.unwrap();
+    let mut reply = [0u8; 5];
+    tr.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"world");
+    server_task.await.unwrap();
+
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
+
+#[tokio::test]
+async fn paired_mobile_device_cannot_escalate_to_desktop_role_on_reconnect() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+
+    // Pair as Mobile first.
+    let (conn1, ..) = connect(&phone, ticket.addr.clone(), "iPhone", Some(&ticket.code)).await.unwrap();
+    assert_eq!(host.listener.devices()[0].0.role, PeerRole::Mobile);
+    conn1.close(0u32.into(), b"bye");
+
+    // Reconnect claiming Desktop role + control=true: stored Mobile role wins, so secondary streams fail.
+    let (conn2, _) = connect_desktop(&phone, ticket.addr, "iPhone", None).await.unwrap();
+    assert_eq!(host.listener.devices()[0].0.role, PeerRole::Mobile);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), open_rpc_stream(&conn2)).await.is_err()
+            || open_rpc_stream(&conn2).await.is_err()
+    );
+    conn2.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
+
+#[tokio::test]
+async fn re_pairing_a_known_desktop_completes_the_new_request() {
+    let host = desktop().await;
+    let laptop = endpoint(vec![]).await;
+    for _ in 0..2 {
+        let (ticket, _, id) = host.listener.tracked_ticket(Duration::from_secs(60)).await;
+        assert!(host.listener.paired_device(id).is_none());
+        let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
+        assert_eq!(host.listener.paired_device(id).unwrap().id, laptop.id().to_string());
+        conn.close(0u32.into(), b"done");
+    }
+    assert_eq!(host.listener.devices().len(), 1);
 }

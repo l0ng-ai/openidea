@@ -2,6 +2,7 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { PruneTarget } from "@/platform/ipc";
+import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
@@ -148,8 +149,8 @@ export async function remove(t: DockerTarget | null) {
   await removeObjects(t.conn, what, [id], running || answer.checked);
 }
 
-/** Opens a terminal tab with a shell in the container (bash when present, else sh). */
-export function execShell(t: DockerTarget | null) {
+/** Opens a terminal tab with a shell in the container (bash when present, else sh), as its own user or as root. */
+export function execShell(t: DockerTarget | null, root = false) {
   const c = t?.node.kind === "container" ? t.node.container : null;
   if (!t || !c || !isRunning(c)) return;
   const snap = connectionState(t.conn).snapshot;
@@ -159,12 +160,14 @@ export function execShell(t: DockerTarget | null) {
       ...(snap?.globalArgs ?? []),
       "exec",
       "-it",
+      // By id: an image without /etc/passwd has no "root" name.
+      ...(root ? ["-u", "0"] : []),
       c.id,
       "sh",
       "-c",
       "command -v bash >/dev/null 2>&1 && exec bash || exec sh",
     ],
-    name: c.name,
+    name: root ? `${c.name} (root)` : c.name,
   });
 }
 
@@ -259,7 +262,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       {
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        shortcut: "F4",
+        shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
     );
@@ -282,7 +285,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
             {
               label: "Jump to Source",
               icon: "autoscroll-to-source",
-              shortcut: "F4",
+              shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
           ]
@@ -319,6 +322,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },
       { label: "Inspect", icon: "info", run: () => showDetail("inspect") },
       { label: "Create Terminal", icon: "terminal", disabled: !running, run: () => execShell(t) },
+      { label: "Create Terminal as Root", icon: "terminal", disabled: !running, run: () => execShell(t, true) },
       { kind: "separator" },
       { label: "Copy Container ID", icon: "copy", run: () => copy(n.container.id) },
       { label: "Copy Image Name", run: () => copy(n.container.image) },

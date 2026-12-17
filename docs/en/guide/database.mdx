@@ -114,6 +114,8 @@ Select several data sources with `Shift` or `⌘`/`Ctrl` to refresh, deactivate 
 
 Double-click a table to edit its data, a data source to open its console, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
 
+Drag one or more column rows into a text editor: their names are inserted at the drop position, separated by the file's line break. When the editor has several carets, each name takes a caret and the excess goes to the drop position.
+
 | Action                                     | macOS            | Windows/Linux      |
 | ------------------------------------------ | ---------------- | ------------------ |
 | New… (data source, console, table, column) | `⌘N`             | `Alt+Insert`       |
@@ -197,7 +199,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A cell longer than 8,192 characters of a read-only query shows its start with a **truncated** tag. Copying it, editing it, opening it in the side panel (**Load whole value**) or exporting the page reads the whole value first. Local filter, search and sort see only the start.
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
-- JSON values get a JSON editor with **Reformat** and **Open in Window**.
+- JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 
 ### Edit data
 

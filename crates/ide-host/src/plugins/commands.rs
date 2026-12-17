@@ -438,6 +438,24 @@ pub fn plugin_finish_operation(
     Ok(plugins.finish_operation(window, &id, status, stopped))
 }
 
+/// Sends one action to the owner of a review and returns its replacement snapshot.
+#[command(trust = trusted)]
+pub async fn plugin_diff_review_action(
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    session: String,
+    action: ide_plugin::DiffReviewAction,
+) -> IdeResult<ide_plugin::DiffReview> {
+    plugins.diff_review_action(window, &session, action).await
+}
+
+/// Release an editor's review session, including any pending reply.
+#[command(trust = trusted)]
+pub fn plugin_close_diff_review(plugins: &Arc<PluginHost>, window: &str, session: String) -> IdeResult<()> {
+    plugins.close_diff_review(window, &session);
+    Ok(())
+}
+
 /// Dispatches a wasm content editor action through the owning plugin's event handler.
 #[command(trust = trusted)]
 pub fn plugin_content_tab_action(
@@ -594,6 +612,8 @@ ide_command::domain!(
     plugin_console_links,
     plugin_console_rules,
     plugin_content_tab_action,
+    plugin_diff_review_action,
+    plugin_close_diff_review,
     plugin_context_keys,
     plugin_debug_attach_target,
     plugin_decoration_sets,

@@ -90,7 +90,10 @@ export interface GradleRunOptions {
 // ---------------------------------------------------------------------------
 // Maven tree
 
-const projectKey = (p: MavenProject) => `mvn:${p.pom}`;
+/** A module can also be linked as its own workspace member with the same absolute POM. */
+export function mavenProjectKey(project: MavenProject): string {
+  return `mvn:${project.projectRoot ? JSON.stringify([project.projectRoot, project.pom]) : project.pom}`;
+}
 
 export function dependencyLabel(d: MavenDependency): string {
   const parts = [d.groupId, d.artifactId];
@@ -149,7 +152,8 @@ export function mavenRoots(model: MavenModel): BuildNode[] {
   const out: BuildNode[] = [];
   for (const projectRoot of new Set(model.profiles.map((p) => p.projectRoot)))
     out.push({ kind: "profiles", key: `mvn:profiles${projectRoot ?? ""}`, projectRoot });
-  for (const p of model.projects) if (!p.aggregated) out.push({ kind: "mavenProject", key: projectKey(p), project: p });
+  for (const p of model.projects)
+    if (!p.aggregated) out.push({ kind: "mavenProject", key: mavenProjectKey(p), project: p });
   return out;
 }
 
@@ -211,7 +215,7 @@ export function mavenChildren(
         .map((profile) => ({ kind: "profile", key: `mvn:profile:${profileKey(profile)}`, profile }));
     case "mavenProject": {
       const p = node.project;
-      const k = projectKey(p);
+      const k = node.key;
       const out: BuildNode[] = [
         { kind: "lifecycle", key: `${k}:lifecycle`, project: p },
         { kind: "plugins", key: `${k}:plugins`, project: p },
@@ -221,8 +225,8 @@ export function mavenChildren(
       const runs = mavenRunConfigs(p, configs);
       if (runs.length) out.push({ kind: "runConfigs", key: `${k}:runs`, configs: runs });
       for (const pom of p.modules) {
-        const m = model.projects.find((x) => x.pom === pom);
-        if (m) out.push({ kind: "mavenProject", key: projectKey(m), project: m });
+        const m = model.projects.find((x) => x.pom === pom && x.projectRoot === p.projectRoot);
+        if (m) out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
       }
       return out;
     }
@@ -641,6 +645,9 @@ export function gradleTaskConfig(
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
   const names = tasks.filter((t) => !t.startsWith("-"));
+  const android = model.projects.some((p) => p.android);
+  const isTest = (t: string) =>
+    /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));
   return {
     id: `gradle:task:${JSON.stringify([model.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${names.join(",")}]`,
@@ -651,7 +658,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some((t) => /(^|:)(test|check|build|integrationTest)$/.test(t)),
+    isTest: !options.skipTests && names.some(isTest),
     debugAdapter: null,
   };
 }

@@ -7,7 +7,8 @@ Plugins extend the editor at three levels:
 
 1. **A language, declaratively.** `[[contributes.languages]]` adds file detection,
    comments, indentation, language servers and a debugger, with no code.
-   `[[contributes.snippets]]` adds live templates.
+   `[[contributes.languageServers]]` adds a server to a language the plugin
+   doesn't define. `[[contributes.snippets]]` adds live templates.
 2. **Syntax for a language the IDE has no grammar for.** The optional `syntax-provider`
    export returns highlighting, structure and folds.
 3. **Editor providers** for any language, built-in or not: completion, hover, go to
@@ -371,6 +372,32 @@ install-hint = "npm install -g @nomicfoundation/solidity-language-server"
 - In a remote project the definitions go to the server, which starts the servers there.
 
 `openidea-plugin new my-lang --template language` starts a data-only language plugin.
+
+## Contributing a language server (API 1.24)
+
+A plugin that doesn't define a language can give one a server instead: one
+`[[language-servers]]` entry (the same table as in a language definition) plus
+`languages`, the ids of the languages it serves (1–64):
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"
+args = ["--stdio"]
+root-markers = [".github"]
+languages = ["yaml"]
+```
+
+- The server joins each listed language after the definition's own ones. A
+  definition server with the same name wins, so a plugin can't replace a
+  built-in server.
+- The `command` derives an optional `process:<program>` capability; until it is
+  granted the language works without the contributed server.
+- Disabling the plugin removes its servers; **Settings › Language Servers** can
+  disable one by name like any other, and a remote project pins the approved
+  file on the server host.
+- A plugin can contribute the same server name only once, per language set;
+  the ids are lowercased and deduped.
 
 ## Snippets
 

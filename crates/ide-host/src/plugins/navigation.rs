@@ -208,18 +208,23 @@ impl PluginHost {
         self.emit(None, super::PluginEvent::DocumentIndexesChanged);
     }
 
-    /// Extensions with an active, permissioned navigation provider for this root.
-    pub fn navigation_extensions(&self, root: &Path) -> Vec<String> {
+    /// The files an active, permissioned navigation provider indexes for this root.
+    pub fn navigation_files(&self, root: &Path) -> IndexedFiles {
         if !(self.project_policy.read())(root) {
-            return vec![];
+            return IndexedFiles::default();
         }
-        self.plugins
+        let mut files = IndexedFiles::default();
+        for d in self
+            .plugins
             .read()
             .values()
-            .filter(|p| p.status().is_live() && p.dev_root.as_deref().is_none_or(|r| r == root))
+            .filter(|p| p.status().is_live() && self.enabled_for_project(p, Some(root)))
             .filter_map(|p| declaration(p))
-            .flat_map(|d| d.extensions)
-            .collect()
+        {
+            files.extensions.extend(d.extensions);
+            files.filenames.extend(d.filenames);
+        }
+        files
     }
 
     /// Remove stale contributions before scheduling replacement work. `None`
@@ -280,16 +285,15 @@ impl PluginHost {
         }
         let project_key = (root.to_owned(), invocation.client.clone());
         let generation = self.navigation.lock().epochs.get(root).copied();
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
         let plugins: Vec<_> = self
             .plugins
             .read()
             .values()
             .filter(|p| {
                 p.status().is_live()
-                    && p.dev_root.as_deref().is_none_or(|r| r == root)
+                    && self.enabled_for_project(p, Some(root))
                     && p.meta.lock().granted.contains(&Capability::ProjectRead)
-                    && declaration(p).is_some_and(|n| n.extensions.iter().any(|e| e == extension))
+                    && declaration(p).is_some_and(|d| d.files().matches(path))
             })
             .cloned()
             .collect();
@@ -380,10 +384,7 @@ impl PluginHost {
             }
             let path = dunce::simplified(snap.path);
             match ide_plugin::resolve_in_roots(&roots, &path.to_string_lossy()) {
-                Ok(real) if real == path => {
-                    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
-                    prepared.push((path.to_owned(), extension, snap));
-                }
+                Ok(real) if real == path => prepared.push((path.to_owned(), snap)),
                 Ok(_) | Err(_) => {
                     tracing::warn!(path = %path.display(), "navigation skipped invalid path");
                     summary.skipped_invalid += 1;
@@ -396,22 +397,22 @@ impl PluginHost {
 
         let project_key = (root.to_owned(), invocation.client.clone());
         let generation = self.navigation.lock().epochs.get(root).copied();
-        let plugins: Vec<(Arc<super::LoadedPlugin>, Vec<String>)> = self
+        let plugins: Vec<(Arc<super::LoadedPlugin>, IndexedFiles)> = self
             .plugins
             .read()
             .values()
             .filter(|p| {
                 p.status().is_live()
-                    && p.dev_root.as_deref().is_none_or(|r| r == root)
+                    && self.enabled_for_project(p, Some(root))
                     && p.meta.lock().granted.contains(&Capability::ProjectRead)
             })
-            .filter_map(|p| declaration(p).map(|d| (p.clone(), d.extensions)))
+            .filter_map(|p| declaration(p).map(|d| (p.clone(), d.files())))
             .collect();
         if plugins.is_empty() {
             return Ok(summary);
         }
 
-        for (plugin, exts) in plugins {
+        for (plugin, files) in plugins {
             let matching_indices: Vec<usize> = {
                 let index = self.navigation.lock();
                 let full_graph = index
@@ -422,8 +423,8 @@ impl PluginHost {
                 prepared
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, (path, ext, _))| {
-                        if !exts.iter().any(|e| e == ext) {
+                    .filter_map(|(idx, (path, _))| {
+                        if !files.matches(path) {
                             return None;
                         }
                         if full_graph.is_some_and(|g| !g.files.contains_key(path)) {
@@ -451,7 +452,7 @@ impl PluginHost {
                 let items: Vec<_> = chunk
                     .iter()
                     .map(|&idx| {
-                        let (ref path, _, snap) = prepared[idx];
+                        let (ref path, snap) = prepared[idx];
                         (idx, path.to_string_lossy().into_owned(), snap.text.to_owned(), to_index_symbols(snap.symbols))
                     })
                     .collect();
@@ -498,7 +499,7 @@ impl PluginHost {
                     *graph = Graph { instance: Arc::downgrade(&plugin), ..Default::default() };
                 }
                 for (idx, edges) in chunk_edges {
-                    let (ref path, _, snap) = prepared[idx];
+                    let (ref path, snap) = prepared[idx];
                     graph.remove(path);
                     if let Err(err) = validate_edges(plugin.id(), path, snap.text, &edges) {
                         tracing::warn!("{err}");
@@ -753,7 +754,39 @@ pub(crate) fn snapshot_hash(text: &str) -> blake3::Hash {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decl {
+    #[serde(default)]
     extensions: Vec<String>,
+    /// File names, exact or with `*` / `?` (API 1.24): `BUILD`, `.bazelrc`, `*.bzl.template`.
+    #[serde(default)]
+    filenames: Vec<String>,
+}
+
+impl Decl {
+    fn files(&self) -> IndexedFiles {
+        IndexedFiles { extensions: self.extensions.clone(), filenames: self.filenames.clone() }
+    }
+}
+
+/// The files document indexers declare: by extension, or by file name as a language's
+/// `filenames` match (exact, or with `*` / `?`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexedFiles {
+    pub extensions: Vec<String>,
+    pub filenames: Vec<String>,
+}
+
+impl IndexedFiles {
+    pub fn is_empty(&self) -> bool {
+        self.extensions.is_empty() && self.filenames.is_empty()
+    }
+
+    pub fn matches(&self, path: &Path) -> bool {
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| self.extensions.iter().any(|x| x == e))
+            || path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| self.filenames.iter().any(|f| f == name || ide_language::wildcard_match(f, name)))
+    }
 }
 #[derive(Deserialize)]
 struct MarkerIconPrefixes {
@@ -789,19 +822,36 @@ impl ExtensionPoint for IndexersPoint {
     }
     fn prepare(&self, pkg: &Package, value: toml::Value) -> Result<Prepared, String> {
         let d: Decl = decode(self.id(), value)?;
+        if !d.filenames.is_empty() {
+            pkg.manifest.needs_api("`filenames` in [[contributes.documentIndexers]]", 24)?;
+        }
         if pkg.manifest.wasm.is_none()
-            || d.extensions.is_empty()
+            || d.extensions.is_empty() && d.filenames.is_empty()
             || d.extensions.len() > 32
             || d.extensions
                 .iter()
                 .any(|e| e.is_empty() || e.len() > 32 || !e.bytes().all(|c| c.is_ascii_alphanumeric()))
         {
-            return Err("documentIndexers requires wasm and 1-32 file extensions".into());
+            return Err("documentIndexers requires wasm and 1-32 file extensions, or file names".into());
+        }
+        // Names, not paths: a language's `filenames` rules.
+        if d.filenames.len() > 32
+            || d.filenames.iter().any(|f| {
+                f.is_empty()
+                    || f.len() > 128
+                    || f.contains(['/', '\\'])
+                    || f == "."
+                    || f == ".."
+                    || f.chars().any(char::is_control)
+            })
+        {
+            return Err("documentIndexers `filenames` holds 1-32 file names (`*` and `?` allowed), not paths".into());
         }
         if pkg.manifest.declarations(self.id()).len() > 1 {
             return Err("declare one document indexer per plugin".into());
         }
-        Ok(Prepared::new(d.extensions.join(", "), || Ok(Disposable::new(|| {}))).capability(Capability::ProjectRead))
+        let summary = d.extensions.iter().chain(&d.filenames).cloned().collect::<Vec<_>>().join(", ");
+        Ok(Prepared::new(summary, || Ok(Disposable::new(|| {}))).capability(Capability::ProjectRead))
     }
 }
 

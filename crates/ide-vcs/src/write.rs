@@ -153,7 +153,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
     let mailmap = repo.config_snapshot().string("mailmap.file").and_then(|f| config_file(r, f.as_ref()));
     // Watchers report canonical paths; configured ones may hold `..` (a linked worktree's
     // `commondir`).
-    let inputs = [repo.common_dir().to_path_buf()]
+    let inputs = [r.git_dir.clone(), repo.common_dir().to_path_buf()]
         .into_iter()
         .chain(configured_ignore_revs(r))
         .chain(mailmap)
@@ -1271,7 +1271,8 @@ pub(crate) fn pending_changes(
         &[]
     };
     // `--cached` compares with HEAD, or with an empty tree on an unborn branch.
-    let base = ["diff", "--cached", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative"];
+    let [c, no_relative] = cli::NO_RELATIVE_DIFF;
+    let base = [c, no_relative, "diff", "--cached", "-M", "--no-ext-diff", "--no-textconv", "--no-color"];
     let names = cli::run_env(r.root(), &[&base[..], &["--name-status", "-z"]].concat(), None, env)?;
     let patch = cli::run_env(
         r.root(),
@@ -1441,6 +1442,7 @@ fn switch_plan(r: &Repo, branch: &str, create: bool, diverged: Option<DivergedLo
         if exists(&remote_ref)?
             && let Some(name) = remote_branch_name(&repo, remote)
         {
+            let name = check_rev(name)?;
             if !exists(&format!("refs/heads/{name}"))? {
                 return Ok(switch(&["switch", "-c", name, "--track", &remote_ref], remote_ref.clone()));
             }
@@ -1584,8 +1586,10 @@ pub(crate) fn checkout_with(
     let args = match switch_plan(r, branch, create, options.diverged)? {
         SwitchPlan::Ahead { local, remote } => return Ok(CheckoutOutcome::LocalBranchAhead { local, remote }),
         SwitchPlan::Rebase { local, remote } => {
+            let local = check_rev(&local)?;
+            let remote = check_rev(&remote)?;
             crate::preserve::save(r, "Local changes saved before checkout")?;
-            let out = cli::run_raw(r.root(), &["rebase", &remote, &local], None)?;
+            let out = cli::run_raw(r.root(), &["rebase", "--end-of-options", remote, local], None)?;
             if out.code == Some(0) {
                 crate::preserve::restore(r)?;
                 return Ok(CheckoutOutcome::Done);
@@ -2268,6 +2272,7 @@ pub(crate) fn stash_apply(
     pop: bool,
     reinstate_index: bool,
 ) -> IdeResult<crate::StashApplyOutcome> {
+    let spec = check_rev(spec.trim())?;
     let mut args = vec!["stash", if pop { "pop" } else { "apply" }, "-q"];
     if reinstate_index {
         args.push("--index");
@@ -2277,6 +2282,7 @@ pub(crate) fn stash_apply(
 }
 
 pub(crate) fn stash_branch(r: &Repo, spec: &str, branch: &str) -> IdeResult<crate::StashApplyOutcome> {
+    let spec = check_rev(spec.trim())?;
     let branch = branch.trim();
     let valid = !branch.is_empty()
         && !branch.starts_with('-')
@@ -2417,10 +2423,14 @@ pub(crate) fn push(
                 }
             })
             .ok_or_else(|| IdeError::invalid("no remote configured"))?;
-        args.extend(["--set-upstream".into(), remote.clone(), short]);
+        let remote = check_rev(&remote)?.to_owned();
+        let short = check_rev(&short)?.to_owned();
+        args.extend(["--set-upstream".into(), "--end-of-options".into(), remote.clone(), short]);
         Some(remote)
     } else if let Some((upstream_remote, target)) = renamed_upstream(r)? {
-        args.extend([upstream_remote.clone(), format!("HEAD:{target}")]);
+        let upstream_remote = check_rev(&upstream_remote)?.to_owned();
+        let target = check_rev(&target)?;
+        args.extend(["--end-of-options".into(), upstream_remote.clone(), format!("HEAD:{target}")]);
         Some(upstream_remote)
     } else if !o.force && !o.force_with_lease {
         push_remote(r).ok()

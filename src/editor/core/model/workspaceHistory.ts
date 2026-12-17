@@ -14,6 +14,7 @@ import {
 import { editorsFollowAppliedMoves, reversedMoves, withEditorsFollowing } from "@/editor/fileMoves";
 import { call, commands, onIdeEvent, type FileMove } from "@/platform/ipc";
 import { projectSession } from "@/platform/projectSession";
+import { historyLayoutFallback } from "../cm/baseKeymap";
 
 interface Marker {
   id: number;
@@ -94,6 +95,7 @@ export class WorkspaceHistory {
           { key: "Mod-z", run: () => this.busy },
           { key: "Mod-Shift-z", run: () => this.busy },
           { key: "Mod-y", run: () => this.busy },
+          historyLayoutFallback(() => this.busy),
         ]),
       ),
       Prec.highest(

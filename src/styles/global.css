@@ -66,6 +66,16 @@ body,
   }
 }
 
+/* Glass windows without a workbench frame (Settings and other auxiliary windows) blur the
+   wallpaper on the page itself, so their panels have something to sit on. */
+:root[data-glass][data-theme] body {
+  background-image: var(--background-image, none);
+  background-size: var(--background-image-size, cover);
+  background-repeat: var(--background-image-repeat, no-repeat);
+  background-position: var(--background-image-position, center);
+  background-attachment: fixed;
+}
+
 /* The page never scrolls: `clip` on the body leaves the viewport nothing to scroll into view. */
 html {
   overflow: hidden;
@@ -129,6 +139,16 @@ button {
   padding: 0;
   /* Desktop convention: controls keep the arrow; only links get the hand. */
   cursor: default;
+}
+
+summary,
+[role="button"] {
+  cursor: default;
+}
+
+a[href],
+[role="link"] {
+  cursor: pointer;
 }
 
 input,
@@ -334,6 +354,27 @@ a:hover {
   -webkit-font-smoothing: none;
 }
 
+/* Appearance › Glass: alpha follows the solidity settings (0 = translucent, 1 = solid). */
+:root[data-glass] {
+  --glass-ui-alpha: calc(0.48 + var(--glass-ui-solidity, 0.3) * 0.52);
+  --glass-popup-alpha: calc(0.4 + var(--glass-popup-solidity, 0.5) * 0.6);
+  --glass-ui-tint: color-mix(in srgb, var(--bg-island) calc(var(--glass-ui-alpha) * 100%), transparent);
+  --glass-popup-tint: color-mix(in srgb, var(--bg-popup) calc(var(--glass-popup-alpha) * 100%), transparent);
+  --glass-frame-alpha: var(--glass-ui-alpha);
+  --glass-frame-tint: color-mix(in srgb, var(--bg-frame) calc(var(--glass-frame-alpha) * 100%), transparent);
+}
+:root[data-theme="light"][data-glass] {
+  --glass-ui-alpha: calc(0.72 + var(--glass-ui-solidity, 0.3) * 0.28);
+  --glass-popup-alpha: calc(0.32 + var(--glass-popup-solidity, 0.5) * 0.68);
+}
+:root[data-glass][data-contrast="high"],
+:root[data-glass][data-theme="dark-hc"],
+:root[data-glass][data-reduce-motion] {
+  --glass-ui-alpha: 1;
+  --glass-popup-alpha: 1;
+  --glass-frame-alpha: 1;
+  --glass-filter: none;
+}
 /* Hints for keys (↑ ↓ Navigate, ↵ Insert, Esc Close) mean nothing without a keyboard. */
 :root[data-touch] [data-keyboard-hints] {
   display: none;

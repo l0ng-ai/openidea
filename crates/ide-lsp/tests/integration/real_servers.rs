@@ -781,6 +781,23 @@ async fn rust_analyzer_end_to_end() {
     let tokens = mgr.semantic_tokens(doc).await.unwrap().unwrap();
     assert!(!tokens.data.is_empty() && tokens.data.len() % 5 == 0);
 
+    // Undo the edit. Asked for deltas from then on (rust-analyzer answers the first after an
+    // edit in full, the next with edits), the tokens must match a fresh document's full answer.
+    mgr.did_change(
+        doc,
+        3,
+        &[AppliedChange { range: Range::new(insert_at, Pos::new(14, 0)), text: String::new() }],
+        &|| unreachable!(),
+    );
+    let updated = mgr.semantic_tokens(doc).await.unwrap().unwrap();
+    assert_eq!(mgr.semantic_tokens(doc).await.unwrap().unwrap().data, updated.data);
+    mgr.did_close(doc);
+    let fresh = DocId::next();
+    mgr.did_open(fresh, &main, &LanguageId::new("rust"), 1, MAIN_RS);
+    let full = mgr.semantic_tokens(fresh).await.unwrap().unwrap();
+    assert_eq!(updated.data, full.data);
+    assert_ne!(updated.data, tokens.data);
+
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
     assert_eq!(last_status(&events, "rust-analyzer").unwrap().0, ServerStatus::Stopped);
 }
@@ -2322,4 +2339,161 @@ async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
     })
     .await;
     secondary.shutdown_all().await;
+}
+
+/// Project and Libraries with java-analyzer: a library class used by other classes of its
+/// jar (a Minecraft screen registered by `MenuScreens`), by name and through a subclass.
+/// Needs a java-analyzer that announces `java-analyzer/findUsagesInLibraries`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires OPENIDEA_TEST_JAVA_ANALYZER (with findUsagesInLibraries), javac and jar on PATH"]
+async fn java_analyzer_finds_usages_in_libraries() {
+    let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("lib-src/demo/Screen.java", "package demo;\npublic class Screen {\n  public void draw() {}\n}\n");
+    write("lib-src/demo/Furnace.java", "package demo;\npublic class Furnace extends Screen {}\n");
+    write(
+        "lib-src/demo/Menus.java",
+        "package demo;\npublic class Menus {\n  static final Object FURNACE = (Runnable) Screen::new;\n}\n",
+    );
+    write(
+        "lib-src/demo/Kitchen.java",
+        "package demo;\npublic class Kitchen {\n  void cook(Furnace f) { f.draw(); }\n}\n",
+    );
+    let source = "package app;\nimport demo.Screen;\nclass App {\n  void run(Screen s) { s.draw(); }\n}\n";
+    let app = write("src/app/App.java", source);
+    write("java-analyzer.toml", "[[module]]\nname = \"app\"\nsources = [\"src\"]\nclasspath = [\"lib/*.jar\"]\n");
+    std::fs::create_dir(root.join("lib")).unwrap();
+    let run = |command: &mut std::process::Command| assert!(command.current_dir(&root).status().unwrap().success());
+    run(std::process::Command::new("javac")
+        .args(["-d", "classes"])
+        .args(["Screen", "Furnace", "Menus", "Kitchen"].map(|name| format!("lib-src/demo/{name}.java"))));
+    run(std::process::Command::new("jar").args(["--create", "--file", "lib/demo.jar", "-C", "classes", "."]));
+
+    let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "java-analyzer");
+    java.language_servers[0].command = analyzer;
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![java]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &app, &LanguageId::new("java"), 1, source);
+    retry("java-analyzer ready", Duration::from_secs(60), || {
+        let status = last_status(&events, "java-analyzer");
+        async move { matches!(status, Some((ServerStatus::Ready, _))).then_some(()) }
+    })
+    .await;
+    let usages = |doc, pos, libraries| {
+        let mgr = &mgr;
+        async move {
+            let found =
+                mgr.references_streaming(doc, pos, false, true, libraries, Default::default(), None).await.unwrap();
+            let mut files: Vec<String> =
+                found.locations.iter().map(|l| l.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            files.sort();
+            files.dedup();
+            (files, found.libraries_skipped)
+        }
+    };
+    let class = Pos::new(3, source.lines().nth(3).unwrap().find("Screen").unwrap() as u32);
+    let method = Pos::new(3, source.lines().nth(3).unwrap().find("draw").unwrap() as u32);
+    let project = retry("project usages", Duration::from_secs(60), || async {
+        let found = usages(doc, class, false).await;
+        (!found.0.is_empty()).then_some(found)
+    })
+    .await;
+    assert_eq!(project, (vec!["App.java".to_owned()], true));
+    let (files, skipped) = usages(doc, class, true).await;
+    assert!(!skipped);
+    assert!(["App.java", "Furnace.java", "Menus.java"].iter().all(|f| files.iter().any(|x| x == f)), "{files:?}");
+    let (files, _) = usages(doc, method, true).await;
+    assert!(["App.java", "Kitchen.java"].iter().all(|f| files.iter().any(|x| x == f)), "{files:?}");
+    // The classes opened for a search are closed again.
+    assert_eq!(usages(doc, class, false).await.0, ["App.java"]);
+
+    // Asked from the library class itself, which belongs to no module.
+    let found = mgr.goto(doc, class, GotoKind::Definition).await.unwrap();
+    let screen = found[0].path.to_path_buf();
+    let text = std::fs::read_to_string(&screen).unwrap();
+    let in_library = DocId::next();
+    mgr.did_open(in_library, &screen, &LanguageId::new("java"), 1, &text);
+    let (line, column) = text.lines().enumerate().find_map(|(i, l)| Some((i, l.find("class Screen")? + 6))).unwrap();
+    let (files, _) = usages(in_library, Pos::new(line as u32, column as u32), true).await;
+    assert!(files.iter().any(|f| f == "Menus.java"), "{files:?}");
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+/// A jar a Project Structure library adds resolves with java-analyzer, and stops resolving
+/// once the library is removed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires OPENIDEA_TEST_JAVA_ANALYZER (0.3.26 or later), javac and jar on PATH"]
+async fn java_analyzer_resolves_project_structure_libraries() {
+    use ide_core::settings::ProjectLibrary;
+    let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("lib-src/demo/Vendor.java", "package demo;\npublic class Vendor {}\n");
+    let source = "import demo.Vendor;\nclass App {\n  Vendor v;\n}\n";
+    // A submodule of a Maven parent: the library has to reach it, not only the parent.
+    let pom = "<project><modelVersion>4.0.0</modelVersion>";
+    write(
+        "pom.xml",
+        &format!(
+            "{pom}<groupId>g</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>app</module></modules></project>"
+        ),
+    );
+    write(
+        "app/pom.xml",
+        &format!(
+            "{pom}<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>app</artifactId></project>"
+        ),
+    );
+    let app = write("app/src/main/java/App.java", source);
+    std::fs::create_dir(root.join("vendor")).unwrap();
+    let run = |command: &mut std::process::Command| assert!(command.current_dir(&root).status().unwrap().success());
+    run(std::process::Command::new("javac").args(["-d", "classes", "lib-src/demo/Vendor.java"]));
+    run(std::process::Command::new("jar").args(["--create", "--file", "vendor/vendor.jar", "-C", "classes", "."]));
+
+    let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "java-analyzer");
+    java.language_servers[0].command = analyzer;
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![java]));
+    let libraries = Arc::new(std::sync::Mutex::new(Vec::<ProjectLibrary>::new()));
+    let (configured, project) = (libraries.clone(), root.clone());
+    mgr.set_config_hook(Box::new(move |cfg, _| {
+        ide_sdk::apply::configure_java_analyzer_libraries(cfg, &project, &configured.lock().unwrap());
+    }));
+    let doc = DocId::next();
+    mgr.did_open(doc, &app, &LanguageId::new("java"), 1, source);
+    // Only references are captured, so the closure can be called for every retry.
+    let (server, own) = (&mgr, &app);
+    let definition = move |found: bool| async move {
+        let targets = server.goto(doc, Pos::new(2, 3), GotoKind::Definition).await.unwrap_or_default();
+        // The import is a fallback target while the class itself is unknown.
+        (targets.iter().any(|t| t.path.to_path_buf() != *own) == found).then_some(())
+    };
+    retry("no library yet", Duration::from_secs(60), || definition(false)).await;
+    libraries.lock().unwrap().push(ProjectLibrary {
+        name: "vendor".into(),
+        classes: vec!["vendor".into()],
+        // Like servlet-api: main code compiles against it though no run has it.
+        scope: ide_core::settings::DependencyScope::Provided,
+        ..Default::default()
+    });
+    mgr.reconfigure().await;
+    retry("library added", Duration::from_secs(60), || definition(true)).await;
+    libraries.lock().unwrap().clear();
+    mgr.reconfigure().await;
+    retry("library removed", Duration::from_secs(60), || definition(false)).await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }

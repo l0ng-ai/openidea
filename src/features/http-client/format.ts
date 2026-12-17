@@ -48,19 +48,30 @@ const VOID_HTML = new Set([
   "wbr",
 ]);
 
+const VERBATIM_HTML = new Set(["script", "style", "pre", "textarea"]);
+
+/** Match whole attributes so a quoted example of xml:space is just text. */
+function preservesSpace(tag: string): boolean {
+  if (!tag.includes("xml:space")) return false;
+  for (const attr of tag.matchAll(/\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g)) {
+    if (attr[1] === "xml:space") return attr[2]!.slice(1, -1) === "preserve";
+  }
+  return false;
+}
+
 /**
  * Re-indents XML / HTML by tag nesting. Text-only elements stay on one line;
- * `<script>` / `<style>` / `<pre>` contents and comments are kept as written.
+ * `<script>` / `<style>` / `<pre>` / `<textarea>` contents and comments are kept as written.
  */
 export function prettyMarkup(body: string, html = false, indent = "  "): string {
-  // Split into tags / comments / text; raw elements (script, style, pre) stay one token.
+  // Split into tags / comments / text; keep whitespace-sensitive HTML elements in one token.
   const tokens: string[] = [];
   // A quoted attribute value may hold `>`; an unclosed quote falls back to the first `>`.
   const re = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(?:[^>"']|"[^"]*"|'[^']*')+>|<[^>]+>|[^<]+|</g;
   for (let m = re.exec(body); m; m = re.exec(body)) {
     const tok = m[0];
     const name = /^<\s*([\w:.-]+)/.exec(tok)?.[1]?.toLowerCase();
-    if (html && name && (name === "script" || name === "style" || name === "pre") && !tok.endsWith("/>")) {
+    if (html && name && VERBATIM_HTML.has(name) && !tok.endsWith("/>")) {
       const close = body.toLowerCase().indexOf(`</${name}`, re.lastIndex);
       const end = close < 0 ? body.length : body.indexOf(">", close) + 1 || body.length;
       tokens.push(body.slice(m.index, end));
@@ -91,9 +102,21 @@ export function prettyMarkup(body: string, html = false, indent = "  "): string 
       continue;
     }
     const name = /^<\s*([\w:.-]+)/.exec(tok)?.[1]?.toLowerCase() ?? "";
-    const raw = html && (name === "script" || name === "style" || name === "pre");
+    const raw = html && VERBATIM_HTML.has(name);
     if (raw || tok.endsWith("/>") || (html && VOID_HTML.has(name))) {
       out.push(pad() + tok);
+      continue;
+    }
+    // Keep the entire subtree verbatim: indentation inside it would also change its text.
+    if (!html && preservesSpace(tok)) {
+      const start = i;
+      let open = 1;
+      while (open && i + 1 < tokens.length) {
+        const child = tokens[++i]!;
+        if (child.startsWith("</")) open--;
+        else if (/^<[\w:.-]/.test(child) && !child.endsWith("/>")) open++;
+      }
+      out.push(pad() + tokens.slice(start, i + 1).join(""));
       continue;
     }
     // `<a>text</a>` and `<a></a>` on one line.

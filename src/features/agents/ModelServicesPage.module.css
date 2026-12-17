@@ -24,7 +24,6 @@
   width: min(300px, 100%);
 }
 .editor summary {
-  cursor: pointer;
   color: var(--fg-muted);
 }
 .editor details[open] summary {

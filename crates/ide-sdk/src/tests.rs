@@ -14,6 +14,24 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+#[test]
+fn inspecting_a_registered_sdk_checks_its_kind_and_returns_the_setting_path() {
+    use crate::{SdkKind, inspect_sdk};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin").join(exe("go")), "").unwrap();
+    std::fs::write(root.join("VERSION"), "go1.24.1\n").unwrap();
+
+    let go = inspect_sdk(SdkKind::Go, root, None).unwrap();
+    assert_eq!(&*go.path, root);
+    assert_eq!(go.version.as_deref(), Some("1.24.1"));
+    assert_eq!(go.source, "added");
+    assert!(inspect_sdk(SdkKind::Maven, root, None).is_none());
+    assert!(inspect_sdk(SdkKind::Go, Path::new("relative"), None).is_none());
+}
+
 fn fake_venv(root: &Path, name: &str) -> std::path::PathBuf {
     let venv = root.join(name);
     std::fs::create_dir_all(venv.join(bin_dir())).unwrap();
@@ -2185,6 +2203,46 @@ fn relative_requirements_resolve_against_the_project() {
     assert!(resolve_requirement("../lib", None).is_err());
     let home = dirs::home_dir().unwrap();
     assert_eq!(resolve_requirement("~/lib", Some(root)).unwrap(), home.join("lib").to_string_lossy());
+}
+
+#[test]
+fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
+    use crate::python::{installer_with, pip_command};
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), "my env");
+    std::fs::write(tmp.path().join("my env/pyvenv.cfg"), "uv = 0.9.0\r\nversion_info = 3.13\r\n").unwrap();
+    let bin = tmp.path().join("uv tools");
+    std::fs::create_dir(&bin).unwrap();
+    let uv = bin.join(exe("uv"));
+    std::fs::write(&uv, "").unwrap();
+    #[cfg(unix)]
+    working_python(&uv);
+
+    let installer = installer_with(&python, None, [bin]).unwrap();
+    for sub in ["list", "install", "uninstall"] {
+        let (program, args) = pip_command(&python, &installer, &[sub]);
+        assert_eq!(program, uv);
+        assert_eq!(args, ["pip", sub, "--python", python.to_str().unwrap()]);
+    }
+    assert!(installer_with(&python, None, []).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn uv_created_venvs_use_uv_and_others_keep_pip() {
+    use crate::python::{Installer, installer_with};
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    working_python(&python);
+    std::fs::write(&python, "#!/bin/sh\necho pip\n").unwrap();
+    let uv = tmp.path().join("uv");
+    // uv on PATH does not replace the pip of a venv uv did not create.
+    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Pip)));
+    assert!(matches!(installer_with(&python, None, []), Ok(Installer::Pip)));
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "uv = 0.9.0\n").unwrap();
+    working_python(&uv);
+    assert!(matches!(installer_with(&python, None, [tmp.path().to_owned()]), Ok(Installer::Uv(_))));
+    assert!(matches!(installer_with(&python, Some(uv.clone()), []), Ok(Installer::Uv(_))));
 }
 
 #[test]

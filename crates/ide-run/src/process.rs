@@ -260,7 +260,9 @@ fn invocation_in(
     let windows = cfg!(windows);
     let command = config.command.trim();
     let looks_like_shell = command.contains(char::is_whitespace) || command.contains(SHELL_CHARS);
-    if config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
+    let profile_executable =
+        config.kind == "dotnet" && config.extras.params.get("profileExecutable").is_some_and(|host| host == command);
+    if !profile_executable && config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
         return shell_invocation(command, windows, std::env::var("COMSPEC").ok());
     }
     let mut args = config.args.clone();
@@ -458,6 +460,21 @@ fn resolve_program_in(command: &str, cwd: &Path, config: &RunConfig, windows: bo
     path.to_path_buf()
 }
 
+pub(crate) fn resolve_launch_executable(root: &Path, config: &RunConfig, command: &str) -> IdeResult<PathBuf> {
+    let cwd = resolve_cwd(root, config.cwd.as_deref());
+    let env = launch_env(root, config)?;
+    let search = env.vars.get("PATH").map(String::as_str).unwrap_or_default();
+    let search = std::env::join_paths(
+        std::env::split_paths(OsStr::new(search)).filter(|dir| !dir.as_os_str().is_empty()).map(|dir| cwd.join(dir)),
+    )
+    .map_err(|err| IdeError::invalid(err.to_string()))?;
+    let program = resolve_program_in(command, &cwd, config, cfg!(windows), Some(&search));
+    if program == Path::new(command) {
+        return Err(IdeError::not_found(format!("command not found: {command}")));
+    }
+    Ok(program)
+}
+
 /// "Save console output to file": everything shown in the console is also written to `path`.
 fn tee_output(path: &Path, on_output: OutputFn) -> IdeResult<OutputFn> {
     if let Some(dir) = path.parent() {
@@ -590,7 +607,7 @@ impl ProcessManager {
             let mut command = Command::new(&inv.program);
             command.current_dir(&cwd).envs(&env.vars);
             if let Some((program, expanded)) = ide_core::process::resolve_mise_shim(&command, None) {
-                inv.program = program;
+                inv.program = program.prepend_to(&mut inv.args);
                 for (key, value) in expanded {
                     env.vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
                     env.vars.insert(key, value);
@@ -633,8 +650,9 @@ impl ProcessManager {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | ide_core::process::CREATE_NO_WINDOW);
+            // A private hidden console isolates Ctrl+C. CREATE_NEW_PROCESS_GROUP
+            // would disable Ctrl+C in the child and its descendants.
+            cmd.creation_flags(ide_core::process::CREATE_NO_WINDOW);
         }
 
         let test_reports = options.junit_report_snapshot.clone();
@@ -950,14 +968,13 @@ impl ProcessManager {
         Ok(())
     }
 
-    /// Graceful stop (SIGINT, then SIGKILL after a timeout), whole process group.
+    /// Requests a graceful shutdown of the whole launch. A second Stop forces exit.
     pub fn stop(&self, id: RunId) -> IdeResult<()> {
         self.stop_with_grace(id, STOP_GRACE)
     }
 
-    /// [`Self::stop`] with an explicit grace period for the configured stop command. The
-    /// first stop only asks the process tree to exit (stop command, then `SIGINT`) and waits;
-    /// a second stop kills it.
+    /// [`Self::stop`] with an explicit grace period for the configured stop command
+    /// and, on Windows, for the console interrupt before terminating the job.
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
         let already_stopping = entry.stopping.swap(true, Ordering::AcqRel);
@@ -975,9 +992,6 @@ impl ProcessManager {
                     kill_tree(&entry, pid, true);
                     return;
                 }
-                if entry.stop.is_none() {
-                    kill_tree(&entry, pid, false);
-                }
                 let exits_within = |limit: Duration| {
                     let deadline = Instant::now() + limit;
                     while Instant::now() < deadline {
@@ -993,11 +1007,25 @@ impl ProcessManager {
                     if exits_within(grace) {
                         return;
                     }
-                    kill_tree(&entry, pid, false);
                 }
-                // A first Stop only asks the process tree to exit, as IDEA does: it waits for
+                #[cfg(windows)]
+                {
+                    if entry.pty.is_none()
+                        && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                        && exits_within(grace)
+                    {
+                        return;
+                    }
+                    if group_alive(pid, &entry) {
+                        kill_tree(&entry, pid, true);
+                    }
+                }
+                #[cfg(unix)]
+                kill_tree(&entry, pid, false);
+                // On Unix a first Stop only asks the process tree to exit, as IDEA does: it waits for
                 // the shutdown to finish (a Spring Boot app can take seconds) and a second Stop
                 // is what kills. Killing on a timer here cut shutdown logs off with SIGKILL.
+                #[cfg(unix)]
                 while group_alive(pid, &entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -1185,7 +1213,7 @@ fn run_followup(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0200 | ide_core::process::CREATE_NO_WINDOW);
+        cmd.creation_flags(ide_core::process::CREATE_NO_WINDOW);
     }
     entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
     let mut child = cmd.spawn()?;
@@ -1473,8 +1501,7 @@ fn kill_tree(entry: &Entry, pid: u32, _force: bool) {
     if entry.job.as_ref().is_some_and(|job| job.terminate()) {
         return;
     }
-    // Console children have no reliable graceful signal from outside their console, and
-    // without a job the tree can only be found from the tracked root's pid.
+    // Without a job the tree can only be found from the tracked root's pid.
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(ide_core::process::CREATE_NO_WINDOW)
@@ -1804,6 +1831,31 @@ fn input_writer(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn executable_profile_host_is_not_a_shell_line_even_if_the_file_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("Host App.exe");
+        let command = host.to_string_lossy().into_owned();
+        let mut config = RunConfig {
+            id: "profile".into(),
+            name: "Profile".into(),
+            kind: "dotnet".into(),
+            command: command.clone(),
+            args: Vec::new(),
+            cwd: None,
+            env: BTreeMap::new(),
+            detected: true,
+            is_test: false,
+            debug_adapter: Some("netcoredbg".into()),
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        config.extras.params.insert("profileExecutable".into(), command);
+        let invocation = invocation(&config, dir.path());
+        assert_eq!(invocation.program, host);
+        assert!(!invocation.shell);
+    }
 
     #[cfg(unix)]
     #[test]

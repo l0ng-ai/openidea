@@ -37,6 +37,7 @@ import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
+import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { rootOfPath } from "@/platform/projectRoots";
@@ -108,6 +109,12 @@ export interface EditorContribution {
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).
    */
   diffExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /**
+   * Extensions for an editable diff viewer pane that shows a file's open document
+   * (the working copy, Compare Files): editing features the text editor has,
+   * such as code completion and live templates. `ctx` is that document's.
+   */
+  diffEditExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
   /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
   revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
 }
@@ -247,6 +254,23 @@ export function diffSideExtensions(ctx: EditorDocContext): Extension[] {
   return out;
 }
 
+/**
+ * The `diffEditExtensions` of every contribution, for an editable diff pane
+ * showing the open document of `ctx`.
+ */
+export function diffEditSideExtensions(ctx: EditorDocContext): Extension[] {
+  const out: Extension[] = [];
+  for (const c of editorContributions()) {
+    if (!c.diffEditExtensions) continue;
+    try {
+      out.push(c.diffEditExtensions(ctx));
+    } catch (e) {
+      console.error(`editor contribution ${c.id} failed`, e);
+    }
+  }
+  return out;
+}
+
 /** The `revisionExtensions` of every contribution, for a diff pane showing a past revision of a file. */
 export function revisionSideExtensions(target: WorkingCopyResolver): Extension[] {
   return editorContributions().flatMap((c) => c.revisionExtensions?.(target) ?? []);
@@ -316,12 +340,20 @@ export function focusedDiffPane(editable: boolean): EditorView | null {
  */
 export const embeddedEditorFocus: Extension = ViewPlugin.fromClass(
   class {
-    constructor(readonly view: EditorView) {}
+    private focused: boolean;
+    constructor(readonly view: EditorView) {
+      this.focused = view.hasFocus;
+    }
     update(update: ViewUpdate) {
-      if (update.focusChanged) setContext("embeddedEditorFocus", update.view.hasFocus);
+      if (!update.focusChanged) return;
+      this.focused = update.view.hasFocus;
+      setContext("embeddedEditorFocus", this.focused);
     }
     destroy() {
-      if (this.view.hasFocus) setContext("embeddedEditorFocus", false);
+      // A preview torn down with focus (Escape in Find in Files) leaves no blur update, and by then
+      // its DOM may be gone so `view.hasFocus` already reads false: clear the key it published, or
+      // every editor action gated on `!embeddedEditorFocus` (Find, Replace…) stays off.
+      if (this.focused) setContext("embeddedEditorFocus", false);
     }
   },
 );
@@ -947,6 +979,12 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 // --- library sources -----------------------------------------------------------------
 
 const libraryRoots = new Map<string, readonly string[]>();
+const libraryRootListeners = new Set<() => void>();
+
+export function onLibraryRootsChanged(listener: () => void): () => void {
+  libraryRootListeners.add(listener);
+  return () => libraryRootListeners.delete(listener);
+}
 
 /**
  * Folders of library / SDK sources ("External Libraries") contributed by `owner`;
@@ -955,8 +993,11 @@ const libraryRoots = new Map<string, readonly string[]>();
  */
 export function setLibraryRoots(owner: string, roots: readonly string[]): () => void {
   libraryRoots.set(owner, roots);
+  notifyEach(libraryRootListeners, (l) => l(), "library roots");
   return () => {
-    if (libraryRoots.get(owner) === roots) libraryRoots.delete(owner);
+    if (libraryRoots.get(owner) !== roots) return;
+    libraryRoots.delete(owner);
+    notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
 }
 

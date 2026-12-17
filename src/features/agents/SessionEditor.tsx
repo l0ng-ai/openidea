@@ -44,6 +44,7 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
+import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
   focusedSession,
   registerReachableSession,
@@ -127,6 +128,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
   const [finding, setFinding] = useState(false);
   const [findFocus, setFindFocus] = useState(0);
+  const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
@@ -139,6 +141,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
+      openTurns: () => setTurnsRequest((n) => n + 1),
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
     [canFocusInput, id],
@@ -156,6 +159,15 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
+  const jump = useObservabilityUi((s) => (s.jump?.task === id ? s.jump : undefined));
+  if (shown && jump) {
+    if (typeof jump.target === "string") {
+      if (path.length !== 1 || view !== jump.target) setPath([jump.target]);
+    } else if (view) setPath([]);
+  }
+  useLayoutEffect(() => {
+    if (shown && typeof jump?.target === "string") useObservabilityUi.setState({ jump: undefined });
+  }, [shown, jump]);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
@@ -191,8 +203,10 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             subagent={view ? (cards.at(-1) ?? null) : null}
             rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
+            traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
             finding={finding}
             findFocus={findFocus}
+            turnsRequest={turnsRequest}
             fontZoom={fontZoom}
             onCloseFind={() => setFinding(false)}
             drafts={drafts}
@@ -214,6 +228,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
               commits={commits}
               onOpenChanges={() => openTaskChanges(id)}
               onOpenSubagent={openSubagent}
+              onOpenUsageFacet={(facet) => openSessionUsage(id, facet)}
             />
           </>
         )}

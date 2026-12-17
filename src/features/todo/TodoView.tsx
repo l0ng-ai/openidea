@@ -1,5 +1,13 @@
 /** TODO tool window: "Project", "Current File", "Scope Based" and "Changes" tabs, grouped by file. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type ReactNode,
+} from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import clsx from "clsx";
@@ -16,6 +24,7 @@ import {
   IconButton,
   Menu,
   Select,
+  showContextMenu,
   SourcePreview,
   SplitGroup,
   SplitHandle,
@@ -113,7 +122,10 @@ export const useTodoView = create<ViewState>((set) => ({
   collapsed: new Set(),
   scope: loadScope(),
   changelist: null,
-  setTab: (tab) => set({ tab, activeReview: null }),
+  setTab: (tab) => {
+    useTodoLead.setState({ lead: null });
+    set({ tab, activeReview: null });
+  },
   setScope: (scope) => {
     set({ scope });
     try {
@@ -141,6 +153,7 @@ function closeReview(id: string) {
     const at = state.reviewTabs.findIndex((tab) => tab.id === id);
     if (at === -1) return state;
     const reviewTabs = state.reviewTabs.filter((tab) => tab.id !== id);
+    if (state.activeReview === id) useTodoLead.setState({ lead: null });
     return {
       reviewTabs,
       activeReview:
@@ -150,7 +163,10 @@ function closeReview(id: string) {
 }
 
 export function installTodoReviews() {
-  const clear = () => useTodoView.setState({ reviewTabs: [], activeReview: null });
+  const clear = () => {
+    useTodoLead.setState({ lead: null });
+    useTodoView.setState({ reviewTabs: [], activeReview: null });
+  };
   const dispose = provideTodoReview((review) => {
     useTodoView.setState((state) => {
       const existing = state.reviewTabs.find((tab) => tab.review === review);
@@ -224,6 +240,43 @@ export function useTodoHeaderMenu(): MenuItem[] {
 }
 
 type Node = { kind: "file"; key: string; group: TodoGroup } | { kind: "item"; key: string; item: TodoItem };
+
+/** The selected TODO node, shared with the copy actions' selection fallback. */
+export const useTodoLead = create<{ lead: Node | null }>(() => ({ lead: null }));
+
+/** Copy action rows for a TODO item, bound to the item so resolution is deterministic. */
+function copyTodoActions(item: TodoItem): MenuItem[] {
+  return [
+    { kind: "action", action: "todo.copyText", label: "Copy", arg: item },
+    { kind: "action", action: "todo.copyLocation", label: "Copy Location", arg: item },
+  ];
+}
+
+/** Row context menu: Jump to Source, plus copy actions for a TODO item row. */
+export function todoContextMenuItems(
+  node: Node | null,
+  activate: (item: TodoItem, focus: boolean) => void,
+): MenuItem[] {
+  if (!node) return [];
+  const item = node.kind === "item" ? node.item : (node.group.items[0] ?? null);
+  if (!item) return [];
+  const jump: MenuItem = {
+    id: "jumpToSource",
+    label: "Jump to Source",
+    icon: "edit-source",
+    shortcut: "F4",
+    run: () => activate(item, true),
+  };
+  if (node.kind !== "item") return [jump];
+  return [jump, { kind: "separator" }, ...copyTodoActions(item)];
+}
+
+/** ⌘C / Ctrl+C over the items panel: the native Edit menu may pre-empt keydown. */
+function onTodoCopy(e: ReactClipboardEvent<HTMLElement>) {
+  if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]")) return;
+  e.preventDefault();
+  void executeAction("todo.copyText");
+}
 
 function keywordFilter(hidden: readonly string[], all: readonly string[]): Set<string> | null {
   return hidden.length ? new Set(all.filter((k) => !hidden.includes(k))) : null;
@@ -666,9 +719,17 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
   const showPreview = useTodoViewOptions((o) => o.preview);
   const tree = useRef<TreeHandle>(null);
   const first = review ? groups[0]?.items[0] : undefined;
-  const [lead, setLead] = useState<Node | null>(() =>
+  const [lead, setLeadState] = useState<Node | null>(() =>
     first ? { kind: "item", key: itemKey(first), item: first } : null,
   );
+  const setLead = (node: Node | null) => {
+    useTodoLead.setState({ lead: node });
+    setLeadState(node);
+  };
+  useEffect(() => {
+    useTodoLead.setState({ lead });
+    return () => useTodoLead.setState((s) => (s.lead === lead ? { lead: null } : s));
+  }, [lead]);
 
   const activate = (item: TodoItem, focus: boolean) => {
     if (review) {
@@ -735,7 +796,7 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
       storageKey={showPreview ? "openidea.todo.previewSplit" : undefined}
       className={styles.body}
     >
-      <SplitPanel id="items" minSize={160} className={styles.panel}>
+      <SplitPanel id="items" minSize={160} className={styles.panel} onCopy={onTodoCopy}>
         <Tree<Node>
           handleRef={tree}
           roots={roots}
@@ -759,6 +820,10 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
           onSelectionChange={(_selection, node) => {
             setLead(node);
             if (!review && node?.kind === "item" && useTodoViewOptions.getState().autoscroll) open(node.item, false);
+          }}
+          onContextMenu={(node, _selection, e) => {
+            const items = todoContextMenuItems(node, activate);
+            if (items.length) showContextMenu(e, items);
           }}
           activateExpandable={false}
           multiSelect={false}

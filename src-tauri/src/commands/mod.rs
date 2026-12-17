@@ -19,6 +19,7 @@ pub mod fonts;
 pub mod fs;
 pub mod hotkeys;
 pub mod http;
+pub mod input_method;
 pub mod lsp;
 pub mod nav;
 pub mod notification;
@@ -36,6 +37,7 @@ pub mod wsl;
 
 use crate::mobile;
 use crate::remote_dev;
+use crate::remote_iroh;
 use ide_host::catalogue::{Command, Placement, TrustClass};
 use std::sync::LazyLock;
 
@@ -201,6 +203,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop fs;
         desktop hotkeys;
         desktop http;
+        desktop input_method;
         desktop lsp;
         desktop mobile;
         desktop nav;
@@ -209,6 +212,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop plugin;
         desktop profiler;
         desktop remote_dev;
+        desktop remote_iroh;
         desktop ssh;
         desktop vcs;
         desktop web;

@@ -12,7 +12,13 @@ import {
   type SelectionRange,
 } from "@codemirror/state";
 import { EditorView, keymap, type MouseSelectionStyle } from "@codemirror/view";
-import { offsetAtVisibleColumn, stepVisibleColumn, visibleColumn, visibleWidth } from "./visibleColumn";
+import {
+  offsetAtVisibleColumn,
+  stepVisibleColumn,
+  visibleColumn,
+  visibleColumnRange,
+  visibleWidth,
+} from "./visibleColumn";
 
 /** A block between two visible columns (tabs expanded, wide characters 2) of two lines. */
 interface Block {
@@ -29,7 +35,19 @@ interface ColumnState {
 }
 
 export const setColumnMode = StateEffect.define<boolean>();
-const setBlock = StateEffect.define<Block>();
+const setBlock = StateEffect.define<Block | null>();
+
+function sameBlock(a: Block | null, b: Block | null): boolean {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.anchorLine === b.anchorLine &&
+      a.anchorCol === b.anchorCol &&
+      a.headLine === b.headLine &&
+      a.headCol === b.headCol)
+  );
+}
 
 export const columnModeField = StateField.define<ColumnState>({
   create: () => ({ on: false, block: null }),
@@ -66,24 +84,80 @@ export function blockSelection(state: EditorState, b: Block): EditorSelection {
   return EditorSelection.create(ranges, ranges.length - 1);
 }
 
+/** Reconstruct the block corners when a multi-line selection (e.g. Alt+drag or Clone Caret) is already a rectangle. */
+function inferBlock(state: EditorState): Block | null {
+  const { ranges, mainIndex } = state.selection;
+  if (ranges.length < 2 || (mainIndex !== 0 && mainIndex !== ranges.length - 1)) return null;
+  let firstLine = 0;
+  let aLo = 0;
+  let aHi = Infinity;
+  let hLo = 0;
+  let hHi = Infinity;
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]!;
+    const aLine = state.doc.lineAt(r.anchor);
+    const hLine = state.doc.lineAt(r.head);
+    if (aLine.number !== hLine.number) return null;
+    if (i === 0) firstLine = aLine.number;
+    else if (aLine.number !== firstLine + i) return null;
+    const aRange = visibleColumnRange(aLine.text, r.anchor - aLine.from, state.tabSize);
+    const hRange = visibleColumnRange(hLine.text, r.head - hLine.from, state.tabSize);
+    if (!aRange || !hRange) return null;
+    if (aRange[0] > aLo) aLo = aRange[0];
+    if (aRange[1] < aHi) aHi = aRange[1];
+    if (hRange[0] > hLo) hLo = hRange[0];
+    if (hRange[1] < hHi) hHi = hRange[1];
+    if (aLo > aHi || hLo > hHi) return null;
+  }
+  const lastLine = firstLine + ranges.length - 1;
+  const anchorLine = mainIndex === 0 ? lastLine : firstLine;
+  const headLine = mainIndex === 0 ? firstLine : lastLine;
+  const main = state.selection.main;
+  const mainLine = state.doc.lineAt(main.head);
+  const anchorRange = ranges[mainIndex === 0 ? ranges.length - 1 : 0]!;
+  const anchorDocLine = state.doc.lineAt(anchorRange.anchor);
+  const mainA = visibleColumn(mainLine.text, main.anchor - mainLine.from, state.tabSize);
+  const mainH = visibleColumn(mainLine.text, main.head - mainLine.from, state.tabSize);
+  const anchorA = visibleColumn(anchorDocLine.text, anchorRange.anchor - anchorDocLine.from, state.tabSize);
+  const anchorH = visibleColumn(anchorDocLine.text, anchorRange.head - anchorDocLine.from, state.tabSize);
+  const pick = (mainCol: number, mainOpen: boolean, anchorCol: number, lo: number, hi: number) => {
+    if (mainOpen && mainCol >= lo && mainCol <= hi) return mainCol;
+    if (anchorCol >= lo && anchorCol <= hi) return anchorCol;
+    if (mainCol >= lo && mainCol <= hi) return mainCol;
+    return lo;
+  };
+  return {
+    anchorLine,
+    anchorCol: pick(mainA, main.anchor < mainLine.to, anchorA, aLo, aHi),
+    headLine,
+    headCol: pick(mainH, main.head < mainLine.to, anchorH, hLo, hHi),
+  };
+}
+
+/** Active block corners: stored column-mode block, inferred rectangular selection, else main range. */
+function activeBlock(state: EditorState): Block {
+  const stored = state.field(columnModeField, false)?.block;
+  if (stored) return stored;
+  const inferred = inferBlock(state);
+  if (inferred) return inferred;
+  const main = state.selection.main;
+  const a = state.doc.lineAt(main.anchor);
+  const h = state.doc.lineAt(main.head);
+  const col = (text: string, offset: number) => visibleColumn(text, offset, state.tabSize);
+  return {
+    anchorLine: a.number,
+    anchorCol: col(a.text, main.anchor - a.from),
+    headLine: h.number,
+    headCol: col(h.text, main.head - h.from),
+  };
+}
+
 /** ⇧+arrow in column mode: moves the block's head by a line / column. */
 export function extendBlock(view: EditorView, dLine: number, dCol: number): boolean {
   const state = view.state;
   const field = state.field(columnModeField, false);
   if (!field?.on) return false;
-  let b = field.block;
-  if (!b) {
-    const main = state.selection.main;
-    const a = state.doc.lineAt(main.anchor);
-    const h = state.doc.lineAt(main.head);
-    const col = (text: string, offset: number) => visibleColumn(text, offset, state.tabSize);
-    b = {
-      anchorLine: a.number,
-      anchorCol: col(a.text, main.anchor - a.from),
-      headLine: h.number,
-      headCol: col(h.text, main.head - h.from),
-    };
-  }
+  const b = activeBlock(state);
   const headLine = Math.max(1, Math.min(state.doc.lines, b.headLine + dLine));
   const next = {
     ...b,
@@ -134,67 +208,95 @@ export function rectangleRanges(state: EditorState, a: BlockPoint, b: BlockPoint
   return ranges;
 }
 
-/** Starting corner of the active block (from columnModeField when set, else main range's anchor). */
+/** Starting corner of the active block (stored, inferred from a rectangular selection, else main range's anchor). */
 function blockAnchor(state: EditorState): BlockPoint {
-  const block = state.field(columnModeField, false)?.block;
-  if (block) return { line: block.anchorLine, col: block.anchorCol };
-  const main = state.selection.main;
-  const line = state.doc.lineAt(main.anchor);
-  return { line: line.number, col: visibleColumn(line.text, main.anchor - line.from, state.tabSize) };
+  const block = activeBlock(state);
+  return { line: block.anchorLine, col: block.anchorCol };
 }
 
-const pendingBlock = new WeakMap<EditorState, Block>();
+interface PendingBlock {
+  block: Block;
+  selection: EditorSelection;
+  exact: boolean;
+}
 
-/** Attach `setBlock` to CodeMirror's `select.pointer` transaction from an extending column-mode click or drag. */
+const pendingBlock = new WeakMap<EditorState, PendingBlock>();
+
+/** Attach `setBlock` to CodeMirror's `select.pointer` transaction from a column-mode block drag or extending click. */
 const applyPendingBlock = EditorState.transactionExtender.of((tr) => {
   if (!tr.isUserEvent("select.pointer") || !tr.selection || tr.docChanged || !isColumnMode(tr.startState)) return null;
-  const block = pendingBlock.get(tr.startState);
-  if (!block) return null;
+  const pending = pendingBlock.get(tr.startState);
+  if (!pending) return null;
   pendingBlock.delete(tr.startState);
-  return { effects: setBlock.of(block) };
+  if (pending.exact && !tr.selection.eq(pending.selection)) return null;
+  return { effects: setBlock.of(pending.block) };
 });
+
+/** A rectangular drag in visible columns, anchored at the initial press. */
+export function blockStyle(view: EditorView, event: MouseEvent, options?: { extend?: boolean }): MouseSelectionStyle {
+  let start = blockPointAt(view, event);
+  let startSel = view.state.selection;
+  let anchor = options?.extend ? blockAnchor(view.state) : null;
+  let mustSelect = !view.hasFocus;
+  const selectBlock = (from: BlockPoint, to: BlockPoint, remember: boolean): EditorSelection => {
+    const next: Block = {
+      anchorLine: from.line,
+      anchorCol: from.col,
+      headLine: to.line,
+      headCol: to.col,
+    };
+    const selection = blockSelection(view.state, next);
+    const stateBefore = view.state;
+    const eq = selection.eq(stateBefore.selection, false);
+    const eqAssoc = eq && selection.eq(stateBefore.selection, true);
+    const wasMustSelect = mustSelect;
+    mustSelect = false;
+    if (!wasMustSelect && eqAssoc) {
+      pendingBlock.delete(stateBefore);
+      const target = remember ? next : null;
+      if (isColumnMode(stateBefore) && !sameBlock(stateBefore.field(columnModeField, false)?.block ?? null, target))
+        view.dispatch({ effects: setBlock.of(target) });
+      return selection;
+    }
+    if (remember && isColumnMode(stateBefore)) {
+      const entry: PendingBlock = { block: next, selection, exact: !wasMustSelect && eq };
+      pendingBlock.set(stateBefore, entry);
+      queueMicrotask(() => {
+        if (pendingBlock.get(stateBefore) === entry) pendingBlock.delete(stateBefore);
+      });
+    } else {
+      pendingBlock.delete(stateBefore);
+    }
+    return selection;
+  };
+  return {
+    update(update) {
+      if (!update.docChanged) return;
+      const mapLine = (n: number) =>
+        update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
+      start = { line: mapLine(start.line), col: start.col };
+      if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
+      startSel = startSel.map(update.changes);
+    },
+    get(e, extend, multiple) {
+      const head = blockPointAt(view, e);
+      if (extend && anchor) return selectBlock(anchor, head, isColumnMode(view.state));
+      if (!multiple) {
+        const dragged = start.line !== head.line || start.col !== head.col;
+        return selectBlock(start, head, isColumnMode(view.state) && dragged);
+      }
+      mustSelect = false;
+      pendingBlock.delete(view.state);
+      const ranges = rectangleRanges(view.state, start, head);
+      if (!ranges.length) return startSel;
+      return EditorSelection.create(ranges.concat(startSel.ranges));
+    },
+  };
+}
 
 /** Mouse rectangular (block) selection in visible columns, for the drags `filter` accepts. */
 export function blockMouseSelection(filter: (e: MouseEvent) => boolean, options?: { extend?: boolean }): Extension {
-  return EditorView.mouseSelectionStyle.of((view, event): MouseSelectionStyle | null => {
-    if (!filter(event)) return null;
-    let start = blockPointAt(view, event);
-    let startSel = view.state.selection;
-    let anchor = options?.extend ? blockAnchor(view.state) : null;
-    let mustSelect = !view.hasFocus;
-    return {
-      update(update) {
-        if (!update.docChanged) return;
-        const mapLine = (n: number) =>
-          update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
-        start = { line: mapLine(start.line), col: start.col };
-        if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
-        startSel = startSel.map(update.changes);
-      },
-      get(e, extend, multiple) {
-        if (extend && anchor) {
-          const head = blockPointAt(view, e);
-          const next: Block = {
-            anchorLine: anchor.line,
-            anchorCol: anchor.col,
-            headLine: head.line,
-            headCol: head.col,
-          };
-          const selection = blockSelection(view.state, next);
-          const willDispatch = mustSelect || !selection.eq(view.state.selection);
-          mustSelect = false;
-          if (willDispatch) pendingBlock.set(view.state, next);
-          else pendingBlock.delete(view.state);
-          return selection;
-        }
-        mustSelect = false;
-        pendingBlock.delete(view.state);
-        const ranges = rectangleRanges(view.state, start, blockPointAt(view, e));
-        if (!ranges.length) return startSel;
-        return EditorSelection.create(multiple ? ranges.concat(startSel.ranges) : ranges);
-      },
-    };
-  });
+  return EditorView.mouseSelectionStyle.of((view, event) => (filter(event) ? blockStyle(view, event, options) : null));
 }
 
 function viewOf(e: MouseEvent): EditorView | null {

@@ -99,6 +99,15 @@ describe("validateWorkflow", () => {
     expect(show("on")).toBe(true);
   });
 
+  it("keeps incoming/outgoing counts and working-tree markers off unless switched on", () => {
+    const details = (showSyncDetailsInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showSyncDetailsInProjectView } } }).vcs.git.showSyncDetailsInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showSyncDetailsInProjectView).toBe(false);
+    expect(details(undefined)).toBe(false);
+    expect(details(true)).toBe(true);
+    expect(details("yes")).toBe(false);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;
@@ -166,14 +175,17 @@ describe("validateWorkflow", () => {
       openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
+      javacOptions: "",
     });
     expect(
-      validateWorkflow({ build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false } })
-        .build,
+      validateWorkflow({
+        build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false, javacOptions: "-g" },
+      }).build,
     ).toEqual({
       openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
+      javacOptions: "-g",
     });
     expect(
       validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1, xcodeIndexBuild: "no" } }).build,

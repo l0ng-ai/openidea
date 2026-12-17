@@ -362,8 +362,8 @@ re!(PHP_CLASS, r"^\s*(?:final\s+|abstract\s+|readonly\s+)*class\s+(\w+)(?:\s+ext
 re!(PHP_TEST_CLASS, r"Test$|TestCase$");
 re!(PHP_ABSTRACT, r"^\s*abstract\b");
 re!(PHP_TEST_MARK, r"#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]|@test\b");
-re!(PHP_PUBLIC_FUNCTION, r"^\s*public\s+(?:static\s+)?function\s+(\w+)\s*\(");
-re!(PHP_MEMBER, r"^\s*(?:public|private|protected)\b");
+re!(PHP_PUBLIC_FUNCTION, r"^\s*(?:(?:final|static)\s+)*public\s+(?:(?:final|static)\s+)*function\s+(\w+)\s*\(");
+re!(PHP_MEMBER, r"^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b");
 
 /// PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones.
 fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
@@ -406,17 +406,72 @@ fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
 }
 
 re!(PEST_CALL, r"^(\s*)(describe|test|it)\s*\(\s*");
+re!(PEST_ARCH, r"^([ \t]*)(arch)\s*\(\s*");
+re!(PHP_DYNAMIC_NAME, r"(^|[^\\])(?:\\\\)*(?:\$[a-zA-Z_{\x80-\x{10FFFF}]|\\(?:[nrtvef0-7]|[xX][\da-fA-F]|u\{))");
 re!(PHP_SINGLE_QUOTED_ESCAPE, r"\\(['\\])");
 re!(PHP_DOUBLE_QUOTED_ESCAPE, r#"\\(["\\$])"#);
+re!(
+    PHP_TOKEN,
+    concat!(
+        r#"'(?:\\[\s\S]|[^'\\])*'?|"(?:\\[\s\S]|[^"\\])*"?"#,
+        r"|//.*|#(?:[^\[\n].*)?|/\*[\s\S]*?(?:\*/|\z)",
+        r#"|<<<[ \t]*['"]?[\w\x80-\x{10FFFF}]+['"]?\r?\n"#,
+    )
+);
+re!(PHP_LABEL, r"(?m)^[ \t]*[\w\x80-\x{10FFFF}]+");
 
-/// Pest: `describe`, `test` and `it` calls named by a string literal, nested by indentation.
-fn pest_targets(lines: &[&str]) -> Vec<Target> {
+/// Keep line numbers and single-line literals, skipping comments and document strings.
+fn pest_source(text: &str) -> String {
+    let mut source = String::new();
+    let mut start = 0;
+    let mut cursor = 0;
+    while let Some(m) = PHP_TOKEN.find_at(text, cursor) {
+        let token = m.as_str();
+        cursor = m.end();
+        if token.starts_with(['\'', '"']) && !token.contains('\n') || text[m.start()..].starts_with("#[") {
+            continue;
+        }
+        if let Some(header) = token.strip_prefix("<<<") {
+            let label = header.trim().trim_matches(['\'', '"']);
+            cursor = PHP_LABEL
+                .find_iter(&text[cursor..])
+                .find(|word| word.as_str().trim_start() == label)
+                .map_or(text.len(), |word| cursor + word.end());
+        }
+        source.push_str(&text[start..m.start()]);
+        source.push(' ');
+        source.extend(text[m.start()..cursor].chars().filter(|&c| c == '\n'));
+        start = cursor;
+    }
+    source.push_str(&text[start..]);
+    source
+}
+
+/// Pest calls named by a string literal, nested by indentation.
+fn pest_targets(text: &str) -> Vec<Target> {
     let mut out = Vec::new();
     let mut stack: Vec<(usize, String)> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let Some(m) = PEST_CALL.captures(line) else { continue };
-        let literal = js_string(&line[m.get(0).map_or(0, |g| g.end())..]).filter(|(quote, _)| *quote != '`');
+    let source = pest_source(text);
+    let mut offset = 0;
+    for (i, line) in source.split_inclusive('\n').enumerate() {
+        let rest = &source[offset..];
+        offset += line.len();
+        let (m, input) = if let Some(m) = PEST_CALL.captures(line) {
+            (m, line)
+        } else if let Some(m) = PEST_ARCH.captures(rest) {
+            (m, rest)
+        } else {
+            continue;
+        };
+        let args = &input[m.get(0).map_or(0, |g| g.end())..];
+        let literal = args.lines().next().and_then(js_string).filter(|(quote, _)| *quote != '`');
         let Some((quote, raw)) = literal else { continue };
+        if &m[2] == "arch"
+            && (!args[raw.len() + 2..].trim_start().starts_with([',', ')'])
+                || (quote == '"' && PHP_DYNAMIC_NAME.is_match(&raw)))
+        {
+            continue;
+        }
         let indent = indent_of(&m[1]);
         while stack.last().is_some_and(|s| s.0 >= indent) {
             stack.pop();
@@ -438,12 +493,11 @@ fn pest_targets(lines: &[&str]) -> Vec<Target> {
 
 /// A Pest call includes its chained methods up to the terminating semicolon. A PHPUnit
 /// declaration ends at its outer closing brace, which can be on a later line (PSR-12).
-fn php_block_end(lines: &[&str], start: usize) -> usize {
-    let pest = PEST_CALL.is_match(lines[start]);
+fn php_block_end(lines: &[&str], target: &Target) -> usize {
     let mut depth = 0;
     let mut quote = None;
     let mut comment = false;
-    for (i, line) in lines.iter().enumerate().skip(start) {
+    for (i, line) in lines.iter().enumerate().skip(target.line) {
         let mut chars = line.chars().peekable();
         while let Some(ch) = chars.next() {
             if comment {
@@ -468,7 +522,7 @@ fn php_block_end(lines: &[&str], start: usize) -> usize {
                 '(' | '[' | '{' => depth += 1,
                 ')' | ']' | '}' => {
                     depth -= 1;
-                    if !pest && ch == '}' && depth <= 0 {
+                    if !target.pest && ch == '}' && depth <= 0 {
                         return i;
                     }
                 }
@@ -480,18 +534,56 @@ fn php_block_end(lines: &[&str], start: usize) -> usize {
     lines.len().saturating_sub(1)
 }
 
-/// PHPUnit options that take their value in the next argument.
-const PHPUNIT_VALUE_OPTIONS: [&str; 10] = [
+/// PHPUnit 13.4 options with required values. Keep in sync with VALUE_OPTIONS in testing/phpunit.ts.
+const PHPUNIT_VALUE_OPTIONS: &[&str] = &[
     "-c",
-    "--configuration",
+    "-d",
+    "--atleast-version",
     "--bootstrap",
-    "--filter",
-    "--testsuite",
-    "--group",
-    "--exclude-group",
-    "--covers",
-    "--uses",
     "--cache-directory",
+    "--columns",
+    "--configuration",
+    "--coverage-clover",
+    "--coverage-cobertura",
+    "--coverage-crap4j",
+    "--coverage-filter",
+    "--coverage-html",
+    "--coverage-jsonl",
+    "--coverage-openclover",
+    "--coverage-php",
+    "--coverage-xml",
+    "--covers",
+    "--default-time-limit",
+    "--diff-context",
+    "--exclude-filter",
+    "--exclude-group",
+    "--exclude-testsuite",
+    "--extension",
+    "--filter",
+    "--generate-baseline",
+    "--group",
+    "--include-path",
+    "--list-tests-xml",
+    "--log-events-text",
+    "--log-events-verbose-text",
+    "--log-junit",
+    "--log-otr",
+    "--log-teamcity",
+    "--order-by",
+    "--random-order-seed",
+    "--repeat",
+    "--requires-php-extension",
+    "--retry",
+    "--run-test-id",
+    "--test-files-file",
+    "--test-id-filter-file",
+    "--test-suffix",
+    "--testdox-html",
+    "--testdox-text",
+    "--testsuite",
+    "--timeout",
+    "--use-baseline",
+    "--uses",
 ];
 
 re!(PHPUNIT_RUNNER, r"(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$");
@@ -532,8 +624,7 @@ fn escape_filter(s: &str) -> String {
 }
 
 /// `--filter` pattern for a PHPUnit class (`[class]`) or method (`[class, method]`): PHPUnit
-/// matches `Class::method with data set …`, and a class selects every method by its name. Unlike
-/// the editor's filter, a method named with a capital letter is still a method here.
+/// matches `Class::method with data set …`, and a class selects every method by its name.
 fn phpunit_filter(path: &[String]) -> String {
     let part = match path {
         [class, method] => format!("{}::{}( with data set .*)?", escape_filter(class), escape_filter(method)),
@@ -577,7 +668,7 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
         go_targets(&lines).into_iter().filter(|t| t.kind == Kind::Main || test_file).collect()
     } else if rel.ends_with(".php") && PHP_TEST_FILE.is_match(rel) {
         let mut targets = phpunit_targets(&lines);
-        targets.extend(pest_targets(&lines));
+        targets.extend(pest_targets(text));
         targets.sort_by_key(|t| t.line);
         targets
     } else {
@@ -585,11 +676,12 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
     }
 }
 
-/// The last line (0-based) of the declaration or call at `start`.
-fn block_end(lines: &[&str], start: usize, rel: &str) -> usize {
+/// The last line (0-based) of the target's declaration or call.
+fn block_end(lines: &[&str], target: &Target, rel: &str) -> usize {
     if rel.ends_with(".php") {
-        return php_block_end(lines, start);
+        return php_block_end(lines, target);
     }
+    let start = target.line;
     if rel.ends_with(".py") {
         let indent = indent_of(lines[start]);
         let mut end = start;
@@ -635,8 +727,14 @@ fn block_end(lines: &[&str], start: usize, rel: &str) -> usize {
 /// The run targets whose declaration or body contains `line` (0-based), innermost first.
 pub fn enclosing(text: &str, rel: &str, line: usize) -> Vec<Target> {
     let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-    let mut out: Vec<Target> =
-        detect(text, rel).into_iter().filter(|t| t.line <= line && line <= block_end(&lines, t.line, rel)).collect();
+    let mut out = detect(text, rel);
+    // Document strings can contain unmatched quotes or braces. Mask them once for all Pest bodies.
+    let source = (out.iter().any(|t| t.pest) && text.contains("<<<")).then(|| pest_source(text));
+    let pest_lines = source.as_deref().map(|s| s.split('\n').collect::<Vec<_>>());
+    out.retain(|t| {
+        let body = if t.pest { pest_lines.as_deref().unwrap_or(&lines) } else { &lines };
+        t.line <= line && line <= block_end(body, t, rel)
+    });
     out.sort_by_key(|t| std::cmp::Reverse(t.line));
     out
 }
@@ -1339,6 +1437,53 @@ mod tests {
     }
 
     #[test]
+    fn phpunit_final_methods_keep_their_test_markers() {
+        let src = [
+            "<?php",
+            "class CalcTest {",
+            "    #[Test]",
+            "    final public function adds() {}",
+            "    public function helper() {}",
+            "    /** @test */",
+            "    public final function subtracts() {}",
+            "    static final public function testMultiply()",
+            "    {",
+            "    }",
+            "    #[\\PHPUnit\\Framework\\Attributes\\Test]",
+            "    public static final function divides() {}",
+            "    #[Test]",
+            "    final protected function hidden() {}",
+            "    public function other() {}",
+            "    /** @test */",
+            "    static private function testPrivate() {}",
+            "    public function another() {}",
+            "    #[Test]",
+            "    final function implicit() {}",
+            "    public function afterImplicit() {}",
+            "    /** @test */",
+            "    final const RATE = 1;",
+            "    public function afterConstant() {}",
+            "}",
+        ]
+        .join("\r\n");
+        let rel = "tests/CalcTest.php";
+        let targets = detect(&src, rel);
+        assert_eq!(
+            pick(&targets),
+            [
+                (1, Kind::Suite, "CalcTest".into()),
+                (3, Kind::Test, "CalcTest/adds".into()),
+                (6, Kind::Test, "CalcTest/subtracts".into()),
+                (7, Kind::Test, "CalcTest/testMultiply".into()),
+                (11, Kind::Test, "CalcTest/divides".into()),
+            ]
+        );
+        let configs = [phpunit("vendor/bin/phpunit", &[])];
+        let run = target_config(Path::new("/p"), &targets[1], rel, &configs, &src).unwrap();
+        assert_eq!(run.args, ["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+    }
+
+    #[test]
     fn pest_tests_and_describe_blocks() {
         let src = [
             "<?php",
@@ -1418,6 +1563,37 @@ mod tests {
     }
 
     #[test]
+    fn phpunit_run_points_keep_option_values_when_replacing_paths_and_filters() {
+        let root = Path::new("/p");
+        let src = "<?php\nclass OrderTest extends TestCase {\n    public function testTotal() {}\n}\n";
+        let rel = "tests/OrderTest.php";
+        let options = [
+            "vendor/bin/phpunit",
+            "-d",
+            "memory_limit=512M",
+            "--coverage-filter",
+            "src",
+            "--coverage-cobertura",
+            "my report.xml",
+            "--coverage-html=build/html",
+            "--log-junit",
+            "report.xml",
+        ];
+        let mut args = options.to_vec();
+        args.extend(["--filter", "old", "--coverage-text", "tests"]);
+        let configs = [phpunit("php", &args)];
+        let file = context_config(root, rel, &configs, src).unwrap();
+        let mut expected = options.to_vec();
+        expected.extend(["--filter", "old", "--coverage-text", rel]);
+        assert_eq!(file.args, expected);
+        let targets = detect(src, rel);
+        let method = target_config(root, &targets[1], rel, &configs, src).unwrap();
+        let mut expected = options.to_vec();
+        expected.extend(["--coverage-text", "--filter", "/(OrderTest::testTotal( with data set .*)?)$/", rel]);
+        assert_eq!(method.args, expected);
+    }
+
+    #[test]
     fn narrows_phpunit_configs_to_files_and_filters() {
         let root = Path::new("/p");
         let src = "<?php\nit('converts km/h to m/s', fn () => true);\n";
@@ -1486,6 +1662,97 @@ mod tests {
         assert_eq!(names(16), ["formats {braces}/it keeps https://example.com links", "formats {braces}"]);
         assert_eq!(names(18), ["formats {braces}/it is short", "formats {braces}"]);
         assert_eq!(names(19), ["formats {braces}"]);
+    }
+
+    #[test]
+    fn a_named_pest_arch_test_runs_from_its_chain() {
+        let src = [
+            "<?php",
+            "/*",
+            "arch('disabled');",
+            "*/",
+            "arch()->expect(Parcel::class)->toBeFinal();",
+            "arch($description);",
+            "arch('objects ' . $suffix);",
+            "arch(\"rules for $model\");",
+            "$policy->arch('method');",
+            "// arch('disabled');",
+            "describe('shipping', function () {",
+            "    arch",
+            "    (",
+            "        \"objects [final]\"",
+            "    )",
+            "        ->expect([Parcel::class, Tariff::class])",
+            "        ->toBeFinal();",
+            "});",
+        ]
+        .join("\r\n");
+        let rel = "tests/ArchTest.php";
+        assert_eq!(
+            pick(&detect(&src, rel)),
+            [(10, Kind::Suite, "shipping".into()), (11, Kind::Test, "shipping/objects [final]".into())]
+        );
+        let targets = enclosing(&src, rel, 16);
+        let configs = vec![phpunit("vendor/bin/pest", &[])];
+        let run = target_config(Path::new("/p"), &targets[0], rel, &configs, &src).unwrap();
+        assert_eq!(run.args, ["--filter", "/::`shipping` → objects \\[final\\]( with data set .*)?$/", rel]);
+        assert_eq!(enclosing(&src, rel, 17).len(), 1);
+    }
+
+    #[test]
+    fn pest_arch_requires_a_literal_filter_outside_php_document_strings() {
+        let src = [
+            "<?php",
+            "$example = <<<'EXAMPLE'",
+            "    EXAMPLE_more",
+            "    describe('inactive', function () {",
+            "    arch('example');",
+            "    EXAMPLE;",
+            "arch('after nowdoc');",
+            "$help = <<<\"TEXT\"",
+            "Don't remove the object",
+            "TEXT;",
+            "arch('after heredoc');",
+            "$body = <<<RULE",
+            "    \"",
+            "    arch('sample');",
+            "    RULE;",
+            "arch('visible');",
+            r#"arch("a\tb");"#,
+            r#"arch("hex\x20escape");"#,
+            r#"arch("unicode\u{20}escape");"#,
+            r#"arch("keeps \"quotes\", \$ and \\t");"#,
+            r#"arch('a\tb');"#,
+        ]
+        .join("\r\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/ArchTest.php")),
+            [
+                (6, Kind::Test, "after nowdoc".into()),
+                (10, Kind::Test, "after heredoc".into()),
+                (15, Kind::Test, "visible".into()),
+                (19, Kind::Test, r#"keeps "quotes", $ and \t"#.into()),
+                (20, Kind::Test, r"a\tb".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pest_arch_body_ends_after_a_heredoc_with_unmatched_quotes() {
+        let src = [
+            "<?php",
+            "arch('rules', function () {",
+            "    $help = <<<TEXT",
+            "    Don't close the block here: });",
+            "    TEXT;",
+            "    expect(Parcel::class)->toBeFinal();",
+            "})->group('shipping');",
+            "$after = 1;",
+        ]
+        .join("\r\n");
+        let rel = "tests/ArchTest.php";
+        assert_eq!(enclosing(&src, rel, 6)[0].name, "rules");
+        assert!(enclosing(&src, rel, 7).is_empty());
     }
 
     #[test]

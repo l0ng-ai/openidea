@@ -349,6 +349,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Alt+C"],
+  "view.jumpToSource": [],
   "project.open": ["Meta+Down"],
   "project.quickPreview": ["Space"],
   // Explorer: Open to the Side.
@@ -457,6 +458,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Commit tool window (change lists) and Git log; keyWhen limits them to those tool windows.
   "vcs.changelist.move": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "vcs.unshelveSilently": [],
   "vcs.changelist.edit": [],
   "vcs.shelf.rename": [],
@@ -504,6 +506,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": ["Meta+K V"],
   "markdown.previewOnly": ["Meta+Shift+V"],
   // Diff editor (VS Code: workbench.action.compareEditor.nextChange / previousChange)
@@ -516,6 +519,9 @@ export const vscodeMacos: Record<string, string[]> = {
   "diff.focusOppositePane": [],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": [],
+  // Compare Directories has no VS Code counterpart.
+  "diff.dirs.synchronizeAll": [],
+  "diff.dirs.showDiff": [],
   // HTTP Client / Database console: run the request or statement at the caret.
   "http.runRequest": ["Meta+Enter"],
   "graphql.runQuery": ["Meta+Enter"],

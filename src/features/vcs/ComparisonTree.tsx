@@ -1,5 +1,14 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
-import { HighlightedText, Icon, Tree, fileIconName, lazyComponent, showContextMenu, type MenuItem } from "@/ui";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  HighlightedText,
+  Icon,
+  Tree,
+  fileIconName,
+  lazyComponent,
+  showContextMenu,
+  type MenuItem,
+  type TreeHandle,
+} from "@/ui";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -25,11 +34,26 @@ export function chainedDiff<F>(
       );
 }
 
+/** `file`'s node in `nodes`: its key and the keys of the directories above it. */
+function fileNodeOf<F>(
+  nodes: readonly FileTreeNode<F>[],
+  file: F,
+  ancestors: string[] = [],
+): { key: string; ancestors: string[] } | null {
+  for (const node of nodes) {
+    if (node.file === file) return { key: node.key, ancestors };
+    const found = fileNodeOf(node.children, file, [...ancestors, node.key]);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** Shared changes tree and on-demand diff surface for revisions and disk folders. */
 export function ComparisonTree<F>({
   tree,
   current,
   onSelect,
+  followCurrent = false,
   diffFor,
   renderFileIcon,
   fileMenu,
@@ -47,6 +71,8 @@ export function ComparisonTree<F>({
   tree: FileTreeNode<F>[];
   current: F | null;
   onSelect: (entry: F | null) => void;
+  /** Select and reveal `current` when it changes outside the tree (the Compare tool window follows the active diff tab). */
+  followCurrent?: boolean;
   diffFor: (entry: F) => DiffData | null;
   fileMenu?: (file: F, diff: () => DiffData) => MenuItem[];
   renderFileIcon?: (file: F) => ReactNode;
@@ -71,7 +97,30 @@ export function ComparisonTree<F>({
   diffRoot?: RefObject<Element | null>;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
+  const [reveal, setReveal] = useState<{ key: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const treeRef = useRef<TreeHandle>(null);
+  // The tree already selected this row: revealing it would scroll it to the center.
+  const isOnlySelected = useEffectEvent((key: string) => selected.size === 1 && selected.has(key));
+  useEffect(() => {
+    if (!followCurrent || !current) return;
+    const follow = (file: F | null) => {
+      if (!file) return;
+      const found = fileNodeOf(tree, file);
+      if (!found || isOnlySelected(found.key)) return;
+      setExpanded((prev) => {
+        if (prev === null || found.ancestors.every((key) => prev.has(key))) return prev;
+        return new Set([...prev, ...found.ancestors]);
+      });
+      setReveal({ key: found.key });
+    };
+    follow(current);
+  }, [current, tree, followCurrent]);
+  // Tree.reveal needs the expanded rows to have rendered.
+  useLayoutEffect(() => {
+    if (reveal) treeRef.current?.reveal(reveal.key);
+  }, [reveal]);
   // The lead file, else the first file under the selected rows, else the tree's first file.
   const pick = (): F | undefined => {
     const all = filesUnder(tree);
@@ -92,12 +141,12 @@ export function ComparisonTree<F>({
       onOpen?.();
     },
   });
-  const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
   const data = inlineDiff && current && diffFor(current);
   const input = data ? diffInput(data) : null;
   return (
     <div ref={root} className={`${styles.comparison} ${input ? styles.comparisonWithDiff : ""}`}>
       <Tree<FileTreeNode<F>>
+        handleRef={treeRef}
         roots={tree}
         getKey={(n) => n.key}
         getLabel={(n) => n.name}

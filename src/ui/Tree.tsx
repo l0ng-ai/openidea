@@ -35,7 +35,7 @@ import { acquirePopup } from "./popupState";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
-import { isMacHost, registerKeyClaim } from "@/platform/keymap";
+import { hasShortcutOverride, isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
@@ -154,6 +154,8 @@ export interface TreeProps<T> {
    * whose activation opens a diff pass this to open the file itself.
    */
   onJumpToSource?: (node: T, selection: ReadonlySet<string>) => void;
+  /** A customized keymap action replaces the local F4 / ⌘↓ fallback. */
+  jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
   isOccurrence?: (node: T) => boolean;
   /** Rows with a visible alternative to long press on phones. */
@@ -193,6 +195,8 @@ export interface TreeProps<T> {
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
    *  selection containing it) carries, or null when they can't be dragged. */
   getDragData?: (nodes: T[]) => DragData | null;
+  /** Custom ghost node for the drag (e.g. a compact list of names); `null` keeps the row clone. */
+  getDragGhost?: (data: DragData) => HTMLElement | null;
   /** Optional OS drag handoff when a row drag leaves the window viewport; returns true when started. */
   onDragOut?: (nodes: T[]) => boolean;
   /**
@@ -800,7 +804,7 @@ export function Tree<T>(props: TreeProps<T>) {
     const range = e.shiftKey && multiSelect;
     // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
-      if (!row) return;
+      if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
       endSearch();
       if (onJumpToSource) {
         if (!row.loading) onJumpToSource(row.node, selected);
@@ -1200,6 +1204,7 @@ export function Tree<T>(props: TreeProps<T>) {
                           if (data)
                             startPointerDrag(e, e.currentTarget, data, {
                               always: true,
+                              ghost: props.getDragGhost ? () => props.getDragGhost!(data) : undefined,
                               onLeaveWindow: props.onDragOut ? () => props.onDragOut!(nodes) : undefined,
                             });
                         }

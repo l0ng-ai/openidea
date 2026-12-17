@@ -25,7 +25,7 @@ import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { readManyFileLines, withDocument } from "@/editor/lsp/files";
-import { locationItems, navigateTo, pinToFind } from "@/editor/lsp/navigation";
+import { locationItems, navigateTo, pinToFind, startGesture } from "@/editor/lsp/navigation";
 import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import type { DeclarationTarget } from "@/editor/lsp/syntaxFallback";
 import {
@@ -704,6 +704,7 @@ export async function openMarkerTargets(
   markers: readonly [LineMarker, ...LineMarker[]],
   anchor: { x: number; y: number },
   doc: DocId | null = null,
+  isCurrent?: () => boolean,
 ) {
   const [first] = markers;
   const merged = markers.length > 1;
@@ -730,7 +731,14 @@ export async function openMarkerTargets(
     anchor,
     merged ? tx`Choose Inheritance Target (${targets.length} found)` : first.chooserTitle,
     [...new Set(markers.map((m) => m.name))].join(", "),
+    { isCurrent, targetKind: merged ? "inheritance" : markerTargetKind(first) },
   );
+}
+
+function markerTargetKind(marker: LineMarker) {
+  if (marker.kind === "implemented") return "implementation";
+  if (marker.kind === "overridden") return marker.method ? "overridingMethod" : "subclass";
+  return marker.method ? "superMethod" : "implementedInterface";
 }
 
 /** A gutter marker's click: one target navigates, several open the chooser titled `title`. */
@@ -740,14 +748,16 @@ export async function openTargets(
   title: string,
   symbol: string,
   {
+    targetKind,
     items = locationItems,
     note,
     isCurrent,
   }: {
+    targetKind: string;
     items?: (targets: readonly DeclarationTarget[]) => Promise<ListPopupItem[]>;
     note?: string;
     isCurrent?: () => boolean;
-  } = {},
+  },
 ) {
   if (isCurrent && !isCurrent()) return;
   if (targets.length === 1) {
@@ -756,7 +766,7 @@ export async function openTargets(
   }
   const rows = await items(targets);
   if (isCurrent && !isCurrent()) return;
-  openPopup({ kind: "list", anchor, title, items: rows, pin: pinToFind(symbol, targets, note) });
+  openPopup({ kind: "list", anchor, title, targetKind, items: rows, pin: pinToFind(symbol, targets, note) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1151,6 +1161,77 @@ function markerAt(view: EditorView, lineFrom: number, kind: string | undefined):
   return match;
 }
 
+/** Upper bound (UTF-16 code units) scanned up front to reserve an inheritance icon slot. */
+const MAX_RESERVE_SCAN = 100_000;
+const SCRIPT_BLOCK = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi;
+const SCRIPT_MARKUP_LANGUAGES = new Set(["vue", "svelte", "astro"]);
+const JS_TS_LANGUAGES = new Set(["typescript", "typescriptreact", "javascript", "javascriptreact"]);
+const OOP_LANGUAGES = new Set([
+  "java",
+  "kotlin",
+  "scala",
+  "groovy",
+  "csharp",
+  "dart",
+  "php",
+  "swift",
+  "cpp",
+  "objective-c",
+  "objective-cpp",
+  "ruby",
+]);
+
+const JS_TS_DECL =
+  /^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:declare[ \t]+)?(?:abstract[ \t]+)?(?:class|interface)[ \t]+[$_\p{L}]/mu;
+const OOP_DECL =
+  /^[ \t]*(?:(?:public|private|protected|internal|abstract|final|sealed|open|static|partial|export|readonly|data|value|case|override|extern|unsafe|new|virtual)[ \t]+)*(?:class|interface|trait|enum|struct|record|object|protocol)[ \t]+[$_\p{L}]/mu;
+const PYTHON_DECL = /^[ \t]*class[ \t]+[_\p{L}]/mu;
+const RUST_DECL = /^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:unsafe[ \t]+)?(?:trait[ \t]+[_\p{L}]|impl\b[^\n]*\bfor\b)/mu;
+const GO_DECL = /^[ \t]*(?:type[ \t]+[_\p{L}][_\p{L}\p{N}]*[ \t]+(?:interface|struct)\b|func[ \t]*\()/mu;
+
+const reserveCache = new WeakMap<Text, Map<string, boolean>>();
+
+/**
+ * Cheap syntactic gate for whether `doc` in `language` contains a declaration that can receive
+ * an inheritance gutter icon (`↓` / `↑`), so `iconArea` reserves one icon slot on first paint
+ * instead of shifting code right when the language server (e.g. `vtsls`) finishes initializing (#10012).
+ */
+export function hasInheritableDeclaration(doc: Text, language: string): boolean {
+  let byLang = reserveCache.get(doc);
+  const cached = byLang?.get(language);
+  if (cached !== undefined) return cached;
+
+  let found = false;
+  const sample = () => doc.sliceString(0, Math.min(doc.length, MAX_RESERVE_SCAN));
+  if (SCRIPT_MARKUP_LANGUAGES.has(language)) {
+    const text = sample();
+    SCRIPT_BLOCK.lastIndex = 0;
+    for (let m = SCRIPT_BLOCK.exec(text); m; m = SCRIPT_BLOCK.exec(text)) {
+      if (JS_TS_DECL.test(m[1]!)) {
+        found = true;
+        break;
+      }
+    }
+  } else if (JS_TS_LANGUAGES.has(language)) {
+    found = JS_TS_DECL.test(sample());
+  } else if (OOP_LANGUAGES.has(language)) {
+    found = OOP_DECL.test(sample());
+  } else if (language === "python") {
+    found = PYTHON_DECL.test(sample());
+  } else if (language === "rust") {
+    found = RUST_DECL.test(sample());
+  } else if (language === "go") {
+    found = GO_DECL.test(sample());
+  }
+
+  if (!byLang) {
+    byLang = new Map();
+    reserveCache.set(doc, byLang);
+  }
+  byLang.set(language, found);
+  return found;
+}
+
 export function implementationGutter(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0) return [];
   return [
@@ -1160,6 +1241,8 @@ export function implementationGutter(ctx: EditorDocContext): Extension {
     iconAreaSource.of({
       order: 50,
       markers: (view) => (gutterIconsOn(view.state) ? markerSet(view.state.field(markersField)) : RangeSet.empty),
+      reserve: (state) =>
+        enabledGroups(editorPrefs(), state).size > 0 && hasInheritableDeclaration(state.doc, ctx.language),
       mousedown: (view, block, e) => {
         if (e.button !== 0) return false;
         const target = e.target instanceof Element ? e.target.closest<HTMLElement>(`.${styles.marker}`) : null;
@@ -1168,7 +1251,9 @@ export function implementationGutter(ctx: EditorDocContext): Extension {
         if (!marker) return false;
         e.preventDefault();
         const rect = target.getBoundingClientRect();
-        void openMarkerTargets(marker.markers, { x: rect.left, y: rect.bottom + 2 }, ctx.doc);
+        // A later go-to gesture (another icon, Go to Declaration) drops this one's chooser.
+        const superseded = startGesture(view);
+        void openMarkerTargets(marker.markers, { x: rect.left, y: rect.bottom + 2 }, ctx.doc, () => !superseded());
         return true;
       },
     }),

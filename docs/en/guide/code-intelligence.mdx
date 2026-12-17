@@ -12,6 +12,8 @@ Code intelligence has two sources:
 
 When a language server is missing, a notification offers to install it. Installed servers, their versions and settings are in **Settings › Languages & Frameworks › Language Servers**. The **Language Services** widget in the status bar shows which servers run for the project and lets you restart one. See [Languages](/en/languages/index) for what each language uses.
 
+Once a day, OpenIDEA looks for newer versions of the servers and debuggers it installed and announces each new version once, with an **Update** button. In **Settings › Appearance & Behavior › System Settings › Updates** you can turn the check off, or have OpenIDEA download release archives automatically and install them at the next startup. For npm packages, click **Update** to download and install the new version.
+
 Plugins can add completion items, quick fixes and other providers on top of these; see the Plugins tab.
 
 ## Completion
@@ -126,6 +128,17 @@ These list what the language server can generate at the caret (constructors, get
 ## Semantic highlighting
 
 Besides syntax highlighting, colours from the language server's semantic tokens are applied. **Semantic Highlighting** (each local variable and parameter name gets its own colour throughout the file) and **Rainbow Brackets** are toggle actions you can run from Find Action; both are also in **Settings › Editor › Color Scheme**.
+
+## Embedded languages
+
+Some strings are highlighted as the language they hold: JPQL or SQL in Spring Data's `@Query`, SQL in MyBatis's `@Select` and the other statement annotations, SpEL in Spring annotations, and CSS, GraphQL, SQL or HTML in tagged template literals.
+
+As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# language=<id>` in Python) right before a declaration, assignment, `return` or argument in Java, JavaScript, TypeScript, Python, Go or Rust highlights the string after it as that language. Literals joined with `+`, or written next to each other in Python, count as one string. Delete the comment or change the id and the string follows. The id is IDEA's (`SQL`, `PostgreSQL`, `JSON`, `HTML`, `JPAQL`, `SpEL`…) or any language name the editor knows; it is completed after `language=`.
+
+```java
+// language=SQL
+static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
+```
 
 ## When something doesn't work
 

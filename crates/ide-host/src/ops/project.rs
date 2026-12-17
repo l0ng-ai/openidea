@@ -2,7 +2,7 @@ use crate::{Host, OpenedProject, Project};
 use ide_command::command;
 use ide_core::settings::Settings;
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
-use ide_workspace::settings::SettingsScope;
+use ide_workspace::settings::{SettingsScope, SettingsWarning};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -54,7 +54,8 @@ fn own_name(root: &Path) -> Option<String> {
 }
 
 pub fn info(project: &Project) -> ProjectInfo {
-    let settings = project.settings.effective();
+    // What plugins contribute stays out of what the window shows and writes back.
+    let settings = project.settings.own();
     let custom = settings.general.project_name.trim();
     let primary = if custom.is_empty() {
         project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -119,11 +120,12 @@ pub fn close_project(host: &Host, window: &str) {
     host.close_project(window);
 }
 
-/// Effective settings for the window's project, or global settings without one.
+/// Effective settings for the window's project, or global settings without one. What plugins
+/// contribute (`project-structure.set`) is left out: the Settings dialog writes from these.
 #[command(trust = always, desktop_body = sync)]
 pub fn settings_get(host: &Host, window: &str) -> Settings {
     host.with_settings_sync_password(host.with_proxy_password(match host.project(window) {
-        Ok(p) => p.settings.effective(),
+        Ok(p) => p.settings.own(),
         Err(_) => host.global_settings.effective(),
     }))
 }
@@ -142,6 +144,18 @@ pub async fn remote_idle_timeout_minutes(host: &Arc<Host>) -> IdeResult<u16> {
     let h = host.clone();
     host.blocking(move || Ok(h.global_settings.layer(SettingsScope::Global).remote_development.idle_timeout_minutes))
         .await
+}
+
+/// Claim the warnings for this window, once per settings file across all windows of this host.
+#[command(trust = always)]
+pub fn settings_take_warnings(host: &Host, window: &str) -> IdeResult<Vec<SettingsWarning>> {
+    let mut warnings = match host.project(window) {
+        Ok(p) => p.settings.warnings(),
+        Err(_) => host.global_settings.warnings(),
+    };
+    let mut seen = host.warned_settings_files.lock();
+    warnings.retain(|warning| seen.insert(warning.file.clone()));
+    Ok(warnings)
 }
 
 /// The removed built-in theme id a settings file of this window still names, if any:
@@ -175,6 +189,11 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
         && let Some(watch) = host.project(window).ok().and_then(|p| p.tsc_watch.clone())
     {
         watch.apply(&host.runtime);
+    }
+    if key == "files" || key.starts_with("files.localHistory") {
+        for p in host.projects() {
+            p.history.set_retention(crate::project::history_retention(&p.settings.effective()));
+        }
     }
 }
 
@@ -341,6 +360,57 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
     project.invalidate_scans();
     refresh_workspace(&project);
     Ok(info(&project))
+}
+
+fn create_workspace(
+    host: &Host,
+    path: &Path,
+    name: &str,
+    projects: Vec<PathBuf>,
+    replace: bool,
+) -> IdeResult<WorkspaceCreated> {
+    // `save` reports a relative location; looking it up here would use the working directory.
+    let root = if path.is_absolute() && path.exists() { Some(dunce::canonicalize(path)?) } else { None };
+    // A window opening the folder meanwhile is seen below, or opens what is written here.
+    let opening = root.as_ref().map(|root| host.opening(&format!("root:{}", root.display())));
+    let _opening = opening.as_ref().map(|lock| lock.lock());
+    let existing = root.as_deref().map(existing_workspace).transpose()?.flatten();
+    if let (Some(root), Some(workspace)) = (&root, &existing) {
+        let open = !host.windows_for_root(root).is_empty();
+        if open || !replace {
+            return Ok(WorkspaceCreated::Exists { root: root.clone().into(), workspace: workspace.clone(), open });
+        }
+        // Its folder may already be trusted, so the projects it gains are checked here.
+        for project in projects.iter().filter(|p| !workspace.projects.contains(p)) {
+            require_attachment_trust(host, project)?;
+        }
+    }
+    ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
+    let root = dunce::canonicalize(path)?;
+    // An agent or a phone can have it loaded without a window, or an agent's call be loading it.
+    host.mcp_background.wait_for_open();
+    for project in host.projects().iter().filter(|p| p.root == root) {
+        project.invalidate_scans();
+        refresh_workspace(project);
+    }
+    Ok(WorkspaceCreated::Created(root.into()))
+}
+
+/// The workspace stored in folder `root`. A project with attached projects, or a workspace file
+/// that cannot be read, is an error: neither may be replaced.
+fn existing_workspace(root: &Path) -> IdeResult<Option<ide_workspace::workspace::Workspace>> {
+    let file = root.join(ide_workspace::workspace::FILE);
+    let workspace = ide_workspace::workspace::Workspace::load(root).map_err(|mut e| {
+        e.message =
+            format!("Cannot read the workspace file {}. Choose another location. {}", file.display(), e.message);
+        e
+    })?;
+    if workspace.as_ref().is_some_and(|w| !w.is_container(root)) {
+        return Err(ide_core::IdeError::invalid(
+            "This folder is a project with attached projects. Choose another location for the workspace.",
+        ));
+    }
+    Ok(workspace)
 }
 
 fn require_attachment_trust(host: &Host, path: &Path) -> IdeResult<()> {
@@ -583,6 +653,9 @@ pub fn set_settings(
     if is_proxy {
         host.apply_proxy();
     }
+    if !project_scope && (key == "agents" || key == "agents.idleReleaseMinutes") {
+        host.notify_agent_idle_release_changed();
+    }
     if key == "agents" || key == "agents.mcpServers" || key.starts_with("agents.mcpServers.") {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();
@@ -649,7 +722,9 @@ pub fn set_settings(
         || "languages.java.maven.linkedProjects".starts_with(key)
         || "languages.java.gradle.linkedProjects".starts_with(key)
         // The selected Android build variants decide which source sets are roots.
-        || crate::android_env::affects_setting(key, "languages.android.buildVariants");
+        || crate::android_env::affects_setting(key, "languages.android.buildVariants")
+        // The linked sbt builds decide the index scope and the watchers.
+        || "languages.sbt.linkedProjects".starts_with(key);
     // Content roots and excludes (files.exclude, ignored names, excluded folders) reach the
     // index and the watchers without reopening the project (the rescan runs in the background).
     if roots_changed || key == "files" || key.starts_with("files.") {
@@ -679,11 +754,28 @@ pub fn set_settings(
         });
     }
     let roots_changed = current.as_ref().filter(|_| roots_changed && project_scope).map(|p| p.root.clone().into());
+    let settings = current.as_ref().map_or(settings, |p| p.settings.own());
     Ok(SettingsApplied {
         settings: host.with_settings_sync_password(host.with_proxy_password(settings)),
         project_scope,
         roots_changed,
     })
+}
+
+/// Applies a changed Project Structure no settings file holds (what plugins contribute) as
+/// `settings_set` applies `projectStructure`: language servers, index scope, the windows' roots.
+pub(crate) fn apply_contributed_structure(host: &Host, project: &Arc<Project>) {
+    project.invalidate_scans();
+    if let Some(bridge) = &project.kotlin_bridge {
+        bridge.schedule();
+    }
+    let lsp = project.lsp.clone();
+    host.runtime.spawn(async move { lsp.reconfigure().await });
+    let project = project.clone();
+    host.runtime.spawn_blocking(move || {
+        project.refresh_index_scope();
+        project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+    });
 }
 
 /// Reads the GitHub CLI (`gh`) keyring accounts and which account applies to `window`'s project.
@@ -744,17 +836,35 @@ pub async fn workspace_discover_projects(
     result
 }
 
-/// New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root.
+/// How New Workspace… ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(untagged)]
+pub enum WorkspaceCreated {
+    /// `workspace` is already stored there and was left as it is. `open`: a window has it, so it
+    /// cannot be replaced.
+    Exists { root: ide_core::IpcPath, workspace: ide_workspace::workspace::Workspace, open: bool },
+    /// Keep the path result understood by older remote clients and returned by older hosts.
+    Created(ide_core::IpcPath),
+}
+
+/// New Workspace…: writes a workspace of `projects` named `name` at `path`. One that is already
+/// there is reported; with `replace` it gets the new name and projects unless a window has it.
 #[command(trust = always)]
 pub async fn workspace_create(
-    host: &Host,
+    host: &Arc<Host>,
     path: PathBuf,
     name: String,
     projects: Vec<PathBuf>,
-) -> IdeResult<ide_core::IpcPath> {
+    replace: Option<bool>,
+) -> IdeResult<WorkspaceCreated> {
+    let h = host.clone();
     host.blocking(move || {
-        ide_workspace::workspace::Workspace::save(&path, &name, projects, true)?;
-        Ok(dunce::canonicalize(path)?.into())
+        let result = create_workspace(&h, &path, &name, projects, replace.unwrap_or(false))?;
+        // Clients that omit the argument expect an error for an existing workspace.
+        if replace.is_none() && matches!(result, WorkspaceCreated::Exists { .. }) {
+            return Err(ide_core::IdeError::invalid("This folder already contains a workspace"));
+        }
+        Ok(result)
     })
     .await
 }
@@ -801,8 +911,96 @@ ide_command::domain!(
     settings_get_global,
     settings_removed_theme,
     settings_set,
+    settings_take_warnings,
     workspace_attach,
     workspace_create,
     workspace_discover_projects,
     workspace_update,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_warnings_are_claimed_once_across_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::HostConfig::for_test(tmp.path());
+        std::fs::create_dir_all(&config.config_dir).unwrap();
+        std::fs::write(config.config_dir.join("settings.toml"), "terminal.maxFps = 30").unwrap();
+        let host = Arc::new(Host::new(config));
+        assert_eq!(settings_take_warnings(&host, "main").unwrap().len(), 1);
+        assert!(settings_take_warnings(&host, "other").unwrap().is_empty());
+        for name in ["one", "two"] {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(root.join(".openidea")).unwrap();
+            std::fs::write(root.join(".openidea/settings.toml"), "editor.tabSize = false").unwrap();
+            open_project(&host, "main", root).await.unwrap();
+            let warnings = settings_take_warnings(&host, "main").unwrap();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].scope, SettingsScope::Project);
+            assert!(settings_take_warnings(&host, "main").unwrap().is_empty());
+            close_project(&host, "main");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agent_idle_release_setting_updates_project_agents_and_is_global_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::HostConfig::for_test(tmp.path());
+        std::fs::create_dir_all(&config.config_dir).unwrap();
+        let root1 = tmp.path().join("proj1");
+        let root2 = tmp.path().join("proj2");
+        std::fs::create_dir_all(&root1).unwrap();
+        std::fs::create_dir_all(&root2).unwrap();
+        let host = Arc::new(Host::new(config));
+        open_project(&host, "main", root1.clone()).await.unwrap();
+        open_project(&host, "second", root2).await.unwrap();
+
+        let project1 = host.project("main").unwrap();
+        let project2 = host.project("second").unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
+        assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
+
+        // Project scope is rejected (USER_ONLY).
+        assert!(
+            settings_set(&host, "main", SettingsScope::Project, "agents.idleReleaseMinutes".into(), "0".into())
+                .is_err()
+        );
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
+
+        // Global scope updates every open project window immediately, including 0 (off) and clamping.
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into()).unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), None);
+        assert_eq!(project2.agents.idle_release_delay(), None);
+
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "30".into()).unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(30 * 60)));
+        assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(30 * 60)));
+
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "5000".into()).unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+        assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+
+        // Headless and chat automation managers also pick up global changes and survive adoption into a window.
+        let headless_root = tmp.path().join("headless");
+        std::fs::create_dir_all(&headless_root).unwrap();
+        let headless_mgr = host.automations.test_headless_agents(&host, &headless_root).unwrap();
+        let chat_mgr = host.automations.test_chat_agents(&host).unwrap();
+        assert_eq!(headless_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+        assert_eq!(chat_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "15".into()).unwrap();
+        assert_eq!(headless_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
+        assert_eq!(chat_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
+
+        open_project(&host, "third", headless_root).await.unwrap();
+        let project3 = host.project("third").unwrap();
+        assert_eq!(project3.agents.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into()).unwrap();
+        assert_eq!(project3.agents.idle_release_delay(), None);
+
+        close_project(&host, "third");
+        close_project(&host, "second");
+        close_project(&host, "main");
+    }
+}

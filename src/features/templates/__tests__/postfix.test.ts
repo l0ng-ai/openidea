@@ -121,4 +121,18 @@ describe("postfix target", () => {
     }
     expect(postfixTemplatesFor("typescript", new Set(["ts.if"])).some((t) => t.key === "if")).toBe(false);
   });
+
+  it("puts the user's templates first, for the languages of their group", () => {
+    const custom = [
+      { id: "custom.ts.a", group: "ts", key: "if", description: "mine", body: "when($EXPR$)$END$" },
+      { id: "custom.ts.b", group: "ts", key: "bad key", description: "", body: "$EXPR$" },
+    ];
+    const ts = postfixTemplatesFor("typescriptreact", new Set(), custom);
+    expect(ts.find((t) => t.key === "if")?.description).toBe("mine");
+    expect(ts.some((t) => t.key === "bad key")).toBe(false);
+    expect(postfixTemplatesFor("rust", new Set(), custom).find((t) => t.key === "if")?.id).toBe("rust.if");
+    expect(postfixTemplatesFor("typescript", new Set(["custom.ts.a"]), custom).find((t) => t.key === "if")?.id).toBe(
+      "ts.if",
+    );
+  });
 });

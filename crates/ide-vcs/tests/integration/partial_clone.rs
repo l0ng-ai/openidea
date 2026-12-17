@@ -82,6 +82,10 @@ fn blobless_sparse_clone_keeps_its_repository_and_status() {
     let repos = Repos::discover(&work, &|_| false).unwrap();
     let repo = repos.primary().expect("the partial clone is a repository");
     assert_eq!(repo.root(), work);
+    let remotes = repo.remotes().unwrap();
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0].name, "origin");
+    assert_eq!(remotes[0].url, file_url(&bare));
     assert_eq!(repo.branch_info().unwrap().head.as_deref(), Some("main"));
     assert_eq!(repo.log(&LogQuery::default()).unwrap().len(), 1);
 

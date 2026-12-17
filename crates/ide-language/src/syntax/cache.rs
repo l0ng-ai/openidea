@@ -245,6 +245,7 @@ impl SyntaxCache {
                     Some(highlight::highlights(g.highlight_query()?, tree, text))
                 })
                 .or_else(|| super::external::highlights(lang, text))
+                .or_else(|| self.syntax.builtin_highlights(lang, text))
             },
         )))
     }
@@ -318,7 +319,7 @@ impl SyntaxCache {
         });
         let (g, tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
         if scratch || !tree.root_node().has_error() {
-            return Ok(Syntax::spelling_regions_in(&tree, text));
+            return super::literals::spelling_regions(g.spec.name, &tree, text, cancelled);
         }
         let tree = parse_cancellable(&g.language, text, None, cancelled)?;
         self.full.fetch_add(1, Ordering::Relaxed);
@@ -332,7 +333,7 @@ impl SyntaxCache {
                 e.memo = Memo::default();
             }
         }
-        Ok(Syntax::spelling_regions_in(&tree, text))
+        super::literals::spelling_regions(g.spec.name, &tree, text, cancelled)
     }
 
     /// Drops the tree of `doc` at `version` when `drop` says so.

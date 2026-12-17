@@ -3,6 +3,7 @@
 //! background with cancellation and parses the compiler output into messages
 //! for the Build tool window, the Problems view and the editor.
 
+mod android;
 pub(crate) mod fingerprint;
 mod launch_resources;
 mod modules;
@@ -12,6 +13,7 @@ mod structure;
 mod tsc_watch;
 mod up_to_date;
 
+pub use android::AndroidSources;
 pub use fingerprint::{LaunchFingerprint, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
@@ -38,7 +40,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Diagnostics source of build messages in the Problems view and the editor.
 pub const DIAGNOSTICS_SOURCE: &str = "build";
@@ -84,6 +87,10 @@ pub struct BuildStep {
     mkdirs: Vec<PathBuf>,
     /// Work done in the IDE instead of a command, with its console title.
     action: Option<(structure::Action, String)>,
+    /// The linked Gradle build ([`crate::GradleModel::dir`]) a Gradle command runs.
+    gradle_build: Option<String>,
+    /// The Android modules it builds.
+    android: Option<AndroidSources>,
 }
 
 impl BuildStep {
@@ -96,6 +103,8 @@ impl BuildStep {
             format,
             mkdirs: Vec::new(),
             action: None,
+            gradle_build: None,
+            android: None,
         }
     }
 
@@ -106,7 +115,7 @@ impl BuildStep {
 
     /// A CMake configure/build invocation, parsed as compiler output in the Build view.
     pub fn cmake(program: &str, args: Vec<String>, cwd: PathBuf, env: BTreeMap<String, String>) -> Self {
-        Self { program: program.into(), args, cwd, env, format: Format::Gcc, mkdirs: Vec::new(), action: None }
+        Self { args, env, ..Self::new(program, &[], &cwd, Format::Gcc) }
     }
 
     /// The command line as echoed in the console.
@@ -128,6 +137,26 @@ pub struct BuildPlan {
     /// Tree root title: `demo` / `Build module 'core'`.
     pub title: String,
     pub steps: Vec<BuildStep>,
+}
+
+impl BuildPlan {
+    /// Tells the Gradle commands which Android modules their build has: those print more than
+    /// compiler messages (resources, manifests, R8).
+    pub fn add_android(&mut self, builds: &[crate::ReportedBuild]) {
+        for step in &mut self.steps {
+            let Some(build) = step.gradle_build.as_ref().and_then(|dir| builds.iter().find(|b| b.dir == *dir)) else {
+                continue;
+            };
+            step.android = AndroidSources::new(&step.cwd, build.projects.iter());
+            if step.android.is_some() {
+                step.format = Format::AndroidGradle;
+            }
+        }
+    }
+
+    pub fn is_android(&self) -> bool {
+        self.steps.iter().any(|s| s.android.is_some())
+    }
 }
 
 /// A compiler message in IDE coordinates (0-based line, UTF-16 column).
@@ -433,6 +462,7 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
     s.args.extend(tasks);
     s.env = g.env.clone();
+    s.gradle_build = Some(g.dir.clone());
     vec![s]
 }
 
@@ -527,7 +557,8 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     // configure again so the targets, and their run configurations, become known.
     let fresh = !build_path.join("CMakeCache.txt").is_file();
     if fresh || !build_path.join(ide_core::cmake_file_api::REPLY).is_dir() {
-        // Best effort: without the queries the build still runs, only the targets stay unknown.
+        // Best effort: without the queries the build still runs. Ninja targets can already be
+        // listed; the reply is what fills sources, cache variables and the other generators.
         let _ = ide_core::cmake_file_api::write_queries(&build_path);
         let mut configure = match preset {
             // The preset sets the generator and cache variables.
@@ -918,6 +949,45 @@ fn progress_of(line: &str) -> Option<(String, Option<f32>)> {
     None
 }
 
+/// One build at a time per project root. Two overlapping starts of the same
+/// project (e.g. duplicate analyzer generations of one server, #10362) each
+/// spawn a compile against the same `target/classes`, and the two processes
+/// clear and overwrite each other's output. The later build waits here for its
+/// turn instead of racing the one already running.
+static BUILD_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn build_slot(root: &Path) -> Arc<Mutex<()>> {
+    let map = BUILD_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Arc::clone(map.lock().unwrap().entry(key).or_default())
+}
+
+/// Waits for the project root's build turn. A cancelled build gives the turn
+/// up without taking it; a poisoned slot (a build panicked mid-step) still
+/// hands out the lock so later builds are not wedged forever.
+fn acquire_build_turn<'a>(
+    slot: &'a Mutex<()>,
+    cancel: &'a CancellationToken,
+    on_wait: impl FnOnce(),
+) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    let mut on_wait = Some(on_wait);
+    loop {
+        match slot.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                if let Some(said) = on_wait.take() {
+                    said();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+        }
+    }
+}
+
 /// Runs `plan`, streaming console output, messages and progress to `on_event`.
 /// Returns `cancelled` when `cancel` fires (the processes are killed).
 pub fn run(
@@ -926,6 +996,13 @@ pub fn run(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, || {
+        on_event(BuildEvent::Progress {
+            message: "Waiting for the running build of this project".into(),
+            fraction: None,
+        })
+    })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
     let paths = PathMap::new(root);
@@ -972,18 +1049,23 @@ pub fn run(
                 tracing::debug!(dir = %dir.display(), %e, "cannot create the build output folder");
             }
         }
-        let mut parser = OutputParser::new(step.format);
+        // One for each stream of an Android build, whose tools use both.
+        let mut parsers = [OutputParser::new(step.format), OutputParser::new(step.format)];
         let mut emit = |raws: Vec<RawMessage>, messages: &mut Vec<BuildMessage>| {
-            for raw in raws {
+            for mut raw in raws {
+                if let Some(android) = &step.android {
+                    android.place(&mut raw);
+                }
                 let m = resolve(raw, &step.cwd, &paths, &mut lines);
-                if seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())) {
+                let text = step.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                if seen.insert((m.path.clone().map(Into::into), m.range, text)) {
                     on_event(BuildEvent::Message { message: m.clone() });
                     messages.push(m);
                 }
             }
         };
         let out = process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |stream, line| {
-            let parsed = parser.feed(line);
+            let parsed = parsers[usize::from(stream == Stream::Stderr && step.android.is_some())].feed(line);
             match parsed.console {
                 Some(text) if text.is_empty() => {}
                 Some(text) => on_event(BuildEvent::Output { text, stderr: stream == Stream::Stderr }),
@@ -1018,7 +1100,9 @@ pub fn run(
                 break;
             }
         };
-        emit(parser.finish(), &mut messages);
+        for parser in &mut parsers {
+            emit(parser.finish(), &mut messages);
+        }
         let code = if out.success { "0" } else { "non-zero" };
         on_event(BuildEvent::Output { text: format!("\nProcess finished with exit code {code}\n"), stderr: false });
         if !out.success {
@@ -1045,55 +1129,87 @@ pub fn run(
     })
 }
 
-/// Messages of an `xcodebuild` whose output arrives line by line (an Xcode run configuration),
+/// Messages of a build whose output arrives line by line (an Xcode or Gradle run configuration),
 /// each reported once: xcodebuild prints a message for every architecture and again on retries.
-pub struct XcodebuildMessages {
-    parser: OutputParser,
+pub struct OutputMessages {
+    /// One for each stream: their lines arrive in any order. `xcodebuild`'s share the first.
+    parsers: [OutputParser; 2],
     cwd: PathBuf,
     paths: PathMap,
     lines: Lines,
     seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
-    /// xcodebuild printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    /// The Android modules, for a Gradle build of them.
+    android: Option<AndroidSources>,
+    /// Gradle printed `BUILD SUCCESSFUL`; its other stream may still bring messages.
+    succeeded: bool,
+    /// The build is over; what follows is the app's console.
     done: bool,
 }
 
-impl XcodebuildMessages {
+impl OutputMessages {
+    /// `xcodebuild` started in `cwd`.
+    pub fn xcodebuild(root: &Path, cwd: &Path) -> Self {
+        Self::new(root, cwd, Format::Xcode)
+    }
+
+    /// Gradle started in `cwd`, building the modules of `android`.
+    pub fn android_gradle(root: &Path, cwd: &Path, android: AndroidSources) -> Self {
+        OutputMessages { android: Some(android), ..Self::new(root, cwd, Format::AndroidGradle) }
+    }
+
     /// Relative paths resolve against `cwd`; paths under `root`'s canonical form map back to `root`.
-    pub fn new(root: &Path, cwd: &Path) -> Self {
-        XcodebuildMessages {
-            parser: OutputParser::new(Format::Xcode),
+    fn new(root: &Path, cwd: &Path, format: Format) -> Self {
+        OutputMessages {
+            parsers: [OutputParser::new(format), OutputParser::new(format)],
             cwd: cwd.to_path_buf(),
             paths: PathMap::new(root),
             lines: Lines::default(),
             seen: HashSet::new(),
+            android: None,
+            succeeded: false,
             done: false,
         }
     }
 
-    /// Messages completed by `line` (without its line break).
-    pub fn feed(&mut self, line: &str) -> Vec<BuildMessage> {
+    /// Messages completed by `line` (without its line break) of stdout or `stderr`.
+    pub fn feed(&mut self, stderr: bool, line: &str) -> Vec<BuildMessage> {
         if self.done {
             return Vec::new();
         }
         let result = parse::strip_ansi(line);
         let result = result.trim();
-        if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
+        if self.android.is_some() {
+            self.succeeded |= result.starts_with("BUILD SUCCESSFUL in ");
+        } else if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
             self.done = true;
             return self.finish();
         }
-        let raws = self.parser.feed(line).messages;
+        let raws = self.parsers[usize::from(stderr && self.android.is_some())].feed(line).messages;
         self.resolve(raws)
     }
 
-    /// The message still waiting for detail lines.
+    /// The run's next step begins: after a successful Gradle build, both of its streams have ended
+    /// and the app is next. Before the result it means nothing (the command echoed as it starts).
+    pub fn step(&mut self) -> Vec<BuildMessage> {
+        if !self.succeeded || self.done {
+            return Vec::new();
+        }
+        self.done = true;
+        self.finish()
+    }
+
+    /// The messages still waiting for detail lines.
     pub fn finish(&mut self) -> Vec<BuildMessage> {
-        let raws = self.parser.finish();
+        let raws = self.parsers.iter_mut().flat_map(OutputParser::finish).collect();
         self.resolve(raws)
     }
 
     fn resolve(&mut self, raws: Vec<RawMessage>) -> Vec<BuildMessage> {
         raws.into_iter()
-            .map(|raw| {
+            .map(|mut raw| {
+                if let Some(android) = &self.android {
+                    android.place(&mut raw);
+                }
                 let mut m = resolve(raw, &self.cwd, &self.paths, &mut self.lines);
                 // xcodebuild prints the folder it was started in, which may be a symlink to the project.
                 if let Some(path) = m.path.clone().map(PathBuf::from)
@@ -1108,7 +1224,10 @@ impl XcodebuildMessages {
                 }
                 m
             })
-            .filter(|m| self.seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())))
+            .filter(|m| {
+                let text = self.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                self.seen.insert((m.path.clone().map(Into::into), m.range, text))
+            })
             .collect()
     }
 }
@@ -1580,7 +1699,8 @@ mod tests {
             linked_projects: Some(vec!["a".into(), "b".into()]),
             ..Default::default()
         };
-        let mut model = crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings);
+        let mut model =
+            crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings, &Default::default());
         model.gradle[0].env.insert("JAVA_HOME".into(), "/jdk-a".into());
         model.gradle[1].env.insert("JAVA_HOME".into(), "/jdk-b".into());
         let all =
@@ -1654,7 +1774,8 @@ mod tests {
             linked_projects: Some(vec![external.to_string_lossy().into_owned()]),
             ..Default::default()
         };
-        let mut model = crate::load_linked(&root, &base.join("cache"), None, &Default::default(), &settings);
+        let mut model =
+            crate::load_linked(&root, &base.join("cache"), None, &Default::default(), &settings, &Default::default());
         model.gradle[0].env.insert("JAVA_HOME".into(), "/external-jdk".into());
         let all =
             super::plan(&root, &model, super::BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
@@ -1682,7 +1803,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("Warn.swift");
         std::fs::write(&file, "func f() -> Int {\n    var count = 1\n    return count\n}\n").unwrap();
-        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut x = OutputMessages::xcodebuild(tmp.path(), tmp.path());
         let warning = format!("{}:2:9: warning: variable 'count' was never mutated", file.display());
         let mut out = Vec::new();
         // One copy per architecture, then the linker's per-architecture lists.
@@ -1696,7 +1817,7 @@ mod tests {
             "Undefined symbols for architecture arm64:",
             "  \"_sym\", referenced from:",
         ] {
-            out.extend(x.feed(line));
+            out.extend(x.feed(false, line));
         }
         out.extend(x.finish());
         assert_eq!(out.len(), 2, "{out:?}");
@@ -1712,7 +1833,7 @@ mod tests {
     #[test]
     fn xcodebuild_messages_stop_at_the_build_result() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut x = OutputMessages::xcodebuild(tmp.path(), tmp.path());
         let mut out = Vec::new();
         // An Xcode run configuration's output: the build, then the app's own console.
         for line in [
@@ -1722,7 +1843,7 @@ mod tests {
             "warning: low memory",
             "Demo/ContentView.swift:12: Fatal error: Unexpectedly found nil while unwrapping an Optional value",
         ] {
-            out.extend(x.feed(line));
+            out.extend(x.feed(false, line));
         }
         out.extend(x.finish());
         let texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
@@ -1738,8 +1859,8 @@ mod tests {
         std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        let mut x = XcodebuildMessages::new(&root, &root);
-        x.feed(&format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
+        let mut x = OutputMessages::xcodebuild(&root, &root);
+        x.feed(false, &format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
         let out = x.finish();
         assert_eq!(out[0].path.clone().map(PathBuf::from), Some(root.join("A.swift")));
     }
@@ -2225,6 +2346,7 @@ mod tests {
             unit: ColUnit::Utf16,
             code: Some("TS2322".into()),
             base: None,
+            origin: None,
         };
         let m = resolve(raw, &root, &map, &mut lines);
         assert_eq!(m.path.as_deref(), Some(root.join("src/a.ts").as_path()));
@@ -2291,6 +2413,74 @@ mod tests {
             steps: vec![BuildStep::new("sh", &["-c", "sleep 5"], &root, Format::Go)],
         };
         assert_eq!(run(&root, &slow, &cancel, &|_| {}).err().unwrap().kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_root_wait_for_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        // The duplicate start of the same project must not compile over the
+        // running build's outputs; it waits for the turn.
+        let quick = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let waiting = std::sync::atomic::AtomicBool::new(false);
+        let res = run(&root, &quick, &CancellationToken::new(), &|e| {
+            if matches!(e, BuildEvent::Progress { ref message, .. } if message.starts_with("Waiting for the running build")) {
+                waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(res.success);
+        assert!(waiting.load(std::sync::atomic::Ordering::Relaxed), "the waiting build says why it has not started");
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(450), "the second build waited for the first, took {waited:?}");
+        holder.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_duplicate_build_gives_up_the_turn_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let plan = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let error = run(&root, &plan, &cancel, &|_| {}).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_millis(450), "cancelled without waiting: {:?}", started.elapsed());
+        holder.join().unwrap();
     }
 
     mod parking_lot_free {

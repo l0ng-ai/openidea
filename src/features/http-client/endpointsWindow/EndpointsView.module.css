@@ -20,6 +20,11 @@
   flex: 1;
   min-height: 0;
 }
+.scope {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
 .spacer {
   flex: 1;
 }
@@ -47,7 +52,6 @@
   color: var(--fg-secondary);
   font: inherit;
   white-space: nowrap;
-  cursor: pointer;
 }
 .filterButton:hover:not(:disabled) {
   background: var(--bg-hover);

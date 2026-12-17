@@ -127,6 +127,38 @@ export function pathLink(text: string, cwd: string, home?: string | null): PathL
   return out;
 }
 
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const URL_DISALLOWED = /[\s<>{}*\\`"'…]/;
+const URL_ELLIPSIS_SEGMENT = /(?:^|\/)\.{3}(?:\/|$)/;
+
+/**
+ * An `http:` or `https:` URL an inline code span names (`https://example.com`,
+ * `http://localhost:3000/api`); null for non-URLs, other schemes, commands with spaces,
+ * embedded credentials, and template/placeholder URLs (`https://<host>/api`, `https://api.example.com/{id}`).
+ */
+export function webUrl(text: string): string | null {
+  const trimmed = text.trim();
+  if (!/^https?:\/\//i.test(trimmed) || URL_DISALLOWED.test(trimmed)) return null;
+  if ([...trimmed].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  const host = parsed.hostname;
+  const isIpv6 = host.startsWith("[") && host.endsWith("]");
+  if (!isIpv6) {
+    const labels = host.split(".");
+    if (!labels.length || !labels.every((label) => HOST_LABEL.test(label))) return null;
+    if (labels.length === 1 && host !== "localhost" && !parsed.port) return null;
+  }
+  if (URL_ELLIPSIS_SEGMENT.test(parsed.pathname)) return null;
+  return trimmed;
+}
+
 /** A symbol an inline code span names: `name`, inside `container` or `file` when the text says so. */
 export interface SymbolRef {
   name: string;

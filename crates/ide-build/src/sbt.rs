@@ -38,26 +38,96 @@ pub struct SbtProject {
     /// The external libraries of the last sbt sync; empty until one ran with dependencies.
     #[serde(default)]
     pub dependencies: Vec<SbtDependency>,
+    /// The project's test tasks, or null before a sync reported them.
+    #[serde(default)]
+    #[specta(optional)]
+    pub test_tasks: Option<Vec<SbtTestTask>>,
+}
+
+/// A test task of a project, as its last sync reported it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SbtTestTask {
+    /// The task path scoped with the configuration that runs the tests (`Test/testOnly`,
+    /// `MyIT/testOnly` for a custom configuration); run as `<project id>/<path>`,
+    /// `core/Test/testOnly`.
+    pub path: String,
+    /// The source folders of the configuration holding the tests, relative to the opened
+    /// project root; empty when the sync did not report the configuration.
+    pub source_folders: Vec<String>,
 }
 
 /// The sbt builds under `root` (outermost `build.sbt` folders).
 pub fn load(root: &Path) -> Vec<SbtBuild> {
     ide_core::project_roots::discover(root, &["build.sbt"])
         .into_iter()
-        .filter_map(|dir| {
-            let text = std::fs::read_to_string(dir.join("build.sbt")).ok()?;
-            let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
-            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".to_owned());
-            Some(SbtBuild {
-                dir: rel,
-                command: launcher(&dir),
-                version: build_version(&dir),
-                projects: projects(&text, &name),
-                synced_at: None,
-                stale: false,
-            })
-        })
+        .filter_map(|dir| load_build(root, &dir))
         .collect()
+}
+
+/// The sbt builds of the linked folders: the saved links when there are any
+/// (replacing discovery, like Gradle's), else the discovered ones.
+pub fn load_linked(root: &Path, settings: &ide_core::settings::SbtSettings) -> Vec<SbtBuild> {
+    let Some(dirs) = &settings.linked_projects else {
+        return load(root);
+    };
+    let mut out: Vec<SbtBuild> = Vec::new();
+    for dir in dirs {
+        if let Some(build) = load_build(root, Path::new(dir))
+            && !out.iter().any(|b| b.dir == build.dir)
+        {
+            out.push(build);
+        }
+    }
+    out
+}
+
+fn load_build(root: &Path, dir: &Path) -> Option<SbtBuild> {
+    // Linked builds are saved with forward slashes; rebuild the path so the launcher
+    // and project folders use the platform's separators.
+    let dir: PathBuf = root.join(dir).components().collect();
+    let text = std::fs::read_to_string(dir.join("build.sbt")).ok()?;
+    let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".to_owned());
+    Some(SbtBuild {
+        dir: rel,
+        command: launcher(&dir),
+        version: build_version(&dir),
+        projects: projects(&text, &name),
+        synced_at: None,
+        stale: false,
+    })
+}
+
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
+}
+
+/// Checks linked folders have a `build.sbt` and returns the form they are saved in:
+/// project-relative with forward slashes inside the root, canonical absolute outside it.
+pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
+    let root = dunce::canonicalize(root)?;
+    let mut out = Vec::new();
+    for dir in dirs {
+        let path = dunce::canonicalize(root.join(dir))?;
+        if !path.is_dir() || !path.join("build.sbt").is_file() {
+            return Err(ide_core::IdeError::invalid(format!("No sbt build in {}", path.display())));
+        }
+        let dir = rel(&root, &path);
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    Ok(out)
+}
+
+/// The form `normalize_linked_projects` saves `dir` in, also for a folder that no longer
+/// exists, so a path the UI sends (`C:\…` on Windows) matches the saved entry.
+pub fn linked_project_key(root: &Path, dir: &str) -> String {
+    match (dunce::canonicalize(root), dunce::canonicalize(root.join(dir))) {
+        (Ok(root), Ok(path)) => rel(&root, &path),
+        _ => dir.replace('\\', "/"),
+    }
 }
 
 /// The files sbt reads to define `build` (`dir` absolute): what makes its last evaluation stale.
@@ -250,7 +320,13 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
         }
         let Some(dir) = project_of(id, rhs, &text[masked.len() - rhs.len()..]) else { continue };
         if !out.iter().any(|p| p.id == id) {
-            out.push(SbtProject { id: id.to_owned(), root: dir.is_empty(), dir, dependencies: Vec::new() });
+            out.push(SbtProject {
+                id: id.to_owned(),
+                root: dir.is_empty(),
+                dir,
+                dependencies: Vec::new(),
+                test_tasks: None,
+            });
         }
     }
     match out.iter().position(|p| p.root) {
@@ -258,9 +334,16 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
             let root = out.remove(i);
             out.insert(0, root);
         }
-        None => {
-            out.insert(0, SbtProject { id: name.to_owned(), dir: String::new(), root: true, dependencies: Vec::new() })
-        }
+        None => out.insert(
+            0,
+            SbtProject {
+                id: name.to_owned(),
+                dir: String::new(),
+                root: true,
+                dependencies: Vec::new(),
+                test_tasks: None,
+            },
+        ),
     }
     out
 }
@@ -286,6 +369,10 @@ const REPORT_MARKER: &str = "@openidea-model\t";
 
 /// Prefix of the line the plugin prints per project's resolved dependencies.
 const DEPS_MARKER: &str = "@openidea-deps\t";
+
+pub(crate) fn is_report_line(line: &str) -> bool {
+    line.starts_with(REPORT_MARKER) || line.starts_with(DEPS_MARKER)
+}
 
 /// One configuration of a reported project, as sbt evaluated it: its folders and whether it is
 /// a test configuration (`test` or one extending `test`, as an IntegrationTest usually is).
@@ -449,6 +536,35 @@ pub fn reported_source_roots(reported: &[ReportedSbtProject]) -> Vec<(PathBuf, c
     out
 }
 
+/// Records on each project of `build` the test tasks the sync reported for it (matched by
+/// project id); projects the sync did not report keep none.
+pub fn merge_test_tasks(build: &mut SbtBuild, reported: &[ReportedSbtProject], root: &Path) {
+    for p in &mut build.projects {
+        if let Some(r) = reported.iter().find(|r| r.id == p.id) {
+            p.test_tasks = Some(test_tasks(root, r));
+        }
+    }
+}
+
+/// The test tasks one reported project has: each task path scoped with the configuration
+/// that runs the tests, with the source folders of that configuration.
+fn test_tasks(root: &Path, p: &ReportedSbtProject) -> Vec<SbtTestTask> {
+    let mut out: Vec<SbtTestTask> = Vec::new();
+    for path in &p.test_tasks {
+        // The path's prefix is the configuration's identifier, the name it is defined with in
+        // the build definition (`lazy val MyIT = config("myit")` gives `MyIT`); the
+        // configurations are reported by their names, which differ only in case for the usual
+        // spelling. A task whose configuration is not reported keeps its path, without folders.
+        let source_folders = path
+            .rsplit_once('/')
+            .and_then(|(config, _)| p.configs.iter().find(|c| c.name.eq_ignore_ascii_case(config)))
+            .map(|c| c.src.iter().map(|dir| rel(root, Path::new(dir))).collect())
+            .unwrap_or_default();
+        out.push(SbtTestTask { path: path.clone(), source_folders });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,6 +633,80 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
     }
 
     #[test]
+    fn linked_builds_come_from_the_settings_and_their_folders_are_validated() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for dir in ["a", "b"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("build.sbt"), "").unwrap();
+        }
+        assert_eq!(
+            load_linked(root, &Default::default()).iter().map(|b| b.dir.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        let settings = ide_core::settings::SbtSettings {
+            linked_projects: Some(vec!["b".into(), "./b".into(), "a".into()]),
+            ..Default::default()
+        };
+        assert_eq!(load_linked(root, &settings).iter().map(|b| b.dir.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        let unlinked = ide_core::settings::SbtSettings { linked_projects: Some(vec![]), ..Default::default() };
+        assert!(load_linked(root, &unlinked).is_empty());
+        assert!(normalize_linked_projects(root, &["missing".into()]).is_err());
+        let err = normalize_linked_projects(root, &["".into()]).unwrap_err();
+        assert!(err.message.contains("No sbt build"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_linked_build_outside_the_root_keeps_its_absolute_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let outside = base.join("elsewhere");
+        for dir in [&root, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("build.sbt"), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::write(root.join("svc/build.sbt"), "").unwrap();
+        let saved = normalize_linked_projects(&root, &["svc".into(), "../elsewhere".into()]).unwrap();
+        let outside_key = outside.to_string_lossy().replace('\\', "/");
+        assert_eq!(saved, ["svc".to_owned(), outside_key.clone()]);
+        let settings = ide_core::settings::SbtSettings { linked_projects: Some(saved), ..Default::default() };
+        let builds = load_linked(&root, &settings);
+        let dirs: Vec<&str> = builds.iter().map(|b| b.dir.as_str()).collect();
+        assert!(dirs.contains(&"svc"), "{dirs:?}");
+        assert!(dirs.contains(&outside_key.as_str()), "{dirs:?}");
+        // Every loaded build resolves back to its own build.sbt.
+        for b in &builds {
+            assert!(root.join(&b.dir).join("build.sbt").is_file(), "{}", b.dir);
+        }
+    }
+
+    #[test]
+    fn a_path_from_the_ui_finds_the_saved_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let external = temp.path().join("external");
+        for dir in [root.join("a"), external.clone()] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("build.sbt"), "").unwrap();
+        }
+        let native = |p: &Path| p.to_string_lossy().into_owned();
+        // Saved by linking; unlinking may send a native, absolute or non-canonical spelling.
+        for (dir, sent) in [
+            ("a", native(&root.join("a"))),
+            ("a", "a".to_owned()),
+            ("a", native(&root.join("a").join("..").join("a"))),
+            ("../external", native(&external)),
+        ] {
+            let saved = normalize_linked_projects(&root, &[dir.into()]).unwrap();
+            assert_eq!(linked_project_key(&root, &sent), saved[0], "{sent}");
+        }
+        // A folder deleted since it was linked still matches its saved entry.
+        assert_eq!(linked_project_key(&root, r"gone\build"), "gone/build");
+    }
+
+    #[test]
     fn reported_projects_parse_from_marker_lines_only() {
         let output = "[info] welcome to sbt 1.10.7\n\
             @openidea-model\t{\"id\":\"core\",\"base\":\"/p/core\",\"mainSrc\":[\"/p/core/src/main/scala\"],\"target\":\"/p/core/target\"}\n\
@@ -567,6 +757,37 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         assert_eq!(projects[0].test_tasks, ["MyIT/testOnly", "Test/testOnly"]);
         // A line without test tasks (an older plugin) parses as none.
         assert!(projects[1].test_tasks.is_empty());
+    }
+
+    #[test]
+    fn test_tasks_carry_the_source_folders_of_their_configuration() {
+        let root = Path::new("/ws");
+        // As the plugin prints a project with a custom test configuration: the task path is
+        // scoped with the configuration's identifier, the configurations list names it.
+        let reported = parse_reported_projects(
+            "@openidea-model\t{\"id\":\"core\",\"base\":\"/ws/core\",\"configs\":[\
+                {\"name\":\"compile\",\"src\":[\"/ws/core/src/main/scala\"],\"res\":[],\"test\":false},\
+                {\"name\":\"test\",\"src\":[\"/ws/core/src/test/scala\"],\"res\":[],\"test\":true},\
+                {\"name\":\"myit\",\"src\":[\"/ws/core/src/myit/scala\"],\"res\":[],\"test\":true}\
+            ],\"testTasks\":[\"MyIT/testOnly\",\"Test/testOnly\"]}\n",
+        )
+        .remove(0);
+        let task = |path: &str, folders: &[&str]| SbtTestTask {
+            path: path.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        // The identifier differs from the configuration's name only in case; the folders are
+        // relative to the opened project root, as Gradle's are.
+        assert_eq!(
+            test_tasks(root, &reported),
+            [task("MyIT/testOnly", &["core/src/myit/scala"]), task("Test/testOnly", &["core/src/test/scala"]),]
+        );
+        // A task whose configuration the sync did not report keeps its path, without folders.
+        let unknown = parse_reported_projects(
+            "@openidea-model\t{\"id\":\"core\",\"base\":\"/ws/core\",\"testTasks\":[\"Other/testOnly\"]}\n",
+        )
+        .remove(0);
+        assert_eq!(test_tasks(root, &unknown), [task("Other/testOnly", &[])]);
     }
 
     #[test]

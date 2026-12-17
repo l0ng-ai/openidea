@@ -20,6 +20,7 @@ import {
   maybeEditorService,
   notifications,
   provideEditorService,
+  type EditorInput,
   type EditorService,
   type OpenOptions,
 } from "@/workbench/contributions";
@@ -29,10 +30,21 @@ const REQUEST_ACTIONS = "openidea://settings/request-actions";
 const ACTIONS = "openidea://settings/actions";
 const EXEC = "openidea://settings/exec";
 const OPEN_FILE = "openidea://settings/open-file";
+const OPEN_INPUT = "openidea://settings/open-input";
 
 export type ActionInfo = Pick<
   Action,
-  "id" | "title" | "category" | "description" | "icon" | "when" | "keywords" | "hidden" | "keymap"
+  | "id"
+  | "title"
+  | "category"
+  | "description"
+  | "icon"
+  | "when"
+  | "keyWhen"
+  | "sharedKeyWhen"
+  | "keywords"
+  | "hidden"
+  | "keymap"
 >;
 
 function currentLabel(): string | null {
@@ -50,17 +62,21 @@ export function settingsWindowParent(label = currentLabel()): string | null {
 }
 
 export function describeActions(actions: Iterable<Action> = allActions()): ActionInfo[] {
-  return [...actions].map(({ id, title, category, description, icon, when, keywords, hidden, keymap }) => ({
-    id,
-    title,
-    category,
-    description,
-    icon,
-    when,
-    keywords,
-    hidden,
-    keymap,
-  }));
+  return [...actions].map(
+    ({ id, title, category, description, icon, when, keyWhen, sharedKeyWhen, keywords, hidden, keymap }) => ({
+      id,
+      title,
+      category,
+      description,
+      icon,
+      when,
+      keyWhen,
+      sharedKeyWhen,
+      keywords,
+      hidden,
+      keymap,
+    }),
+  );
 }
 
 function listen<T>(event: string, handler: (payload: T) => void, onReady?: () => void): () => void {
@@ -99,7 +115,26 @@ async function openFileInParent(path: string, options?: OpenOptions): Promise<vo
   }
 }
 
-/** Project window side: serves the action list, runs forwarded actions, and opens requested files. */
+export function openFileFromSettings(path: string, options?: OpenOptions) {
+  void openFileInParent(path, options).catch((error: unknown) => {
+    notifications().notify({
+      level: "error",
+      title: t("app.window.openFailed", { name: basename(path) }),
+      body: error instanceof Error ? error.message : String(error),
+      key: `app.open:${path}`,
+    });
+  });
+}
+
+async function openInputInParent(input: EditorInput, options?: OpenOptions): Promise<void> {
+  if (input.kind === "file" && input.path) {
+    return openFileInParent(input.path, options);
+  }
+  await editorService().openInput(input, options);
+  if (options?.focus !== false) await focusCurrentWindow();
+}
+
+/** Project window side: serves the action list, runs forwarded actions, and opens requested editors. */
 export function installSettingsHost(): () => void {
   const label = currentLabel();
   if (!label || settingsWindowParent(label)) return () => {};
@@ -114,12 +149,16 @@ export function installSettingsHost(): () => void {
     listen<null>(REQUEST_ACTIONS, send),
     listen<{ id: string; arg?: unknown }>(EXEC, ({ id, arg }) => void executeAction(id, arg)),
     listen<{ path: string; options?: OpenOptions }>(OPEN_FILE, ({ path, options }) => {
-      void openFileInParent(path, options).catch((error: unknown) => {
+      openFileFromSettings(path, options);
+    }),
+    listen<{ input: EditorInput; options?: OpenOptions }>(OPEN_INPUT, ({ input, options }) => {
+      void openInputInParent(input, options).catch((error: unknown) => {
+        const name = input.path ? basename(input.path) : input.key;
         notifications().notify({
           level: "error",
-          title: t("app.window.openFailed", { name: basename(path) }),
+          title: t("app.window.openFailed", { name }),
           body: error instanceof Error ? error.message : String(error),
-          key: `app.open:${path}`,
+          key: `app.open:${input.path ?? input.key}`,
         });
       });
     }),
@@ -136,15 +175,18 @@ export function installSettingsHost(): () => void {
 }
 
 /**
- * Settings window side: forwards editor opens (e.g. Open SKILL.md) to the
- * parent window, since the standalone settings window does not host editors.
+ * Settings window side: forwards editor opens (files and virtual tabs like
+ * Agent Automations) to the parent window, since the standalone settings window
+ * does not host editors.
  */
 export function installEditorProxy(parent: string): () => void {
   const previous = maybeEditorService();
   const proxy: EditorService = {
     openFile: (path, options) => emitTo(parent, OPEN_FILE, { path, options }),
     openInput: (input, options) =>
-      input.path ? emitTo(parent, OPEN_FILE, { path: input.path, options }) : Promise.resolve(),
+      input.kind === "file" && input.path
+        ? emitTo(parent, OPEN_FILE, { path: input.path, options })
+        : emitTo(parent, OPEN_INPUT, { input, options }),
     activePath: () => null,
     activeCursor: () => null,
     saveAll: () => Promise.resolve(),

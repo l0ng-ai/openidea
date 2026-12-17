@@ -21,8 +21,22 @@ pub struct AppInfo {
     pub data_dir: ide_core::IpcPath,
     /// Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges.
     pub wayland: bool,
+    /// Linux: the WebKitGTK release the app runs against (`major.minor.micro`).
+    pub webkit_version: Option<String>,
     /// Caption buttons of the frameless title bar: the desktop's layout on Linux.
     pub window_buttons: ide_core::platform::WindowButtonLayout,
+}
+
+fn webkit_version() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (major, minor, micro) = crate::linux_webkit::version();
+        Some(format!("{major}.{minor}.{micro}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 use ide_host::ops::project::LightEditInfo;
@@ -43,6 +57,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         wayland: crate::linux_window_state::is_wayland(),
         #[cfg(not(target_os = "linux"))]
         wayland: false,
+        webkit_version: webkit_version(),
         #[cfg(target_os = "linux")]
         window_buttons: ide_core::platform::WindowButtonLayout::for_linux(
             crate::linux_window_state::decoration_layout().as_deref(),
@@ -341,6 +356,7 @@ fn global_settings_replaced(window: &Window, state: &AppState) -> Settings {
     state.host.mcp.apply(&state.host);
     state.host.apply_proxy();
     state.host.apply_git_executable();
+    state.host.notify_agent_idle_release_changed();
     state.updates.wake.notify_one();
     state.sink.emit(ide_core::IdeEvent::SettingsChanged { key: String::new() });
     ide_host::ops::project::settings_get(&state.host, window.label())

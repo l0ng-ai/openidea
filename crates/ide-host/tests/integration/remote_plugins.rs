@@ -106,6 +106,68 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(tmp.path()).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let path = project.join("markers.txt");
+    std::fs::write(&path, "target").unwrap();
+    let desktop = PluginHost::new(home.join("desktop"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    desktop.install_from_dir(&fixture("timers"), &Consent::default()).unwrap();
+
+    let client = Arc::new(Client::default());
+    let peer = Peer::spawn(
+        env!("CARGO_BIN_EXE_openidea-server"),
+        &["--stdio".into()],
+        &home,
+        &[
+            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
+            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
+        ],
+        client.clone(),
+        Box::new(|line| eprintln!("{line}")),
+    )
+    .unwrap();
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let report = sync(&peer, &desktop, &["timers"]).await;
+    assert_eq!(report.installed, ["timers"], "{report:?}");
+    let opened = invoke(&peer, "doc_open", json!({ "path": path })).await.unwrap();
+    let args = json!({ "doc": opened["id"] });
+    let first = invoke(&peer, "plugin_line_markers", args.clone()).await.unwrap();
+    assert_eq!(first["markers"], json!([]));
+
+    invoke(
+        &peer,
+        "plugin_run_command",
+        json!({
+            "pluginId": "timers", "commandId": "schedule", "arg": "markers:markers.txt 300", "editor": null
+        }),
+    )
+    .await
+    .unwrap();
+    until("line marker refresh", 5, || {
+        client.plugin_events.lock().iter().any(|m| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path: Some(file), languages } = &m.event else {
+                return false;
+            };
+            m.window.is_none()
+                && plugin_id == "timers"
+                && root == &project
+                && file == &path
+                && languages == &["plaintext"]
+        })
+    })
+    .await;
+    let second = invoke(&peer, "plugin_line_markers", args).await.unwrap();
+    assert_eq!(second["markers"][0]["tooltip"], "Index ready", "{second}");
+    peer.kill();
+    peer.exited().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     let _providers = common::editor_providers_guard();
@@ -1135,4 +1197,110 @@ async fn a_remote_command_reads_the_clipboard_of_the_desktop_window() {
     let reply = tokio::time::timeout(Duration::from_secs(5), read).await.unwrap().unwrap().unwrap();
     assert_eq!(reply, "text=from the desktop image=-");
     plugins.host().shutdown();
+}
+
+/// API 1.24 `project-structure.set` from a plugin of a remote project: the server's project
+/// takes the contribution live, and it stays out of the server's settings file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_projects_take_a_plugins_project_structure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop =
+        PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap();
+    let info = desktop.install_from_dir(&fixture("project-structure"), &Consent::all()).unwrap();
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let project = tmp.path().join("remote/demo");
+    std::fs::create_dir_all(project.join("java/app")).unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+    let base = tmp.path().join("server");
+    let peer_slot = Arc::new(OnceLock::new());
+    let sink_peer = peer_slot.clone();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_peer.clone(), Some(w.to_owned()))),
+        ..common::host_config(&base)
+    }));
+    let plugins = RemotePlugins::start(&base.join("data"), &host, peer_slot.clone()).unwrap();
+    let mut dispatcher = Dispatcher::standard();
+    plugins.register(&mut dispatcher);
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host.clone(), dispatcher, peer_slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    assert_eq!(sync(&peer, &desktop, &[]).await.missing, ["test.project-structure"]);
+    assert!(sync(&peer, &desktop, &["test.project-structure"]).await.failed.is_empty());
+
+    invoke(
+        &peer,
+        "plugin_run_command",
+        json!({
+            "pluginId": "test.project-structure",
+            "commandId": "set",
+            "arg": "source java/app\nmodule java/app||17\n",
+            "editor": null,
+        }),
+    )
+    .await
+    .unwrap();
+    let contributed = || {
+        host.project("main").is_ok_and(|p| {
+            let effective = p.settings.effective().project_structure;
+            p.roots().roots.iter().any(|r| r.path == "java/app")
+                && effective.modules.get("java/app").is_some_and(|m| m.language_level == "17")
+        })
+    };
+    until("the contributed Project Structure on the server", 20, contributed).await;
+    assert!(!project.join(".openidea/settings.toml").exists());
+    plugins.host().shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_sync_recovers_pending_uninstall_without_desktop_secret_access() {
+    let _providers = common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop =
+        PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap();
+    let id = "test.ai-completion";
+    desktop.install_from_dir(&fixture("ai-completion"), &Consent::all()).unwrap();
+    desktop.set_secret(id, "api-key", Some("keep")).unwrap();
+
+    let data = tmp.path().join("data");
+    let root = data.join("remote-plugins");
+    let old = root.join(id).join("0.1.0");
+    let marker = root.join(".uninstall/test.ai-completion.json");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(".awaiting-start"), "").unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(
+        &marker,
+        json!({
+            "id": id, "name": "AI Completion", "version": "0.1.0", "flat": false,
+            "secrets": ["api-key"], "error": "cannot delete secret"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // No peer: even an attempted secret deletion would fail the sync.
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    let slot = Arc::new(OnceLock::<Peer>::new());
+    let remote = RemotePlugins::start(&data, &host, slot).unwrap();
+    assert_eq!(remote.host().info_of(id).unwrap().status, PluginStatus::Failed);
+    let sync_once = || remote.sync(desktop.remote_packages(), Default::default());
+    let first = sync_once();
+    assert_eq!(first.missing, [id], "{first:?}");
+    assert!(first.failed.is_empty() && !marker.exists() && !old.exists());
+    let files = [(id.to_owned(), desktop.remote_package_files(id).unwrap())].into_iter().collect();
+    let second = remote.sync(desktop.remote_packages(), files);
+    assert_eq!(second.installed, [id], "{second:?}");
+    assert_eq!(sync_once(), PackageSyncReport::default());
+    let removed = remote.sync(vec![], Default::default());
+    assert_eq!(removed.removed, [id], "{removed:?}");
+    assert_eq!(desktop.declared_secret(id, "api-key").as_deref(), Some("keep"));
+    remote.host().shutdown();
 }

@@ -42,16 +42,36 @@ function baseName(p: string): string {
   return cut >= 0 ? s.slice(cut + 1) : s;
 }
 /** The name jdtls knows this folder's Java project by: Eclipse's project descriptor for an Eclipse
- * project, the Maven artifactId for a module (jdtls names those after the artifact, not the
- * folder), and the folder name when neither says anything.
+ * project, and the folder name when neither says anything. A Maven module returns nothing: jdtls
+ * imports it under a configurable template (`[groupId]-[artifactId]` since 1.64), so the POM's
+ * `artifactId` doesn't name the imported project — and a wrong name passed to java-debug breaks
+ * evaluate with "Project <name> cannot be found", while no name lets java-debug find the project
+ * of the main class itself.
  */
-export async function javaProjectName(root: string): Promise<string> {
+export async function javaProjectName(root: string): Promise<string | undefined> {
   const descriptor = await readText(join(root, ".project"));
   const eclipse = /<name>([^<]+)<\/name>/.exec(descriptor)?.[1]?.trim();
   if (eclipse) return eclipse;
-  const artifact = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(ownPom(await readText(join(root, "pom.xml"))))?.[1];
-  if (artifact && !artifact.includes("${")) return artifact;
+  if (/<project[\s>]/.test(await readText(join(root, "pom.xml")))) return undefined;
   return baseName(root);
+}
+
+/** The name jdtls imported the Java project at `projectRoot` under, asked from the server (java-debug's
+ * main-class resolution): jdtls names a Maven project after a configurable template, so the POM
+ * alone can't tell. When the server finds no main class to answer with, only a project whose files
+ * name it reliably (an Eclipse `.project`, a folder-named Gradle or plain project) is named here —
+ * a Maven module's `artifactId` does not name the imported project (see `javaProjectName`), and
+ * passing a wrong name makes evaluate fail outright ("Project <name> cannot be found"): then no
+ * `projectName` is sent and java-debug resolves the project itself from the main class.
+ */
+async function debugProjectName(projectRoot: string, mainClass?: string): Promise<string | undefined> {
+  try {
+    const named = await call(commands.javaProjectName(projectRoot, mainClass ?? null));
+    if (named) return named;
+  } catch {
+    // An older jdtls or a project it hasn't imported: the files still name it, when they say its name.
+  }
+  return javaProjectName(projectRoot);
 }
 
 /** A child module's own part of its POM: its <artifactId> follows the <parent> block, which names the parent. */
@@ -94,10 +114,16 @@ export async function moduleHasKotlinSources(cwd: string): Promise<boolean> {
  * Whether the debugger for the JVMs of `module` is installed. Maven / Gradle start those JVMs
  * before the debugger attaches, so a missing Kotlin debugger is offered here, before the build
  * runs: "Install and Debug" installs it and calls `retry`. An installed kotlin-lsp debugs Kotlin
- * itself (the backend falls back to kotlin-debug-adapter only when it can't).
+ * itself (the backend falls back to kotlin-debug-adapter only when it can't). `reason`: what needs
+ * that debugger whatever the module's sources are (an Android app).
  */
-export async function jvmAttachDebuggerReady(module: string, root: string, retry: () => void): Promise<boolean> {
-  if (!(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
+export async function jvmAttachDebuggerReady(
+  module: string,
+  root: string,
+  retry: () => void,
+  reason?: string,
+): Promise<boolean> {
+  if (!reason && !(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
   const tools = await call(commands.toolsList()).catch(() => []);
   const missing = (name: string) => tools.find((t) => t.name === name)?.status === "missing";
   if (!missing(KOTLIN_ADAPTER) || !missing(KOTLIN_LSP)) return true;
@@ -106,7 +132,7 @@ export async function jvmAttachDebuggerReady(module: string, root: string, retry
     level: "warning",
     key: "debug.start",
     title: "The Kotlin debugger is not installed",
-    body: "This module has Kotlin sources, so debugging it needs the Kotlin debugger (kotlin-debug-adapter).",
+    body: reason ?? "This module has Kotlin sources, so debugging it needs the Kotlin debugger (kotlin-debug-adapter).",
     sticky: true,
     actions: [
       { label: "Install and Debug", run: () => void executeAction("tools.install", KOTLIN_ADAPTER).then(retry) },
@@ -243,7 +269,9 @@ export async function javaLaunchConfig(
   // classes compiled outside the language server's build (plain folders, custom outputs).
   const projectRoot = info.projectRoot ?? join(root, module);
   // A launch from a dependency-only POM names no project: java-debug finds the main class's own.
-  const project = (await isPomOnlyModule(projectRoot)) ? undefined : await javaProjectName(projectRoot);
+  const project = (await isPomOnlyModule(projectRoot))
+    ? undefined
+    : await debugProjectName(projectRoot, parsed.mainClass);
   return {
     name: rc.name,
     adapter: JAVA_ADAPTER,
@@ -316,8 +344,8 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
   const port = await debugServer(target.module);
   // java-debug resolves the Java project for Evaluate from `mainClass` only when the class is in
   // a project it imported; a JDWP attach cannot even see the main class, so name the project the
-  // language server imported (the directory name of the module it opened).
-  const project = await javaProjectName(cwd);
+  // language server imported for the module.
+  const project = await debugProjectName(cwd);
   return {
     name: target.name,
     adapter: JAVA_ADAPTER,

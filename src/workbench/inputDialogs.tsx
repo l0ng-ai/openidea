@@ -617,7 +617,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
       const kind = await call(commands.fsEntryKind(path));
       const folder = kind === "dir";
       if (options.directory) return folder ? done([path]) : setError(tx("Choose a folder"));
-      if (folder) return void visit(path);
+      if (folder && !options.allowDirectory) return void visit(path);
       if (
         !options.save ||
         (await confirm({
@@ -721,7 +721,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
           renderItem={(entry, state) => (
             <div className={`${state.active ? styles.activeRow : styles.row} ${styles.entry}`}>
               <Icon name={isDir(entry) ? "folder" : "file"} />
-              {options.multiple && (options.directory || !isDir(entry)) ? (
+              {options.multiple && (options.directory || options.allowDirectory || !isDir(entry)) ? (
                 <Checkbox
                   label={<Given>{entry.name}</Given>}
                   checked={selected.includes(entry.path)}

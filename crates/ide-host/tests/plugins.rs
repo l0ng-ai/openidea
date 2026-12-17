@@ -1716,7 +1716,7 @@ fn memory_limit_traps() {
     let f = fixture(Limits { memory_bytes: 32 << 20, ..Limits::default() });
     f.install(&misbehave_pkg());
     let err = f.run("misbehave", "alloc", None).unwrap_err();
-    assert!(err.contains("memory"), "{err}");
+    assert!(err.contains("(memory limit 32 MiB)"), "{err}");
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 1);
 }
 
@@ -2023,6 +2023,40 @@ fn theme_frame_follows_the_selection() {
     f.host.set_theme_frame(Some("#eeeeee")).unwrap();
     f.host.set_theme(None).unwrap();
     assert_eq!(f.host.startup_frame(), None);
+}
+
+#[test]
+fn theme_background_image_resolves_inside_the_package() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("t/img")).unwrap();
+    std::fs::write(
+        dir.path().join("plugin.toml"),
+        "id = \"glassy\"\nname = \"G\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n\
+         [[contributes.themes]]\npath = \"t/g.json\"\n",
+    )
+    .unwrap();
+    let theme = |image: &str| {
+        format!(
+            r#"{{"id":"g","name":"G","kind":"dark","tokens":{{}},"glass":{{}},"backgroundImage":{{"path":"{image}","opacity":40}}}}"#
+        )
+    };
+    std::fs::write(dir.path().join("t/img/bg.png"), b"\x89PNG dummy").unwrap();
+    // Relative to the package, not to the theme file.
+    std::fs::write(dir.path().join("t/g.json"), theme("t/img/bg.png")).unwrap();
+    f.install(dir.path());
+    let item = f.host.ui_items("themes").into_iter().find(|i| i.plugin_id == "glassy").unwrap();
+    let image = &item.decl["backgroundImage"];
+    let path = std::path::PathBuf::from(image["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.ends_with("t/img/bg.png"), "{path:?}");
+    assert!(path.starts_with(f.plugins_dir.canonicalize().unwrap()), "{path:?}");
+    assert_eq!(image["opacity"], 40);
+
+    for (image, why) in [("../outside.png", "outside"), ("t/img/missing.png", "no such file"), ("t/g.json", "image")] {
+        std::fs::write(dir.path().join("t/g.json"), theme(image)).unwrap();
+        let err = f.host.install_from_dir(dir.path(), &Consent::all()).unwrap_err().message;
+        assert!(err.contains(why), "{image}: {err}");
+    }
 }
 
 #[test]
@@ -3456,6 +3490,87 @@ fn conditional_and_grouped_views_need_api_1_3() {
     assert_eq!(view.decl["when"], "workspaceContains:pom.xml || plugin.hello.ready");
     f.host.set_enabled("hello", false).unwrap();
     assert!(f.host.ui_items("views").is_empty());
+}
+
+#[test]
+fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request, ReviewTarget};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, id: &str, request| {
+        f.host.review("change-review", "changes", id.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let open = |window| {
+        let Reply::Mounted(id) = call(window, "", Request::Open).unwrap() else { panic!("missing mount") };
+        assert!(matches!(call(window, &id, Request::Render).unwrap(), Reply::Model(_)));
+        id
+    };
+    let a = open("main");
+    let b = open("second");
+    assert_ne!(a, b);
+    assert!(call("second", &a, Request::Render).is_err());
+    let pair = |n| ReviewTarget { row_key: "config".into(), comparison_key: format!("config:1-{n}") };
+    let preview = |window, id, n| {
+        let Reply::Diff(diff) = call(window, id, Request::Preview(pair(n))).unwrap() else { panic!("missing preview") };
+        assert_eq!(diff.right, Some(format!("timeout = {n}0\n")));
+        diff
+    };
+    preview("main", &a, 2);
+    for event in [
+        ide_plugin::ViewEvent::DeleteRows { rows: vec![0] },
+        ide_plugin::ViewEvent::Button { id: "undeclared".into() },
+        ide_plugin::ViewEvent::Activate { key: "config".into() },
+    ] {
+        assert!(call("main", &a, Request::Tree(event)).is_err());
+    }
+    call("main", &a, Request::Tree(ide_plugin::ViewEvent::Button { id: "pair".into() })).unwrap();
+    call("main", &a, Request::Render).unwrap();
+    assert!(call("main", &a, Request::Preview(pair(2))).is_err());
+    assert!(call("main", &a, Request::Activate(pair(2))).is_err());
+    assert!(call("main", &a, Request::Locate(pair(2).comparison_key)).is_err());
+    let current = preview("main", &a, 3);
+    let Reply::Opened { diff, .. } = call("main", &a, Request::Activate(pair(3))).unwrap() else {
+        panic!("missing Diff")
+    };
+    assert_eq!(diff, current);
+    preview("second", &b, 2);
+    call("main", &a, Request::Close).unwrap();
+    assert!(call("main", &a, Request::Activate(pair(3))).is_err());
+    preview("second", &b, 2);
+    f.host.forget_client("second");
+    assert!(call("second", &b, Request::Render).is_err());
+}
+
+#[test]
+fn change_review_rejects_queued_opens_after_teardown_and_rebinds_on_reload() {
+    use ide_plugin::review::{ReviewReply, ReviewRequest};
+    let f = fixture(Limits::default());
+    f.install(&sample("change-review"));
+    let window = || f.host.review_window("main").unwrap();
+    let open =
+        |scope| f.host.review("change-review", "changes", String::new(), ReviewRequest::Open, scope, f.project.clone());
+    let queued = window();
+    f.host.forget_client("main");
+    assert!(f.host.review_window("main").is_err());
+    f.host.reopen_client("main");
+    assert!(open(queued).is_err());
+    let queued = window();
+    f.host.project_closed(&f.project, "main");
+    assert!(open(queued).is_err());
+
+    let generation = || {
+        f.host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl["reviewGeneration"].as_str().unwrap().to_owned()
+    };
+    let before = generation();
+    let ReviewReply::Mounted(old) = open(window()).unwrap() else { panic!("missing mount") };
+    assert_eq!(generation(), before);
+    f.host.reload("change-review").unwrap();
+    assert_ne!(generation(), before);
+    assert!(
+        f.host.review("change-review", "changes", old, ReviewRequest::Render, window(), f.project.clone()).is_err()
+    );
+    assert!(matches!(open(window()).unwrap(), ReviewReply::Mounted(_)));
 }
 
 #[test]
@@ -7793,6 +7908,101 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes() {
+    let f = execution_fixture();
+    let open = || {
+        f.run("execution", "review", None).unwrap();
+        f.take_events()
+            .into_iter()
+            .find_map(|(_, event)| match event {
+                PluginEvent::OpenReviewDiff { session, .. } => Some(session),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let first = open();
+    let second = open();
+    f.host.close_diff_review("main", &first);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    f.host.tick();
+    assert_eq!(f.host.instances(), 1);
+    f.host.close_diff_review("main", &second);
+    f.host.tick();
+    assert_eq!(f.host.instances(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_diff_routes_only_valid_actions_to_its_owner() {
+    use ide_plugin::{DiffReviewAction, ReviewSide};
+
+    let f = execution_fixture();
+    f.take_events();
+    f.run("execution", "review", None).unwrap();
+    let session = f
+        .take_events()
+        .into_iter()
+        .find_map(|(client, event)| {
+            let PluginEvent::OpenReviewDiff { plugin_id, session, path, review, .. } = event else { return None };
+            assert_eq!(client.as_deref(), Some("main"));
+            assert_eq!(plugin_id, "execution");
+            assert_eq!(path, "src/review.rs");
+            assert!(review.can_comment);
+            Some(session)
+        })
+        .unwrap();
+    let comment =
+        |end| DiffReviewAction::Comment { side: ReviewSide::Left, start: 0, end, body: "Check both lines".into() };
+    assert!(f.host.diff_review_action("other", &session, comment(1)).await.is_err());
+    assert!(f.host.diff_review_action("main", &session, comment(2)).await.is_err());
+    f.host.close_diff_review("other", &session);
+    let resolve = DiffReviewAction::SetResolved { thread: "0".into(), resolved: true };
+    assert!(f.host.diff_review_action("main", &session, resolve.clone()).await.is_err());
+
+    // Drive the same event queue as the desktop while waiting for the Wasm reply.
+    let send = |action| async {
+        let response = f.host.diff_review_action("main", &session, action);
+        tokio::pin!(response);
+        loop {
+            tokio::select! {
+                result = &mut response => break result.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
+                }
+            }
+        }
+    };
+    let created = send(comment(1)).await;
+    let t = &created.threads[0];
+    assert_eq!((t.side, t.start, t.end), (ReviewSide::Left, 0, 1));
+    assert_eq!(t.comments[0].body, "Check both lines");
+    let replied = send(DiffReviewAction::Reply { thread: "0".into(), body: "Done".into() }).await;
+    assert_eq!(replied.threads[0].comments[1].body, "Done");
+    assert!(send(resolve.clone()).await.threads[0].resolved);
+    assert!(f.host.diff_review_action("main", &session, resolve).await.is_err());
+    // Closing the tab cancels queued work before it reaches the plugin's persistent store.
+    let pending = f.host.diff_review_action("main", &session, comment(0));
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        result = &mut pending => panic!("action should be pending: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(f.host.diff_review_action("main", &session, comment(0)).await.is_err());
+    f.host.close_diff_review("main", &session);
+    assert!(pending.await.is_err());
+    assert!(f.host.diff_review_action("main", &session, comment(0)).await.is_err());
+    assert!(f.host.wait_events(Duration::from_secs(3)));
+    f.run("execution", "review", None).unwrap();
+    assert!(
+        f.take_events()
+            .into_iter()
+            .any(|(_, e)| { matches!(e, PluginEvent::OpenReviewDiff { review, .. } if review.threads.len() == 1) })
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn a_plugin_command_opens_a_diff_in_its_window() {
     let f = execution_fixture();
@@ -7802,7 +8012,7 @@ fn a_plugin_command_opens_a_diff_in_its_window() {
     assert!(eventually(|| {
         f.events.lock().iter().any(|(client, event)| {
             client.as_deref() == Some("main")
-                && matches!(event, PluginEvent::OpenDiff { plugin_id, diff, file_name }
+                && matches!(event, PluginEvent::OpenDiff { plugin_id, diff, file_name, .. }
                     if plugin_id == "execution"
                         && diff.left.as_deref() == Some("before\n")
                         && diff.right.as_deref() == Some("after\n")
@@ -8952,6 +9162,64 @@ fn line_markers_too_late_from_one_provider_keep_the_others() {
     });
 }
 
+#[test]
+fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let doc = ide_plugin::ProviderDocument { language: "plaintext".into(), ..markers_doc(&f) };
+    // A timer armed during activation has no invoking window.
+    f.run("timers", "arm-on-activate", Some("markers:markers.txt 300")).unwrap();
+    f.host.reload("timers").unwrap();
+    f.run("timers", "fired", None).unwrap();
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(f.host.wait_events(Duration::from_secs(10)));
+    let refreshed = |file: Option<&Path>| {
+        f.events.lock().iter().any(|(client, event)| {
+            let PluginEvent::LineMarkersChanged { plugin_id, root, path, languages } = event else { return false };
+            client.is_none()
+                && plugin_id == "timers"
+                && root == &f.project
+                && path.as_deref() == file
+                && languages == &["plaintext"]
+                && remote_host::forwarded(event)
+        })
+    };
+    assert!(refreshed(Some(&doc.path)));
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 1));
+    f.run("timers", "refresh-markers", None).unwrap();
+    assert!(refreshed(None));
+    assert!(eventually(|| f.host.provide_line_markers(&doc) == (vec![], vec![])));
+}
+
+#[test]
+fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
+    let f = fixture(Limits::default());
+    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+        let pkg = f._tmp.path().join(id);
+        copy_dir(&sample("timers"), &pkg);
+        let manifest = pkg.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
+        std::fs::write(&manifest, text).unwrap();
+        f.install(&pkg);
+    }
+    f.install(&sample("timers"));
+    let rejected = |plugin, path| f.host.run_command(plugin, "refresh-markers", path, f.inv()).unwrap_err();
+    assert!(rejected("old-api", None).message.contains("new in plugin API 1.24"));
+    let err = rejected("no-provider", None);
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("line-markers"));
+    for path in ["", "../other", "/absolute"] {
+        assert_eq!(rejected("timers", Some(path)).kind, ErrorKind::InvalidInput);
+    }
+    let mut untrusted = TestWorkspace::new(&f.project);
+    Arc::get_mut(&mut untrusted).unwrap().trusted = false;
+    f.host.set_workspace(Some(untrusted));
+    assert_eq!(rejected("timers", None).kind, ErrorKind::PermissionDenied);
+    assert!(!f.events.lock().iter().any(|(_, event)| matches!(event, PluginEvent::LineMarkersChanged { .. })));
+}
+
 /// A disabled plugin's languages don't make a save ask for line markers again.
 #[test]
 fn line_marker_languages_leave_out_disabled_plugins() {
@@ -9095,4 +9363,186 @@ fn body_secret_stream_checks_grants_and_masks_the_reflected_value() {
     server.join().unwrap();
     let events = serde_json::to_string(&f.take_events()).unwrap();
     assert!(!events.contains("token+/") && !events.contains("token%2B%2F"));
+}
+
+#[test]
+fn per_project_plugin_enablement_scopes_ui_commands_remote_sync_and_persistence() {
+    let f = fixture(Limits::default());
+    let proj_a = f.project.clone();
+    let proj_b = f._tmp.path().join("project-b");
+    std::fs::create_dir_all(&proj_b).unwrap();
+    f.workspace.other_roots.lock().push(proj_b.clone());
+    let key_a = local_project_key(&proj_a);
+    let key_b = local_project_key(&proj_b);
+
+    f.host.install_from_dir(&sample("hello"), &Consent::default()).unwrap();
+    f.host.sync_project(&proj_a);
+    f.host.sync_project(&proj_b);
+
+    let find_hello = |snap: &PluginsSnapshot| snap.plugins.iter().find(|p| p.id == "hello").unwrap().clone();
+    let has_hello_ui = |snap: &PluginsSnapshot| snap.ui.iter().any(|u| u.plugin_id == "hello");
+
+    // Initially globally enabled: both projects see hello live and can invoke its commands.
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    assert!(find_hello(&snap_a).enabled && find_hello(&snap_a).global_enabled);
+    assert_eq!(find_hello(&snap_a).project_override, None);
+    assert!(has_hello_ui(&snap_a) && has_hello_ui(&snap_b));
+
+    std::fs::write(proj_a.join("a.txt"), "hello world").unwrap();
+    std::fs::write(proj_b.join("b.txt"), "other project").unwrap();
+    let editor_a = f.workspace.open("a.txt", &[(0, 0, 0, 0)]);
+    f.workspace.documents.open(&proj_b.join("b.txt")).unwrap();
+    let editor_b = EditorContext {
+        path: proj_b.join("b.txt"),
+        language: "text".into(),
+        selections: vec![ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(0, 0))],
+        visible_lines: None,
+    };
+    let inv_for = |root: &Path, editor: &EditorContext| Invocation {
+        client: Some("main".into()),
+        workspace_root: Some(root.to_path_buf()),
+        editor: Some(editor.clone()),
+        ..Default::default()
+    };
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_a, &editor_a)).is_ok());
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_b, &editor_b)).is_ok());
+
+    // 1. "Enable Only for This Project" on proj_a: disables globally and enables only in proj_a.
+    f.host.set_enabled_for_project("hello", &key_a, Some(true), true).unwrap();
+
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    let hello_a = find_hello(&snap_a);
+    let hello_b = find_hello(&snap_b);
+    assert!(hello_a.enabled);
+    assert!(!hello_a.global_enabled);
+    assert_eq!(hello_a.project_override, Some(true));
+    assert!(hello_a.status.is_live());
+    assert!(has_hello_ui(&snap_a));
+
+    assert!(!hello_b.enabled);
+    assert!(!hello_b.global_enabled);
+    assert_eq!(hello_b.project_override, None);
+    assert_eq!(hello_b.status, PluginStatus::Disabled);
+    assert!(!has_hello_ui(&snap_b));
+
+    // Commands succeed in proj_a and are refused in proj_b.
+    assert!(f.host.run_command("hello", "word-count", None, inv_for(&proj_a, &editor_a)).is_ok());
+    let err_b = f.host.run_command("hello", "word-count", None, inv_for(&proj_b, &editor_b)).unwrap_err();
+    assert_eq!(err_b.kind, ErrorKind::Unavailable);
+    assert!(err_b.message.contains("disabled for this project"), "{}", err_b.message);
+
+    // Remote package sync respects the per-project scope as well.
+    let remote_a = f.host.remote_packages_for(Some(&key_a));
+    let remote_b = f.host.remote_packages_for(Some(&key_b));
+    assert_eq!(remote_a.iter().find(|p| p.id == "hello").map(|p| p.enabled), Some(true));
+    assert_eq!(remote_b.iter().find(|p| p.id == "hello").map(|p| p.enabled), Some(false));
+
+    // 2. Restart PluginHost over the same plugins dir: state.json preserves project_overrides,
+    //    and hello stays stopped when only proj_b is open, then starts when proj_a opens!
+    let plugins_dir = f.host.plugins_dir().to_path_buf();
+    let restarted =
+        PluginHost::new(plugins_dir, Arc::new(|_: Option<&str>, _: PluginEvent| {}), Limits::default()).unwrap();
+    restarted.set_project_policy(Arc::new(|_| true));
+    restarted.load_all();
+    restarted.sync_project(&proj_b);
+    let snap_b2 = restarted.list(Some(&proj_b));
+    assert!(!find_hello(&snap_b2).enabled);
+    assert_eq!(find_hello(&snap_b2).status, PluginStatus::Disabled);
+    assert!(!has_hello_ui(&snap_b2));
+    assert_eq!(restarted.instances(), 0);
+
+    restarted.sync_project(&proj_a);
+    let snap_a2 = restarted.list(Some(&proj_a));
+    assert!(find_hello(&snap_a2).enabled);
+    assert_eq!(find_hello(&snap_a2).project_override, Some(true));
+    assert!(has_hello_ui(&snap_a2));
+
+    // Closing proj_a while only proj_b remains open stops hello completely.
+    restarted.project_closed(&proj_a, "win-a");
+    let snap_b3 = restarted.list(Some(&proj_b));
+    assert_eq!(find_hello(&snap_b3).status, PluginStatus::Disabled);
+    assert_eq!(restarted.instances(), 0);
+
+    // 3. Symmetric case: enable globally, then disable only for proj_b.
+    f.host.set_enabled_in_scope("hello", true, Some(&key_a)).unwrap();
+    let hello_a = find_hello(&f.host.list(Some(&proj_a)));
+    assert!(hello_a.enabled && hello_a.global_enabled && hello_a.project_override.is_none());
+
+    f.host.set_enabled_for_project("hello", &key_b, Some(false), false).unwrap();
+    let snap_a = f.host.list(Some(&proj_a));
+    let snap_b = f.host.list(Some(&proj_b));
+    assert!(find_hello(&snap_a).enabled && has_hello_ui(&snap_a));
+    assert!(!find_hello(&snap_b).enabled && !has_hello_ui(&snap_b));
+    assert_eq!(find_hello(&snap_b).project_override, Some(false));
+
+    // Clearing the override (matching global true) restores clean inheritance.
+    f.host.set_enabled_for_project("hello", &key_b, Some(true), false).unwrap();
+    let hello_b = find_hello(&f.host.list(Some(&proj_b)));
+    assert!(hello_b.enabled && hello_b.project_override.is_none());
+}
+
+#[test]
+fn project_overrides_filter_mcp_tools_and_separate_remote_targets() {
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    f.host.sync_project(a);
+    f.host.sync_project(&b);
+    let id = "test.data-tools";
+    f.host.install_from_dir(&sample("data-tools"), &Consent::default()).unwrap();
+    let has_echo = |root: &Path| f.host.mcp_tools(root).iter().any(|(p, name, _)| p == id && name == "echo");
+    assert!(has_echo(a) && has_echo(&b));
+    f.host.set_enabled_for_project(id, &local_project_key(a), Some(false), false).unwrap();
+    assert!(!has_echo(a) && has_echo(&b));
+    let first = ide_host::trust::remote_key(r#""first""#, "/app");
+    let second = ide_host::trust::remote_key(r#""second""#, "/app");
+    f.host.set_enabled_for_project(id, &first, Some(false), false).unwrap();
+    let enabled = |key: &str| f.host.remote_packages_for(Some(key)).iter().any(|p| p.id == id && p.enabled);
+    assert!(!enabled(&first) && enabled(&second));
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_project_loses_plugin_language_and_server_while_other_project_keeps_both() {
+    use ide_core::LanguageId;
+    use ide_language::LanguageRegistry;
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let a = &f.project;
+    let b = f._tmp.path().join("second");
+    std::fs::create_dir_all(&b).unwrap();
+    f.workspace.other_roots.lock().push(b.clone());
+    let host = Arc::new(f.host);
+    host.sync_project(a);
+    host.sync_project(&b);
+    let bin = f._tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("toylsp"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("toylsp"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    host.set_program_path(Arc::new(move || Some(bin.clone().into_os_string())));
+    let pkg = f._tmp.path().join("pkg");
+    copy_dir(&sample("language-toy"), &pkg);
+    let lang = pkg.join("languages/toy.toml");
+    let text = std::fs::read_to_string(&lang).unwrap();
+    std::fs::write(&lang, format!("{text}\n[[language-servers]]\nname = \"toylsp\"\ncommand = \"toylsp\"\n")).unwrap();
+    host.install_from_dir(&pkg, &Consent::default()).unwrap();
+    host.set_capability("language-toy", "process:toylsp", true).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    registry.attach_plugins(host.language_store().clone());
+    let first = host.project_languages(&registry, a);
+    let second = host.project_languages(&registry, &b);
+    let toy = LanguageId::new("toy");
+    let has_server = |reg: &LanguageRegistry| reg.get(&toy).is_some_and(|lang| !lang.language_servers.is_empty());
+    assert!(has_server(&first) && has_server(&second));
+    let key = local_project_key(a);
+    host.set_enabled_for_project("language-toy", &key, Some(false), false).unwrap();
+    assert!(!has_server(&first), "disabled project still has toylsp");
+    assert_eq!(first.detect(&a.join("a.toy"), None), LanguageId::plain_text());
+    assert!(has_server(&second));
+    host.set_enabled_for_project("language-toy", &key, None, false).unwrap();
+    assert!(has_server(&first));
 }

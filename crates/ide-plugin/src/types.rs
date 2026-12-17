@@ -235,6 +235,7 @@ pub enum EventKind {
     RunExited,
     TerminalExited,
     ContentTabAction,
+    DiffReviewAction,
     ExtensionsChanged,
     FileOpened,
     FileSaved,
@@ -266,7 +267,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -277,6 +278,7 @@ impl EventKind {
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
+        Self::DiffReviewAction,
         Self::ExtensionsChanged,
         Self::FileOpened,
         Self::FileSaved,
@@ -308,6 +310,7 @@ impl EventKind {
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
+            Self::DiffReviewAction => "diff-review-action",
             Self::ExtensionsChanged => "extensions-changed",
             Self::FileOpened => "file-opened",
             Self::FileSaved => "file-saved",
@@ -345,6 +348,7 @@ impl EventKind {
             | Self::RunExited
             | Self::TerminalExited
             | Self::ContentTabAction
+            | Self::DiffReviewAction
             | Self::ExtensionsChanged => None,
             _ => Some(ide_extension::Capability::Events),
         }
@@ -530,6 +534,7 @@ pub enum WorkbenchEvent {
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
+    DiffReviewAction(crate::DiffReviewEvent),
     FileClosed(String),
     SettingsChanged(Vec<String>),
     /// Ids of extension points the receiving plugin declares whose contributions changed.
@@ -575,6 +580,7 @@ impl WorkbenchEvent {
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
+            Self::DiffReviewAction(_) => EventKind::DiffReviewAction,
             Self::FileClosed(_) => EventKind::FileClosed,
             Self::SettingsChanged(_) => EventKind::SettingsChanged,
             Self::ExtensionsChanged(_) => EventKind::ExtensionsChanged,
@@ -673,8 +679,10 @@ pub struct Limits {
     /// Edit-path calls still running after this are interrupted (the instance
     /// is rebuilt on next use).
     pub edit_hard: Duration,
-    /// Linear memory cap per plugin.
+    /// Total bytes across all linear memories of the plugin.
     pub memory_bytes: usize,
+    /// Total elements across all tables of the plugin.
+    pub table_elements: usize,
     /// Wait before restarting after a crash; doubles with each consecutive crash.
     pub restart_backoff: Duration,
     /// Consecutive crashes after which the plugin is stopped for the session.
@@ -692,6 +700,7 @@ impl Default for Limits {
             edit_soft: Duration::from_millis(50),
             edit_hard: Duration::from_millis(500),
             memory_bytes: 256 << 20,
+            table_elements: 1 << 20,
             restart_backoff: Duration::from_secs(1),
             max_failures: 3,
             idle_timeout: Some(Duration::from_secs(300)),
@@ -1277,6 +1286,8 @@ pub struct WebTabPatch {
     pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
+    #[serde(default)]
+    pub badge_text: Option<String>,
     pub badge_tooltip: Option<String>,
 }
 
@@ -1451,6 +1462,47 @@ pub struct SdkInfo {
     pub source: String,
     pub home: Option<String>,
     pub active: bool,
+}
+
+/// Project Structure a plugin contributes (`project-structure.set`, API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureContribution {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// A library of a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    pub name: String,
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    pub path: String,
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A module's dependency in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` or `library`.
+    pub kind: String,
+    pub target: String,
+    pub scope: String,
+    pub exported: bool,
 }
 
 /// Origin of an artifact returned by `build.artifacts` (API 1.21).

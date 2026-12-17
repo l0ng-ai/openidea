@@ -20,6 +20,7 @@ import {
   type TerminalId,
   type TerminalSessionInfo,
 } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import {
   editorService,
@@ -53,6 +54,7 @@ import { ownTerminalInput } from "./imeInput";
 import { resolvePath, type TerminalLink } from "./links";
 import { parseShellCommand } from "@/platform/commandLine";
 import { useProject } from "@/platform/project";
+import { commandSession } from "@/platform/hostCommands";
 import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
@@ -218,12 +220,7 @@ const RESTART_HINT = "\x1b[2mPress Enter to restart\x1b[0m";
 
 export async function openExternal(url: string) {
   try {
-    if (isTauri()) {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openExternalUrl(url);
   } catch (e) {
     notifications().notify({ level: "error", title: "Cannot open link", body: String(e) });
   }
@@ -620,7 +617,7 @@ export class TerminalSession {
   };
 
   private clipboardTarget = () => {
-    const remote = useRemote.getState().session;
+    const remote = commandSession();
     const id = this.ptyId;
     if (id === null || this.disposed) return null;
     const generation = this.generation;
@@ -631,10 +628,7 @@ export class TerminalSession {
       remote: !!remote,
       shell: this.snapshot.title,
       current: () =>
-        !this.disposed &&
-        this.ptyId === id &&
-        this.generation === generation &&
-        useRemote.getState().session === remote,
+        !this.disposed && this.ptyId === id && this.generation === generation && commandSession() === remote,
     };
   };
 
@@ -1016,6 +1010,7 @@ export class TerminalSession {
     try {
       const t = workflowSettings().terminal;
       const [shellPath, ...shellArgs] = parseShellCommand(t.shellPath, hostOs() === "windows");
+      const interactive = !custom || !!custom.shell;
       const shell = custom ? custom.program : shellPath;
       const args = custom ? custom.args : shellArgs;
       const cwd = await resolveStartCwd(this.opts.cwd, this.opts.fallbackRoot);
@@ -1031,7 +1026,8 @@ export class TerminalSession {
                 env: custom?.onExit ? { ...custom.env } : { ...t.env, ...custom?.env },
                 cols,
                 rows,
-                shellIntegration: (!custom || !!custom.shell) && t.shellIntegration,
+                shellIntegration: interactive && t.shellIntegration,
+                useProjectSdks: interactive && t.useProjectSdks,
               },
               channel,
             ),

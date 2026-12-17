@@ -4,7 +4,7 @@
  * so `validateSettings` never throws — anything unknown or malformed falls
  * back to the default (mirrors `ide-core::settings` defaults).
  */
-import { DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
+import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
@@ -152,8 +152,27 @@ export interface ValidSettings extends WorkflowSettings {
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
-  /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
+  /** Tools › Web Server (global). Empty username: `user`; no port/host: 8080 on 127.0.0.1. */
+  webServer: {
+    username: string;
+    password: string;
+    token: string;
+    port: number | null;
+    host: string | null;
+  };
+  /**
+   * Tools › Download sources: a mirror prefix for the installer's release downloads. System
+   * Settings › Updates: the daily check for language server updates and their automatic download.
+   */
+  toolDownloads: {
+    githubMirror: string;
+    configuredRegistriesOnly: boolean;
+    vueLanguageServerVersion: string;
+    autoCheckUpdates: boolean;
+    autoDownloadUpdates: boolean;
+  };
+  /** Tools › Mobile Pairing: the relay servers phones pair through. */
+  mobile: { relayUrls: string };
   /** Settings Sync (global): the repository and the categories that sync. */
   settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
@@ -292,7 +311,14 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
+  toolDownloads: {
+    githubMirror: "",
+    configuredRegistriesOnly: false,
+    vueLanguageServerVersion: "",
+    autoCheckUpdates: true,
+    autoDownloadUpdates: false,
+  },
+  mobile: { relayUrls: "https://122.51.164.233" },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
@@ -318,6 +344,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectLimit: 8,
     disabledTools: [],
   },
+  webServer: { username: "", password: "", token: "", port: null, host: null },
   ...DEFAULT_WORKFLOW,
 };
 
@@ -425,6 +452,39 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
     misfirePolicy: oneOf(a.misfirePolicy, ["runOnce", "skip"] as const, d.misfirePolicy ?? "runOnce"),
     autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
     maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
+  };
+}
+
+// Keep in sync with `is_sensitive_otlp_header` in `crates/ide-core/src/settings.rs`.
+function isSensitiveOtlpHeader(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower === "authorization" ||
+    lower === "proxy-authorization" ||
+    lower === "cookie" ||
+    lower === "set-cookie" ||
+    lower.includes("token") ||
+    lower.includes("secret") ||
+    lower.includes("password") ||
+    lower.includes("api-key") ||
+    lower.includes("apikey") ||
+    lower.includes("credential")
+  );
+}
+
+function agentObservabilitySettings(v: unknown): Required<Required<AgentSettings>["observability"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.observability;
+  const otlpHeaders: Record<string, string> = {};
+  for (const [k, raw] of Object.entries(obj(a.otlpHeaders))) {
+    const trimmed = k.trim();
+    if (trimmed && typeof raw === "string" && !isSensitiveOtlpHeader(trimmed)) otlpHeaders[trimmed] = raw;
+  }
+  return {
+    enabled: bool(a.enabled, d.enabled ?? true),
+    deadWeightMinSessions: num(a.deadWeightMinSessions, d.deadWeightMinSessions ?? 3, { min: 1, max: 50 }, true),
+    otlpEndpoint: typeof a.otlpEndpoint === "string" ? a.otlpEndpoint.trim() : (d.otlpEndpoint ?? ""),
+    otlpHeaders,
   };
 }
 
@@ -570,6 +630,14 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
           : "",
+      autoCheckUpdates: obj(root.toolDownloads).autoCheckUpdates !== false,
+      autoDownloadUpdates: obj(root.toolDownloads).autoDownloadUpdates === true,
+    },
+    mobile: {
+      relayUrls:
+        typeof obj(root.mobile).relayUrls === "string"
+          ? String(obj(root.mobile).relayUrls).trim()
+          : DEFAULT_SETTINGS.mobile.relayUrls,
     },
     settingsSync: Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {
@@ -632,6 +700,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         d.agents.resumeInterrupted,
       ),
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
+      idleReleaseMinutes: num(agents.idleReleaseMinutes, d.agents.idleReleaseMinutes, AGENT_IDLE_RELEASE_LIMITS, true),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
@@ -640,6 +709,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
       swarm: agentSwarmSettings(agents.swarm),
+      observability: agentObservabilitySettings(agents.observability),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
@@ -670,6 +740,18 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         true,
       ),
     },
+    webServer: (() => {
+      const ws = obj(root.webServer);
+      const text = (v: unknown) => (typeof v === "string" ? v : "");
+      const port = typeof ws.port === "number" && Number.isInteger(ws.port) && ws.port >= 1 && ws.port <= 65535;
+      return {
+        username: text(ws.username),
+        password: text(ws.password),
+        token: text(ws.token),
+        port: port ? (ws.port as number) : null,
+        host: typeof ws.host === "string" && ws.host.trim() ? ws.host : null,
+      };
+    })(),
     ...validateWorkflow(root),
   };
 }

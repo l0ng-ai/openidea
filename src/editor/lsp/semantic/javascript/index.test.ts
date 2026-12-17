@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import { javascriptLanguage, typescriptLanguage } from "@codemirror/lang-javascript";
-import { TreeFragment, type Tree } from "@lezer/common";
+import { Tree, TreeFragment } from "@lezer/common";
+import { svelteLanguage } from "@/editor/core/cm/svelte";
 import { semanticRanges } from "../index";
 import { decoratorRanges } from "./index";
 
@@ -247,6 +248,43 @@ describe("TypeScript kinds of type (#5619)", () => {
       Promise: "cm-sem-type cm-sem-builtin",
       Quiz: "cm-sem-type",
     });
+  });
+});
+
+describe("A script without a tree yet", () => {
+  it("is not taken for a module", () => {
+    const doc = Text.of(["const total = 1;"]);
+    const data = [0, 6, 5, tokenTypes.indexOf("variable"), 1 << tokenModifiers.indexOf("declaration")];
+    const classes = (tree?: Tree) =>
+      semanticRanges(doc, { data, tokenTypes, tokenModifiers }, false, "javascript", tree).map((r) => r.className);
+    expect(classes(Tree.empty)).toEqual(classes(javascriptLanguage.parser.parse(doc.toString())));
+  });
+});
+
+describe("Svelte components", () => {
+  it("marks what a Svelte component's scripts import or export, in its template too", () => {
+    const lines = [
+      '<script module lang="ts">export const size = 1;</script>',
+      "<script lang=\"ts\">import { page } from '$app/state'; const own = 1;</script>",
+      "{#if page.url}<b onclick={() => goto(size, own, history)}>x</b>{/if}",
+    ];
+    const doc = Text.of(lines);
+    const tokens: Array<[string, number, number]> = [
+      ["page", 1, 0b1000],
+      ["goto", 2, 0],
+      ["size", 1, 0b1000],
+      ["own", 1, 0b101000],
+      ["history", 1, 0b10000],
+    ];
+    const data = tokens.flatMap(([word, type, mods]) => [2, lines[2]!.indexOf(word), word.length, type, mods]);
+    const tree = svelteLanguage.parser.parse(doc.toString());
+    const found = semanticRanges(doc, { data, tokenTypes, tokenModifiers }, false, "svelte", tree);
+    expect(found.map((r) => `${doc.sliceString(r.from, r.to)}:${r.className}`)).toEqual([
+      "page:cm-sem-js-exported-variable",
+      "goto:cm-sem-function cm-sem-global-function",
+      "size:cm-sem-js-exported-variable",
+      "history:cm-sem-builtin",
+    ]);
   });
 });
 

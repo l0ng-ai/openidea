@@ -90,6 +90,10 @@ pub struct PluginNetSetting {
     pub pending: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
@@ -110,7 +114,14 @@ pub struct PluginInfo {
     pub source: PluginSource,
     /// Package directory.
     pub path: ide_core::IpcPath,
+    /// Effective enablement in the requesting window's project (or globally when no project is open).
     pub enabled: bool,
+    /// Global enablement, before any per-project override.
+    #[serde(default = "default_true")]
+    pub global_enabled: bool,
+    /// Explicit per-project override for the requesting window's project (`None` inherits `global_enabled`).
+    #[serde(default)]
+    pub project_override: Option<bool>,
     pub status: PluginStatus,
     pub error: Option<String>,
     pub has_code: bool,
@@ -267,7 +278,22 @@ pub enum PluginEvent {
     ContentTabReply { plugin_id: String, request_id: String, reply: ide_plugin::ContentTabReply },
     /// Open two texts in this window's diff viewer.
     #[serde(rename_all = "camelCase")]
-    OpenDiff { plugin_id: String, diff: ide_plugin::FileDiff, file_name: Option<String> },
+    OpenDiff {
+        plugin_id: String,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        /// The line the viewer scrolls to (`open-file-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenReviewDiff {
+        plugin_id: String,
+        session: String,
+        diff: ide_plugin::FileDiff,
+        path: String,
+        review: ide_plugin::DiffReview,
+    },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
     CommandsChanged,
@@ -306,10 +332,22 @@ pub enum PluginEvent {
     ExecuteCommand { request_id: String, id: String, arg: Option<String>, chain: Vec<String> },
     /// Cached document associations were disposed (reload, disable or failure).
     DocumentIndexesChanged,
+    /// The plugin's line markers may have changed in one file or throughout the project.
+    #[serde(rename_all = "camelCase")]
+    LineMarkersChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
     /// The routes `plugin_id` reports for the project `root` may have changed:
     /// ask `plugin_endpoints` again.
     #[serde(rename_all = "camelCase")]
     EndpointsChanged { plugin_id: String, root: ide_core::IpcPath },
+    /// The dynamic run configurations `plugin_id` exports for `root` changed:
+    /// reload `run_configs`.
+    #[serde(rename_all = "camelCase")]
+    RunConfigurationsChanged { plugin_id: String, root: ide_core::IpcPath },
     /// The marketplace offers newer versions of installed plugins (announced
     /// once per set of versions).
     UpdatesAvailable { updates: Vec<PluginUpdate> },
@@ -443,6 +481,71 @@ pub enum PluginEvent {
     /// `plugin_answer_clipboard(request_id, …)`. Closed like a prompt (`PromptClosed`).
     #[serde(rename_all = "camelCase")]
     ClipboardRequested { plugin_id: String, request_id: String },
+}
+
+impl PluginEvent {
+    /// The originating plugin for runtime events that should only reach windows where that
+    /// plugin is enabled. Returns `None` for host-wide or unscoped lifecycle events.
+    pub fn plugin_id(&self) -> Option<&str> {
+        match self {
+            Self::WindowRequest { plugin_id, .. }
+            | Self::ContentTabReply { plugin_id, .. }
+            | Self::OpenDiff { plugin_id, .. }
+            | Self::OpenReviewDiff { plugin_id, .. }
+            | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::DecorationsChanged { plugin_id, .. }
+            | Self::ConsoleRulesChanged { plugin_id, .. }
+            | Self::OpenDatabaseConsole { plugin_id, .. }
+            | Self::OpenDatabaseTable { plugin_id, .. }
+            | Self::ConsoleLinksChanged { plugin_id, .. }
+            | Self::OutputChanged { plugin_id, .. }
+            | Self::RevealOutput { plugin_id, .. }
+            | Self::EndpointsChanged { plugin_id, .. }
+            | Self::RunConfigurationsChanged { plugin_id, .. }
+            | Self::Notification { plugin_id, .. }
+            | Self::StatusItemChanged { plugin_id, .. }
+            | Self::WindowStatusItemChanged { plugin_id, .. }
+            | Self::ContextChanged { plugin_id, .. }
+            | Self::TaskStarted { plugin_id, .. }
+            | Self::TaskProgress { plugin_id, .. }
+            | Self::TaskEnded { plugin_id, .. }
+            | Self::WebsocketReady { plugin_id, .. }
+            | Self::ConsentRequested { plugin_id, .. }
+            | Self::ViewChanged { plugin_id, .. }
+            | Self::ProjectViewRefresh { plugin_id, .. }
+            | Self::ProjectViewSelect { plugin_id, .. }
+            | Self::ViewMessage { plugin_id, .. }
+            | Self::OpenTerminal { plugin_id, .. }
+            | Self::OpenLocation { plugin_id, .. }
+            | Self::OpenLogTab { plugin_id, .. }
+            | Self::OpenWebTab { plugin_id, .. }
+            | Self::UpdateWebTab { plugin_id, .. }
+            | Self::CloseWebTab { plugin_id, .. }
+            | Self::WebTabMessage { plugin_id, .. }
+            | Self::CopyToClipboard { plugin_id, .. }
+            | Self::OpenUrl { plugin_id, .. }
+            | Self::OpenProject { plugin_id, .. }
+            | Self::PromptRequested { plugin_id, .. }
+            | Self::PromptWaiting { plugin_id, .. }
+            | Self::RevealView { plugin_id, .. }
+            | Self::ViewBadgeChanged { plugin_id, .. }
+            | Self::OpenSettings { plugin_id, .. }
+            | Self::CommitRequested { plugin_id, .. }
+            | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
+            Self::RunTargetsChanged
+            | Self::CommandsChanged
+            | Self::OpenAgentTask { .. }
+            | Self::EditorOpen { .. }
+            | Self::EditorRanges { .. }
+            | Self::ExecuteCommand { .. }
+            | Self::DocumentIndexesChanged
+            | Self::UpdatesAvailable { .. }
+            | Self::SubscriptionsChanged
+            | Self::ThemeChanged { .. }
+            | Self::LanguagesChanged
+            | Self::PromptClosed { .. } => None,
+        }
+    }
 }
 
 /// What a plugin asks of a window's Commit view.

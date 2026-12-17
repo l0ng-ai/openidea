@@ -1,13 +1,15 @@
 /* Agent Automations editor tab, creation dialog, and status widgets (Islands style). */
 
 .editor {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   container-type: inline-size;
-  background: var(--bg-editor);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
@@ -18,6 +20,15 @@
   margin: 0 auto;
   padding: 0 28px;
   box-sizing: border-box;
+}
+
+.columnWide {
+  max-width: 1380px;
+}
+
+.columnSplit {
+  max-width: none;
+  padding: 0 20px;
 }
 
 .topChrome {
@@ -149,9 +160,18 @@
   min-width: 0;
 }
 
+.workspaceSplit {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .scrollBody {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -193,6 +213,51 @@
 .rowFocused {
   background: var(--bg-hover);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.scheduleRow {
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.rowTitleButton {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.rowTitleButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.rowSelected,
+.rowSelected:hover {
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-editor));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.rowChevron {
+  flex-shrink: 0;
+  color: var(--fg-faint);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.scheduleRow:hover .rowChevron,
+.scheduleRow:focus-within .rowChevron,
+.rowSelected .rowChevron {
+  opacity: 1;
+  color: var(--fg-muted);
 }
 
 .rowCenter {
@@ -249,9 +314,12 @@
 .rowPrompt {
   color: var(--fg-muted);
   font-size: var(--fs-small);
-  white-space: nowrap;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
 }
 
 .rowMeta {
@@ -284,6 +352,23 @@
   background: var(--accent);
   color: #fff;
   font-weight: 600;
+}
+
+.tagButton {
+  border: 0;
+  font: inherit;
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  transition: filter var(--dur-fast) var(--ease);
+}
+
+.tagButton:hover {
+  filter: brightness(1.08);
+}
+
+.tagButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .mono {
@@ -468,6 +553,18 @@
 }
 
 /* Unified prompt surface matching the HomeEditor composer frame. */
+.promptHeader,
+.promptActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.promptHeader .fieldLabel {
+  margin-right: auto;
+}
+
 .promptBox {
   display: flex;
   flex-direction: column;
@@ -483,9 +580,16 @@
     0 0 0 1px var(--focus-ring);
 }
 
+.promptContent {
+  min-height: 84px;
+  height: clamp(84px, 18vh, 144px);
+  overflow: hidden;
+  resize: vertical;
+}
+
 .promptTextarea {
   width: 100%;
-  min-height: 84px;
+  height: 100%;
   padding: 8px 10px 6px;
   border: 0;
   background: transparent;
@@ -493,7 +597,7 @@
   font-family: var(--font-ui, inherit);
   font-size: var(--fs-ui);
   line-height: 1.5;
-  resize: vertical;
+  resize: none;
   box-sizing: border-box;
 }
 
@@ -503,6 +607,23 @@
 
 .promptTextarea::placeholder {
   color: var(--fg-faint);
+}
+
+.promptPreview {
+  composes: markdown from "./Session.module.css";
+  height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: var(--space-2) 10px;
+  color: var(--fg-strong);
+}
+
+.promptPreview > :first-child {
+  margin-top: 0;
+}
+
+.promptPreview > :last-child {
+  margin-bottom: 0;
 }
 
 /* Standalone monospace textarea used in Import / Export markdown dialogs. */
@@ -810,6 +931,333 @@
 
 .settingsPage {
   max-width: 760px;
+}
+
+/* Click-to-inspect Automation Inspector (wide side panel + narrow full-width drill-in, always inside the tab). */
+.inspectorDrawer {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 380px;
+  max-width: 720px;
+  margin: var(--space-3) var(--space-3) var(--space-3) 0;
+  border-radius: var(--radius-popup-large, 10px);
+  border: 1px solid var(--border-popup);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  color: var(--fg);
+  overflow: hidden;
+  animation: inspectorSlideIn var(--dur-fast) var(--ease);
+}
+
+.inspectorFull {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-3);
+  border-radius: var(--radius-popup-large, 10px);
+  border: 1px solid var(--border-popup);
+  background: var(--bg-popup);
+  color: var(--fg);
+  overflow: hidden;
+  outline: none;
+}
+
+:global(:root[data-glass]) .inspectorDrawer,
+:global(:root[data-glass]) .inspectorFull {
+  background: var(--glass-popup-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+
+@keyframes inspectorSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inspectorDrawer {
+    animation: none;
+  }
+}
+
+.inspectorResizeHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 5px;
+  z-index: 2;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.inspectorResizeHandle:hover::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+.inspectorBackBtn {
+  flex-shrink: 0;
+  padding-inline: var(--space-1-5);
+  margin-right: var(--space-0-5);
+}
+
+.inspectorShell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--fg);
+  font-size: var(--fs-ui);
+}
+
+.inspectorHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-popup);
+  background: var(--bg-popup);
+}
+
+.inspectorHeader .tag {
+  box-shadow: inset 0 0 0 1px var(--border-popup);
+}
+
+.inspectorTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.inspectorTitle {
+  margin: 0;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspectorHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.inspectorStepper {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding-right: var(--space-1);
+  border-right: 1px solid var(--border-popup);
+}
+
+.inspectorTabs {
+  flex: none;
+  padding: var(--space-1-5) var(--space-3);
+  border-bottom: 1px solid var(--border-popup);
+}
+
+.inspectorBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.inspectorOverview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.inspectorOverridePrompt {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inspectorSpecGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1-5) var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border-popup);
+}
+
+.inspectorSpecItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.inspectorSpecWide {
+  grid-column: 1 / -1;
+}
+
+.inspectorSpecLabel {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.inspectorSpecValue {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  color: var(--fg-strong);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.inspectorSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.inspectorSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.inspectorSectionTitle {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
+.inspectorSectionActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.inspectorPromptSurface {
+  border-radius: var(--radius-control);
+  background: var(--bg-editor);
+  box-shadow: inset 0 0 0 1px var(--border-popup);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+.inspectorPromptBody {
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.inspectorRawPrompt {
+  margin: 0;
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inspectorEmptyHint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.inspectorRuns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.inspectorRuns .listFrame {
+  border-color: var(--border-popup);
+}
+
+.inspectorRunsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.inspectorRunsEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+}
+
+.inspectorFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-popup);
+  background: var(--bg-popup);
+}
+
+.inspectorFooterMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.inspectorFooterActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+@container (max-width: 440px) {
+  .inspectorSpecGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .alignedForm button[aria-haspopup="listbox"] {

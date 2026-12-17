@@ -1,3 +1,4 @@
+import type { EditorState } from "@codemirror/state";
 import { createContext, useContext, useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
@@ -8,6 +9,8 @@ export interface EditorInput {
   kind: string; // "file" for text documents
   /** Stable key; tabs with equal keys are the same tab. */
   key: string;
+  /** A temporary input whose owner goes away on close cannot be reopened from tab history. */
+  skipReopen?: boolean;
   path?: string;
   data?: unknown;
 }
@@ -85,6 +88,8 @@ export interface EditorKindContribution {
    * async; both the close confirmation and the eviction await the answer.
    */
   isBusy?(input: EditorInput): boolean | Promise<boolean>;
+  /** Use the editor's own confirmation when closing a busy input would discard work rather than end a process. */
+  confirmBusyClose?(input: EditorInput): Promise<boolean>;
   /**
    * The editor owns a document with unsaved state (a notebook): it takes part in
    * the dirty mark, Save All, autosave and the close prompts. Tabs with equal
@@ -166,6 +171,26 @@ const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
+
+// Split panes can share the same input, while each tab has its own view state.
+const viewTitles = new Map<string, { input: EditorInput; title: string }>();
+
+export function editorTabViewTitle(tabId: string, input: EditorInput): string | undefined {
+  const entry = viewTitles.get(tabId);
+  return entry?.input === input ? entry.title : undefined;
+}
+
+/** Override this tab's label while its current view supplies a title. */
+export function registerEditorTabViewTitle(tabId: string, input: EditorInput, title: string) {
+  const entry = { input, title };
+  viewTitles.set(tabId, entry);
+  notifyTabTitlesChanged();
+  return () => {
+    if (viewTitles.get(tabId) !== entry) return;
+    viewTitles.delete(tabId);
+    notifyTabTitlesChanged();
+  };
+}
 
 // ---------------------------------------------------------------------------
 // File editors: `openFile` asks providers whether a path opens in another
@@ -441,11 +466,16 @@ export interface EditorDropTarget {
   zone: EditorDropEdge | "center";
   index?: number;
   pinned?: boolean;
+  /** Client coordinates of the drop site, when the drop site knows them (insertion positions). */
+  x?: number;
+  y?: number;
 }
 
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** Restore a selection after a move only if the reopened text still matches this snapshot. */
+  selectionDoc?: EditorState["doc"];
   /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
   scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
@@ -509,6 +539,8 @@ export interface EditorService {
   openUntitled?(options?: OpenOptions): Promise<void>;
   /** Path of the focused text editor, if any. */
   activePath(): string | null;
+  /** Most recently active text tab in this window, while still open. */
+  lastTextEditor?(): { path: string; state: EditorState } | null;
   /** Doc id + cursor of the focused text editor. */
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
@@ -604,6 +636,10 @@ export interface EditorDropHandler {
   accepts(type: string, data?: DragData): boolean;
   /** Whether dropping near an editor pane's edge splits off a new group on that side. */
   allowSplit?: boolean;
+  /** Hover feedback: the drag moves over an accepting drop site; show where the drop lands. */
+  over?(data: DragData, target: EditorDropTarget): void;
+  /** The pointer left the accepting drop site: hide any hover feedback. */
+  leave?(): void;
   drop(data: DragData, target?: EditorDropTarget): void;
 }
 
@@ -626,6 +662,16 @@ export function acceptsEditorDrop(type: string, data?: DragData): boolean {
 /** Whether the handler taking this drag supports edge-split drop zones. */
 export function editorDropAllowsSplit(type: string, data?: DragData): boolean {
   return !!editorDropHandlers.find((h) => h.accepts(type, data))?.allowSplit;
+}
+
+/** Tells the handler taking this drag that the pointer hovers its drop site, with the drop's target. */
+export function overEditorDrop(data: DragData, target: EditorDropTarget): void {
+  editorDropHandlers.find((h) => h.accepts(data.type, data))?.over?.(data, target);
+}
+
+/** Tells every handler the pointer left their drop site; hides their hover feedback. */
+export function leaveEditorDrop(): void {
+  for (const h of editorDropHandlers) h.leave?.();
 }
 
 /** Hands a drag dropped on the editor to its registered handler, if any. */

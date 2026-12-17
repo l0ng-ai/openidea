@@ -56,7 +56,7 @@ import {
   versionAtLeast,
   type Values,
 } from "./newProjectTemplate";
-import { defaultProjectDirectory, openProjectInWindow } from "./windows";
+import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
 
 const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
@@ -79,7 +79,7 @@ export function openCreatedProject(dir: string) {
   void getCurrentWebviewWindow()
     .setFocus()
     .catch(() => {});
-  return openProjectInWindow(dir, useProject.getState().project !== null);
+  return openProjectWithPolicy(dir);
 }
 
 export function NewProjectOverlay() {
@@ -572,7 +572,7 @@ export function NewProjectDialog({
         return;
       }
       onClose();
-      await openProjectInWindow(dir, useProject.getState().project !== null);
+      await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
       else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
@@ -634,7 +634,19 @@ export function NewProjectDialog({
                     : setSelected(g.id)
                 }
               >
-                {g.id === XCODE_ENTRY ? <XcodeIcon /> : <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />}
+                {g.id === XCODE_ENTRY ? (
+                  <XcodeIcon />
+                ) : g.iconSvg ? (
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(g.iconSvg)}`}
+                    width={16}
+                    height={16}
+                    alt=""
+                    className={styles.appIcon}
+                  />
+                ) : (
+                  <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                )}
                 <span>{tx(g.name)}</span>
               </button>
             ))}

@@ -123,6 +123,36 @@ fn output_streams_and_exit_code() {
 }
 
 #[test]
+fn dotnet_executable_profile_runs_a_host_with_spaces_from_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = harness();
+    let root = h.root.path();
+    for dir in ["Properties", "tool bin", "work"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("Game.csproj"), r#"<Project Sdk="Microsoft.NET.Sdk"/>"#).unwrap();
+    std::fs::write(
+        root.join("Properties/launchSettings.json"),
+        r#"{"profiles":{"Editor":{"commandName":"Executable","executablePath":"Host App","workingDirectory":"work","environmentVariables":{"PATH":"../tool bin","MODE":"editor"}}}}"#,
+    )
+    .unwrap();
+    let host = root.join("tool bin/Host App");
+    std::fs::write(&host, "#!/bin/sh\nprintf '%s\\n' \"$MODE\" \"$#\"\npwd\n").unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = ide_run::detect(root).into_iter().find(|c| c.name == "Game: Editor").unwrap();
+    config.extras.include_system_env = false;
+    let mut launch = ide_run::dotnet::resolve(root, config).unwrap();
+    launch.command = launch.extras.params["profileExecutable"].clone();
+    launch.args.clear();
+
+    let (id, chunks) = start(&h, &launch);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0), "{}", text(&chunks, stderr));
+    let work = dunce::canonicalize(root.join("work")).unwrap();
+    assert_eq!(text(&chunks, stdout), format!("editor\n0\n{}\n", work.display()));
+}
+
+#[test]
 fn a_display_override_is_the_echoed_command_line() {
     let h = harness();
     let mut config = cfg("t:display", "/bin/sh", &["-c", "set -e\necho built\necho launched", "xcode-run"]);

@@ -355,6 +355,10 @@ mod imp {
         wit::editor::document_at(p, path).map(|d| Document { version: d.version, text: d.text }).map_err(error)
     }
 
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_line_markers(p, path).map_err(error)
+    }
+
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -1284,6 +1288,47 @@ mod imp {
             })
             .map_err(error)
     }
+    pub fn set_project_structure(project: &ProjectRes, structure: &ProjectStructure) -> Result<(), Error> {
+        use wit::project_structure as ps;
+        let structure = ps::Structure {
+            source_roots: structure.source_roots.clone(),
+            test_roots: structure.test_roots.clone(),
+            resource_roots: structure.resource_roots.clone(),
+            test_resource_roots: structure.test_resource_roots.clone(),
+            excluded: structure.excluded.clone(),
+            libraries: structure
+                .libraries
+                .iter()
+                .map(|l| ps::Library {
+                    name: l.name.clone(),
+                    classes: l.classes.clone(),
+                    sources: l.sources.clone(),
+                    javadocs: l.javadocs.clone(),
+                    scope: l.scope.clone(),
+                })
+                .collect(),
+            modules: structure
+                .modules
+                .iter()
+                .map(|m| ps::ModuleSettings {
+                    path: m.path.clone(),
+                    jdk: m.jdk.clone(),
+                    language_level: m.language_level.clone(),
+                    dependencies: m
+                        .dependencies
+                        .iter()
+                        .map(|d| ps::ModuleDependency {
+                            kind: d.kind.clone(),
+                            target: d.target.clone(),
+                            scope: d.scope.clone(),
+                            exported: d.exported,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        wit::project_structure::set(project, &structure).map_err(error)
+    }
     pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
         wit::build::artifacts(project)
@@ -1471,6 +1516,9 @@ mod imp {
     pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
         wit::run::open_edit_configurations(config_id).map_err(error)
     }
+    pub fn refresh_run_configurations(project: Option<&ProjectRes>) -> Result<(), Error> {
+        wit::run::refresh_configurations(project).map_err(error)
+    }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &super::Command) -> Result<String, Error> {
         wit::views::open_terminal_session(
             key,
@@ -1497,11 +1545,64 @@ mod imp {
     pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {
         wit::views::reply_content_tab(request, &content_tab_reply_to(reply)).map_err(error)
     }
+    fn review_to(review: &crate::DiffReview) -> wit::views::DiffReview {
+        wit::views::DiffReview {
+            can_comment: review.can_comment,
+            threads: review
+                .threads
+                .iter()
+                .map(|t| wit::views::ReviewThread {
+                    id: t.id.clone(),
+                    start: t.start,
+                    end: t.end,
+                    side: match t.side {
+                        crate::ReviewSide::Left => wit::views::ReviewSide::Left,
+                        crate::ReviewSide::Right => wit::views::ReviewSide::Right,
+                    },
+                    resolved: t.resolved,
+                    can_reply: t.can_reply,
+                    can_resolve: t.can_resolve,
+                    comments: t
+                        .comments
+                        .iter()
+                        .map(|c| wit::views::ReviewComment {
+                            author: c.author.clone(),
+                            body: c.body.clone(),
+                            date: c.date.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+    pub fn open_review_diff(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+    ) -> Result<(), Error> {
+        wit::views::open_review_diff(&file_diff_to(diff), key, path, &review_to(review)).map_err(error)
+    }
+    pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
+        wit::views::reply_diff_review(request, reply.map(review_to).as_ref().map_err(|s| *s)).map_err(error)
+    }
     pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
         wit::views::open_diff(&content_diff_to(diff), file_name).map_err(error)
     }
     pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
         wit::views::open_file_diff(&file_diff_to(diff), file_name).map_err(error)
+    }
+    pub fn open_file_diff_at(
+        diff: &crate::FileDiff,
+        file_name: Option<&str>,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        let side = match side {
+            crate::ReviewSide::Left => wit::views::ReviewSide::Left,
+            crate::ReviewSide::Right => wit::views::ReviewSide::Right,
+        };
+        wit::views::open_file_diff_at(&file_diff_to(diff), file_name, line, side).map_err(error)
     }
 
     fn revision_comparison_to(comparison: &RevisionComparison) -> wit::views::RevisionComparison {
@@ -1583,6 +1684,16 @@ mod imp {
             badge_tooltip: patch.badge_tooltip.clone(),
         };
         wit::views::update_web_tab(tab_id, key, &patch).map_err(error)
+    }
+
+    pub fn set_web_tab_badge(
+        tab_id: &str,
+        key: &str,
+        tone: crate::views::TabBadge,
+        text: Option<&str>,
+        tooltip: Option<&str>,
+    ) -> Result<(), Error> {
+        wit::views::set_web_tab_badge(tab_id, key, tab_badge_to(tone), text, tooltip).map_err(error)
     }
 
     pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
@@ -1908,6 +2019,16 @@ impl Project {
         imp::build_sdks(&self.inner, kind)
     }
 
+    /// Replaces the Project Structure this plugin contributes to this project and applies it
+    /// without a reopen (API 1.24): roots, excluded folders, libraries and module JDKs, merged
+    /// under the user's own and never written to `.openidea/settings.toml`. An empty
+    /// [`ProjectStructure`] clears it; it also goes when the plugin is disabled or uninstalled.
+    /// A folder outside the project, a duplicate library, an unknown scope or JDK is
+    /// [`Error::Invalid`]. Requires `project.structure` and a trusted project.
+    pub fn set_structure(&self, structure: &ProjectStructure) -> Result<(), Error> {
+        imp::set_project_structure(&self.inner, structure)
+    }
+
     /// Project Structure › Artifacts definitions of this project (API 1.21).
     /// Requires `build.read` and a trusted project.
     pub fn artifacts(&self) -> Result<Vec<ArtifactInfo>, Error> {
@@ -1983,6 +2104,12 @@ impl Project {
     /// background events and requires `project.read` plus `editor.read`.
     pub fn document(&self, path: &str) -> Result<Document, Error> {
         imp::project_document(&self.inner, path)
+    }
+
+    /// Refresh line markers for one project-relative path or every file of a
+    /// declared language in this trusted project. Works from timers too (API 1.24).
+    pub fn refresh_line_markers(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_line_markers(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
@@ -3076,6 +3203,15 @@ pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String,
 pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
     imp::open_edit_configurations(config_id)
 }
+/// Asks the IDE to asynchronously re-list this plugin's dynamic run configurations (API 1.24).
+///
+/// Pass `Some(&project)` to target a specific project, or `None` to refresh the invoking
+/// window's trusted project (or all matching open trusted projects when called without a window).
+/// Because refreshes are asynchronous, newly added configurations are not immediately visible to
+/// `start_run` within the same plugin invocation.
+pub fn refresh_run_configurations(project: Option<&Project>) -> Result<(), Error> {
+    imp::refresh_run_configurations(project.map(|p| &p.inner))
+}
 /// Opens/reuses a keyed, approved terminal with append-only environment variables.
 pub fn open_terminal_session(key: &str, title: &str, cmd: &Command) -> Result<String, Error> {
     imp::open_terminal_session(key, title, cmd)
@@ -3102,6 +3238,20 @@ pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
 pub fn update_web_tab(tab_id: &str, key: &str, patch: &crate::views::WebTabPatch) -> Result<(), Error> {
     imp::update_web_tab(tab_id, key, patch)
 }
+/// Sets or clears a web tab's trailing badge with optional short pill text/count (API 1.24).
+///
+/// Pass [`crate::views::TabBadge::None`] (or `text = Some("0")`) to clear; pass `text = None`
+/// or `Some("")` for a status dot in `tone`; pass up to 4 non-control characters (digits > 99
+/// display as `"99+"`) for a compact pill in `tone`.
+pub fn set_web_tab_badge(
+    tab_id: &str,
+    key: &str,
+    tone: crate::views::TabBadge,
+    text: Option<&str>,
+    tooltip: Option<&str>,
+) -> Result<(), Error> {
+    imp::set_web_tab_badge(tab_id, key, tone, text, tooltip)
+}
 /// Closes an open plugin web tab by key in the invoking window (API 1.23).
 pub fn close_web_tab(tab_id: &str, key: &str) -> Result<(), Error> {
     imp::close_web_tab(tab_id, key)
@@ -3114,6 +3264,23 @@ pub fn post_tab_message(tab_id: &str, key: &str, message: &str) -> Result<(), Er
 pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {
     imp::reply_content_tab(request, reply)
 }
+/// API 1.24: open an immutable file comparison with inline discussions. Use a key
+/// that identifies the review revision. The path is display data, never read from disk.
+pub fn open_review_diff(
+    diff: &crate::FileDiff,
+    key: &str,
+    path: &str,
+    review: &crate::DiffReview,
+) -> Result<(), Error> {
+    imp::open_review_diff(diff, key, path, review)
+}
+
+/// Answer [Event::diff_review_action](crate::Event::diff_review_action) once, with the
+/// complete new snapshot or a user-facing error that leaves the draft editable.
+pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
+    imp::reply_diff_review(request, reply)
+}
+
 /// API 1.7: opens two texts in the invoking window's diff viewer; `file_name` picks the
 /// syntax highlighting.
 pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
@@ -3123,6 +3290,16 @@ pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(
 /// diff viewer shows the other side alone. Both sides `None` is `Error::Invalid`.
 pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
     imp::open_file_diff(diff, file_name)
+}
+/// API 1.24: [`open_file_diff`] with the viewer scrolled to zero-based `line` of `side`, as a
+/// review plugin does for a comment on that line. A line past the end shows that side's last line.
+pub fn open_file_diff_at(
+    diff: &crate::FileDiff,
+    file_name: Option<&str>,
+    line: u32,
+    side: crate::ReviewSide,
+) -> Result<(), Error> {
+    imp::open_file_diff_at(diff, file_name, line, side)
 }
 
 /// Opens the IDE's comparison of two full commit IDs (API 1.21): a tab of the Compare tool

@@ -16,6 +16,18 @@ pub const KEEP_RUNS: usize = 10;
 pub async fn coverage_prepare(host: &Host, window: &str, config: RunConfig) -> IdeResult<CoveragePrepared> {
     host.require_trust(window)?;
     let project = host.project(window)?;
+    let mut config = config;
+    if ide_coverage::is_php_test(&config) {
+        let settings = project.settings.effective();
+        let target = config.extras.target.as_deref().or_else(|| ide_sdk::apply::run_target(&config, &settings));
+        if target.is_some_and(|id| !id.is_empty()) {
+            return Ok(CoveragePrepared::Unsupported {
+                reason: "PHP test coverage requires a local run target.".into(),
+            });
+        }
+        // Keep the report on this machine even if the default target changes before launch.
+        config.extras.target = Some(String::new());
+    }
     let (root, cache) = (project.root.clone(), project.cache_dir.join("coverage"));
     blocking(move || {
         let out = ide_run::wrap::new_output_dir(&cache, KEEP_RUNS)?;
@@ -62,3 +74,51 @@ pub async fn coverage_import(host: &Host, window: &str, path: IpcPath) -> IdeRes
 }
 
 ide_command::domain!(coverage: coverage_collect, coverage_import, coverage_prepare);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_workspace::SettingsScope;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn php_coverage_only_runs_on_the_local_machine() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("phpunit.xml"), "<phpunit/>").unwrap();
+        let host = Host::new(crate::HostConfig::for_test(temp.path()));
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        let mut config = ide_run::detect(&root).into_iter().find(|c| c.kind == "phpunit").unwrap();
+        for (default, php, target, local) in [
+            ("", "", None, true),
+            ("", "", Some("unknown"), false),
+            ("ssh", "", None, false),
+            ("ssh", "local", None, true),
+            ("", "docker", None, false),
+            ("", "docker", Some(""), true),
+            ("", "local", Some("ssh"), false),
+        ] {
+            project.settings.set(SettingsScope::Project, "run.defaultTarget", default.into()).unwrap();
+            project.settings.set(SettingsScope::Project, "languages.php.runTarget", php.into()).unwrap();
+            config.extras.target = target.map(str::to_owned);
+            let plan = coverage_prepare(&host, "main", config.clone()).await.unwrap();
+            if local {
+                assert!(
+                    matches!(plan, CoveragePrepared::Ready { launch, .. } if launch.extras.target.as_deref() == Some(""))
+                );
+            } else {
+                assert!(matches!(plan, CoveragePrepared::Unsupported { reason } if reason.contains("local")));
+            }
+        }
+
+        project.settings.set(SettingsScope::Project, "run.defaultTarget", "ssh".into()).unwrap();
+        project.settings.set(SettingsScope::Project, "languages.php.runTarget", "".into()).unwrap();
+        config.extras.target = None;
+        config.command = "composer".into();
+        config.args = vec!["test".into()];
+        let plan = coverage_prepare(&host, "main", config).await.unwrap();
+        assert!(matches!(plan, CoveragePrepared::Unsupported { reason } if reason.contains("No coverage runner")));
+    }
+}

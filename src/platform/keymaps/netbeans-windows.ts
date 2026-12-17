@@ -82,6 +82,7 @@ export const netbeansWindows: Record<string, string[]> = {
   "navigate.gotoBookmark3": [],
   "code.expressionTypeInfo": [],
   "vcs.shelveSilently": [],
+  "navigate.methodHierarchy": [],
   "code.quickDefinition": [],
   "editor.increaseFontSizeAll": [],
   "editor.decreaseFontSizeAll": [],

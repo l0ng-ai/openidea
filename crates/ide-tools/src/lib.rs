@@ -22,6 +22,7 @@ pub mod formatter;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;
+mod pending;
 pub mod platform;
 #[cfg(any(windows, test))]
 pub mod portable_update;
@@ -487,6 +488,8 @@ fn npm_plugin_version(root: &Path, spec: &ToolSpec) -> Option<(String, bool)> {
 }
 
 type BeforeReplace = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+/// Looks up a command the search path doesn't have (see [`Tools::with_locator`]).
+type Locator = std::sync::Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// Installer and detector over one tools directory.
 #[derive(Clone)]
@@ -512,6 +515,8 @@ pub struct Tools {
     downloads: ToolDownloadSettings,
     /// Runs just before an install replaces a tool's folder (see [`Self::with_before_replace`]).
     before_replace: Option<BeforeReplace>,
+    /// Finds commands the way their users do when they are not on the search path.
+    locator: Option<Locator>,
 }
 
 impl Tools {
@@ -539,6 +544,7 @@ impl Tools {
             vue_version: None,
             downloads: ToolDownloadSettings::default(),
             before_replace: None,
+            locator: None,
         }
     }
 
@@ -586,6 +592,21 @@ impl Tools {
     pub fn with_found_paths(mut self, found: BTreeMap<String, PathBuf>) -> Self {
         self.found = found;
         self
+    }
+
+    /// Reports what `locator` finds for a command missing from the search path as on the PATH, as
+    /// the command's users find it (lldb-dap through Xcode's `xcrun`). It runs while the tools are
+    /// listed, off the caller's thread.
+    pub fn with_locator(mut self, locator: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
+        self.locator = Some(std::sync::Arc::new(locator));
+        self
+    }
+
+    /// [`Self::which`], then the executables found outside the search path.
+    fn which_or_found(&self, cmd: &str) -> Option<PathBuf> {
+        self.which(cmd)
+            .or_else(|| self.found.get(cmd).cloned())
+            .or_else(|| self.locator.as_ref().and_then(|locate| locate(cmd)))
     }
 
     /// Runs per-project installs (see [`registry::Method::GemActive`]) in `dir`.
@@ -860,7 +881,7 @@ impl Tools {
         let Some(spec) = spec else {
             let u = usage?;
             let command = u.command.clone()?;
-            let path = self.which(&command).or_else(|| self.found.get(&command).cloned());
+            let path = self.which_or_found(&command);
             return Some(ToolInfo {
                 name: name.to_string(),
                 display_name: name.to_string(),
@@ -1019,7 +1040,7 @@ impl Tools {
                     _ => (ToolStatus::Missing, None, None),
                 }
             }
-            _ => match self.which(main).or_else(|| self.found.get(main).cloned()) {
+            _ => match self.which_or_found(main) {
                 Some(path) => {
                     let version = self.query_version(spec, &path);
                     (ToolStatus::OnPath, Some(path), version)
@@ -1103,6 +1124,14 @@ impl Tools {
             Ok(slot) => slot,
             Err(slot) => return join_install(&slot, cancel, emit),
         };
+        let _guard = match self.update_guard(name) {
+            Ok(guard) => guard,
+            Err(error) => {
+                release_install_slot(&install_key, &slot);
+                slot.finish(Err(error.clone()));
+                return Err(error);
+            }
+        };
         // The install uses the slot's token: every caller's cancel reaches it.
         let cancel = &slot.cancel;
         // Fan the events out to joined callers as well as this request's emit.
@@ -1111,9 +1140,11 @@ impl Tools {
             slot.broadcast(e);
         };
         let emit = &fan as Emit;
+        let method = self.install_method(spec);
+        // An update downloaded ahead (Settings › Updates) is installed from what was downloaded.
+        let downloaded = self.downloaded_update(spec, method);
         let result = (|| {
             std::fs::create_dir_all(&self.root)?;
-            let method = self.install_method(spec);
             emit(InstallEvent::Line {
                 text: format!("Installing {} via {}…", spec.display, self.method_label(method)),
             });
@@ -1151,9 +1182,10 @@ impl Tools {
                 Method::PipVenv { package } => self.install_venv(spec, package, cancel, emit)?,
                 Method::PipUser { package, .. } => self.install_pip_user(package, cancel, emit)?,
                 Method::PipTarget { package, .. } => self.install_pip_target(spec, package, cancel, emit)?,
-                Method::Release { source, assets, locate } => {
-                    self.install_release(spec, source, assets, locate, cancel, emit)?
-                }
+                Method::Release { source, assets, locate } => match &downloaded {
+                    Some(update) => self.install_downloaded_release(spec, update, locate, cancel, emit)?,
+                    None => self.install_release(spec, source, assets, locate, cancel, emit)?,
+                },
             }
             let info = self.info(name, langs)?;
             if info.status == ToolStatus::Missing {
@@ -1168,6 +1200,12 @@ impl Tools {
             });
             Ok(info)
         })();
+        // Installed now, or failed from it: a failing download is not tried again at every start.
+        // Cancelling keeps it for the next start.
+        let failed = result.as_ref().is_err_and(|e| e.kind != ErrorKind::Cancelled);
+        if result.is_ok() || (failed && downloaded.is_some()) {
+            self.drop_downloaded_update(name);
+        }
         release_install_slot(&install_key, &slot);
         slot.finish(result.clone());
         result
@@ -1331,7 +1369,14 @@ impl Tools {
         let dotnet = self.which("dotnet").expect("checked");
         let version = self.dotnet_tool_version(spec, options, langs, &dotnet, cancel, emit)?;
         let mut c = self.command(&dotnet);
-        c.args(["tool", "install", package, "--tool-path"]).arg(&tool).args(["--verbosity", "normal"]);
+        c.args(["tool", "install", package, "--tool-path"]).arg(&tool);
+        // Machines with only an offline source (Visual Studio's NuGetPackages) have no nuget.org.
+        // It is added next to the configured sources, and a machine that can't reach it still
+        // installs from them; "configured registries only" leaves the sources alone.
+        if !self.downloads.configured_registries_only {
+            c.args(["--add-source", dotnet::NUGET_ORG_SOURCE, "--ignore-failed-sources"]);
+        }
+        c.args(["--verbosity", "normal"]);
         match &version {
             Some(version) => {
                 c.args(["--version", version]);
@@ -1740,6 +1785,21 @@ impl Tools {
         emit: Emit,
     ) -> IdeResult<()> {
         let archive = fetch_verified(&self.downloads, http, dl, staging, cancel, emit)?;
+        self.unpack_release(spec, dl, &archive, locate, staging, cancel, emit)
+    }
+
+    /// Puts the release `archive` (downloaded into `staging`) in place of the installed tool.
+    #[allow(clippy::too_many_arguments)]
+    fn unpack_release(
+        &self,
+        spec: &ToolSpec,
+        dl: &sources::Download,
+        archive: &Path,
+        locate: &[&str],
+        staging: &Path,
+        cancel: &CancellationToken,
+        emit: Emit,
+    ) -> IdeResult<()> {
         emit(InstallEvent::Line { text: "Extracting…".into() });
         let pkg = staging.join("pkg");
         let kind = archive::ArchiveKind::from_name(&dl.name);
@@ -1749,9 +1809,9 @@ impl Tools {
         let exe_name = if phar { format!("{main}.phar") } else { self.platform.exe(main) };
         match kind {
             archive::ArchiveKind::Gz | archive::ArchiveKind::Raw => {
-                archive::extract(&archive, kind, &pkg.join("bin"), &exe_name, cancel)?
+                archive::extract(archive, kind, &pkg.join("bin"), &exe_name, cancel)?
             }
-            _ => archive::extract(&archive, kind, &pkg, &exe_name, cancel)?,
+            _ => archive::extract(archive, kind, &pkg, &exe_name, cancel)?,
         }
         let names: Vec<String> = locate
             .iter()
@@ -1816,27 +1876,34 @@ impl Tools {
                 Some((spec, method, self.installed_version(spec, method)?))
             })
             .collect();
-        let updates = std::thread::scope(|scope| {
+        let lookups: Vec<IdeResult<Option<ToolUpdate>>> = std::thread::scope(|scope| {
             let lookups: Vec<_> = installed
                 .iter()
                 .map(|(spec, method, current)| {
                     scope.spawn(move || match self.for_method(*method).latest_version(*method, cancel) {
                         Ok(Some(latest)) if ide_core::updates::is_newer(&latest, current) => {
-                            Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest })
+                            Ok(Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest }))
                         }
-                        Ok(_) => None,
+                        Ok(_) => Ok(None),
                         Err(e) => {
                             tracing::info!("update check for {}: {}", spec.name, e.message);
-                            None
+                            Err(e)
                         }
                     })
                 })
                 .collect();
-            lookups.into_iter().filter_map(|lookup| lookup.join().ok().flatten()).collect()
+            lookups.into_iter().filter_map(|lookup| lookup.join().ok()).collect()
         });
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        // Not one lookup answered (offline): a failure, so the caller looks again later instead
+        // of taking "no updates" for the day.
+        if !lookups.is_empty() && lookups.iter().all(Result::is_err) {
+            let reason = lookups.into_iter().find_map(Result::err).map(|e| e.message).unwrap_or_default();
+            return Err(IdeError::unavailable(format!("no update source could be reached ({reason})")));
+        }
+        let updates = lookups.into_iter().filter_map(|lookup| lookup.ok().flatten()).collect();
         Ok(updates)
     }
 
@@ -1905,7 +1972,7 @@ impl Tools {
         if INSTALLING.lock().as_ref().is_some_and(|m| m.contains_key(&install_key)) {
             return Err(IdeError::new(ErrorKind::AlreadyExists, format!("{name} is already being installed")));
         }
-        let _guard = InstallGuard::acquire(&format!("uninstall-{install_key}"))?;
+        let _guard = self.update_guard(name)?;
         let cancel = CancellationToken::new();
         let quiet = |_: InstallEvent| {};
         match self.install_method(spec) {
@@ -1935,6 +2002,7 @@ impl Tools {
             }
             Method::Npm { packages } => {
                 if self.root.join("node_modules").exists() {
+                    let _npm = InstallGuard::acquire(&format!("npm-{}", self.root.display()))?;
                     // Shared dependencies (`typescript`) stay while another installed tool needs them.
                     let packages: Vec<&str> = packages
                         .iter()

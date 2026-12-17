@@ -4,22 +4,11 @@
  * shows its full text on the right instead; Enter / double-click / F4 opens
  * its source (as IDEA: selection shows, navigation jumps).
  */
-import { PopupDocument } from "@/ui/popupDocument";
+import { OutputConsole } from "@/ui/OutputConsole";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
-import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
-import { hasPrimaryModifier } from "@/platform/keymap";
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import clsx from "clsx";
+import { useShallow } from "zustand/react/shallow";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
   EmptyState,
@@ -52,7 +41,6 @@ import { findOutputLinks, type OutputLink } from "@/features/run/links";
 import { openTarget, openUrl } from "@/features/run/navigate";
 import { navigateToMessage, rerunBuild, selectBuildNode, useBuildRun } from "./store";
 import styles from "./Build.module.css";
-import { WidestColumns } from "@/platform/consoleColumns";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { tx } from "@/platform/i18n";
 
@@ -89,7 +77,17 @@ export function BuildHeaderActions() {
 }
 
 function BuildTree() {
-  const { title, status, message, messages, durationMs, selected } = useBuildRun();
+  // Not the console `lines`: a build streams them on every output chunk.
+  const { title, status, message, messages, durationMs, selected } = useBuildRun(
+    useShallow(({ title, status, message, messages, durationMs, selected }) => ({
+      title,
+      status,
+      message,
+      messages,
+      durationMs,
+      selected,
+    })),
+  );
   const root = useProject((s) => s.project?.root ?? "");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tree = useRef<TreeHandle>(null);
@@ -265,108 +263,16 @@ function ConsoleLineText({ line, root }: { line: ConsoleLine; root: string }) {
   return <>{out}</>;
 }
 
-function BuildConsole({ rowHeight }: { rowHeight: number }) {
+function BuildConsole() {
   const root = useProject((s) => s.project?.root ?? "/");
   const lines = useBuildRun((s) => s.lines);
-  const ref = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  // A detached tool window moves the mounted output into its own document.
-  const ownerDoc = useContext(PopupDocument) ?? document;
-  const stick = useRef(true);
-  const [widest] = useState(() => new WidestColumns());
-  const columns = useMemo(() => widest.measure(lines), [widest, lines]);
-  const virtualizer = useConsoleVirtualizer({
-    following: () => stick.current,
-    count: lines.length,
-    getScrollElement: () => ref.current,
-    estimateSize: () => rowHeight,
-    overscan: 20,
-  });
-  useLayoutEffect(() => {
-    virtualizer.measure();
-  }, [rowHeight, virtualizer]);
-  useEffect(() => {
-    if (stick.current && lines.length) virtualizer.scrollToIndex(lines.length - 1, { align: "end" });
-  }, [lines.length, rowHeight, virtualizer]);
-
-  /** Rows are virtualized, so "everything" is a selection of the container, not of the mounted rows. */
-  const selectAll = () => {
-    const inner = innerRef.current;
-    if (inner) inner.ownerDocument.getSelection()?.selectAllChildren(inner);
-  };
-  const allSelected = () => {
-    const inner = innerRef.current;
-    const s = inner?.ownerDocument.getSelection();
-    return (
-      !!inner &&
-      !!s &&
-      !s.isCollapsed &&
-      s.anchorNode === inner &&
-      s.focusNode === inner &&
-      s.anchorOffset === 0 &&
-      s.focusOffset === inner.childNodes.length
-    );
-  };
-  const allText = () => lines.map((l) => l.text).join("\n");
-  // macOS routes Cmd+A through the native Edit menu (no keydown reaches the webview); Select All
-  // asks the body with `selectstart` first, so with the output focused, select the output instead.
-  useEffect(() => {
-    const onSelectStart = (e: Event) => {
-      const el = ref.current;
-      if (e.target !== ownerDoc.body || !el || !el.contains(ownerDoc.activeElement)) return;
-      e.preventDefault();
-      const inner = innerRef.current;
-      if (inner) ownerDoc.getSelection()?.selectAllChildren(inner);
-    };
-    ownerDoc.addEventListener("selectstart", onSelectStart, true);
-    return () => ownerDoc.removeEventListener("selectstart", onSelectStart, true);
-  }, [ownerDoc]);
-
   return (
-    <div
-      ref={ref}
-      className={styles.console}
-      tabIndex={0}
-      role="log"
-      onKeyDown={(e) => {
-        if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
-          e.preventDefault();
-          selectAll();
-          return;
-        }
-        copySelectionOnKeyDown(e, (selection) => (allSelected() ? allText() : selection.toString()));
-      }}
-      onCopy={(e) => {
-        // Native copy (Edit menu, macOS) would take only the mounted rows.
-        if (!allSelected()) return;
-        e.preventDefault();
-        e.clipboardData.setData("text/plain", allText());
-      }}
-      aria-label={tx("Build output")}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight * 2;
-      }}
-    >
-      <div
-        ref={innerRef}
-        className={styles.consoleInner}
-        style={{ height: virtualizer.getTotalSize(), minWidth: `calc(${columns}ch + 24px)` }}
-      >
-        {virtualizer.getVirtualItems().map((v) => {
-          const line = lines[v.index]!;
-          return (
-            <div
-              key={v.key}
-              className={clsx(styles.line, styles[line.kind])}
-              style={{ transform: `translateY(${v.start}px)` }}
-            >
-              <ConsoleLineText line={line} root={root} />
-            </div>
-          );
-        })}
-      </div>
-    </div>
+    <OutputConsole
+      lines={lines}
+      label={tx("Build output")}
+      lineClassName={(line) => styles[line.kind]}
+      renderLine={(line) => <ConsoleLineText line={line} root={root} />}
+    />
   );
 }
 
@@ -397,7 +303,7 @@ function MessageDetail({ message }: { message: BuildMessage }) {
   );
 }
 
-function BuildOutput({ rowHeight }: { rowHeight: number }) {
+function BuildOutput() {
   const selected = useBuildRun((s) => s.selected);
   const messages = useBuildRun((s) => s.messages);
   const node = useMemo(() => (selected ? findNode(messages, selected) : undefined), [selected, messages]);
@@ -408,7 +314,7 @@ function BuildOutput({ rowHeight }: { rowHeight: number }) {
       {dropped > 0 && (
         <div className={styles.notice}>{tx`${dropped.toLocaleString()} earlier lines were discarded`}</div>
       )}
-      <BuildConsole rowHeight={rowHeight} />
+      <BuildConsole />
     </>
   );
 }
@@ -448,7 +354,7 @@ export function BuildView() {
             lineHeight: `${font.rowHeight}px`,
           }}
         >
-          <BuildOutput rowHeight={font.rowHeight} />
+          <BuildOutput />
         </SplitPanel>
       </SplitGroup>
     </div>

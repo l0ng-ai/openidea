@@ -14,7 +14,7 @@ tauri-build = { version = "2.8", features = [] }
 dunce.workspace = true
 
 [dependencies]
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
@@ -34,6 +34,7 @@ tokio.workspace = true
 reqwest.workspace = true
 parking_lot.workspace = true
 blake3.workspace = true
+flate2.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 dirs.workspace = true
@@ -74,10 +75,14 @@ ide-android = { path = "../crates/ide-android" }
 
 # The RPM update package is written to a private temporary folder before `pkexec rpm` installs it.
 tempfile.workspace = true
+# Unpacks the embedded (Brotli-compressed) frontend for the web IDE server.
+brotli-decompressor = "6"
 
 [dev-dependencies]
 # The updater's version order (tauri-plugin-updater compares with semver).
 semver = "1"
+ide-pair = { workspace = true, features = ["testing"] }
+brotli = "9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -91,8 +96,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Wayland detection and the client size without GTK's CSD shadow (linux_window_state.rs).
 gtk = "0.19"
-# WebKit settings of the web views (linux_webkit.rs).
+# WebKit settings and release of the web views (linux_webkit.rs).
 webkit2gtk = "3"
+webkit2gtk-sys = "3"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
@@ -115,6 +121,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Diagnostics_Debug",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

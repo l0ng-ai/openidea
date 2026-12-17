@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const mocks = vi.hoisted(() => ({
   respond: vi.fn(async () => ({ status: "ok", data: null })),
-  respondValue: vi.fn(async () => ({ status: "ok", data: null })),
-  open: vi.fn(),
+  respondValue: vi.fn(async (_id: number, _allow: boolean, _error: string | null, _value: string | null) => ({
+    status: "ok",
+    data: null,
+  })),
+  opened: [] as string[],
+  open: vi.fn(async (_path: string, _options?: unknown): Promise<void> => undefined),
+  openPaths: vi.fn((): string[] => []),
+  lastTextEditor: vi.fn((): { path: string; state: EditorState } | null => null),
+  activeInput: vi.fn((): { path?: string; kind?: string } | undefined => undefined),
   execute: vi.fn(async (_id: string, _arg?: unknown): Promise<unknown> => undefined),
 }));
 vi.mock("@/platform/actions", async (original) => ({
@@ -16,7 +24,15 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<object>()),
   commands: { mcpRespond: mocks.respond, mcpRespondWith: mocks.respondValue },
 }));
-vi.mock("@/workbench/contributions", () => ({ editorService: () => ({ openFile: mocks.open }) }));
+vi.mock("@/workbench/contributions", () => ({
+  editorService: () => ({
+    openFile: mocks.open,
+    openPaths: mocks.openPaths,
+    lastTextEditor: mocks.lastTextEditor,
+    activeInput: mocks.activeInput,
+  }),
+  opensExternally: (path: string) => path.endsWith(".pdf"),
+}));
 import { McpConfirmHost } from "./ConfirmDialog";
 import { answerConfirm, denyAll, dropConfirm, handleMcpRequest, useMcpConfirms } from "./requests";
 
@@ -30,6 +46,13 @@ const confirm = {
 } as const;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.opened = [];
+  // A window that works: the file ends up in a tab.
+  mocks.open.mockImplementation(async (path) => {
+    mocks.opened.push(path);
+  });
+  mocks.openPaths.mockImplementation(() => [...mocks.opened]);
+  mocks.activeInput.mockReturnValue(undefined);
   useMcpConfirms.setState({ queue: [] });
 });
 afterEach(() => {
@@ -123,11 +146,134 @@ describe("MCP confirmations", () => {
   });
   it("opens a file with zero-based UTF-16 coordinates and reports errors", async () => {
     await handleMcpRequest(7, { type: "openFile", path: "/project/a.ts", line: 2, column: 4 });
-    expect(mocks.open).toHaveBeenCalledWith("/project/a.ts", { selection: { line: 1, col: 3 }, focus: true });
-    expect(mocks.respond).toHaveBeenCalledWith(7, true, null);
+    expect(mocks.open).toHaveBeenCalledWith("/project/a.ts", {
+      selection: { line: 1, col: 3, endLine: undefined, endCol: undefined },
+      scroll: "center",
+      focus: true,
+      preview: false,
+    });
+    expect(mocks.respondValue).toHaveBeenCalledWith(7, true, null, '{"alreadyOpen":false,"preview":false}');
     mocks.open.mockRejectedValueOnce(new Error("cannot open"));
     await handleMcpRequest(8, { type: "openFile", path: "/project/b.ts", line: null, column: null });
     expect(mocks.respond).toHaveBeenCalledWith(8, false, "Error: cannot open");
+  });
+  it("selects a range with an exclusive end, converted to zero-based", async () => {
+    await handleMcpRequest(11, {
+      type: "openFile",
+      path: "/project/a.ts",
+      line: 40,
+      column: null,
+      endLine: 61,
+      endColumn: null,
+    });
+    expect(mocks.open).toHaveBeenCalledWith(
+      "/project/a.ts",
+      expect.objectContaining({ selection: { line: 39, col: 0, endLine: 60, endCol: 0 } }),
+    );
+    await handleMcpRequest(12, {
+      type: "openFile",
+      path: "/project/a.ts",
+      line: 2,
+      column: 4,
+      endLine: 3,
+      endColumn: 5,
+    });
+    expect(mocks.open).toHaveBeenLastCalledWith(
+      "/project/a.ts",
+      expect.objectContaining({ selection: { line: 1, col: 3, endLine: 2, endCol: 4 } }),
+    );
+  });
+  it("preserves agent focus by default and allows explicit focus", async () => {
+    const panel = document.createElement("section");
+    panel.dataset.toolwindow = "agents";
+    const input = document.createElement("input");
+    panel.append(input);
+    document.body.append(panel);
+    try {
+      input.focus();
+      const request = { type: "openFile", path: "/project/a.ts", line: null, column: null } as const;
+      await handleMcpRequest(31, request);
+      expect(mocks.open).toHaveBeenLastCalledWith(request.path, expect.objectContaining({ focus: false }));
+      await handleMcpRequest(32, { ...request, focus: true });
+      expect(mocks.open).toHaveBeenLastCalledWith(request.path, expect.objectContaining({ focus: true }));
+      panel.removeAttribute("data-toolwindow");
+      panel.dataset.agentComposer = "";
+      mocks.activeInput.mockReturnValue({ kind: "agent-session" });
+      await handleMcpRequest(33, request);
+      expect(mocks.open).toHaveBeenLastCalledWith(request.path, expect.objectContaining({ focus: false, side: true }));
+    } finally {
+      panel.remove();
+    }
+  });
+  it("finishes a side open when mounting the first split refocuses the agent composer", async () => {
+    const composer = document.createElement("input");
+    composer.dataset.agentComposer = "";
+    document.body.append(composer);
+    composer.focus();
+    try {
+      mocks.activeInput.mockReturnValue({ kind: "agent-home" });
+      mocks.open.mockImplementationOnce(async (path) => {
+        mocks.opened.push(path);
+        const replacement = composer.cloneNode() as HTMLInputElement;
+        composer.replaceWith(replacement);
+        replacement.focus();
+      });
+      await handleMcpRequest(35, { type: "openFile", path: "/project/a.ts", line: 3, column: 2, preview: true });
+      expect(mocks.open).toHaveBeenCalledTimes(2);
+      expect(mocks.open.mock.calls[1]).toEqual(mocks.open.mock.calls[0]);
+    } finally {
+      document.querySelector("[data-agent-composer]")?.remove();
+    }
+  });
+  it("reports the editor's clamped UTF-16 selection even when the caret is at the start", async () => {
+    const path = "/project/a.ts";
+    const state = EditorState.create({ doc: "a𐐀b", selection: { anchor: 4, head: 3 } });
+    mocks.lastTextEditor.mockReturnValueOnce({ path, state });
+    await handleMcpRequest(34, { type: "openFile", path, line: 1, column: 4, endLine: 1, endColumn: 99 });
+    expect(JSON.parse(mocks.respondValue.mock.lastCall![3]!).selection).toEqual({
+      startLine: 1,
+      startColumn: 4,
+      endLine: 1,
+      endColumn: 5,
+    });
+  });
+  it("keeps the focus where it is and opens a preview tab when asked", async () => {
+    mocks.activeInput.mockReturnValue({ path: "/project/a.ts" });
+    await handleMcpRequest(13, {
+      type: "openFile",
+      path: "/project/a.ts",
+      line: null,
+      column: null,
+      focus: false,
+      preview: true,
+    });
+    expect(mocks.open).toHaveBeenCalledWith(
+      "/project/a.ts",
+      expect.objectContaining({ selection: undefined, focus: false, preview: true }),
+    );
+    expect(mocks.activeInput).toHaveBeenCalledWith({ previewOnly: true });
+    expect(mocks.respondValue).toHaveBeenCalledWith(13, true, null, '{"alreadyOpen":false,"preview":true}');
+  });
+  it("says whether the file was open before, and whether its tab is a preview after", async () => {
+    mocks.openPaths.mockReturnValue(["/project/a.ts"]);
+    // The preview-tab setting is off, or the file sits in a regular tab: no preview input.
+    mocks.activeInput.mockReturnValue(undefined);
+    await handleMcpRequest(14, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
+    expect(mocks.respondValue).toHaveBeenCalledWith(14, true, null, '{"alreadyOpen":true,"preview":false}');
+    // Another file's preview does not count.
+    mocks.activeInput.mockReturnValue({ path: "/project/other.ts" });
+    await handleMcpRequest(15, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
+    expect(mocks.respondValue).toHaveBeenCalledWith(15, true, null, '{"alreadyOpen":true,"preview":false}');
+  });
+  it("answers with an error when the open request ends without a tab for the file", async () => {
+    // A preview open that a later open replaced resolves without opening anything.
+    mocks.open.mockImplementation(async () => undefined);
+    await handleMcpRequest(16, { type: "openFile", path: "/project/a.ts", line: 1, column: 1, preview: true });
+    expect(mocks.respond).toHaveBeenCalledWith(16, false, expect.stringContaining("/project/a.ts was not opened"));
+    expect(mocks.respondValue).not.toHaveBeenCalled();
+    // A file that another application took has no tab and still counts as opened.
+    await handleMcpRequest(17, { type: "openFile", path: "/project/a.pdf", line: null, column: null });
+    expect(mocks.respondValue).toHaveBeenCalledWith(17, true, null, '{"alreadyOpen":false,"preview":false}');
   });
   it("starts an agent command in the Run tool window and says whether it started", async () => {
     const target = { kind: "container", id: "a".repeat(64) } as const;

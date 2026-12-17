@@ -420,6 +420,7 @@ pub enum EventKind {
     RunExited,
     TerminalExited,
     ContentTabAction,
+    DiffReviewAction,
     /// Contributions to a point this plugin declares changed: JSON array of point ids (`Event::Other`).
     ExtensionsChanged,
     FileOpened,
@@ -467,6 +468,7 @@ impl EventKind {
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
+            Self::DiffReviewAction => "diff-review-action",
             Self::ExtensionsChanged => "extensions-changed",
             Self::FileOpened => "file-opened",
             Self::FileSaved => "file-saved",
@@ -1127,6 +1129,56 @@ pub struct SdkInfo {
     pub source: String,
     pub home: Option<String>,
     pub active: bool,
+}
+
+/// Project Structure a plugin contributes with [`crate::Project::set_structure`] (API 1.24):
+/// project-relative, `/`-separated folders, libraries and module JDKs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectStructure {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// A library of a [`ProjectStructure`]: jars or class folders with their sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    /// Unique within the contribution.
+    pub name: String,
+    /// Absolute or project-relative jars or class folders.
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`ProjectStructure`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    /// The module folder relative to the project root; `.` for the root.
+    pub path: String,
+    /// A JDK path [`crate::Project::sdks`] lists for `jdk`.
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    /// What the module depends on, in classpath order.
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A dependency of a [`StructureModule`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` (`target` is another module's path) or `library` (`target` is a library name).
+    pub kind: String,
+    pub target: String,
+    /// `compile` (also when empty), `test`, `runtime` or `provided`.
+    pub scope: String,
+    /// Whether modules depending on this one see it too.
+    pub exported: bool,
 }
 
 /// Origin of an artifact returned by [`crate::Project::artifacts`] (API 1.21).

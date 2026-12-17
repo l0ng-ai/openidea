@@ -237,6 +237,15 @@ export function Toolchains() {
               </datalist>
             </Row>
           )}
+          <Row label="Environment file" htmlFor={`${id}-environmentFile`} className={styles.alignedRow}>
+            <Input
+              id={`${id}-environmentFile`}
+              className={styles.wide}
+              value={current.environmentFile}
+              placeholder={tx("None")}
+              onChange={(e) => update({ environmentFile: e.target.value })}
+            />
+          </Row>
           {TOOLS.map(([key, label]) => (
             <Row key={key} label={label} htmlFor={`${id}-${key}`} className={styles.alignedRow}>
               <div>
@@ -255,7 +264,8 @@ export function Toolchains() {
             <T>
               For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall
               for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as
-              CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.
+              CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM. The environment file is a script (sh, or a
+              batch file on Windows) whose variables CMake, the build and the programs it runs get.
             </T>
           </div>
         </Section>

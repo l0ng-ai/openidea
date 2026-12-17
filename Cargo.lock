@@ -4399,14 +4399,17 @@ dependencies = [
  "encoding_rs",
  "ide-ai",
  "ide-core",
+ "ide-http",
  "ide-jsonrpc",
  "ide-mcp",
  "ide-sdk",
+ "ide-svn",
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
  "jiff",
  "parking_lot 0.12.5",
+ "reqwest",
  "rustix",
  "semver",
  "serde",
@@ -4521,6 +4524,7 @@ dependencies = [
 name = "ide-core"
 version = "0.1.60"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "dirs 6.0.0",
  "dunce",
@@ -4800,6 +4804,7 @@ dependencies = [
  "jsonschema",
  "notify",
  "parking_lot 0.12.5",
+ "qrcode",
  "quick-xml 0.42.0",
  "regex-lite",
  "regex-syntax",
@@ -5178,6 +5183,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tracing",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -5195,6 +5201,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -5458,8 +5465,10 @@ dependencies = [
  "ide-core",
  "ide-text",
  "ide-vfs",
+ "ignore",
  "parking_lot 0.12.5",
  "quick-xml 0.42.0",
+ "regex",
  "semver",
  "serde",
  "serde_json",
@@ -7675,8 +7684,11 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "block2 0.6.2",
+ "brotli",
+ "brotli-decompressor",
  "dirs 6.0.0",
  "dunce",
+ "flate2",
  "gtk",
  "ide-agent",
  "ide-android",
@@ -7738,6 +7750,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "webkit2gtk",
+ "webkit2gtk-sys",
  "webview2-com",
  "whoami",
  "windows",

@@ -424,14 +424,23 @@ async fn apply_op(call: &Call, op: FileOp, notes: &mut Vec<String>) -> IdeResult
 fn open_file_in_editor() -> Tool {
     Tool::new(
         "open_file_in_editor",
-        "Opens the specified file in the IDE editor.
+        "Opens the specified file in the IDE editor and can select a range in it.
 Requires a filePath parameter containing the path to the file to open.
 The file path can be absolute or relative to the project root.
-Optionally puts the caret at a 1-based line and column.",
+Optionally puts the caret at a 1-based line and column, or selects a range up to endLine and endColumn.
+Lines and columns are 1-based, columns count UTF-16 units, and the end of the range is not selected.
+Without endColumn the range ends at the start of endLine, so line 40 to endLine 61 selects lines 40-60.
+The call does not change files. It moves the user's window, so use it sparingly:
+- To point at several places, list them as links in your reply (path:line); the user opens what they need.
+- To show one place that matters right now, open it with this tool, which shows it right away.
+- After opening, tell the user in your reply what you opened and where.
+Focus stays in the agent panel by default, otherwise it moves to the editor. Pass focus=false to keep focus or focus=true to move it.
+When preview tabs are enabled, pass preview=true to open the file in a preview tab that the next preview replaces, so files you show do not pile up.
+Without endLine, endColumn, focus and preview the answer is [success]; with any of them it is JSON with the opened file, the selection, whether the file was already open and whether its tab is a preview.",
         |call| async move {
             call.needs_window()?;
             let raw = call.str("filePath")?;
-            // Opening shows the file to the user: outside the project the user agrees first.
+            // Opening shows the file to the user, so it must lie within the project or its libraries.
             let path = call.resolve_readable(&raw).await?;
             if !path.is_file() {
                 return Err(IdeError::not_found(format!("File {raw} doesn't exist or can't be opened")));
@@ -446,12 +455,92 @@ Optionally puts the caret at a 1-based line and column.",
                 }
             };
             let (line, column) = (positive("line")?, positive("column")?);
-            call.ask(McpUiRequest::OpenFile { path: path.into(), line, column }).await?;
-            Ok(Output::text(SUCCESS))
+            let (end_line, end_column) = (positive("endLine")?, positive("endColumn")?);
+            let (focus, preview) = (call.opt_bool("focus")?, call.opt_bool("preview")?);
+            let shown = call.display(&path);
+            if end_line.is_some() && line.is_none() {
+                return Err(IdeError::invalid("`endLine` needs `line`: it ends the range that `line` starts"));
+            }
+            if end_column.is_some() && end_line.is_none() {
+                return Err(IdeError::invalid("`endColumn` needs `endLine`"));
+            }
+            let reply_wanted = end_line.is_some() || focus.is_some() || preview.is_some();
+            // Legacy point opens let the editor clamp the line and do no extra file I/O.
+            if reply_wanted && let Some(line) = line {
+                let start = (line, column.unwrap_or(1));
+                if end_line.is_some_and(|end| (end, end_column.unwrap_or(1)) < start) {
+                    return Err(IdeError::invalid(format!(
+                        "The range ends before it starts: `endLine`/`endColumn` must not come before `line`/`column` ({line}:{})",
+                        start.1
+                    )));
+                }
+                // Check the open buffer first, including unsaved deletions. Binary viewers have no lines.
+                let project = call.project().clone();
+                let counted = path.clone();
+                let count = call.host().blocking(move || {
+                    let count = |text: &str| text.matches('\n').count() + 1;
+                    if let Some(text) = project.documents.text_of(&counted) {
+                        return Ok(Some(count(&text)));
+                    }
+                    let loaded = project.documents.load_file(&counted)?;
+                    Ok((!loaded.binary).then(|| count(&ide_text::normalize_line_endings(&loaded.text))))
+                }).await?;
+                if let Some(count) = count {
+                    for (key, n) in [("line", line), ("endLine", end_line.unwrap_or(line))] {
+                        if n as usize > count {
+                            return Err(IdeError::invalid(format!("`{key}` {n} is past the end of {shown}, which has {count} lines")));
+                        }
+                    }
+                }
+            }
+            let window = call
+                .ask_value(McpUiRequest::OpenFile {
+                    path: path.into(),
+                    line,
+                    column,
+                    end_line,
+                    end_column,
+                    focus,
+                    preview,
+                })
+                .await?;
+            if !reply_wanted {
+                return Ok(Output::text(SUCCESS));
+            }
+            let mut reply = serde_json::Map::new();
+            reply.insert("filePath".into(), shown.into());
+            // The window's own account of the tab; a window of an older build says nothing.
+            if let Some(state) = window.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok()) {
+                for key in ["alreadyOpen", "preview"] {
+                    if let Some(value) = state.get(key).filter(|v| v.is_boolean()) {
+                        reply.insert(key.into(), value.clone());
+                    }
+                }
+                if let Some(selection) = state.get("selection").filter(|v| v.is_object()) {
+                    reply.insert("selection".into(), selection.clone());
+                }
+            }
+            Ok(Output::text(serde_json::Value::Object(reply).to_string()))
         },
     )
     .write()
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
-    .param(Param::optional("line", ParamType::Integer, "1-based line to put the caret on"))
+    .param(Param::optional("line", ParamType::Integer, "1-based line to put the caret on, or where the range starts"))
     .param(Param::optional("column", ParamType::Integer, "1-based column on that line"))
+    .param(Param::optional("endLine", ParamType::Integer, "1-based line where the range ends; needs line"))
+    .param(Param::optional(
+        "endColumn",
+        ParamType::Integer,
+        "1-based UTF-16 column, exclusive; needs endLine and defaults to 1",
+    ))
+    .param(Param::optional(
+        "focus",
+        ParamType::Boolean,
+        "Move keyboard focus to the editor (default unless using the agent panel)",
+    ))
+    .param(Param::optional(
+        "preview",
+        ParamType::Boolean,
+        "Open in a preview tab that the next preview replaces (default false)",
+    ))
 }

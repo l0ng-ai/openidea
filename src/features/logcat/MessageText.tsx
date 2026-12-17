@@ -41,7 +41,7 @@ async function openFrame(target: FileTarget, anchor: PopupPoint) {
       container: sourceSet(path, root),
     })),
   );
-  openPopup({ kind: "list", anchor, title: tx`Choose Target File`, items });
+  openPopup({ kind: "list", anchor, targetKind: "targetFile", title: tx`Choose Target File`, items });
 }
 
 export function MessageText({ message }: { message: string }) {

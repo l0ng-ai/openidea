@@ -39,6 +39,8 @@ import styles from "./MemoryPage.module.css";
 export interface MemoryPickerProps {
   provider: string;
   overrides: AgentMemoryOverrides | null | undefined;
+  /** Optional Level 0 observed read/write counts per canonical file path. */
+  usageByPath?: ReadonlyMap<string, { reads: number; writes: number }>;
   onChange: (nextOverrides: AgentMemoryOverrides) => void;
   disabled?: boolean;
   busy?: boolean;
@@ -54,6 +56,7 @@ export interface MemoryPickerProps {
 export function MemoryPicker({
   provider,
   overrides,
+  usageByPath,
   onChange,
   disabled = false,
   busy = false,
@@ -168,6 +171,7 @@ export function MemoryPicker({
                 key={group.source}
                 source={group.source}
                 items={group.items}
+                usageByPath={usageByPath}
                 onOpen={(path) => openFile(path, controls.close)}
               />
             ))}
@@ -187,10 +191,12 @@ export function MemoryPicker({
 function MemoryGroupRows({
   source,
   items,
+  usageByPath,
   onOpen,
 }: {
   source: ResolvedSessionMemory["groups"][number]["source"];
   items: readonly SessionMemoryItem[];
+  usageByPath?: ReadonlyMap<string, { reads: number; writes: number }>;
   onOpen: (filePath: string) => void;
 }) {
   const tx = useTx();
@@ -198,21 +204,51 @@ function MemoryGroupRows({
   return (
     <>
       <PickerGroupLabel title={group.paths}>{memoryGroupTitle(source, tx)}</PickerGroupLabel>
-      {items.map((item) => (
-        <SessionMemoryRow key={item.id} item={item} onOpen={() => onOpen(item.entry.path)} />
-      ))}
+      {items.map((item) => {
+        const norm = item.entry.path.replace(/\\/g, "/");
+        return (
+          <SessionMemoryRow
+            key={item.id}
+            item={item}
+            usage={usageByPath?.get(norm)}
+            showLoaded={!!usageByPath}
+            onOpen={() => onOpen(item.entry.path)}
+          />
+        );
+      })}
     </>
   );
 }
 
-function SessionMemoryRow({ item, onOpen }: { item: SessionMemoryItem; onOpen: () => void }) {
+function SessionMemoryRow({
+  item,
+  usage,
+  showLoaded,
+  onOpen,
+}: {
+  item: SessionMemoryItem;
+  usage?: { reads: number; writes: number };
+  showLoaded?: boolean;
+  onOpen: () => void;
+}) {
   const tx = useTx();
   const { entry } = item;
+  const ops = (usage?.reads ?? 0) + (usage?.writes ?? 0);
   return (
     <PickerRow
       name={entry.title}
       pills={
         <>
+          {ops > 0 ? (
+            <PickerPill>{usage?.writes ? <T>Read + Write</T> : <T>Read</T>}</PickerPill>
+          ) : (
+            showLoaded &&
+            entry.kind === "instruction" && (
+              <PickerPill>
+                <T>Loaded</T>
+              </PickerPill>
+            )
+          )}
           {entry.kind === "autoNote" && (
             <PickerPill>
               <T>Auto</T>

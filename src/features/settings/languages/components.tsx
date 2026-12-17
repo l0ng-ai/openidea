@@ -6,7 +6,8 @@ import { useProject } from "@/platform/project";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useSetting } from "../components/context";
-import { detectSdks, rememberSdk, useSdks, type Sdk, type SdkKind } from "./api";
+import { detectSdks, useSdks, type Sdk, type SdkKind } from "./api";
+import { inspectSdk, useSdkRegistry, useSdkUpdate } from "./sdkRegistry";
 import { choosePath } from "@/platform/choosePath";
 import { DownloadJdkDialog } from "./DownloadJdkDialog";
 import styles from "./Sdk.module.css";
@@ -29,14 +30,20 @@ export function tildify(path: string): string {
 }
 
 export function useDetected(kind: SdkKind): { list: Sdk[]; loading: boolean; error?: string; refresh: () => void } {
-  const list = useSdks((s) => s.byKind[kind]);
+  const registry = useSdkRegistry();
+  const detected = useSdks((s) => s.byKind[kind]);
   const loading = useSdks((s) => !!s.loading[kind]);
   const error = useSdks((s) => s.errors[kind]);
   useEffect(() => {
     void detectSdks(kind);
   }, [kind]);
   // A failed detection is over too: it shows no choices instead of loading forever.
-  return { list: list ?? [], loading: loading || (!list && !error), error, refresh: () => void detectSdks(kind, true) };
+  return {
+    list: registry.list(kind),
+    loading: loading || (!detected && !error),
+    error,
+    refresh: () => void detectSdks(kind, true),
+  };
 }
 
 export interface SdkFieldProps {
@@ -117,17 +124,17 @@ export function SdkField({
     return out;
   }, [list, value, emptyLabel, emptyDetail, extra, exclude, optionIcon, kind, minJava, invalid]);
   const [downloading, setDownloading] = useState(false);
-  const [addedJdks, setAddedJdks] = useSetting<string[] | undefined>("languages.java.addedJdks", "global");
+  const update = useSdkUpdate();
   const browse = async () => {
-    const picked = await choosePath({ directory: !!directory, title: browseTitle, defaultPath: value || undefined });
+    const picked = await choosePath({
+      directory: !!directory,
+      title: tx(browseTitle),
+      defaultPath: value || undefined,
+    });
     if (!picked) return;
-    // A JDK picked from disk joins the global JDK list, so every project offers it.
-    const jdk = kind === "jdk" ? await call(commands.sdkJdkAt(picked)).catch(() => null) : null;
-    if (jdk) {
-      if (!(addedJdks ?? []).includes(jdk.path)) setAddedJdks([...(addedJdks ?? []), jdk.path]);
-      rememberSdk("jdk", { ...jdk, source: "added" });
-    }
-    onChange(jdk?.path ?? picked);
+    const sdk = await inspectSdk(kind, picked).catch(() => null);
+    if (sdk) update(kind, sdk);
+    onChange(sdk?.path ?? picked);
   };
   const choose = (v: string) => (v === DOWNLOAD_JDK ? setDownloading(true) : onChange(v));
   const problem = useSdkProblem(value, validate);

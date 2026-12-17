@@ -19,6 +19,29 @@ import { invalidatePluginMarkers, settlePluginMarkers } from "./markerStore";
 import { usePlugins } from "./store";
 
 const INDEX_BATCH_SIZE = 128;
+
+/** Whether file `name` matches a `filenames` entry: the name itself, or a pattern where `*` matches
+ * any run of characters and `?` one (as a language's `filenames`). */
+export function fileNameMatches(pattern: string, name: string): boolean {
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let mark = 0;
+  while (n < name.length) {
+    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === name[n])) {
+      p++;
+      n++;
+    } else if (p < pattern.length && pattern[p] === "*") {
+      star = ++p;
+      mark = n;
+    } else if (star >= 0) {
+      p = star;
+      n = ++mark;
+    } else return false;
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
+}
 /** Background indexing waits this long after the plugin crashes on it the 1st and 2nd time; the 3rd stops it. */
 const CRASH_RETRY_DELAYS = [15_000, 60_000];
 
@@ -65,26 +88,33 @@ export function startPluginNavigation(): () => void {
     reportedTruncated = true;
     const project = useProject.getState().project;
     const name = project?.displayName || project?.name || "";
+    const plugins = indexers()
+      .map((p) => p.name)
+      .join(", ");
     notifications().notify({
       group: "plugins",
       level: "warning",
       title: "Plugin navigation indexing truncated",
-      body: tx`Plugin navigation covers ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}; exclude folders to narrow it`,
+      body: tx`${plugins} indexed only ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}: their Go to Declaration, Find Usages and gutter markers do not reach the other files. In the Project view, mark folders you don't need (build output, dependencies, generated code) as Excluded to fit the project within the limit.`,
     });
   }
   let fileExtensions = new Set<string>();
+  let fileNames: string[] = [];
   const extensions = () => fileExtensions;
-  const eligible = (path: string) => extensions().has(path.split(".").pop() ?? "");
-  const ready = () =>
-    !disposed &&
-    !!useProject.getState().project?.trusted &&
+  const eligible = (path: string) => {
+    if (extensions().has(path.split(".").pop() ?? "")) return true;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return fileNames.some((pattern) => fileNameMatches(pattern, name));
+  };
+  const indexers = () =>
     usePlugins
       .getState()
-      .plugins.some(
+      .plugins.filter(
         (p) =>
           (p.status === "active" || p.status === "inactive") &&
           p.contributions.some((c) => c.point === "documentIndexers"),
       );
+  const ready = () => !disposed && !!useProject.getState().project?.trusted && indexers().length > 0;
   let lastNotifyAt = 0;
   const notify = () => {
     lastNotifyAt = Date.now();
@@ -192,6 +222,8 @@ export function startPluginNavigation(): () => void {
       const inventory = await call(commands.pluginNavigationFiles());
       if (at !== generation) return;
       fileExtensions = new Set(inventory.extensions);
+      // An older host sends no file names.
+      fileNames = inventory.filenames ?? [];
       discovered = !inventory.indexing;
       discoveryFailed = false;
       const fresh = inventory.paths.filter((p) => !known.has(p));

@@ -69,6 +69,7 @@ import { closeOpenDiffDialog } from "./diffDialog";
 import {
   taggedDiff,
   changeNodeDiffData,
+  isReviewDiff,
   openDiff,
   openVcsDiff,
   stagingGutterDiffData,
@@ -349,8 +350,14 @@ async function showSourceDiff(source: DiffSource) {
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
   if (data) await movedToDiffWindow(data);
-  else if (source.show) await source.show();
+  else if (source.show) await source.show({ newWindow: true });
   else notifySelectChangedFile();
+}
+
+function windowDiff(arg: unknown) {
+  return arg && typeof arg === "object" && "left" in arg && "right" in arg
+    ? (arg as DiffData)
+    : focusedDiffNavigator()?.viewer?.()?.data;
 }
 
 /** Dismiss the original dialog or tab only once its replacement window opens. */
@@ -982,16 +989,20 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       keyWhen: "!editorTextFocus",
+      enabled: ({ arg }) => {
+        if (arg && typeof arg === "object" && "moveDiff" in arg) return !isReviewDiff((arg as DiffWindowMove).moveDiff);
+        const data = windowDiff(arg);
+        return !data || !isReviewDiff(data);
+      },
       run: ({ arg, ctx }) => {
         if (arg && typeof arg === "object" && "moveDiff" in arg) {
           const { moveDiff, onWindowOpened } = arg as DiffWindowMove;
           return movedToDiffWindow(moveDiff, onWindowOpened);
         }
-        const requested = arg && typeof arg === "object" && "left" in arg && "right" in arg ? (arg as DiffData) : null;
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;
         if (source) return showSourceDiffInNewWindow(source);
-        const viewed = requested ?? focusedDiffNavigator()?.viewer?.()?.data;
+        const viewed = windowDiff(arg);
         const paths = focusedSelection(arg, ctx);
         const path = paths[0];
         if (!viewed && arg === undefined && path && !statusOf(path)) return notifyNoLocalChanges(path);

@@ -1,4 +1,6 @@
-import type { AgentTask } from "@/bindings";
+import { commands, type AgentTask } from "@/bindings";
+import { writeClipboardText } from "@/platform/clipboard";
+import { call } from "@/platform/ipc";
 import { useFormFactor } from "@/platform/formFactor";
 import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -48,7 +50,7 @@ import { focusedSession, inputSession, onSessionFocusChange } from "./sessionFoc
 import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection, onTaskListSelectionChange } from "./taskListFocus";
 import { clearContext, setContext } from "@/platform/context";
-import { maybeEditorService } from "@/workbench/contributions";
+import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { collectBatchTasks, comparisonBatchIdFromKey } from "./compareModel";
 import {
   defaultAutomationsBackend,
@@ -74,6 +76,7 @@ export function useAgentsHeaderMenu(): MenuItem[] {
           { kind: "separator" },
         ] satisfies MenuItem[])),
     { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    { kind: "action", action: "agents.openObservability", label: "Observability…", icon: "toolwindow-profiler" },
     {
       kind: "item",
       id: "automated-runs-filter",
@@ -410,6 +413,28 @@ export const taskActions: Action[] = [
     category: "Agents",
     hidden: true,
     run: () => undockTask(),
+  },
+  {
+    id: "agents.copySessionId",
+    title: "Copy Agent Session ID",
+    description: "Copies the agent's own id for the session, for resuming it in the agent's CLI.",
+    category: "Agents",
+    hidden: true,
+    run: async ({ arg }) => {
+      const task = resolveTasks([arg])[0];
+      if (!task) return;
+      try {
+        const text = await call(commands.agentSessionId(task.id));
+        if (!text) {
+          notifications().notify({ level: "info", title: tx("The agent has not started this session yet") });
+          return;
+        }
+        await writeClipboardText(text);
+        void executeActionFrom("menu", "editor.showHint", { text: tx`Copied ${text}` });
+      } catch (e) {
+        notifications().notify({ level: "error", title: tx("Cannot copy the session ID"), body: String(e) });
+      }
+    },
   },
   {
     id: "agents.renameTask",
@@ -764,6 +789,7 @@ export function taskMenu(
       : !multiple
         ? ([
             { kind: "action", action: "agents.renameTask", label: "Rename…", icon: "edit", arg: task.id },
+            { kind: "action", action: "agents.copySessionId", label: "Copy Session ID", icon: "copy", arg: task.id },
           ] satisfies MenuItem[])
         : []),
     ...unreadMenu(ids),

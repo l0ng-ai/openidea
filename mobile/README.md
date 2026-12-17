@@ -2,6 +2,8 @@
 
 The phone runs the shared workbench against the paired desktop's backend. A project open on both is one project: the phone and the desktop show the same unsaved edits, agent conversations and terminals.
 
+To pair directly with a remote host instead, open its SSH or P2P project on the desktop. Click the host in the status bar, choose **Pair Mobile Device with ‹host›…**, then scan the QR code or paste the pairing code on the phone. The host appears under **Direct Connections**. No desktop pairing is required, and the desktop can be off while `openidea-server` is running. Use the same host menu to revoke a phone's access. The settings menu's **Pair Mobile Device…** always pairs with the desktop.
+
 Under **Direct Connections**, tap **Allow** next to an SSH host from the desktop’s recent projects. The paired desktop must be online for this step. It reuses an open connection or starts `openidea-server` over SSH in the background without opening a project window. The phone then connects directly and can reconnect while the desktop is off. If the host restarts, start the server again by opening a remote project from the desktop.
 
 ## Android
@@ -26,6 +28,8 @@ On the desktop, run **Pair Mobile Device…**, select **Copy Pairing Code**, and
 ## Pairing relays
 
 The desktop, phone and `openidea-server` share the endpoint builder in `crates/ide-pair`. It adds the OpenIDEA relay in China to iroh's production relays. Each endpoint measures the candidates and chooses a home relay. Direct connections and n0 address lookup remain enabled. The phone's link indicator shows the active path type and round-trip time.
+
+The relay is configurable: Settings › Tools › Mobile Pairing lists the relay URLs (`[mobile] relayUrls` in `settings.toml`, comma-separated), defaulting to `https://122.51.164.233` — point it at your own relay to cut latency, or when the built-in one is unreachable. `openidea-server` reads the same setting from its config directory; the phone reads its own `relays.json` (a JSON array of the same URLs) from its app data directory, falling back to the built-in relay without one. Invalid URLs are skipped with a warning, and a change takes effect on restart. When the desktop pairs over a different relay, the pairing ticket carries it, so the phone reaches the desktop without extra configuration.
 
 ## Releasing
 

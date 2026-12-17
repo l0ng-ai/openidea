@@ -2,6 +2,8 @@
  * Default keymap, matching IntelliJ IDEA's "macOS" keymap. Action ids are the
  * contract between features (which register actions) and keymaps.
  */
+const jumpToSource = ["F4", "Meta+Down"];
+
 export const intellijMacos: Record<string, string[]> = {
   "editor.addOrRemoveCaret": ["Alt+Shift+Button1"],
   "editor.createRectangularSelectionOnMouseDrag": ["Alt+Button1", "Button2"],
@@ -28,6 +30,8 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.prevError": ["Shift+F2"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
+  // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
+  "navigate.methodHierarchy": ["Meta+Shift+H"],
   "navigate.toggleBookmark": ["F3"],
   "navigate.showBookmarks": ["Meta+F3"],
   "navigate.toggleBookmarkWithMnemonic": ["Alt+F3"],
@@ -298,7 +302,8 @@ export const intellijMacos: Record<string, string[]> = {
   "project.cut": ["Meta+X"],
   "project.paste": ["Meta+V"],
   "project.copyAbsolutePath": ["Meta+Shift+C"],
-  "project.open": ["F4", "Meta+Down"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
   "project.quickPreview": ["Space"],
   "project.openInRightSplit": ["Shift+Enter"],
   "project.findUsages": ["Alt+F7"],
@@ -400,7 +405,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Meta+Alt+Shift+F8"],
   "debug.attachToProcess": ["Alt+Shift+F5"],
   "debug.setValue": ["F2"],
-  "debug.jumpToSource": ["F4", "Meta+Down"],
+  "debug.jumpToSource": jumpToSource,
   "debug.evaluate": ["Alt+F8"],
   "debug.quickEvaluate": ["Meta+Alt+F8", "Alt+Button1"],
   "debug.browseConsoleHistory": ["Meta+Alt+E"],
@@ -460,13 +465,16 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
-  "diff.jumpToSource": ["F4", "Meta+Down"],
+  "diff.jumpToSource": jumpToSource,
   "diff.applyLeftSide": ["Ctrl+Meta+Right"],
   "diff.applyRightSide": ["Ctrl+Meta+Left"],
   "diff.nextFile": ["Ctrl+Shift+Right"],
   "diff.prevFile": ["Ctrl+Shift+Left"],
   "diff.showSettings": ["Meta+Shift+D"],
   "diff.focusOppositePane": ["Ctrl+Shift+Tab"],
+  // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
+  "diff.dirs.synchronizeAll": ["Meta+Enter"],
+  "diff.dirs.showDiff": ["Meta+D"],
   // After Show Diff: ⌘D is Compare With… in the project view.
   "project.compareWith": ["Meta+D"],
   "diff.compareFileWithEditor": [],
@@ -490,6 +498,7 @@ export const intellijMacos: Record<string, string[]> = {
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": [],
   "markdown.previewOnly": [],
   // HTTP Client / Database console: run the request or statement at the caret.
@@ -590,7 +599,7 @@ export const intellijMacos: Record<string, string[]> = {
   // selection keys, so these win while the popup is open.
   "find.popup.nextResult": ["Meta+G"],
   "find.popup.previousResult": ["Meta+Shift+G"],
-  "find.popup.openResult": ["F4", "Meta+Down"],
+  "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],

@@ -133,7 +133,7 @@ fn structure_module(root: &Path, settings: &Settings) -> Option<JavaFileModule> 
 
 /// The JDK the file runs on: the module's, the project's, else one that can compile the
 /// project's language level (JDK 6 is a full JDK and works here).
-fn java_jdk(root: &Path, module: Option<&Path>, settings: &Settings) -> Option<Jdk> {
+pub(crate) fn java_jdk(root: &Path, module: Option<&Path>, settings: &Settings) -> Option<Jdk> {
     let module = module.unwrap_or(root);
     ide_sdk::apply::module_jdk(root, module, settings).or_else(|| {
         let level = ide_sdk::apply::effective_java_language_level(root, module, settings)
@@ -143,7 +143,7 @@ fn java_jdk(root: &Path, module: Option<&Path>, settings: &Settings) -> Option<J
     })
 }
 
-fn jdk_bin(home: &Path, name: &str) -> PathBuf {
+pub(crate) fn jdk_bin(home: &Path, name: &str) -> PathBuf {
     let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
     home.join("bin").join(name)
 }
@@ -253,16 +253,7 @@ fn source_encoding(module: Option<&JavaFileModule>, documents: &Documents, file:
     if let Some(encoding) = module.and_then(|module| module.encoding.clone()) {
         return encoding;
     }
-    let label = match documents.by_path(file) {
-        Some(id) => documents.snapshot(id).map(|doc| doc.encoding),
-        None => documents.load_file(file).map(|loaded| loaded.encoding),
-    };
-    let encoding = label.ok().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
-    match encoding.map_or("UTF-8", |encoding| encoding.name()) {
-        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
-        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
-        name => name.to_owned(),
-    }
+    crate::ops::java::source_encoding(documents, file)
 }
 
 /// Whether the source launcher reads `file` correctly: it is UTF-8, or plain ASCII, which

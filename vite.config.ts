@@ -126,7 +126,17 @@ export default defineConfig(() => ({
   },
   // The app's own entry only: plugins' web pages (`plugins/**/web-src`) are
   // separate projects with their own dependencies, never part of this bundle.
-  optimizeDeps: { entries: ["index.html"] },
+  optimizeDeps: {
+    entries: ["index.html"],
+    include: [
+      "@tiptap/react",
+      "@tiptap/starter-kit",
+      "@tiptap/extension-list",
+      "@tiptap/extension-table",
+      "katex",
+      "mermaid",
+    ],
+  },
   build: {
     target: "safari15.4",
     // No source maps in the shipped bundle: Tauri embeds every file in `dist/`,

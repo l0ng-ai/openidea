@@ -163,6 +163,10 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
         PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
+        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review } => {
+            return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
+                .then_some(event);
+        }
         PluginEvent::OpenWebTab { tab, icon_svg, .. } => {
             return (ide_plugin::validate_web_tab(tab).is_ok() && sanitize_web_tab_svg(tab.icon.as_deref(), icon_svg))
                 .then_some(event);
@@ -174,6 +178,14 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
                 && ide_plugin::validate_web_tab_patch(patch).is_ok()
                 && sanitize_web_tab_svg(patch.icon.as_deref(), icon_svg))
             .then_some(event);
+        }
+        PluginEvent::RunConfigurationsChanged { plugin_id, root } => {
+            let valid_plugin =
+                !plugin_id.trim().is_empty() && plugin_id.len() <= 128 && !plugin_id.chars().any(char::is_control);
+            let root_str = root.0.to_string_lossy();
+            let valid_root =
+                !root_str.trim().is_empty() && root_str.len() <= 4096 && !root_str.chars().any(char::is_control);
+            return (valid_plugin && valid_root).then_some(event);
         }
         _ => {}
     }
@@ -217,6 +229,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::OpenSettings { .. }
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
+            | PluginEvent::LineMarkersChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
     );
     ok.then_some(event)
@@ -253,7 +266,14 @@ impl PluginHost {
 
     /// The live code plugins (installed or linked) for a remote project's server.
     pub fn remote_packages(&self) -> Vec<RemotePackage> {
+        self.remote_packages_for(None)
+    }
+
+    /// The live code plugins (installed or linked) for a specific remote project (`project_key`),
+    /// respecting per-project enable/disable overrides.
+    pub fn remote_packages_for(&self, project_key: Option<&str>) -> Vec<RemotePackage> {
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
+        let plan = self.project_dependency_plan(project_key);
         plugins
             .iter()
             .filter(|p| synced(p))
@@ -261,12 +281,10 @@ impl PluginHost {
                 let files = self.package_files(p).ok()?;
                 let digest = package_digest(p.dir(), &files).ok()?;
                 let granted = p.meta.lock().granted.iter().map(ToString::to_string).collect();
-                Some(RemotePackage {
-                    id: p.id().to_owned(),
-                    digest,
-                    granted,
-                    enabled: matches!(p.status(), super::PluginStatus::Active | super::PluginStatus::Inactive),
-                })
+                let enabled = self.is_enabled_for_key(p.id(), project_key)
+                    && !plan.blocked.contains_key(p.id())
+                    && matches!(p.status(), super::PluginStatus::Active | super::PluginStatus::Inactive);
+                Some(RemotePackage { id: p.id().to_owned(), digest, granted, enabled })
             })
             .collect()
     }
@@ -378,7 +396,9 @@ impl RemotePlugins {
                 let _ = p.notify(EVENT_NOTIFICATION, PluginEventMessage { window: client.map(str::to_owned), event });
             }
         };
-        let host = Arc::new(PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?);
+        let mut host = PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?;
+        host.owns_secrets = false;
+        let host = Arc::new(host);
         host.set_net_hosts_session_only();
         projects.set_plugin_host(&host);
         host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(projects)))));
@@ -429,6 +449,13 @@ impl RemotePlugins {
         for pkg in packages {
             if !valid_id(&pkg.id) {
                 report.failed.push(format!("{}: invalid plugin id", pkg.id));
+                continue;
+            }
+            // A previous cleanup may have failed (including on an older server).
+            // Finish it before comparing digests or applying grants to a placeholder.
+            let pending = self.host.plugins.read().get(&pkg.id).is_some_and(|p| p.meta.lock().uninstalling);
+            if pending && let Err(e) = self.host.uninstall(&pkg.id) {
+                report.failed.push(format!("{}: {e}", pkg.id));
                 continue;
             }
             if !pkg.enabled {
@@ -736,6 +763,40 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_reviews_require_a_valid_session_and_snapshot() {
+        let mut event = PluginEvent::OpenReviewDiff {
+            plugin_id: "tools".into(),
+            session: uuid::Uuid::new_v4().to_string(),
+            diff: ide_plugin::FileDiff { right: Some("line".into()), ..Default::default() },
+            path: "src/main.rs".into(),
+            review: ide_plugin::DiffReview::default(),
+        };
+        assert!(forwarded(&event));
+        if let PluginEvent::OpenReviewDiff { session, .. } = &mut event {
+            *session = "../bad".into();
+        }
+        assert!(!forwarded(&event));
+        if let PluginEvent::OpenReviewDiff { session, review, .. } = &mut event {
+            *session = uuid::Uuid::new_v4().to_string();
+            review.threads.push(ide_plugin::ReviewThread {
+                id: "one".into(),
+                side: ide_plugin::ReviewSide::Left,
+                start: 0,
+                end: 0,
+                resolved: false,
+                can_reply: false,
+                can_resolve: false,
+                comments: vec![ide_plugin::ReviewComment {
+                    author: "Reviewer".into(),
+                    body: "text".into(),
+                    date: "Today".into(),
+                }],
+            });
+        }
+        assert!(!forwarded(&event), "the file has no left side");
+    }
+
+    #[test]
     fn a_server_does_not_open_desktop_folders() {
         let open = PluginEvent::OpenProject {
             plugin_id: "tools".into(),
@@ -743,5 +804,34 @@ mod tests {
             new_window: true,
         };
         assert!(!forwarded(&open));
+    }
+
+    #[test]
+    fn run_configurations_changed_requires_valid_plugin_and_root() {
+        let valid = PluginEvent::RunConfigurationsChanged {
+            plugin_id: "bazel".into(),
+            root: ide_core::ipc_path::IpcPath("/repo".into()),
+        };
+        assert!(forwarded(&valid));
+        for bad in [
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "".into(),
+                root: ide_core::ipc_path::IpcPath("/repo".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bad\nid".into(),
+                root: ide_core::ipc_path::IpcPath("/repo".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bazel".into(),
+                root: ide_core::ipc_path::IpcPath("".into()),
+            },
+            PluginEvent::RunConfigurationsChanged {
+                plugin_id: "bazel".into(),
+                root: ide_core::ipc_path::IpcPath("/repo\0".into()),
+            },
+        ] {
+            assert!(!forwarded(&bad), "{bad:?}");
+        }
     }
 }

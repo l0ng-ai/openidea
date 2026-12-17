@@ -37,6 +37,8 @@ export interface TableEditorHandle {
   submit(): void;
   revert(): void;
   showColumns(): void;
+  /** Focuses the WHERE or ORDER BY field with its text selected; absent on editors without them. */
+  editFilter?(kind: "where" | "order"): void;
   /** The commands this view has; one it lacks is disabled. */
   commands?: Partial<Record<TableCommand, TableCommandHandler>>;
 }

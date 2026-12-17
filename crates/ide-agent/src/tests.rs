@@ -3,6 +3,8 @@
 use super::*;
 use tokio::io::duplex;
 
+mod svn;
+
 #[test]
 fn permission_uses_its_own_command_payload() {
     let command = "python3 -c 'import pathlib\npathlib.Path(\"a.txt\").touch()'";
@@ -31,6 +33,7 @@ struct FakeAgent {
     /// Every connection's agent side, kept open.
     servers: Mutex<Vec<Peer>>,
     calls: Mutex<Vec<String>>,
+    quota: Mutex<Option<Value>>,
     permission_replies: Mutex<Vec<Value>>,
     /// The tasks' store directory: when set, a "decide" prompt notes what the task file holds
     /// for the answered request at the moment its reply arrives.
@@ -378,6 +381,7 @@ impl Handler for FakeAgent {
                 }
                 Ok(reply)
             }
+            "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
             "_openidea/stop_task" => {
                 self.calls.lock().push(format!("{method} {}", params["taskId"]));
                 Ok(json!({}))
@@ -768,7 +772,7 @@ async fn change_reads_share_a_budget_until_the_blocking_work_finishes() {
         let (release, gate) = tokio::sync::oneshot::channel::<()>();
         releases.push(release);
         let (started, finished) = (started.clone(), finished.clone());
-        let mut read = Box::pin(read_changes(&mgr.shared, move || {
+        let mut read = Box::pin(read_changes(&mgr.shared, tmp.path().to_path_buf(), move |_| {
             started.send(()).unwrap();
             gate.blocking_recv().unwrap();
             finished.send(()).unwrap();
@@ -1800,7 +1804,7 @@ async fn a_task_runs_asks_for_permission_and_survives_a_restart() {
             events.iter().any(|e| matches!(e, AgentEvent::Task { task } if task.status == AgentStatus::NeedsInput))
         );
         let limits = events.iter().find_map(|e| match e {
-            AgentEvent::Limits { provider, limits } => Some((provider.as_str(), limits.clone())),
+            AgentEvent::Limits { provider, limits, .. } => Some((provider.as_str(), limits.clone())),
             _ => None,
         });
         assert_eq!(
@@ -3952,7 +3956,9 @@ async fn forks_rollbacks_and_steering() {
     restored.prompt(&task.id, first, false).await.unwrap();
     wait_for(&restored, &task.id, AgentStatus::Ready).await;
     assert_eq!(turn_starts(&restored.entries(&task.id, None).unwrap()).len(), 1);
-    assert_eq!(agent.calls.lock().last().unwrap(), "session/prompt");
+    let calls = agent.calls.lock();
+    assert_eq!(calls.iter().rfind(|c| *c != "_openidea/usage_limits").unwrap(), "session/prompt");
+    drop(calls);
     restored.shutdown();
 }
 
@@ -4107,6 +4113,7 @@ async fn deleting_a_task_can_also_delete_the_agents_own_session() {
 
     // Without the option, the CLI's history stays.
     let kept = mgr.import_session("claude", OTHER).unwrap().id;
+    assert_eq!(mgr.session_id(&kept).unwrap().as_deref(), Some(OTHER), "Copy Session ID gives the CLI's id");
     mgr.delete(&kept, false, false).await.unwrap();
     assert!(claude.join(format!("{OTHER}.jsonl")).is_file());
 
@@ -5781,6 +5788,217 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let new = || NewAgentTask {
+        project_root: None,
+        prompt: text("again"),
+        provider: "claude".into(),
+        config: Vec::new(),
+        isolation: Isolation::Local,
+        base: None,
+        ..Default::default()
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::ZERO);
+    let task1 = mgr.create(new()).await.unwrap();
+    let task2 = mgr.create(new()).await.unwrap();
+    wait_for(&mgr, &task1.id, AgentStatus::Ready).await;
+    wait_for(&mgr, &task2.id, AgentStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(live(&mgr, &task1.id), "0 disables idle release");
+    assert!(live(&mgr, &task2.id), "0 disables idle release");
+
+    // Archive and shutdown cleanup still stop the agent process immediately.
+    mgr.archive(&task1.id).unwrap();
+    assert!(!live(&mgr, &task1.id), "archiving still stops the agent");
+    assert!(live(&mgr, &task2.id), "other idle task stays alive");
+    mgr.shutdown();
+    assert!(!live(&mgr, &task2.id), "shutdown still stops the agent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
+    let live =
+        |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    let new = |msg: &str| NewAgentTask {
+        project_root: None,
+        prompt: text(msg),
+        provider: "claude".into(),
+        config: Vec::new(),
+        isolation: Isolation::Local,
+        base: None,
+        ..Default::default()
+    };
+
+    // 1. Disabling while a short timer is pending cancels release; re-enabling releases it.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(450));
+    let task = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    mgr.set_idle_release_hook(Arc::new(|| None));
+    mgr.notify_idle_release_changed();
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(live(&mgr, &task.id), "disabling while idle cancels the pending release");
+    mgr.set_idle_release(Duration::from_millis(200));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!live(&mgr, &task.id), "re-enabling releases an agent already idle past the new delay");
+    mgr.shutdown();
+
+    // 2. Extending a pending timeout keeps the agent alive past the old delay, then releases it.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(450));
+    let task = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    mgr.set_idle_release(Duration::from_millis(1000));
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(live(&mgr, &task.id), "extending the timeout keeps the agent alive past the old 450ms delay");
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert!(!live(&mgr, &task.id), "agent is released once the extended delay elapses");
+    mgr.shutdown();
+
+    // 3. Shortening a long timeout releases promptly once the shorter delay has elapsed.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_secs(60));
+    let task = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    mgr.set_idle_release(Duration::from_millis(150));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!live(&mgr, &task.id), "shortening releases an agent that already exceeded the shorter delay");
+    mgr.shutdown();
+
+    // 4. Turning idle release on while background tasks are running still waits for them to finish.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release_hook(Arc::new(|| None));
+    let task = mgr.create(new("background")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    mgr.set_idle_release(Duration::from_millis(400));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(live(&mgr, &task.id), "must not release while background tasks are still running");
+    agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(live(&mgr, &task.id), "full delay starts once the last background task finishes");
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(!live(&mgr, &task.id), "agent is released after the full post-background delay");
+    mgr.shutdown();
+
+    // 5. External hook change (e.g. disk settings updated without notify_idle_release_changed) is still honoured on wakeup.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let delay_ms = Arc::new(AtomicU64::new(450));
+    {
+        let delay_ms = delay_ms.clone();
+        mgr.set_idle_release_hook(Arc::new(move || {
+            let ms = delay_ms.load(Ordering::Relaxed);
+            (ms > 0).then(|| Duration::from_millis(ms))
+        }));
+    }
+    let task = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    delay_ms.store(1000, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(live(&mgr, &task.id), "external timeout increase keeps agent alive past old 450ms deadline");
+    delay_ms.store(0, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert!(live(&mgr, &task.id), "external disable to 0 prevents release on wakeup");
+    mgr.shutdown();
+
+    // 6. notify_idle_release_changed evaluates the hook once across multiple live tasks and zero times when none are live.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let reads = Arc::new(AtomicU64::new(0));
+    {
+        let reads = reads.clone();
+        mgr.set_idle_release_hook(Arc::new(move || {
+            reads.fetch_add(1, Ordering::Relaxed);
+            None
+        }));
+    }
+    let t1 = mgr.create(new("again")).await.unwrap();
+    let t2 = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &t1.id, AgentStatus::Ready).await;
+    wait_for(&mgr, &t2.id, AgentStatus::Ready).await;
+    reads.store(0, Ordering::Relaxed);
+    mgr.notify_idle_release_changed();
+    assert_eq!(reads.load(Ordering::Relaxed), 1, "single hook evaluation across multiple live tasks");
+    mgr.archive(&t1.id).unwrap();
+    mgr.archive(&t2.id).unwrap();
+    reads.store(0, Ordering::Relaxed);
+    mgr.notify_idle_release_changed();
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "no hook evaluation when no live resumable tasks exist");
+    mgr.shutdown();
+
+    // 7. notify_idle_release_changed during transient busy (e.g. checkout_branch BusyGuard) preserves the pending timer.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_idle_release(Duration::from_millis(350));
+    let task = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let handle = mgr.task(&task.id).unwrap();
+    handle.state.lock().busy = true;
+    mgr.set_idle_release(Duration::from_millis(250));
+    handle.state.lock().busy = false;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!live(&mgr, &task.id), "existing timer survives transient busy and releases after delay");
+    mgr.shutdown();
+
+    // 8. Disabling idle release while a timer wakeup is inside idle_release_delay() does not kill the live session.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let calls = Arc::new(AtomicU64::new(0));
+    {
+        let calls = calls.clone();
+        let entered_tx = entered_tx.clone();
+        let release_rx = release_rx.clone();
+        mgr.set_idle_release_hook(Arc::new(move || {
+            let n = calls.fetch_add(1, Ordering::AcqRel);
+            if n == 1 {
+                if let Some(tx) = entered_tx.lock().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().recv();
+            }
+            Some(Duration::from_millis(150))
+        }));
+    }
+    let task = mgr.create(new("again")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    entered_rx.recv_timeout(Duration::from_secs(5)).expect("wakeup hook entered");
+    // While the wakeup timer is blocked inside the hook with stale 150ms, disable idle release.
+    mgr.set_idle_release_hook(Arc::new(|| None));
+    mgr.notify_idle_release_changed();
+    let _ = release_tx.send(());
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(live(&mgr, &task.id), "stale timer returning from hook after disable must not kill the session");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_autonomous_turn_can_start_before_the_prompt_has_settled() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -6387,6 +6605,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         ended_ms: None,
         command: None,
         description: None,
+        attribution: None,
     };
     let running = |output| call(AgentToolStatus::Running, output);
     let event = |streamed: &mut Streamed, session: Session, i, entry: &AgentEntry| {
@@ -6701,6 +6920,86 @@ async fn one_turn(mgr: &AgentManager, id: &str, prompt: Option<&str>, work: impl
 async fn turn_changed(mgr: &AgentManager, id: &str) -> Vec<(String, ide_vcs::ChangeKind, u32, u32)> {
     let changes = mgr.turn_changes(id).await.unwrap();
     changes.into_iter().map(|c| (c.rel_path, c.kind, c.added, c.removed)).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_writes_preview_live_then_stay_with_their_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    repo.write("a.txt", "mine\n");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("write a file"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(id).unwrap();
+    let previews = || {
+        let entries = mgr.entries(id, None).unwrap();
+        let AgentEntry::User { turn_diffs, .. } = &entries[0] else { panic!() };
+        turn_diffs.clone()
+    };
+    repo.write("a.txt", "mine\ncommand\n");
+    repo.write("edit.txt", "native\n");
+    repo.write("binary", "skip\0me");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"edit.txt","oldText":"","newText":"native\n"}]}),
+    );
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"run", "kind":"execute",
+        "title":"Run python3", "status":"completed"}),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while previews().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let live = previews();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].path.0, task.cwd.0.join("a.txt"));
+    assert_eq!((live[0].added, live[0].removed), (1, 0));
+    assert!(live[0].preview.as_ref().unwrap().patch.contains("+command"));
+    assert_eq!(live[0].after_tool_id.as_deref(), Some("run"));
+    repo.write("a.txt", "mine\nupdated\n");
+    repo.write("song.txt", "lyrics\n");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"later", "kind":"execute",
+        "title":"Run python3", "status":"completed"}),
+    );
+    handle.refresh_turn_previews(handle.shared.shutdown_epoch()).await;
+    assert_eq!(previews().len(), 2);
+    // A later batch sorts before both existing cards and exceeds the preview limit.
+    for i in 0..5 {
+        repo.write(&format!("0-{i}.txt"), "more\n");
+    }
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"batch", "kind":"execute",
+        "title":"Run generator", "status":"completed"}),
+    );
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    let settled = previews();
+    assert_eq!(settled.len(), 4);
+    assert_eq!(settled[0].after_tool_id.as_deref(), Some("run"));
+    assert!(settled[0].preview.as_ref().unwrap().patch.contains("+updated"));
+    assert_eq!(settled[1].after_tool_id.as_deref(), Some("later"));
+    assert!(settled[1].preview.as_ref().unwrap().patch.contains("+lyrics"));
+    one_turn(&mgr, id, Some("more"), || repo.write("song.txt", "later\n")).await;
+    assert_eq!(previews(), settled);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10986,4 +11285,103 @@ async fn restoring_tasks_does_not_read_provider_secrets() {
     assert!(restored.has_provider("claude"));
     assert_eq!(reads.0.load(std::sync::atomic::Ordering::Relaxed), 0);
     assert!(restored.shared.spec("claude").unwrap().env.contains(&("EXAMPLE".into(), "resolved".into())));
+}
+
+#[tokio::test]
+async fn partial_usage_limits_survive_delayed_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let update = |window, percent| json!({"partial":true,"limits":[{"window":window,"usedPercent":percent}]});
+    mgr.shared.record_limits("claude".into(), &update("five_hour", 12), 0, None, None);
+    mgr.shared.record_limits("claude".into(), &update("seven_day", 35), 0, None, None);
+    mgr.shared.record_limits("claude".into(), &update("five_hour", 2), 0, Some(1), None);
+    let limits = mgr.usage_limits("claude");
+    assert_eq!(limits.len(), 2);
+    assert!(limits.iter().any(|w| w.window == "five_hour" && w.used_percent == 12.));
+    assert!(mgr.refresh_usage_limits("claude").await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_usage_limits_uses_the_current_connection_without_a_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = idle_task(&mgr, "refresh").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let report = |percent: u32| Some(json!({"limits":[{"window":"five_hour", "usedPercent":percent}]}));
+    *agent.quota.lock() = report(20);
+    handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while mgr.usage_limits("claude").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 20.);
+    *agent.quota.lock() = report(35);
+    mgr.refresh_usage_limits(&task.id).await.unwrap();
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 35.);
+    *agent.quota.lock() = None;
+    assert!(mgr.refresh_usage_limits(&task.id).await.is_err());
+    assert_eq!(mgr.usage_limits("claude")[0].used_percent, 35.);
+    mgr.clear_usage_limits("claude");
+    assert!(mgr.refresh_usage_limits(&task.id).await.is_err());
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn external_usage_limits_are_only_read_on_demand_for_the_sessions_model() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("fake hermes");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+test "$*" = "usage --json --provider openrouter" && test "$PWD" -ef "$HOME" || exit 1
+echo '{"plan":"pro","windows":[{"label":"5h","used_percent":25}],"account":"private"}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_builtin_command("hermes", Some(cli.display().to_string())).unwrap();
+    mgr.set_builtin_env("hermes", [("HOME".into(), tmp.path().display().to_string())].into()).unwrap();
+    mgr.reload_providers();
+    assert_eq!(mgr.shared.spec("hermes").unwrap().command, cli.display().to_string());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let t = mgr
+        .create(NewAgentTask {
+            prompt: text("check"),
+            provider: "hermes".into(),
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let handle = mgr.task(&t.id).unwrap();
+    handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    let selected = "openrouter:anthropic/test";
+    assert!(handle.state.lock().task.capabilities.usage_limits);
+    handle.state.lock().task.model = Some(selected.into());
+    assert!(mgr.usage_limits("hermes").is_empty());
+    mgr.refresh_usage_limits(&t.id).await.unwrap();
+    assert!(events.lock().iter().any(|e| matches!(e,
+        AgentEvent::Limits{provider,task:Some(id),model:Some(model),limits,plan:Some(plan)}
+        if provider=="hermes" && id==&t.id && model==selected && plan=="pro" && limits[0].used_percent==25.
+    )));
+    assert!(mgr.usage_limits("hermes").is_empty(), "a model-scoped report stays out of the provider's limits");
+    events.lock().clear();
+    mgr.clear_usage_limits("hermes");
+    assert!(events.lock().iter().any(|e| matches!(e,
+        AgentEvent::Limits{provider,task:None,limits,..} if provider=="hermes" && limits.is_empty()
+    )));
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
+    mgr.shutdown();
 }

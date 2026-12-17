@@ -15,6 +15,7 @@ import {
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
 import { followLaunchBuild } from "@/workbench/contributions";
+import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -608,6 +609,27 @@ export function registerDebugActions(): () => void {
 
   return registerActions([
     {
+      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      id: "debug.androidApp",
+      title: "Debug Android App",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const a = arg as { request: AndroidDebugRequest; config?: RunConfig; show?: boolean; retry?: () => void };
+        try {
+          await debugAndroidApp(a.request, a.config, { show: a.show, retry: a.retry });
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            title: tx`Cannot debug ${a.request.applicationId}`,
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
+    {
       id: "debug.pluginStart",
       title: "Debug Plugin Configuration",
       category: "Debug",
@@ -818,10 +840,12 @@ export function registerDebugActions(): () => void {
       description:
         "Whether the debugger for a build tool's JVMs is installed, offering the install when not (arg: { module, retry, done(ready) })",
       run: ({ arg }) => {
-        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void };
+        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void; android?: boolean };
         const root = useProject.getState().project?.root;
         if (!root) return a.done(true);
-        void jvmAttachDebuggerReady(a.module, root, a.retry).then(a.done, () => a.done(true));
+        // `android`: an Android app's debugger, needed whatever its sources are.
+        const reason = a.android ? androidDebuggerReason() : undefined;
+        void jvmAttachDebuggerReady(a.module, root, a.retry, reason).then(a.done, () => a.done(true));
       },
     },
     {
@@ -1002,6 +1026,7 @@ export function registerDebugActions(): () => void {
       icon: "edit-source",
       keywords: ["memory", "class", "instances"],
       when: "projectOpen",
+      sharedKeyWhen: "debugMemoryFocus",
       run: ({ arg }) => {
         const s = activeSession();
         const name =

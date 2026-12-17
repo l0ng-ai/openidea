@@ -3,7 +3,8 @@
  * based theme + syntax colours and lazy language loading through the editor's
  * language pipeline, so colours match the editor.
  */
-import { syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
+import { indentOnInput, indentUnit, syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import {
   Compartment,
   EditorSelection,
@@ -41,14 +42,16 @@ import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeyma
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
-import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
+import { languageDescriptionFor, languagesForPath, loadSupport } from "@/editor/core/cm/languages";
 import { occurrenceSearch } from "@/editor/core/cm/editing";
 import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
 import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
-import { braceMatching, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { braceMatching, effectiveIndent, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { tabKeymap } from "@/editor/core/cm/smartKeys";
+import { useDocMeta } from "@/editor/core/model/document";
 import {
   bracketStyles,
   caretStyles,
@@ -425,6 +428,10 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "32px" },
     ".cm-gutters-after .cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 8px" },
+    // A mirrored pane's overview lane has its own column on the outer edge, clear of the text and
+    // of the gutters by the divider.
+    "&.cm-diffMirrored .cm-openidea-overview": { right: "auto", left: "0" },
+    "&.cm-diffMirrored.cm-openidea-withOverview .cm-scroller": { marginInlineStart: "var(--cm-overview-width)" },
     ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--fg-secondary)" },
     // Side-by-side panes colour lines by their chunk's type (changedLines) instead of the library's tint.
     "&.cm-merge-a .cm-changedLine, &.cm-merge-b .cm-changedLine": { backgroundColor: "transparent" },
@@ -639,6 +646,34 @@ const lineNumbersAfter: Extension = gutter({
   },
 });
 
+/** The mirrored editor: its gutter on the right, its overview lane on the left (`viewerTheme`). */
+const mirrored: Extension = [lineNumbersAfter, EditorView.editorAttributes.of({ class: "cm-diffMirrored" })];
+
+/**
+ * Editing keys and input rules an editable viewer pane shares with the text
+ * editor: auto-closing brackets, indent on input and Tab with the file's indent
+ * width (a template expansion or an open completion gets Tab first).
+ */
+function editableViewerExtensions(path?: string): Extension[] {
+  const metaIndent = path ? useDocMeta.getState()[path]?.indent : undefined;
+  const info = path ? languagesForPath(path)?.[0] : undefined;
+  const indent = effectiveIndent(useProject.getState().settings?.editor, info);
+  const width = metaIndent
+    ? metaIndent.insertSpaces
+      ? metaIndent.tabSize
+      : 0
+    : indent.insertSpaces
+      ? (indent.indentSize ?? indent.tabSize)
+      : 0;
+  return [
+    closeBrackets(),
+    indentOnInput(),
+    indentUnit.of(width > 0 ? " ".repeat(width) : "\t"),
+    tabKeymap,
+    keymap.of(closeBracketsKeymap),
+  ];
+}
+
 /**
  * Base extensions for a read-only (or editable) viewer pane. `findBar`: the
  * viewer shows the editor's find bar (FindPanel) instead of CodeMirror's panel.
@@ -653,7 +688,7 @@ export function viewerBase(opts: {
   fontZoom?: number;
 }): Extension[] {
   return [
-    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
+    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? mirrored : lineNumbers(),
     viewerEditorLook(),
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     fontZoomField.init(() => opts.fontZoom ?? 0),
@@ -669,10 +704,11 @@ export function viewerBase(opts: {
     EditorView.editable.of(!opts.readOnly),
     // Input-method commits typed into an editable pane, as in the editor.
     opts.readOnly ? [] : imeSyllableSpaces,
+    opts.readOnly ? [] : editableViewerExtensions(opts.path),
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
-    richTextCopyExtension(false),
+    richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];

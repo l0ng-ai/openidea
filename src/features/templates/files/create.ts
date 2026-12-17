@@ -29,6 +29,7 @@ import {
 } from "./model";
 import { BUILTIN_FILE_TEMPLATES } from "./builtins";
 import { templateIncludes } from "./store";
+import { loadUserName } from "../userName";
 
 async function siblingGoPackage(directory: string): Promise<string | null> {
   if (!isTauri()) return null;
@@ -132,10 +133,6 @@ function waitForEditor(path: string, timeoutMs = 4000): Promise<TextEditorHandle
   });
 }
 
-function userName(root: string): string {
-  return /^\/(?:Users|home)\/([^/]+)/.exec(root)?.[1] ?? "";
-}
-
 /** Default target directory: the active file's folder, else the project root. */
 export function defaultDirectory(): string | null {
   const path = maybeEditorService()?.activePath();
@@ -188,7 +185,7 @@ export async function createFromTemplate(
       fileName: plan.fileName,
       packageName,
       projectName: project?.name,
-      user: userName(project?.root ?? ""),
+      user: await loadUserName(),
     },
     templateIncludes(),
   );

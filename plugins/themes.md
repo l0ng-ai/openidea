@@ -75,6 +75,44 @@ manifest fields are described in [`plugins/README.md`](README.md).
   `--font-mono`) can be overridden too, but a theme normally leaves them alone
   so that compact mode and the user's font settings keep working.
 
+### Background image and glass surfaces
+
+A theme can bring a background image and glass surfaces: the workbench, the editor, tool
+windows, menus and dialogs turn translucent and blur the image behind them.
+
+```jsonc
+{
+  "id": "harbor-glass",
+  "name": "Harbor Glass",
+  "kind": "dark",
+  "tokens": { "--bg-island": "#14171c" },
+  "backgroundImage": {
+    "path": "images/harbor.jpg", // in the package; png, jpg, gif, webp, svg, bmp or avif, at most 8 MiB
+    "opacity": 40, // percent (default 15)
+    "fill": "scale", // "scale" | "plain" | "tile" (default "scale")
+    "anchor": "center", // "center", "top-left", "top", … "bottom-right" (default "center")
+  },
+  "glass": {
+    "uiSolidity": 20, // workbench surfaces, percent; 100 is opaque (default 30)
+    "popupSolidity": 40, // menus, popups and dialogs, percent (default 50)
+    "blur": 28, // pixels, 0–40 (default 24)
+    "saturation": 160, // percent, 100–300 (default 180)
+  },
+}
+```
+
+- `backgroundImage.path` is relative to the package directory and may not leave it. The image
+  shows while the theme is selected and the user has no background image of their own; one
+  chosen in _Settings › Appearance › Background Image_ replaces it.
+- Declaring `glass` turns it on; `"enabled": false` declares the values without turning it on.
+  Every value other than the image path is optional, and invalid values are rejected.
+- The glass is tinted with the theme's `--bg-island`, `--bg-popup` and `--bg-frame`.
+- Glass values are defaults too. They apply while the user has not set their own glass in
+  _Settings › Appearance › Background Image_; _Use theme defaults_ there returns to the theme's.
+- Glass needs an image: with neither the theme's nor the user's, surfaces stay opaque.
+- High contrast and _Reduce motion_ keep surfaces opaque.
+- New in plugin API 1.24; older versions of OpenIDEA ignore both fields.
+
 ### The editor colour scheme file
 
 ```jsonc
@@ -337,7 +375,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-286 themeable tokens: 133 in the UI theme file, 153 in the editor colour scheme file.
+300 themeable tokens: 147 in the UI theme file, 153 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -428,6 +466,25 @@ a token.
 | `--diff-conflict-stripe` | `#8f5247` | `#ffc8bd` |
 | `--diff-separator-wave` | `var(--fg-subtle)` | `var(--fg-subtle)` |
 | `--bg-log-current-branch` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` |
+
+### Repository colours (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--repo-color-1` | `#865762` | `#ff6285` |
+| `--repo-color-2` | `#436946` | `#89c398` |
+| `--repo-color-3` | `#5b53af` | `#6d5ff3` |
+| `--repo-color-4` | `#825845` | `#f2b181` |
+| `--repo-color-5` | `#389895` | `#32e0d9` |
+| `--repo-color-6` | `#826a41` | `#fed277` |
+| `--repo-color-7` | `#88458a` | `#f95cff` |
+| `--repo-color-8` | `#947259` | `#be906d` |
+| `--repo-color-9` | `#178e63` | `#4ff2b7` |
+| `--repo-color-10` | `#583d7a` | `#a177f4` |
+| `--repo-color-11` | `#227985` | `#3fb3b8` |
+| `--repo-color-12` | `#875887` | `#b979b9` |
+| `--repo-color-13` | `#8c7b58` | `#ecca88` |
+| `--repo-color-14` | `#5a5d6b` | `#c9ccd6` |
 
 ### Syntax (editor scheme)
 

@@ -38,6 +38,7 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 | Java / Kotlin (Gradle)  | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
 | JavaScript / TypeScript | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
 | Node.js                 | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
+| PHP                     | Local PHPUnit and Pest configurations                                      | Xdebug or PCOV (see [PHP](/en/languages/php#run-and-test))                                                |
 | Python                  | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                        |
 | Ruby                    | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                           |
 | Swift (Xcode)           | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                                 |

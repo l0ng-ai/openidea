@@ -129,7 +129,13 @@ pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
         return read_remote(url, max, READ_GRACE + Duration::from_secs((max / SLOWEST_READ) as u64));
     }
     let path = url.strip_prefix("file://").unwrap_or(url);
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    if file.metadata().is_ok_and(|m| m.len() > max as u64) {
+        return Err(format!("{path}: larger than {} MiB", max >> 20));
+    }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
     if bytes.len() > max {
         return Err(format!("{path}: larger than {} MiB", max >> 20));
     }
@@ -140,7 +146,21 @@ pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
 /// sends, and within `deadline` from the request to the last byte. The marketplace is read
 /// with nobody asking, so its server decides neither how much is kept nor for how long.
 fn read_remote(url: &str, max: usize, deadline: Duration) -> Result<Vec<u8>, String> {
-    let client = ide_http::client::shared().map_err(|e| e.message)?;
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let target = attempt.url();
+        if !matches!(target.scheme(), "http" | "https") {
+            return attempt.error("unsupported redirect scheme");
+        }
+        if attempt.previous().iter().any(|prev| prev.scheme() == "https") && target.scheme() != "https" {
+            return attempt.error("refusing HTTPS to HTTP redirect");
+        }
+        attempt.follow()
+    });
+    let client =
+        ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy).map_err(|e| e.message)?;
     super::api::net_runtime().block_on(async move {
         let failed = |e: reqwest::Error| match e.is_timeout() {
             true => format!("{url}: no answer in time"),
@@ -675,7 +695,7 @@ impl PluginHost {
                         meta.status = PluginStatus::Inactive;
                         meta.error = None;
                     }
-                    if !self.state.lock().disabled.contains(plugin.id()) {
+                    if self.should_start_in_host(&plugin) {
                         self.start(&plugin);
                     }
                     changed = true;

@@ -713,7 +713,7 @@ const GRADLE_BUILDS: &[&str] = &["build.gradle.kts", "build.gradle"];
 
 fn detect_gradle(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     let markers: Vec<&str> = GRADLE_SETTINGS.iter().chain(GRADLE_BUILDS).copied().collect();
-    for dir in ide_core::project_roots::discover_skipping(root, &markers, skip_dir) {
+    for dir in ide_core::project_roots::discover_jvm(root, &markers, skip_dir) {
         detect_gradle_build(root, &dir, out);
     }
 }
@@ -755,7 +755,7 @@ fn collect_texts_from_subdirs(root: &Path, names: &[&str]) -> String {
 }
 
 fn detect_maven(root: &Path, excluded_poms: &[PathBuf], skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
-    for dir in ide_core::project_roots::discover_skipping(root, &["pom.xml"], skip_dir) {
+    for dir in ide_core::project_roots::discover_jvm(root, &["pom.xml"], skip_dir) {
         let pom = dir.join("pom.xml");
         let relative = pom.strip_prefix(root).unwrap_or(&pom);
         if !excluded_poms.iter().any(|excluded| excluded == relative) {
@@ -1919,10 +1919,22 @@ fn detect_godot(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<Run
 }
 
 /// A Flutter app: depends on the SDK and has the conventional entry point (packages have none).
-fn detect_flutter(root: &Path, out: &mut Vec<RunConfig>) {
-    if root.join("lib/main.dart").is_file()
+fn is_flutter_app(root: &Path) -> bool {
+    root.join("lib/main.dart").is_file()
         && read(&root.join("pubspec.yaml")).is_some_and(|pubspec| pubspec.contains("sdk: flutter"))
-    {
+}
+
+/// Whether the project at `root` lists no detected configuration of `kind`: like IDEA, a project
+/// shows the defaults of its type. A Flutter app has `android/` Gradle builds, CMake projects in
+/// `linux/` and `windows/`, Xcode projects in `ios/` and `macos/`, and often a `justfile` or
+/// `Makefile`, that are not its run configurations; they stay available to add.
+pub(crate) fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    (matches!(kind, "gradle" | "just" | "make" | "xcode") || kind == "cmake" || kind.starts_with("cmake-"))
+        && is_flutter_app(root)
+}
+
+fn detect_flutter(root: &Path, out: &mut Vec<RunConfig>) {
+    if is_flutter_app(root) {
         out.push(
             config("flutter:run", "flutter run", "flutter", "flutter", &["run", "-t", "lib/main.dart"]).debug("dart"),
         );
@@ -1988,5 +2000,44 @@ mod tests {
             ids,
             ["swiftpm:run:tool:Packages/Tool", "xcode:run:App.xcodeproj:App", "xcode:test:App.xcodeproj:App"]
         );
+    }
+
+    #[test]
+    fn a_flutter_app_hides_the_detected_gradle_just_and_make_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("pubspec.yaml", "dependencies:\n  flutter:\n    sdk: flutter\n");
+        write("lib/main.dart", "void main() {}\n");
+        write("android/settings.gradle", "include ':app'\n");
+        write("android/build.gradle", "// android\n");
+        write("justfile", "build:\n\ttrue\n");
+        write("Makefile", "all:\n\ttrue\n");
+        write(
+            "linux/CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.10)\nproject(runner LANGUAGES CXX)\nadd_executable(app main.cc)\n",
+        );
+        let detected: Vec<_> = detect(root);
+        assert!(detected.iter().any(|c| c.kind.starts_with("cmake")));
+        assert!(detected.iter().any(|c| c.kind == "gradle"));
+        assert!(detected.iter().any(|c| c.kind == "just"));
+        assert!(detected.iter().any(|c| c.kind == "make"));
+        let listed: Vec<_> =
+            detected.iter().filter(|c| !hides_detected_kind(root, &c.kind)).map(|c| c.id.as_str()).collect();
+        assert_eq!(listed, ["flutter:run"]);
+    }
+
+    #[test]
+    fn other_projects_keep_their_gradle_just_and_make_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Makefile"), "all:\n\ttrue\n").unwrap();
+        assert!(!hides_detected_kind(dir.path(), "make"));
+        // A Dart package has no `lib/main.dart` entry point, so it is not a Flutter app.
+        fs::write(dir.path().join("pubspec.yaml"), "dependencies:\n  flutter:\n    sdk: flutter\n").unwrap();
+        assert!(!hides_detected_kind(dir.path(), "make"));
     }
 }

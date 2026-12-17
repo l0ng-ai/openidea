@@ -1,6 +1,9 @@
 //! Folds ACP `session/update` notifications into a task's entries.
 
-use crate::model::{AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentToolDiff, AgentToolStatus};
+use crate::model::{
+    AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentTokens, AgentToolAttribution, AgentToolCategory,
+    AgentToolDiff, AgentToolStatus, AttributionConfidence,
+};
 use ide_core::IpcPath;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -103,6 +106,7 @@ impl Timeline {
                     ended_ms: None,
                     command: None,
                     description: None,
+                    attribution: None,
                 };
                 let index = match self.tools.get(&id) {
                     Some(&i) => {
@@ -133,7 +137,13 @@ impl Timeline {
                             .collect()
                     })
                     .unwrap_or_default();
-                let entry = AgentEntry::Plan { items };
+                let explanation = update
+                    .get("explanation")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let entry = AgentEntry::Plan { items, explanation };
                 let index = match self.plan {
                     Some(i) => {
                         self.entries[i] = entry;
@@ -184,6 +194,7 @@ impl Timeline {
             ended_ms,
             command,
             description,
+            attribution,
             ..
         } = &mut self.entries[index]
         else {
@@ -217,13 +228,36 @@ impl Timeline {
         if update.get("locations").is_some_and(Value::is_array) {
             *locs = locations(update.get("locations"));
         }
+        let mut raw_text_bytes: Option<u32> = None;
         if let Some(content) = update.get("content").and_then(Value::as_array) {
             // Claude ACP v1 repeats the Bash input description as a pending text result.
             let echoes_purpose = purpose.is_some()
                 && matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running)
                 && update.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str) == Some("Bash")
                 && matches!(content.as_slice(), [item] if item.pointer("/content/text").and_then(Value::as_str).map(str::trim) == purpose);
-            merge_content(if echoes_purpose { &[] } else { content }, output, images, diffs);
+            let slice = if echoes_purpose { &[] } else { content.as_slice() };
+            raw_text_bytes = merge_content(slice, output, images, diffs);
+        }
+        if let Some(explicit) = parse_explicit_attribution(update) {
+            let prev_wait = attribution.as_ref().and_then(|a| a.permission_wait_ms);
+            let prev_bytes = attribution.as_ref().and_then(|a| a.result_bytes);
+            let mut next = explicit;
+            if next.permission_wait_ms.is_none() {
+                next.permission_wait_ms = prev_wait;
+            }
+            if next.result_bytes.is_none() {
+                next.result_bytes = raw_text_bytes.or(prev_bytes);
+            }
+            *attribution = Some(Box::new(next));
+        } else {
+            let existing = attribution.get_or_insert_with(|| Box::new(infer_tool_attribution(title, kind, update)));
+            if let Some(bytes) = raw_text_bytes {
+                existing.result_bytes = Some(bytes);
+            } else if existing.result_bytes.is_none()
+                && let Some(out) = output.as_deref()
+            {
+                existing.result_bytes = Some(u32::try_from(out.len()).unwrap_or(u32::MAX));
+            }
         }
         // Agents that only name the image a read tool opened (Cursor): show the file itself.
         if *status == AgentToolStatus::Completed && kind == "read" && images.is_empty() {
@@ -349,6 +383,27 @@ impl Timeline {
         changed
     }
 
+    /// Records approval wait duration on tool call `tool_call_id` when present.
+    pub fn record_permission_wait(&mut self, tool_call_id: &str, wait_ms: u32) -> Option<usize> {
+        let &index = self.tools.get(tool_call_id)?;
+        let AgentEntry::Tool { title, kind, attribution, .. } = &mut self.entries[index] else {
+            return None;
+        };
+        let attr = attribution.get_or_insert_with(|| Box::new(infer_tool_attribution(title, kind, &Value::Null)));
+        attr.permission_wait_ms = Some(attr.permission_wait_ms.unwrap_or(0).saturating_add(wait_ms));
+        Some(index)
+    }
+
+    /// Records the finished turn's reported token counts onto the active non-steered User entry.
+    pub fn record_turn_tokens(&mut self, tokens: AgentTokens) -> Option<usize> {
+        let index = self.entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
+        if let AgentEntry::User { turn_tokens, .. } = &mut self.entries[index] {
+            *turn_tokens = Some(tokens);
+            return Some(index);
+        }
+        None
+    }
+
     /// Settles what an ended turn left open: running tools and pending permissions (but the
     /// requests in `open`), and records when the turn ended (`done`) on the message that started it.
     pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<usize> {
@@ -400,15 +455,17 @@ fn subagent_status(state: &Value) -> Option<(AgentSubagentStatus, Option<String>
 }
 
 /// Replaces a tool's output, diffs and images with `content`: an update's `content` replaces the
-/// whole array, so what it leaves out is gone.
+/// whole array, so what it leaves out is gone. Returns the pre-truncation text byte length when text
+/// was present.
 fn merge_content(
     content: &[Value],
     output: &mut Option<String>,
     images: &mut Vec<AgentImage>,
     diffs: &mut Vec<AgentToolDiff>,
-) {
+) -> Option<u32> {
     let mut text = String::new();
     let mut new_diffs = Vec::new();
+    let mut budget = crate::tool_diff::PreviewBudget::default();
     let mut new_images = Vec::new();
     for item in content {
         match item.get("type").and_then(Value::as_str) {
@@ -423,12 +480,7 @@ fn merge_content(
                     text.push_str(&t);
                 }
             }
-            Some("diff") => {
-                let old = item.get("oldText").and_then(Value::as_str).unwrap_or_default();
-                let new = item.get("newText").and_then(Value::as_str).unwrap_or_default();
-                let (added, removed) = line_stats(old, new);
-                new_diffs.push(AgentToolDiff { path: IpcPath(str_field(item, "path").into()), added, removed });
-            }
+            Some("diff") => new_diffs.push(budget.diff(item)),
             _ => {}
         }
     }
@@ -437,9 +489,92 @@ fn merge_content(
     if let Some(command) = command.filter(|c| !text.starts_with(c)) {
         text = if text.is_empty() { command.to_owned() } else { format!("{command}\n{text}") };
     }
+    let bytes = (!text.is_empty()).then(|| u32::try_from(text.len()).unwrap_or(u32::MAX));
     *output = (!text.is_empty()).then(|| tail(text));
     *diffs = new_diffs;
     *images = new_images;
+    bytes
+}
+
+fn parse_explicit_attribution(update: &Value) -> Option<AgentToolAttribution> {
+    let raw = update.pointer("/_meta/openidea/attribution")?;
+    serde_json::from_value::<AgentToolAttribution>(raw.clone()).ok()
+}
+
+/// Best-effort fallback attribution for external ACP adapters that do not emit
+/// `_meta.openidea.attribution`. Marks heuristic server/tool parses as `Inferred`.
+fn infer_tool_attribution(title: &str, kind: &str, update: &Value) -> AgentToolAttribution {
+    if let Some(claude_name) = update.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str) {
+        if let Some((server, tool)) = claude_name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+            return AgentToolAttribution {
+                raw_name: claude_name.to_owned(),
+                category: AgentToolCategory::Mcp,
+                mcp_server: Some(server.to_owned()),
+                mcp_tool: Some(tool.to_owned()),
+                confidence: AttributionConfidence::Observed,
+                ..Default::default()
+            };
+        }
+        if claude_name == "Skill" {
+            return AgentToolAttribution {
+                raw_name: claude_name.to_owned(),
+                category: AgentToolCategory::Skill,
+                skill_name: update
+                    .pointer("/rawInput/skill")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| title.strip_prefix("Load skill: ").map(str::to_owned)),
+                confidence: AttributionConfidence::Observed,
+                ..Default::default()
+            };
+        }
+    }
+    if let Some((server, tool)) = title.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        return AgentToolAttribution {
+            raw_name: title.to_owned(),
+            category: AgentToolCategory::Mcp,
+            mcp_server: Some(server.to_owned()),
+            mcp_tool: Some(tool.to_owned()),
+            confidence: AttributionConfidence::Inferred,
+            ..Default::default()
+        };
+    }
+    if let Some(skill) = title.strip_prefix("Load skill: ").map(str::trim).filter(|s| !s.is_empty()) {
+        return AgentToolAttribution {
+            raw_name: "Skill".into(),
+            category: AgentToolCategory::Skill,
+            skill_name: Some(skill.to_owned()),
+            confidence: AttributionConfidence::Inferred,
+            ..Default::default()
+        };
+    }
+    if kind == "other"
+        && let Some((server, tool)) = title.split_once(": ")
+        && !server.is_empty()
+        && !tool.is_empty()
+        && !server.contains(' ')
+        && !tool.contains(' ')
+    {
+        return AgentToolAttribution {
+            raw_name: format!("mcp__{server}__{tool}"),
+            category: AgentToolCategory::Mcp,
+            mcp_server: Some(server.to_owned()),
+            mcp_tool: Some(tool.to_owned()),
+            confidence: AttributionConfidence::Inferred,
+            ..Default::default()
+        };
+    }
+    let category = match kind {
+        "read" | "edit" | "execute" | "search" | "fetch" | "switch_mode" => AgentToolCategory::Builtin,
+        "think" => AgentToolCategory::Subagent,
+        _ => AgentToolCategory::Other,
+    };
+    AgentToolAttribution {
+        raw_name: if title.is_empty() { kind.to_owned() } else { title.to_owned() },
+        category,
+        confidence: AttributionConfidence::Inferred,
+        ..Default::default()
+    }
 }
 
 /// The text of a list of content blocks, one per line.
@@ -472,10 +607,6 @@ fn locations(v: Option<&Value>) -> Vec<IpcPath> {
     v.and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(|p| IpcPath(p.into())).collect())
         .unwrap_or_default()
-}
-
-fn line_stats(old: &str, new: &str) -> (u32, u32) {
-    ide_vcs::diff_hunks(old, new).iter().fold((0, 0), |(a, r), h| (a + h.lines, r + h.old_lines))
 }
 
 fn tail(mut text: String) -> String {
@@ -662,8 +793,13 @@ mod tests {
         assert_eq!(applied.changed, vec![0]);
         let AgentEntry::Tool { status, diffs, output, locations, .. } = &t.entries[0] else { panic!() };
         assert_eq!(*status, AgentToolStatus::Completed);
-        assert_eq!(diffs, &vec![AgentToolDiff { path: IpcPath("/p/a.rs".into()), added: 2, removed: 1 }]);
+        let [diff] = diffs.as_slice() else { panic!() };
+        assert_eq!(diff.path, IpcPath("/p/a.rs".into()));
+        assert_eq!((diff.added, diff.removed), (2, 1));
         assert_eq!(output.as_deref(), Some("done"));
+        let preview = diff.preview.as_ref().unwrap();
+        assert!(!preview.numbered);
+        assert_eq!(preview.patch, "@@ -1,2 +1,3 @@\n a\n-b\n+B\n+c\n");
         assert_eq!(locations, &vec![IpcPath("/p/a.rs".into())]);
         // Unknown calls are ignored.
         assert!(t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "zz"})).changed.is_empty());
@@ -734,6 +870,28 @@ mod tests {
     }
 
     #[test]
+    fn plan_carries_its_explanation_and_clears_it_when_the_next_update_has_none() {
+        let mut t = Timeline::default();
+        let plan = |explanation: Value| {
+            json!({
+                "sessionUpdate": "plan",
+                "entries": [{"content": "x", "priority": "medium", "status": "in_progress"}],
+                "explanation": explanation,
+            })
+        };
+        t.apply(&plan(json!("  Ship the goal view  ")));
+        let AgentEntry::Plan { explanation, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(explanation.as_deref(), Some("Ship the goal view"));
+        // A plan saved before explanations existed restores without one.
+        let legacy = serde_json::json!({"type": "plan", "items": [{"content": "x", "status": "pending"}]});
+        let restored: AgentEntry = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(restored, AgentEntry::Plan { explanation: None, .. }));
+        t.apply(&plan(json!(null)));
+        let AgentEntry::Plan { explanation, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(*explanation, None);
+    }
+
+    #[test]
     fn end_turn_records_when_the_last_message_was_answered() {
         let user = |sent: f64| AgentEntry::User {
             text: "q".into(),
@@ -744,6 +902,8 @@ mod tests {
             steered: false,
             recovery: None,
             retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -767,6 +927,8 @@ mod tests {
             steered,
             recovery: None,
             retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
@@ -802,5 +964,83 @@ mod tests {
     fn long_output_keeps_its_tail() {
         let s = tail("é".repeat(MAX_OUTPUT));
         assert!(s.starts_with('…') && s.len() <= MAX_OUTPUT + 3);
+    }
+
+    #[test]
+    fn parses_explicit_attribution_records_permission_wait_and_turn_tokens() {
+        let mut t = Timeline::default();
+        t.push(AgentEntry::User {
+            text: "inspect pod".into(),
+            attachments: vec![],
+            images: vec![],
+            sent_ms: Some(100.0),
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
+        });
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "openidea: check_files",
+            "kind": "other",
+            "status": "in_progress",
+            "_meta": {
+                "openidea": {
+                    "attribution": {
+                        "rawName": "mcp__openidea__check_files",
+                        "category": "mcp",
+                        "mcpServer": "openidea",
+                        "mcpTool": "check_files",
+                        "confidence": "observed"
+                    }
+                }
+            }
+        }));
+        assert_eq!(t.record_permission_wait("call_1", 1250), Some(1));
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "clean" } }]
+        }));
+        assert_eq!(t.record_turn_tokens(AgentTokens { input: 1000, cached: 200, output: 300 }), Some(0));
+
+        let AgentEntry::Tool { attribution: Some(attr), .. } = &t.entries[1] else {
+            panic!("expected structured attribution on tool entry");
+        };
+        assert_eq!(attr.category, AgentToolCategory::Mcp);
+        assert_eq!(attr.mcp_server.as_deref(), Some("openidea"));
+        assert_eq!(attr.mcp_tool.as_deref(), Some("check_files"));
+        assert_eq!(attr.confidence, AttributionConfidence::Observed);
+        assert_eq!(attr.permission_wait_ms, Some(1250));
+        assert_eq!(attr.result_bytes, Some(5));
+
+        let AgentEntry::User { turn_tokens: Some(tok), .. } = &t.entries[0] else {
+            panic!("expected turn tokens on user entry");
+        };
+        assert_eq!(tok.input, 1000);
+        assert_eq!(tok.output, 300);
+    }
+
+    #[test]
+    fn infers_mcp_attribution_for_generic_acp_adapters() {
+        let mut t = Timeline::default();
+        t.apply(&serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "ext_1",
+            "title": "linear: list_issues",
+            "kind": "other",
+            "status": "completed"
+        }));
+        let AgentEntry::Tool { attribution: Some(attr), .. } = &t.entries[0] else {
+            panic!("expected fallback attribution");
+        };
+        assert_eq!(attr.category, AgentToolCategory::Mcp);
+        assert_eq!(attr.mcp_server.as_deref(), Some("linear"));
+        assert_eq!(attr.mcp_tool.as_deref(), Some("list_issues"));
+        assert_eq!(attr.confidence, AttributionConfidence::Inferred);
     }
 }

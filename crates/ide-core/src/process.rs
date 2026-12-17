@@ -108,10 +108,36 @@ pub fn prepare(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// npm cmd-shim's relative Node entry and literal interpreter flags.
+pub fn npm_cmd_shim(text: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("set \"_prog=") && !lower.contains("set \"_prog=node\"") {
+        return None;
+    }
+    let launch = text.lines().rev().find_map(|line| {
+        let line = line.trim_end().strip_suffix("%*")?;
+        let (_, args) = line.rsplit_once("\"%_prog%\"").or_else(|| line.rsplit_once(r#""%dp0%\node.exe""#))?;
+        Some(args.trim_end())
+    })?;
+    let (flags, target) = launch.strip_suffix('"')?.split_once('"')?;
+    let target = target.strip_prefix("%dp0%\\")?;
+    if target.is_empty() || target.contains(['%', ':', '"']) {
+        return None;
+    }
+    let target = std::path::PathBuf::from(target.replace('\\', "/"));
+    let literal_flags = flags.split_whitespace().all(|flag| {
+        flag.starts_with('-') && flag.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.=/,:".contains(&byte))
+    });
+    if target.has_root() || !literal_flags {
+        return None;
+    }
+    Some((target, flags.split_whitespace().map(str::to_owned).collect()))
+}
+
 #[cfg(any(windows, test))]
 mod mise;
 #[cfg(any(windows, test))]
-pub use mise::{resolve_mise_program, resolve_mise_shim};
+pub use mise::{MiseProgram, resolve_mise_program, resolve_mise_shim};
 
 /// Like [`prepare`] for an unpinned tool on a blocking thread. Windows may need
 /// to rebuild the command, so set cwd, args and environment first, and stdio,

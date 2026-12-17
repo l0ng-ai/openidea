@@ -113,14 +113,15 @@ pub(crate) fn import(path: &Path, root: &Path, python_path: &Path, out: &Path) -
         "-o".as_ref(),
         xml.as_ref(),
     ])?;
-    let text = std::fs::read_to_string(&xml)?;
-    let mut acc = cobertura::parse(&text, &dir).map_err(|e| IdeError::invalid(format!("{}: {e}", xml.display())))?;
+    let text = crate::read_bounded(&xml)?;
+    let mut acc =
+        cobertura::parse(&text, &dir).map_err(|e| IdeError::invalid(format!("{}: {}", xml.display(), e.message)))?;
     // The files the report left out (no source here): listed without lines.
     let measured = python(python_path, &dir, &["-c".as_ref(), MEASURED.as_ref(), data.as_ref()])?;
     let measured: Vec<PathBuf> = serde_json::from_str(measured.trim())
         .map_err(|e| IdeError::invalid(format!("coverage.py listed the measured files unreadably: {e}")))?;
     for file in measured {
-        acc.file(&dir.join(file));
+        acc.declare_file(&dir.join(file))?;
     }
     Ok(acc.finish("coverage.py"))
 }

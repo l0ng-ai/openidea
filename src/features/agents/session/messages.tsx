@@ -51,6 +51,9 @@ import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./s
 import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 const NO_IMAGES: AgentImage[] = [];
+// The transcript stores Codex review notices as errors and keeps only their text.
+const CODEX_APPROVED =
+  /^Automatic approval review approved \(risk: (?:low|medium|high|critical), authorization: (?:unknown|low|medium|high)\)(?:: |$)/;
 
 /** When a message was sent, or when the turn behind a reply finished, and how long it took. */
 function MessageTime({
@@ -139,6 +142,7 @@ function AgentMessage({
 interface EntryProps {
   index: number;
   task: RowTask;
+  authorBase?: string;
   /** Conversation entries key (`task.id` or `entriesKey(task.id, subagent.id)`). */
   sessionKey?: string;
   entry: AgentEntry;
@@ -160,6 +164,7 @@ interface EntryProps {
 function EntryView({
   index,
   task,
+  authorBase,
   sessionKey,
   entry,
   turn,
@@ -204,7 +209,7 @@ function EntryView({
     case "tool":
       return <ToolEntry task={task} entry={entry} />;
     case "plan":
-      return <PlanEntry items={entry.items} foldId={`plan:${index}`} />;
+      return <PlanEntry items={entry.items} explanation={entry.explanation} foldId={`plan:${index}`} />;
     case "subagent":
       return (
         <SubagentCard
@@ -244,11 +249,20 @@ function EntryView({
     case "permission":
       // An open AskUserQuestion is the card itself, scrolling with the conversation; answered,
       // the record stays. Permission forms and plain approvals wait above the composer.
-      if (entry.chosen) return <PermissionLine task={task} entry={entry} />;
+      if (entry.chosen) return <PermissionLine task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
       if (!entry.questions?.length) return null;
-      return <QuestionForm key={entry.id} task={task} entry={entry} questions={entry.questions} drafts={drafts} />;
+      return (
+        <QuestionForm
+          key={entry.id}
+          task={task}
+          entry={entry}
+          questions={entry.questions}
+          drafts={drafts}
+          onDiagramDrawn={onDiagramDrawn}
+        />
+      );
     case "question":
-      if (entry.chosen) return <QuestionRecord task={task} entry={entry} />;
+      if (entry.chosen) return <QuestionRecord task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
       return (
         <div className={clsx(styles.permissionLine, styles.permissionAsking)}>
           <Icon name="warning" size={14} />
@@ -258,6 +272,14 @@ function EntryView({
         </div>
       );
     case "error":
+      if (authorBase === "codex" && CODEX_APPROVED.test(entry.message)) {
+        return (
+          <div className={clsx(styles.permissionLine, styles.permissionDone)} role="status">
+            <Icon name="green-checkmark" size={14} />
+            <span className={styles.permissionDetail}>{entry.message}</span>
+          </div>
+        );
+      }
       return <AgentErrorEntry task={task} message={entry.message} />;
   }
 }
@@ -333,7 +355,7 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
       <div className={styles.errorContent}>
         <span>{text}</span>
         {locked && (
-          <div>
+          <div className={styles.errorActions}>
             <Button size="small" disabled={recovering || !lastUser} onClick={() => void recover(false)}>
               <T>Retry</T>
             </Button>

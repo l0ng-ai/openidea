@@ -251,6 +251,27 @@ impl Repo {
         Err(self.stale_error())
     }
 
+    /// A linked worktree Git removed (`git worktree remove`, `prune`): its folder and its entry in
+    /// the main repository's `worktrees` folder are certainly gone, and that repository still
+    /// opens. One that is only unreachable (its drive away, a folder that can't be read, the main
+    /// repository gone with it) is not.
+    pub fn is_unregistered_worktree(&self) -> bool {
+        let gone = |path: &Path| matches!(path.try_exists(), Ok(false));
+        if !gone(&self.root) {
+            return false;
+        }
+        let [git_dir, common_dir] = self.inner.lock().unwrap_or_else(|p| p.into_inner()).dirs.clone();
+        if git_dir == common_dir || git_dir.parent() != Some(common_dir.join("worktrees").as_path()) || !gone(&git_dir)
+        {
+            return false;
+        }
+        // As in Restricted Mode, ignore repository configuration. A different registration
+        // can now own this path (git worktree move), even while its drive is disconnected.
+        let options = gix::open::Options::default().filter_config_section(|_| false);
+        let Ok(main) = gix::open_opts(&common_dir, options) else { return false };
+        main.worktrees().is_ok_and(|trees| trees.iter().all(|tree| tree.base().is_ok_and(|base| base != self.root)))
+    }
+
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
     /// gitoxide's packed-ref snapshot only reloads for a newer mtime, which a replacement may preserve.
     /// A volume lost after this returns can still raise SIGBUS in the caller: gitoxide can't read

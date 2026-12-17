@@ -336,7 +336,7 @@ function PhoneConfigPickers({
   extraControls,
 }: ConfigPickerProps & { provider?: string; agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
   const tx = useTx();
-  const [page, setPage] = useState<"settings" | "access" | null>(null);
+  const [open, setOpen] = useState(false);
   const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
     ...o,
     current: values?.[o.id] ?? o.current,
@@ -350,7 +350,6 @@ function PhoneConfigPickers({
   });
   const accessName =
     access && (modeApprovalSwitch(access)?.chipLabel ?? selected(access, access.current)?.name ?? access.name);
-  const close = () => setPage(null);
   return (
     <>
       <button
@@ -359,75 +358,53 @@ function PhoneConfigPickers({
         title={tx("Agent settings")}
         aria-label={`${tx("Agent settings")}: ${name}`}
         aria-haspopup="dialog"
-        aria-expanded={page === "settings"}
-        onClick={() => setPage("settings")}
+        aria-expanded={open}
+        aria-description={accessName ? tx(accessName) : undefined}
+        onClick={() => setOpen(true)}
       >
         <Icon name={providerIcon(provider ?? "")} size={16} />
-        <span>{access && model?.current === "default" ? tx("Default") : name}</span>
+        <span>{name}</span>
+        {access && <Icon name="unlock" size={14} />}
         <Icon name="chevron-down" size={12} />
       </button>
-      {access && (
-        <button
-          type="button"
-          className={styles.phoneAccess}
-          title={tx(access.name)}
-          aria-haspopup="dialog"
-          aria-expanded={page === "access"}
-          onClick={() => setPage("access")}
-        >
-          <Icon name="unlock" size={14} />
-          <span>{tx(accessName ?? access.name)}</span>
-        </button>
-      )}
       <Dialog
-        open={page !== null}
-        onClose={close}
+        open={open}
+        onClose={() => setOpen(false)}
         phoneBottomSheet
         dismissOnBackdrop
-        title={page === "access" && access ? tx(access.name) : tx("Agent settings")}
+        title={tx("Agent settings")}
       >
-        {page === "access" && access ? (
-          <SelectListbox
-            value={access.current}
-            options={configPickerOptions(access)}
-            onChoose={(value) => {
-              onChange(access.id, value);
-              close();
-            }}
-          />
-        ) : (
-          <div className={styles.phoneSettings}>
-            <div className={styles.phoneRow}>
-              <span>{tx("Agent")}</span>
-              {agentPicker || <span>{agentName}</span>}
-            </div>
-            {options.map((o) => (
-              <div className={styles.phoneRow} key={o.id}>
-                <span>{settingName(o, tx)}</span>
-                {o === model ? (
-                  <ModelPicker
-                    model={o}
-                    modelValue={o.current}
-                    settings={[]}
-                    onChange={onChange}
-                    modelRefresh={modelRefresh}
-                  />
-                ) : (
-                  <Select
-                    variant="ghost"
-                    aria-label={settingName(o, tx)}
-                    value={o.current}
-                    placeholder={tx("Default")}
-                    options={configPickerOptions(o)}
-                    onChange={(value) => onChange(o.id, value)}
-                  />
-                )}
-              </div>
-            ))}
-            {!model && modelRefresh && <ModelRefreshFooter {...modelRefresh} />}
-            {extraControls}
+        <div className={styles.phoneSettings}>
+          <div className={styles.phoneRow}>
+            <span>{tx("Agent")}</span>
+            {agentPicker || <span>{agentName}</span>}
           </div>
-        )}
+          {options.map((o) => (
+            <div className={styles.phoneRow} key={o.id}>
+              <span>{settingName(o, tx)}</span>
+              {o === model ? (
+                <ModelPicker
+                  model={o}
+                  modelValue={o.current}
+                  settings={[]}
+                  onChange={onChange}
+                  modelRefresh={modelRefresh}
+                />
+              ) : (
+                <Select
+                  variant="ghost"
+                  aria-label={settingName(o, tx)}
+                  value={o.current}
+                  placeholder={tx("Default")}
+                  options={configPickerOptions(o)}
+                  onChange={(value) => onChange(o.id, value)}
+                />
+              )}
+            </div>
+          ))}
+          {!model && modelRefresh && <ModelRefreshFooter {...modelRefresh} />}
+          {extraControls}
+        </div>
       </Dialog>
     </>
   );

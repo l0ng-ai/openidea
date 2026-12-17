@@ -5,6 +5,8 @@
  */
 import { intellijMacos } from "./intellij-macos";
 
+const jumpToSource = ["F3"];
+
 export const eclipseMacos: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
   "editor.copyAbsolutePathWithLineNumber": [],
@@ -32,10 +34,11 @@ export const eclipseMacos: Record<string, string[]> = {
   "project.copyElement": [],
   "project.delete": ["Meta+Backspace"],
   "run.debug": ["Meta+F11"],
-  "project.open": ["F3"],
-  "debug.jumpToSource": ["F3"],
-  "diff.jumpToSource": ["F3"],
-  "find.popup.openResult": ["F3"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
+  "debug.jumpToSource": jumpToSource,
+  "diff.jumpToSource": jumpToSource,
+  "find.popup.openResult": jumpToSource,
   "editor.codeBlockEnd": ["Ctrl+]", "Shift+Ctrl+P"],
   "code.deleteLine": ["Meta+D"],
   "code.deleteToLineEnd": ["Shift+Meta+Delete"],

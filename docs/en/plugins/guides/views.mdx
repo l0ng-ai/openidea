@@ -186,7 +186,7 @@ id = "table"
 title = "Table"
 patterns = ["*.csv", "*.tsv"]   # 1–16 file name globs, no directories
 priority = "default"            # or "option": only through Open With
-layout = "tab"                  # or "split" / "preview": beside the text editor
+layout = "tab"                  # "tab", "split", "preview", or "tabs" (API 1.24 bottom Text/view tabs)
 # web = "web/index.html"        # a web page instead of rendered content
 ```
 
@@ -198,7 +198,10 @@ layout = "tab"                  # or "split" / "preview": beside the text editor
 - `layout = "split"` or `"preview"` opens the file in the text editor with the plugin's
   editor beside it and the **Editor Only** / **Editor and Preview** / **Preview Only**
   switch in the tab strip, as for Markdown; the value is the layout files start in.
-  `"tab"` (default) is a tab of its own.
+  `"tabs"` (API 1.24) wraps the text editor with a bottom tab strip (`Text` | `<title>`)
+  that starts on **Text** and switches to the plugin view when clicked (or revealed with
+  `host::reveal_view`), keeping the text document open underneath; `openLocation` switches
+  the tab back to **Text**. `"tab"` (default) is a tab of its own.
 - In `render` and `handle`, `ctx.editor()` is the editor's document. Read it with
   `document()` and change it with `apply_edits(version, edits)`. The text editor of the
   same file follows, Undo/Redo is one history with it, and Save, the dirty mark and the
@@ -296,6 +299,75 @@ web = "web/index.html"   # the page; its directory is what it can load
 IDE shortcuts the page doesn't handle (Save, Close, Find Action…) still work while it has
 focus; editing keys stay with the page. With the `clipboard` capability the page may use
 `navigator.clipboard`.
+
+### Keep transient view state across moves
+
+A web view's page reloads when the view moves to another window or document (for example
+detach or re-dock), and an `HTML` body reloads whenever its view renders again. The IDE does
+not snapshot the frame, and detach, re-dock, hide, Hide All and native close never wait for
+a page or plugin reply. If a page has transient UI state that should survive a move, cache
+it in the plugin's instance memory while the user interacts and restore it when the page
+starts.
+
+Keep the snapshot small and non-sensitive, and key it by project and view (for example
+`ctx.project()?.root()?` when the plugin has `project.read`, plus the view id). Store only
+the latest one, validate its schema and version on restore, and fall back to defaults when it
+is missing, malformed or no longer applies. Do not call `host::storage`, files or the
+network for this state, and never include secrets, credentials or unsaved draft text.
+Instance memory is not durable: idle reclaim, reloads, crashes and restarts lose it, so
+restoration must always be best-effort.
+
+Send updates during normal interaction rather than from `pagehide` or a move callback, and
+ask for the snapshot on `ready` after drawing defaults:
+
+```js
+openidea.onMessage((text) => {
+  try {
+    const message = JSON.parse(text);
+    if (message.op === "restore" && message.state?.version === 1) applyState(message.state);
+  } catch {
+    // Keep the defaults.
+  }
+});
+
+openidea.postMessage(JSON.stringify({ op: "ready" }));
+
+function remember(state) {
+  openidea.postMessage(JSON.stringify({ op: "state", state }));
+}
+```
+
+The plugin handles `ViewEvent::Message` in `Views::handle` and replies with
+`host::post_view_message(view, …)`:
+
+```rust
+// snapshots: HashMap<(String, String), serde_json::Value>, kept in instance memory only.
+fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+    let ViewEvent::Message(text) = event else { return Ok(()) };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
+    let Some(project) = ctx.project() else { return Ok(()) };
+    let key = (project.root()?, view.to_owned()); // needs project.read
+    match message["op"].as_str() {
+        Some("ready") => {
+            if let Some(state) = self.snapshots.get(&key) {
+                let reply = serde_json::json!({ "op": "restore", "state": state });
+                host::post_view_message(view, &reply.to_string())?;
+            }
+        }
+        Some("state") => {
+            if let Some(state) = message.get("state").filter(|state| state.is_object()) {
+                self.snapshots.insert(key, state.clone());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+`host::post_view_message` is best-effort too: if the view is hidden or not mounted yet, the
+message is buffered only briefly. The page starts with defaults and must tolerate no reply;
+a page that never answers or a plugin that fails must never block a move.
 
 **Custom header** (API 1.3). An ungrouped tool-window web view can declare
 `header = "none"`: once the page is ready, the IDE replaces the tool-window header with
@@ -408,18 +480,19 @@ divider. The host asks after the item's `select` event and again after `refresh_
 
 These are called from a command or event of a window:
 
-| Function                                                | Opens                                                                                                                                                       |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `host::open_location(path, line, column)`               | A project file in an editor, caret at the position (`project.read`; a file in the plugin's private directory also works).                                   |
-| `host::open_editor(path, selection)`                    | API 1.4: open a project file and select a range.                                                                                                            |
-| `host::open_terminal(title, program, args)`             | A Terminal tab running an approved `process:<program>` in the project root.                                                                                 |
-| `host::open_terminal_session(key, title, &cmd)`         | API 1.4: a keyed terminal; reopening the key focuses it. Write to it with `host::write_terminal(key, text)`; its exit arrives as a `terminal-exited` event. |
-| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18: the same, started in `cwd`, a directory of the project relative to its root that must stay inside it.                                             |
-| `host::open_log_tab(key, title, &log)`                  | API 1.3: the read-only log tab, from a `ProcessLog`. At most 32 per window; not yet in remote projects.                                                     |
-| `host::open_content_tab(&ContentTab { .. })`            | API 1.4: a content editor tab without a web view; actions arrive as `content-tab-action` events, answered with `host::reply_content_tab`.                   |
-| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7: the diff viewer on two texts, such as a review's file before and after; `file_name` picks the syntax highlighting.                                 |
-| `host::open_file_diff(&diff, file_name)`                | API 1.10: the same with a `FileDiff`, whose `None` side is a file that doesn't exist there; an added or deleted file shows alone.                           |
-| `host::output_append(channel, text)`                    | API 1.4: a read-only **Output** tab per channel (32 channels, 1 MiB each); `output_clear`, `output_reveal`.                                                 |
+| Function                                                | Opens                                                                                                                                                                                                            |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host::open_location(path, line, column)`               | A project file in an editor, caret at the position (`project.read`; a file in the plugin's private directory also works).                                                                                        |
+| `host::open_editor(path, selection)`                    | API 1.4: open a project file and select a range.                                                                                                                                                                 |
+| `host::open_terminal(title, program, args)`             | A Terminal tab running an approved `process:<program>` in the project root.                                                                                                                                      |
+| `host::open_terminal_session(key, title, &cmd)`         | API 1.4: a keyed terminal; reopening the key focuses it. Write to it with `host::write_terminal(key, text)`; its exit arrives as a `terminal-exited` event.                                                      |
+| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18: the same, started in `cwd`, a directory of the project relative to its root that must stay inside it.                                                                                                  |
+| `host::open_log_tab(key, title, &log)`                  | API 1.3: the read-only log tab, from a `ProcessLog`. At most 32 per window; not yet in remote projects.                                                                                                          |
+| `host::open_content_tab(&ContentTab { .. })`            | API 1.4: a content editor tab without a web view; actions arrive as `content-tab-action` events, answered with `host::reply_content_tab`.                                                                        |
+| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7: the diff viewer on two texts, such as a review's file before and after; `file_name` picks the syntax highlighting.                                                                                      |
+| `host::open_file_diff(&diff, file_name)`                | API 1.10: the same with a `FileDiff`, whose `None` side is a file that doesn't exist there; an added or deleted file shows alone.                                                                                |
+| `host::open_file_diff_at(&diff, file_name, line, side)` | API 1.24: `open_file_diff` with the viewer scrolled to zero-based `line` of `side` (`ReviewSide::Left` / `Right`), for example the line a review comment is on. A line past the end shows that side's last line. |
+| `host::output_append(channel, text)`                    | API 1.4: a read-only **Output** tab per channel (32 channels, 1 MiB each); `output_clear`, `output_reveal`.                                                                                                      |
 
 ```rust
 use openidea_plugin::{ContentAction, ContentTab, host};
@@ -438,6 +511,23 @@ host::open_content_tab(&ContentTab {
 A Markdown tab (`language` `markdown`, or a `file_name` ending in `.md`) has the Markdown editor's layouts (Editor Only,
 Editor and Preview, Preview Only) and opens on the rendered preview when it is read-only, such as a merge request's
 description. Web links in the preview open in the browser.
+
+### Inline review in a diff
+
+API 1.24 adds `host::open_review_diff(&file_diff, key, path, &review)`. Pass a
+revision key and a `DiffReview` snapshot with thread IDs, sides, zero-based inclusive
+line ranges and permissions. Handle `event.diff_review_action()` in the opening
+plugin. Each comment, reply or resolution returns the key, path and a request ID.
+Call `host::reply_diff_review(&request_id, Ok(&snapshot))` with the full updated
+review, or pass `Err("message")` to keep the draft. Ordinary diffs stay read-only.
+
+When activating a file in a change review tree, call this once in place of
+`change_review::open_diff`. **Select Opened File** then locates the comparison
+in its originating tree. A review opened outside that activation stands alone.
+
+A review belongs to its project window. Splits share drafts and keep the plugin
+instance active until the last tab closes. To revisit a closed review, open it
+again from the plugin. Moving a review to a separate diff window is unavailable.
 
 ## Decorations
 

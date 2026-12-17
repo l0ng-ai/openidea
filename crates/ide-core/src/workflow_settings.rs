@@ -205,6 +205,8 @@ pub struct GitSettings {
     /// label is plain text and a click on it places the caret as past the line end.
     pub inline_blame_clickable: bool,
     pub show_branch_in_project_view: bool,
+    /// Also show incoming/outgoing commit counts and the working-tree marker beside the branch.
+    pub show_sync_details_in_project_view: bool,
     /// Branch operations from the branches popup act on every repository of the project.
     pub sync_branch_operations: bool,
     /// Path to the git executable; empty = auto-detect.
@@ -261,6 +263,7 @@ impl Default for GitSettings {
             inline_blame: false,
             inline_blame_clickable: true,
             show_branch_in_project_view: true,
+            show_sync_details_in_project_view: false,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -530,11 +533,19 @@ pub struct BuildSettings {
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
+    /// Compiler › Java Compiler › Additional command line parameters: extra `javac` arguments
+    /// for projects built from their Project Structure.
+    pub javac_options: String,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
-        Self { open_tool_window: "onError".into(), focus_tool_window: "never".into(), xcode_index_build: true }
+        Self {
+            open_tool_window: "onError".into(),
+            focus_tool_window: "never".into(),
+            xcode_index_build: true,
+            javac_options: String::new(),
+        }
     }
 }
 
@@ -719,6 +730,7 @@ pub struct TerminalSettings {
     pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
+    pub use_project_sdks: bool,
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
@@ -759,6 +771,7 @@ impl Default for TerminalSettings {
             right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
+            use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
             option_as_meta: false,
@@ -865,6 +878,14 @@ mod tests {
     }
 
     #[test]
+    fn project_sdks_are_opt_in_for_existing_terminals() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"shellIntegration":true}"#).unwrap();
+        assert!(!old.use_project_sdks);
+        let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
+        assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
+    }
+
+    #[test]
     fn keep_ssh_tab_name_defaults_off_and_round_trips() {
         let old: TerminalSettings = serde_json::from_str(r#"{"appTitleAsTabName":"always"}"#).unwrap();
         let on: TerminalSettings = serde_json::from_str(r#"{"keepSshTabName":true}"#).unwrap();
@@ -904,6 +925,14 @@ mod tests {
         let off: GitSettings = serde_json::from_str(r#"{"showBranchInProjectView":false}"#).unwrap();
         assert!(missing.show_branch_in_project_view);
         assert!(!off.show_branch_in_project_view);
+    }
+
+    #[test]
+    fn project_view_sync_details_default_off_and_can_be_enabled() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let on: GitSettings = serde_json::from_str(r#"{"showSyncDetailsInProjectView":true}"#).unwrap();
+        assert!(!missing.show_sync_details_in_project_view);
+        assert!(on.show_sync_details_in_project_view);
     }
 
     #[test]

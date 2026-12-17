@@ -30,10 +30,12 @@ import { useProject } from "@/platform/project";
 import { hostOs } from "@/platform/remote";
 import { editorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
+import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
 import {
   gradleRoots,
   mavenGoalConfig,
   mavenPomAtPath,
+  mavenProjectKey,
   profileKey,
   profilesList,
   type GradleRunOptions,
@@ -758,10 +760,66 @@ export async function unlinkGradleProjects(buildDir: string | null) {
   return true;
 }
 
+/** Links independent sbt builds without changing their files or build definitions. */
+export async function linkSbtProjects() {
+  // Like linkGradleProjects: a pick must not survive a model reload or unlink (which
+  // bumps the generation), but linking itself must not invalidate a concurrent link.
+  const gen = generation;
+  const root = useProject.getState().project?.root;
+  if (
+    !root ||
+    useProject.getState().project?.workspace ||
+    useProject.getState().project?.trusted === false ||
+    !isTauri()
+  )
+    return;
+  const paths = await choosePaths({
+    title: tx`Link sbt Projects`,
+    directory: false,
+    defaultPath: root,
+    filters: [{ name: tx`sbt build files`, extensions: ["sbt"] }],
+  });
+  if (!paths.length || useProject.getState().project?.root !== root || gen !== generation) return;
+  const model = await call(commands.sbtLinkProjects(paths));
+  if (useProject.getState().project?.root !== root || gen !== generation) return;
+  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  if (useProject.getState().project?.root === root && gen === generation) useBuild.setState({ model, configs });
+}
+
+export async function unlinkSbtProjects(buildDir: string | null) {
+  const expectedGeneration = generation;
+  const { root, model } = useBuild.getState();
+  // Mirrors unlinkGradleProjects (minus its sync teardown): no trusted check, the
+  // backend's require_trust is the gate; ++generation invalidates in-flight links.
+
+  const build = model?.sbt?.find((b) => b.dir === buildDir);
+  if (
+    !root ||
+    useProject.getState().project?.workspace ||
+    !build ||
+    !(await confirm({
+      title: "Unlink sbt project?",
+      // Outside-root builds are not registered in the Project view, so they promise
+      // only that the files stay on disk.
+      message: /^(?:[A-Za-z]:[\\/]|\/)/.test(build.dir)
+        ? "Remove this build from sbt? Its files stay on disk; link its build.sbt again to restore it."
+        : "Remove this build from sbt? Files will remain in the Project view; link its build.sbt again to restore it.",
+      ok: "Unlink",
+    }))
+  )
+    return;
+  if (useProject.getState().project?.root !== root || expectedGeneration !== generation) return;
+  const gen = ++generation;
+  const next = await call(commands.sbtUnlinkProjects([build.dir]));
+  if (useProject.getState().project?.root !== root || gen !== generation) return;
+  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  if (useProject.getState().project?.root === root && gen === generation) useBuild.setState({ model: next, configs });
+  return true;
+}
+
 /** Tree keys expanded on first show: the top-level projects. */
 export function initialExpanded(tool: BuildTool, model: BuildModel): Set<string> {
-  if (tool === "maven")
-    return new Set(model.maven?.projects.filter((p) => !p.aggregated).map((p) => `mvn:${p.pom}`) ?? []);
+  if (tool === "maven") return new Set(model.maven?.projects.filter((p) => !p.aggregated).map(mavenProjectKey) ?? []);
   return new Set(gradleRoots(model.gradle ?? []).map((n) => n.key));
 }
 
@@ -795,6 +853,7 @@ export async function syncTool(
   const request = nextRequestId();
   if (tool === "maven" && staleRoots) [scopedSync, scopedMissed] = [request, false];
   let ended = false;
+  let failed = false;
   const taskId = `build-sync:${tool}`;
   const cancel = () => {
     // Stop drops the follow-up, as cancelSync does.
@@ -807,10 +866,15 @@ export async function syncTool(
   };
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
+  startSyncLog(tool);
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
     if (useBuild.getState().syncing[tool]?.request !== request) return;
+    if (p.line != null) {
+      appendSyncLog(tool, p.line);
+      return;
+    }
     setSync({ request, message: p.message, fraction: p.fraction });
     upsertTask({ id: taskId, title: TITLES[tool], message: p.message, fraction: p.fraction, done: false, cancel });
   };
@@ -858,6 +922,7 @@ export async function syncTool(
             .map((g) => g.syncError)
             .filter(Boolean)
             .join("\n");
+    failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
@@ -872,6 +937,9 @@ export async function syncTool(
   } catch (e) {
     ended = true;
     if (!isCancelled(e)) {
+      failed = true;
+      if (useBuild.getState().syncing[tool]?.request === request)
+        appendSyncLog(tool, e instanceof Error ? e.message : String(e));
       notifications().notify({
         group: "run",
         level: "error",
@@ -884,6 +952,7 @@ export async function syncTool(
   } finally {
     if (useBuild.getState().syncing[tool]?.request === request) {
       setSync(undefined);
+      endSyncLog(tool, failed);
       upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: 1, done: true });
       const queued = queuedSyncs.get(tool);
       const next = queued?.values().next();
@@ -928,10 +997,16 @@ export async function syncSbt(): Promise<void> {
   const taskId = "build-sync:sbt";
   const title = "Syncing sbt projects";
   const cancel = () => void commands.cancelRequest(request);
+  startSyncLog("sbt");
   upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
+  let failed = false;
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
     if (sbtSyncRequest !== request) return;
+    if (p.line != null) {
+      appendSyncLog("sbt", p.line);
+      return;
+    }
     upsertTask({ id: taskId, title, message: p.message, fraction: p.fraction, done: false, cancel });
   };
   try {
@@ -942,6 +1017,8 @@ export async function syncSbt(): Promise<void> {
     useBuild.setState({ model, configs });
     notifications().expire?.("build-sync-sbt");
   } catch (e) {
+    failed = !isCancelled(e);
+    if (failed && sbtSyncRequest === request) appendSyncLog("sbt", e instanceof Error ? e.message : String(e));
     if (!isCancelled(e))
       notifications().notify({
         group: "run",
@@ -956,6 +1033,7 @@ export async function syncSbt(): Promise<void> {
     if (sbtSyncRequest === request) {
       sbtSyncRequest = null;
       useBuild.setState({ sbtSyncing: false });
+      endSyncLog("sbt", failed);
       upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
     }
   }
@@ -979,6 +1057,7 @@ export function resetBuild() {
     sbtSyncRequest = null;
   }
   removeTask("build-sync:sbt");
+  resetSyncLogs();
   useBuild.setState({
     root: null,
     model: null,

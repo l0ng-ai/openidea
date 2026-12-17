@@ -6,6 +6,7 @@
 pub mod agent_secrets;
 pub mod android_env;
 pub mod automations;
+mod build_problems;
 pub mod catalogue;
 pub mod clients;
 pub(crate) mod clone;
@@ -45,6 +46,8 @@ mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
+#[cfg(unix)]
+pub mod upgrade;
 mod views;
 pub mod web_server;
 mod xcode_env;
@@ -58,7 +61,7 @@ use ide_run::ProcessManager;
 use ide_terminal::TerminalManager;
 use ide_workspace::SettingsStore;
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -140,6 +143,7 @@ pub struct Host {
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
+    warned_settings_files: Mutex<HashSet<ide_core::IpcPath>>,
     pub dependency_versions: Arc<ide_workspace::dependencies::VersionCache>,
     pub pypi_names: Arc<ide_workspace::dependencies::pypi::NameCache>,
     pub terminals: TerminalManager,
@@ -361,6 +365,7 @@ impl Host {
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
             web: ide_web::WebServer::new(),
             global_settings,
+            warned_settings_files: Mutex::default(),
             dependency_versions: Arc::new(ide_workspace::dependencies::VersionCache::new(
                 data_dir.join("cache/dependency-versions"),
             )),
@@ -720,6 +725,11 @@ impl Host {
         if !own.is_empty() {
             std::thread::spawn(move || own.terminate());
         }
+        self.unsubscribe_window_agents(window, project);
+        tracing::info!(window, root = %project.root.display(), "window left a project open elsewhere");
+    }
+
+    fn unsubscribe_window_agents(&self, window: &str, project: &Project) {
         // Its agent views (`ops::agent::subscriber_key`).
         for subscriber in project.agents.subscribers() {
             if subscriber == window || subscriber.strip_prefix(window).is_some_and(|rest| rest.starts_with('/')) {
@@ -727,7 +737,6 @@ impl Host {
                 project.agents.unsubscribe(&subscriber);
             }
         }
-        tracing::info!(window, root = %project.root.display(), "window left a project open elsewhere");
     }
 
     /// Project/window destruction must finish owned kernel and agent cleanup, not enqueue
@@ -913,14 +922,21 @@ impl Host {
     /// for them to come back to; what they were shown is dropped, and a project no connected
     /// client shows releases its clean documents (unsaved edits stay).
     pub fn clients_left(&self, gone: &dyn Fn(&str) -> bool, connected: &dyn Fn(&str) -> bool, last: bool) {
-        let windows: Vec<String> = self.projects.read().keys().filter(|w| gone(w)).cloned().collect();
-        for window in &windows {
+        let windows: Vec<(String, Arc<Project>)> = self
+            .projects
+            .read()
+            .iter()
+            .filter(|(w, _)| gone(w) && !connected(w))
+            .map(|(w, p)| (w.clone(), p.clone()))
+            .collect();
+        for (window, project) in &windows {
             self.mcp_reports.forget_window(window);
             self.mcp_requests.forget_window(window);
             for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
                 self.cancel_request(request);
             }
             self.terminals.drop_viewer(window);
+            self.unsubscribe_window_agents(window, project);
         }
         if last {
             self.terminals.detach_output();
@@ -1067,6 +1083,14 @@ impl Host {
     pub fn apply_git_executable(&self) {
         let exe = self.global_settings.read_effective(|s| s.vcs.git.executable.trim().to_owned());
         ide_vcs::set_default_git_executable((!exe.is_empty()).then(|| Path::new(&exe)));
+    }
+
+    /// Re-applies `agents.idleReleaseMinutes` to every open project and headless automation agent manager.
+    pub fn notify_agent_idle_release_changed(&self) {
+        for project in self.projects() {
+            project.agents.notify_idle_release_changed();
+        }
+        self.automations.notify_idle_release_changed();
     }
 
     /// Settings › Version Control › Git › Enable Git integration, as it applies to `window`
@@ -1408,5 +1432,54 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "cargo build script pid {build_pid} outlived cancellation");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clients_left_unsubscribes_gone_windows_agent_sinks_and_keeps_connected_clients() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let win_a = "desk1.project-1|main";
+        let win_b = "desk1.project-2|main";
+        let project = host.open_project(win_a, &root).unwrap();
+        host.open_project(win_b, &root).unwrap();
+
+        ops::agent::agent_subscribe(&host, win_a, ops::Channel::new(|_| {}), "project-1".into()).unwrap();
+        ops::agent::agent_subscribe(&host, win_a, ops::Channel::new(|_| {}), "editor-1".into()).unwrap();
+        ops::agent::agent_subscribe(&host, win_b, ops::Channel::new(|_| {}), "project-2".into()).unwrap();
+
+        let subs = project.agents.subscribers();
+        assert!(subs.contains(&format!("{win_a}/project-1")));
+        assert!(subs.contains(&format!("{win_a}/editor-1")));
+        assert!(subs.contains(&format!("{win_b}/project-2")));
+
+        host.clients_left(&|w| w.starts_with("desk1.project-1|"), &|w| w.starts_with("desk1.project-2|"), false);
+
+        let subs_after = project.agents.subscribers();
+        assert!(
+            !subs_after.contains(&format!("{win_a}/project-1")),
+            "gone client's primary agent sink leaked: {subs_after:?}"
+        );
+        assert!(
+            !subs_after.contains(&format!("{win_a}/editor-1")),
+            "gone client's auxiliary agent sink leaked: {subs_after:?}"
+        );
+        assert!(
+            subs_after.contains(&format!("{win_b}/project-2")),
+            "connected client's agent sink was dropped: {subs_after:?}"
+        );
+
+        // If a client of the same window scope is already connected again, a stale cleanup must not drop it.
+        ops::agent::agent_subscribe(&host, win_a, ops::Channel::new(|_| {}), "project-1".into()).unwrap();
+        host.clients_left(&|w| w.starts_with("desk1.project-1|"), &|w| w.starts_with("desk1.project-1|"), false);
+        assert!(
+            project.agents.subscribers().contains(&format!("{win_a}/project-1")),
+            "reconnected client's agent sink must survive stale cleanup"
+        );
+
+        host.close_project(win_a);
+        host.close_project(win_b);
     }
 }

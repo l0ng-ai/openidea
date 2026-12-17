@@ -7,7 +7,7 @@ import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { isSameOrInside } from "@/platform/paths";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -55,7 +55,7 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
-import { isRemoteWindow, projectLocation } from "@/platform/remote";
+import { isRemoteWindow, projectLocation, takeTransportSwitchSource } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, type MenuItem } from "@/ui";
 import {
@@ -139,7 +139,9 @@ import {
 } from "./splitSizes";
 import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
-export const fileKey = (path: string) => `file:${path}`;
+// A native Windows spelling of the same file must not mint a second tab: the UI's canonical
+// paths are `/`-separated, so use that form for tab identity as well.
+export const fileKey = (path: string) => `file:${ipcPath(path)}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
 
 /** `data` of a `virtual` editor input: what the tab and its notice show. */
@@ -345,6 +347,7 @@ export class EditorController implements SlotHost {
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
   private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
+  private lastTextTabId: string | null = null;
   private previousPane: string | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
@@ -463,9 +466,15 @@ export class EditorController implements SlotHost {
         const scope = projectLocation(s.project?.root);
         // Entering or leaving LightEdit replaces the backend's documents too.
         if (scope !== prevScope || s.lightEdit !== prevLight || (s.opening && s.project !== previous.project)) {
+          const oldScope = prevScope;
           prevScope = scope;
           prevLight = s.lightEdit;
           this.saveSession();
+          const carriedFrom = takeTransportSwitchSource();
+          if (carriedFrom && scope && carriedFrom === oldScope) {
+            const carried = loadSession(carriedFrom);
+            if (carried) storeSession(scope, carried);
+          }
           this.sessionRoot = null;
           const generation = ++this.projectGeneration;
           const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
@@ -610,6 +619,7 @@ export class EditorController implements SlotHost {
     this.pinnedNavCaret = null;
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    this.lastTextTabId = null;
     clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
@@ -642,6 +652,7 @@ export class EditorController implements SlotHost {
     for (const [id, slot] of this.slots) {
       if (!live.has(id)) {
         this.slots.delete(id);
+        if (this.lastTextTabId === id) this.lastTextTabId = null;
         if (this.activeSlot === slot) this.setActiveSlot(null);
         // Remember the view state of a file that loses its last tab, so
         // reopening it can come back where it was (IDEA's editor history).
@@ -952,6 +963,7 @@ export class EditorController implements SlotHost {
     const changed = slot !== this.activeSlot;
     if (changed) this.pinnedNavCaret = null;
     this.activeSlot = slot;
+    if (slot) this.lastTextTabId = slot.tabId;
     _setActiveEditor(slot?.handle ?? null);
     if (changed) {
       _emitEditorEvent({
@@ -1512,6 +1524,16 @@ export class EditorController implements SlotHost {
     this.checkOpening(generation);
     await this.closingDocuments.get(input.key);
     this.checkOpening(generation);
+    // Replacing a preview bypasses close confirmation. Preserve busy inputs
+    // (e.g. an unsent review comment) before reusing the slot.
+    const previous = o.preview && useTabs.getState().panes[generation.pane]?.tabs.find((tab) => tab.preview);
+    let keepPreviewId: string | undefined;
+    if (previous && previous.input.key !== input.key) {
+      const kinds = useContributions.getState().editorKinds;
+      if (kinds.get(previous.input.kind)?.isBusy && (await inputBusy(previous.input, kinds)))
+        keepPreviewId = previous.id;
+      this.checkOpening(generation);
+    }
     this.navSuppress++;
     try {
       const before = useTabs.getState();
@@ -1655,6 +1677,7 @@ export class EditorController implements SlotHost {
               activate,
             }).state;
         } else {
+          if (preview && keepPreviewId) s = promoteTab(s, paneId, keepPreviewId);
           const tabs = editorPrefs().tabs;
           const r = openTab(s, paneId, input, {
             preview,
@@ -1702,6 +1725,7 @@ export class EditorController implements SlotHost {
       if (
         o.selection &&
         this.selectionRequests.get(tabId) === generation.sequence &&
+        (!o.selectionDoc || o.selectionDoc.eq(slot.currentState().doc)) &&
         generation.activation === this.activationGeneration
       ) {
         const state = slot.currentState();
@@ -1903,8 +1927,17 @@ export class EditorController implements SlotHost {
         if (!remaining.has(tab.input.key) && kinds.get(tab.input.kind)?.isBusy) closing.set(tab.input.key, tab.input);
     // Tabs whose ending was confirmed earlier in this close aren't asked about again.
     const busy: EditorInput[] = [];
-    for (const input of closing.values())
-      if (!confirmed.has(input.key) && (await inputBusy(input, kinds))) busy.push(input);
+    for (const input of closing.values()) {
+      // oxlint-disable-next-line no-await-in-loop -- check each input after the preceding close prompt
+      if (confirmed.has(input.key) || !(await inputBusy(input, kinds))) continue;
+      const askEditor = kinds.get(input.kind)?.confirmBusyClose;
+      if (!askEditor) busy.push(input);
+      else {
+        // oxlint-disable-next-line no-await-in-loop -- present one close prompt at a time
+        if (!(await askEditor(input))) return false;
+        confirmed.add(input.key);
+      }
+    }
     if (!busy.length) return true;
     const name = busy.map((input) => tabTitle(input, kinds)).join(", ");
     const ok = await confirm({
@@ -2072,8 +2105,17 @@ export class EditorController implements SlotHost {
     });
   }
 
+  /** Non-text tabs have no slot view. Only the active tab owns the pane's editor surface. */
+  private focusedTab(): Tab | null {
+    const paneId = document.activeElement
+      ?.closest<HTMLElement>("[data-editor-focus]")
+      ?.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
+    const pane = paneId && useTabs.getState().panes[paneId];
+    return pane ? (pane.tabs.find((tab) => tab.id === pane.active) ?? null) : null;
+  }
+
   async closeTab(paneId: string, tabId: string): Promise<boolean> {
-    const hadFocus = this.slots.get(tabId)?.view?.hasFocus ?? false;
+    const hadFocus = this.slots.get(tabId)?.view?.hasFocus || this.focusedTab()?.id === tabId;
     const closed = await this.removeGuarded((s) => (s.panes[paneId] ? closeTab(s, paneId, tabId) : s));
     // The closed editor had the keyboard: hand it to the tab that took its place.
     if (closed && hadFocus) await this.focusActiveEditor();
@@ -2383,7 +2425,7 @@ export class EditorController implements SlotHost {
           const from = state.doc.lineAt(main.from);
           const to = state.doc.lineAt(main.to);
           try {
-            await openLightweightEditor(
+            const shown = await openLightweightEditor(
               {
                 path,
                 line: from.number - 1,
@@ -2393,7 +2435,9 @@ export class EditorController implements SlotHost {
               },
               windowBackgroundHex(),
             );
-            slot.model.handoffRelease = true;
+            // The path can lead to another document by now (a symlink retargeted since this tab
+            // opened it): this one is then released like a closed tab, keeping its changes.
+            slot.model.handoffRelease = shown.doc === slot.model.doc;
             return true;
           } catch (e) {
             notifications().notify({
@@ -2428,7 +2472,7 @@ export class EditorController implements SlotHost {
   /** Shows `input` in a lightweight window of this project; resolves to the window's label once it is shown. */
   openInWindow(input: EditorInput): Promise<string> {
     if (!isTauri() || isRemoteWindow()) return Promise.reject(new Error(t("app.window.desktopOnly")));
-    return openLightweightEditor({ input: JSON.stringify(input) }, windowBackgroundHex(), input.key);
+    return openLightweightEditor({ input: JSON.stringify(input) }, windowBackgroundHex()).then((shown) => shown.label);
   }
   /** IDEA "Open in Opposite Group": the tab stays and a copy opens next door (or in a new split). */
   openInOpposite(paneId: string, tabId: string) {
@@ -2590,8 +2634,12 @@ export class EditorController implements SlotHost {
     });
   }
 
-  closeInput(key: string): Promise<boolean> {
-    return this.removeGuarded((s) => closeKey(s, key));
+  async closeInput(key: string): Promise<boolean> {
+    const hadFocus = this.focusedTab()?.input.key === key;
+    const closed = await this.removeGuarded((s) => closeKey(s, key));
+    // The closed input had the keyboard: hand it to the tab that took its place.
+    if (closed && hadFocus) await this.focusActiveEditor();
+    return closed;
   }
 
   activeInput(options?: { previewOnly?: boolean }): EditorInput | null {
@@ -2626,6 +2674,13 @@ export class EditorController implements SlotHost {
     if (!model || model.closed || model.virtual || isUntitledUri(path)) return null;
     await model.sync.whenIdle();
     return this.manager.backend.copyAs(model.doc, target);
+  }
+
+  lastTextEditor() {
+    const slot = this.lastTextTabId ? this.slots.get(this.lastTextTabId) : null;
+    if (!slot) return null;
+    const path = this.locateTab(slot.tabId)?.tab.input.path ?? slot.model.path;
+    return { path, state: slot.currentState() };
   }
 
   activeCursor() {

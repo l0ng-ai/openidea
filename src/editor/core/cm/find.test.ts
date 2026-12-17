@@ -163,6 +163,17 @@ describe("whole-file regex navigation", () => {
     }
   });
 
+  it.each([
+    ["$", "a", "a;\n", 2],
+    ["^$", "a\n", "a\n;\n", 4],
+  ] as const)("keeps the caret in bounds when replacing %s with CRLF at EOF", (search, doc, expected, caret) => {
+    const v = make(doc, { search, regexp: true, replace: ";\\r\\n" });
+    expect(findNext(v, { includeCurrent: true })).toBe(true);
+    expect(replaceNext(v)).toBe(true);
+    expect(v.state.doc.toString()).toBe(expected);
+    expect(sel(v)).toEqual([caret, caret]);
+  });
+
   it("stops as soon as the previous match ends at the caret", () => {
     const v = make("foo\nbar", { search: "foo|bar", regexp: true });
     v.dispatch({ selection: EditorSelection.cursor(3) });
@@ -338,6 +349,23 @@ describe("find in selection", () => {
       expect(sel(v)).toEqual([4, 4]);
       findPrevious(v);
       expect(sel(v)).toEqual([2, 2]);
+    });
+
+    it("whole-file replace next advances past a zero-width match at a line start", () => {
+      const v = make("a\nb\nc", { search: "^", regexp: true, replace: "> " });
+      v.dispatch({ selection: EditorSelection.cursor(0) });
+      expect(replaceNext(v)).toBe(true);
+      expect(replaceNext(v)).toBe(true);
+      expect(replaceNext(v)).toBe(true);
+      expect(v.state.doc.toString()).toBe("> a\n> b\n> c");
+      // Wraps to the first line's `^`.
+      expect(sel(v)).toEqual([0, 0]);
+
+      const ends = make("a\nb\nc", { search: "$", regexp: true, replace: ";" });
+      ends.dispatch({ selection: EditorSelection.cursor(0) });
+      // The caret starts off a match, so the first click only selects one.
+      for (let i = 0; i < 4; i++) expect(replaceNext(ends)).toBe(true);
+      expect(ends.state.doc.toString()).toBe("a;\nb;\nc;");
     });
 
     it("replace next inserts at the caret's match and moves to the next one", () => {

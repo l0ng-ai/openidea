@@ -1,7 +1,7 @@
 use crate::common;
 
 use ide_core::{ChangeSet, RequestId, TextChange};
-use ide_host::{Host, ops};
+use ide_host::{Host, ops, ops::project::WorkspaceCreated};
 use ide_workspace::workspace::Workspace;
 use std::{
     sync::{Arc, Mutex},
@@ -549,4 +549,151 @@ async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attache
     ops::project::save_workspace(&host, "main", "primary", vec![primary.clone()]).unwrap();
     ops::project::attach_workspace(&host, "main", &moved_to).unwrap();
     assert_eq!(Workspace::load(&primary).unwrap().unwrap().projects, [primary, moved_to]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_create_without_replace_keeps_the_protocol_five_path_or_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("shop");
+    let legacy = || ops::project::workspace_create(&host, root.clone(), "Shop".into(), vec![], None);
+    let result = legacy().await.unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), serde_json::to_value(ide_core::IpcPath(root.clone())).unwrap());
+    assert_eq!(legacy().await.unwrap_err().message, "This folder already contains a workspace");
+    let exists = create(&host, &root, "Shop", &[], false).await.unwrap();
+    assert_eq!(serde_json::to_value(exists).unwrap()["workspace"]["name"], "Shop");
+}
+
+/// Creates at `path` with the New Workspace command.
+async fn create(
+    host: &Arc<Host>,
+    path: &std::path::Path,
+    name: &str,
+    projects: &[&std::path::PathBuf],
+    replace: bool,
+) -> ide_core::IdeResult<WorkspaceCreated> {
+    let projects = projects.iter().map(|p| p.to_path_buf()).collect();
+    ops::project::workspace_create(host, path.to_path_buf(), name.into(), projects, Some(replace)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let [storefront, billing, notifications] = ["storefront", "billing", "notifications"].map(|name| {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("shop");
+    let file = root.join(ide_workspace::workspace::FILE);
+
+    let created = create(&host, &root, "Shop", &[&storefront, &billing], false).await.unwrap();
+    assert_eq!(created, WorkspaceCreated::Created(root.clone().into()));
+    let stored = std::fs::read(&file).unwrap();
+    let workspace = Workspace::load(&root).unwrap().unwrap();
+
+    // The second create names what is there and leaves the file alone.
+    let exists = |open| WorkspaceCreated::Exists { root: root.clone().into(), workspace: workspace.clone(), open };
+    assert_eq!(create(&host, &root, "Other", &[&notifications], false).await.unwrap(), exists(false));
+    assert_eq!(std::fs::read(&file).unwrap(), stored);
+
+    // A window has it: replacing would change the workspace under that window.
+    host.trust.decide(&notifications, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    assert_eq!(create(&host, &root, "Other", &[&notifications], true).await.unwrap(), exists(true));
+    assert_eq!(std::fs::read(&file).unwrap(), stored);
+    host.close_project("main");
+
+    let replaced = create(&host, &root, "Other", &[&storefront, &notifications], true).await.unwrap();
+    assert_eq!(replaced, WorkspaceCreated::Created(root.clone().into()));
+    let workspace = Workspace::load(&root).unwrap().unwrap();
+    assert_eq!((workspace.name.as_str(), workspace.projects), ("Other", vec![storefront, notifications]));
+    assert!(billing.is_dir());
+
+    // Removed between the question and the answer: created as new.
+    std::fs::remove_file(&file).unwrap();
+    create(&host, &root, "Again", &[], true).await.unwrap();
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().name, "Again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_workspace_requires_trust_only_for_the_projects_it_gains() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (kept, added) = (base.join("kept"), base.join("added"));
+    for path in [&kept, &added] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("workspace");
+    Workspace::save(&root, "W", vec![kept.clone()], true).unwrap();
+    host.trust.decide(&root, true, false).unwrap();
+
+    let error = create(&host, &root, "W", &[&kept, &added], true).await.unwrap_err();
+    assert_eq!(error.message, "Trust the project before attaching it");
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, std::slice::from_ref(&kept));
+
+    host.trust.decide(&added, true, false).unwrap();
+    create(&host, &root, "W", &[&kept, &added], true).await.unwrap();
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, [kept, added]);
+}
+
+/// An agent or a phone can hold the workspace with no window showing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workspace_held_without_a_window_is_replaced_and_refreshed() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (old, new) = (base.join("old"), base.join("new"));
+    for path in [&old, &new] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("member.txt"), "").unwrap();
+    }
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let root = base.join("workspace");
+    Workspace::save(&root, "W", vec![old.clone()], true).unwrap();
+    for path in [&root, &old, &new] {
+        host.trust.decide(path, true, false).unwrap();
+    }
+    let project = host.open_project("main", &root).unwrap();
+    let held = host.retain_project(&project);
+    host.close_project("main");
+    let indexed = |member: &std::path::Path| {
+        assert!(project.index.wait_idle(Duration::from_secs(10)));
+        project.index.find_files("member.txt", 10).iter().map(|f| f.path.starts_with(member)).collect::<Vec<_>>()
+    };
+    assert_eq!(indexed(&old), [true]);
+
+    let created = create(&host, &root, "W", &[&new], true).await.unwrap();
+    assert_eq!(created, WorkspaceCreated::Created(root.into()));
+    assert_eq!(indexed(&new), [true]);
+    host.close_project(&held);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_never_replaces_attachments_or_an_unreadable_workspace_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    let (root, other) = (base.join("primary"), base.join("other"));
+    for path in [&root, &other] {
+        std::fs::create_dir(path).unwrap();
+    }
+    Workspace::attach(&root, "Primary", vec![root.clone(), other.clone()]).unwrap();
+    let file = root.join(ide_workspace::workspace::FILE);
+    let attached = std::fs::read_to_string(&file).unwrap();
+    for (stored, message) in [
+        (attached.as_str(), "This folder is a project with attached projects."),
+        (r#"{"version": 1,"#, "Cannot read the workspace file "),
+        (r#"{"version": 2, "name": "Newer", "projects": []}"#, "Unsupported workspace version"),
+    ] {
+        std::fs::write(&file, stored).unwrap();
+        for replace in [false, true] {
+            let error = create(&host, &root, "New", &[&other], replace).await.unwrap_err();
+            assert!(error.message.contains(message), "{}", error.message);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), stored);
+        }
+    }
 }

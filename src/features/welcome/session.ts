@@ -72,7 +72,14 @@ export function trackSession(): () => void {
     write(SESSION_KEY, root);
     windowProject(root);
   }
-  return useProject.subscribe((s, prev) => {
+  // Windows share SESSION_KEY. When another project window closes, the OS returns focus to
+  // one of the remaining windows; write this window's project so the last active one wins.
+  const onFocus = () => {
+    const active = projectLocation(useProject.getState().project?.root);
+    if (active && !useSession.getState().reopening) write(SESSION_KEY, active);
+  };
+  window.addEventListener("focus", onFocus);
+  const stopProject = useProject.subscribe((s, prev) => {
     // A remote project is remembered by its location (`ssh://…`), reopened over SSH.
     const now = projectLocation(s.project?.root);
     const before = projectLocation(prev.project?.root);
@@ -81,6 +88,10 @@ export function trackSession(): () => void {
     else if (before && !useSession.getState().reopening) write(SESSION_KEY, null);
     if (now || !useSession.getState().reopening) windowProject(now);
   });
+  return () => {
+    stopProject();
+    window.removeEventListener("focus", onFocus);
+  };
 }
 
 export function lastSessionProject(): string | null {

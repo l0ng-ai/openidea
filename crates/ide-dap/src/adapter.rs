@@ -758,7 +758,7 @@ impl AdapterLauncher for ProcessLauncher {
                     .map_err(|e| IdeError::internal(e.to_string()))?;
                 if let Some((program, expanded)) = resolved {
                     spec.env.extend(expanded);
-                    program
+                    program.prepend_to(&mut spec.args)
                 } else {
                     binary
                 }

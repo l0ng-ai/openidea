@@ -25,6 +25,13 @@ pub(super) struct EventTranslator {
     streamed_messages: HashSet<String>,
     /// Tool call metadata captured on `tool.execution_start`, keyed by `toolCallId`.
     tools: HashMap<String, ToolInfo>,
+    /// In-flight `task_complete` tool calls (`toolCallId` → `(target_session, summary_arg)`),
+    /// suppressed from the tool timeline so autopilot summaries render as agent messages.
+    task_complete_calls: HashMap<String, (String, Option<String>)>,
+    /// Fallback `task_complete` summary per session when `session.task_complete` omits `summary`.
+    pending_task_complete: HashMap<String, String>,
+    /// Last visible assistant message per session, for deduplicating completion summaries.
+    tail_agent_text: HashMap<String, String>,
     /// Subagents started in this session (`toolCallId` → subagent session id).
     subagents: HashMap<String, String>,
     /// Last reported prompt token count, used when updating context size.
@@ -60,6 +67,9 @@ pub(super) enum TurnTerminal {
 impl EventTranslator {
     pub fn reset_turn(&mut self) {
         self.streamed_messages.clear();
+        self.task_complete_calls.clear();
+        self.pending_task_complete.clear();
+        self.tail_agent_text.clear();
     }
 
     pub fn set_total_nano_aiu(&mut self, nano_aiu: f64) {
@@ -94,9 +104,13 @@ impl EventTranslator {
             agent_id.map(|id| format!("{main_session}:sub:{id}")).unwrap_or_else(|| main_session.to_owned());
 
         match event_type {
+            "assistant.turn_start" => {
+                self.pending_task_complete.remove(&target_session);
+            }
             "assistant.reasoning_delta" => {
                 let delta = str_of(data, "deltaContent").or_else(|| str_of(data, "content")).unwrap_or_default();
                 if !delta.is_empty() {
+                    self.tail_agent_text.remove(&target_session);
                     out.updates.push((
                         target_session,
                         json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": delta } }),
@@ -107,11 +121,15 @@ impl EventTranslator {
                 if data.get("parentToolCallId").and_then(Value::as_str).is_some() && agent_id.is_none() {
                     return out;
                 }
-                if let Some(mid) = str_of(data, "messageId") {
-                    self.streamed_messages.insert(mid.to_owned());
-                }
                 let delta = str_of(data, "deltaContent").unwrap_or_default();
                 if !delta.is_empty() {
+                    let tail = self.tail_agent_text.entry(target_session.clone()).or_default();
+                    if let Some(mid) = str_of(data, "messageId")
+                        && self.streamed_messages.insert(mid.to_owned())
+                    {
+                        tail.clear();
+                    }
+                    tail.push_str(delta);
                     out.updates.push((
                         target_session,
                         json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": delta } }),
@@ -124,6 +142,7 @@ impl EventTranslator {
                 }
                 let already = str_of(data, "messageId").is_some_and(|mid| self.streamed_messages.contains(mid));
                 if !already && let Some(content) = str_of(data, "content").filter(|c| !c.is_empty()) {
+                    self.tail_agent_text.insert(target_session.clone(), content.to_owned());
                     out.updates.push((
                         target_session,
                         json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": content } }),
@@ -137,7 +156,13 @@ impl EventTranslator {
                 }
                 let Some(call_id) = str_of(data, "toolCallId").filter(|s| !s.is_empty()) else { return out };
                 let args = data.get("arguments").unwrap_or(&Value::Null);
+                if tool_name == "task_complete" && mcp_server_name(data).is_none() {
+                    let summary = str_of(args, "summary").filter(|s| !s.trim().is_empty()).map(str::to_owned);
+                    self.task_complete_calls.insert(call_id.to_owned(), (target_session, summary));
+                    return out;
+                }
                 if tool_name == "task" && agent_id.is_none() {
+                    self.tail_agent_text.remove(main_session);
                     let sub_id = format!("{main_session}:task:{call_id}");
                     self.subagents.insert(call_id.to_owned(), sub_id.clone());
                     let title = str_of(args, "name").or_else(|| str_of(args, "agent_type")).unwrap_or("Subagent");
@@ -159,6 +184,7 @@ impl EventTranslator {
                     }
                     return out;
                 }
+                self.tail_agent_text.remove(&target_session);
                 let info = describe_tool(tool_name, args);
                 let mut update = json!({
                     "sessionUpdate": "tool_call",
@@ -166,6 +192,7 @@ impl EventTranslator {
                     "title": info.title,
                     "kind": info.kind,
                     "status": "in_progress",
+                    "_meta": { "openidea": { "attribution": copilot_tool_attribution(tool_name, data, args) } },
                 });
                 if info.kind == "execute" {
                     update["rawInput"] = args.clone();
@@ -205,6 +232,14 @@ impl EventTranslator {
             "tool.execution_complete" => {
                 let Some(call_id) = str_of(data, "toolCallId") else { return out };
                 let success = data.get("success").and_then(Value::as_bool).unwrap_or(true);
+                if let Some((session, summary_arg)) = self.task_complete_calls.remove(call_id) {
+                    if success && let Some(summary) = summary_arg {
+                        self.pending_task_complete.insert(session, summary);
+                    } else {
+                        self.pending_task_complete.remove(&session);
+                    }
+                    return out;
+                }
                 let result_text = extract_tool_result_text(data);
                 if let Some(sub_id) = self.subagents.remove(call_id) {
                     let state = if success {
@@ -244,6 +279,7 @@ impl EventTranslator {
             }
             "subagent.started" => {
                 if let Some(call_id) = str_of(data, "toolCallId") {
+                    self.tail_agent_text.remove(main_session);
                     let sub_id = self
                         .subagents
                         .entry(call_id.to_owned())
@@ -355,6 +391,34 @@ impl EventTranslator {
                     }
                 }
             }
+            "session.task_complete" => {
+                let fallback = self.pending_task_complete.remove(&target_session);
+                let outcome = str_of(data, "outcome");
+                let success = data.get("success").and_then(Value::as_bool);
+                // Ignore completions rejected by the reviewer (`continue`) or legacy failed calls.
+                if outcome == Some("continue") || (outcome.is_none() && success == Some(false)) {
+                    return out;
+                }
+                let mut summary =
+                    str_of(data, "summary").filter(|s| !s.trim().is_empty()).map(str::to_owned).or(fallback);
+                if summary.is_none() && outcome == Some("blocked") {
+                    summary = str_of(data, "reason").filter(|s| !s.trim().is_empty()).map(str::to_owned);
+                }
+                if let Some(text) = summary {
+                    let chunk = match self.tail_agent_text.remove(&target_session) {
+                        Some(tail) if tail.trim() == text.trim() => None,
+                        Some(tail) if !tail.trim().is_empty() => Some(format!("\n\n{text}")),
+                        _ => Some(text.clone()),
+                    };
+                    self.tail_agent_text.insert(target_session.clone(), text);
+                    if let Some(chunk) = chunk {
+                        out.updates.push((
+                            target_session,
+                            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": chunk } }),
+                        ));
+                    }
+                }
+            }
             "session.idle" if agent_id.is_none() => {
                 let mode = str_of(data, "mode").unwrap_or_default();
                 if mode != "autopilot" {
@@ -386,6 +450,7 @@ impl EventTranslator {
         let event_type = str_of(event, "type").unwrap_or_default();
         let data = event.get("data").unwrap_or(&Value::Null);
         if event_type == "user.message" {
+            self.reset_turn();
             let Some(text) = str_of(data, "content").map(str::trim).filter(|text| !text.is_empty()) else {
                 return Translated { updates: Vec::new(), terminal: None };
             };
@@ -405,15 +470,20 @@ impl EventTranslator {
             };
         }
 
+        let history_reasoning = (event_type == "assistant.message"
+            && !(data.get("parentToolCallId").and_then(Value::as_str).is_some() && str_of(event, "agentId").is_none()))
+        .then(|| str_of(data, "reasoningText").map(str::trim).filter(|text| !text.is_empty()))
+        .flatten();
+        let target_session = str_of(event, "agentId")
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("{main_session}:sub:{id}"))
+            .unwrap_or_else(|| main_session.to_owned());
+        if history_reasoning.is_some() {
+            self.tail_agent_text.remove(&target_session);
+        }
+
         let mut translated = self.translate(main_session, event, fallback_limit);
-        if event_type == "assistant.message"
-            && !(data.get("parentToolCallId").and_then(Value::as_str).is_some() && str_of(event, "agentId").is_none())
-            && let Some(reasoning) = str_of(data, "reasoningText").map(str::trim).filter(|text| !text.is_empty())
-        {
-            let target_session = str_of(event, "agentId")
-                .filter(|id| !id.is_empty())
-                .map(|id| format!("{main_session}:sub:{id}"))
-                .unwrap_or_else(|| main_session.to_owned());
+        if let Some(reasoning) = history_reasoning {
             translated.updates.insert(
                 0,
                 (
@@ -464,7 +534,7 @@ fn describe_tool(name: &str, args: &Value) -> ToolInfo {
             let path = str_of(args, "path").unwrap_or_default();
             let new = str_of(args, "file_text").unwrap_or_default();
             if !path.is_empty() {
-                diffs.push(json!({ "type": "diff", "path": path, "oldText": "", "newText": new }));
+                diffs.push(json!({ "type": "diff", "path": path, "oldText": "", "newText": new, "wholeFile": true }));
             }
             let label = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("file");
             ("edit", format!("Create {label}"))
@@ -473,9 +543,75 @@ fn describe_tool(name: &str, args: &Value) -> ToolInfo {
             let url = str_of(args, "url").unwrap_or("URL");
             ("fetch", format!("Fetch {url}"))
         }
+        "skill" => {
+            let skill = str_of(args, "skill").unwrap_or("skill");
+            ("other", format!("Load skill: {skill}"))
+        }
         _ => ("other", str_of(args, "description").unwrap_or(name).to_owned()),
     };
     ToolInfo { kind, title, locations, output: String::new(), diffs }
+}
+
+fn mcp_server_name(data: &Value) -> Option<&str> {
+    str_of(data, "mcpServerName").or_else(|| str_of(data, "serverName")).filter(|s| !s.is_empty())
+}
+
+fn copilot_tool_attribution(name: &str, data: &Value, args: &Value) -> Value {
+    if name == "skill" {
+        let mut attr = json!({
+            "rawName": name,
+            "category": "skill",
+            "confidence": "observed",
+        });
+        if let Some(skill) = str_of(args, "skill").filter(|s| !s.is_empty()) {
+            attr["skillName"] = json!(skill);
+        }
+        return attr;
+    }
+    if let Some(server) = mcp_server_name(data) {
+        let tool = str_of(data, "mcpToolName")
+            .or_else(|| name.strip_prefix(&format!("{server}-")))
+            .or_else(|| name.strip_prefix(&format!("{server}__")))
+            .unwrap_or(name);
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": server,
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": server,
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    if let Some(tool) = name.strip_prefix("OpenIDEA-").or_else(|| name.strip_prefix("openidea-")) {
+        return json!({
+            "rawName": name,
+            "category": "mcp",
+            "mcpServer": "openidea",
+            "mcpTool": tool,
+            "confidence": "observed",
+        });
+    }
+    let category = match name {
+        "bash" | "powershell" | "shell" | "view" | "read_file" | "grep" | "glob" | "semantic_search" | "edit"
+        | "create" | "web_fetch" | "web_search" | "sql" | "ask_user" | "read_bash" | "stop_bash" | "list_bash" => {
+            "builtin"
+        }
+        "task" | "read_agent" | "write_agent" | "list_agents" => "subagent",
+        _ => "other",
+    };
+    json!({
+        "rawName": name,
+        "category": category,
+        "confidence": "observed",
+    })
 }
 
 fn extract_tool_result_text(data: &Value) -> Option<String> {
@@ -501,7 +637,7 @@ fn tool_content(output: &str, diffs: &[Value]) -> Vec<Value> {
     out
 }
 
-fn quota_limits(snapshots: Option<&Value>) -> Option<Value> {
+pub(super) fn quota_limits(snapshots: Option<&Value>) -> Option<Value> {
     let map = snapshots?.as_object()?;
     let mut limits = Vec::new();
     for (window, snap) in map {
@@ -510,7 +646,8 @@ fn quota_limits(snapshots: Option<&Value>) -> Option<Value> {
             .and_then(Value::as_f64)
             .or_else(|| snap.get("remainingPercentage").and_then(Value::as_f64).map(|rem| 100.0 - rem));
         let Some(used_pct) = used_pct.filter(|p| p.is_finite()) else { continue };
-        let resets_ms = snap.get("resetsAt").and_then(Value::as_f64);
+        let resets_ms =
+            snap.get("resetsAt").and_then(Value::as_f64).or_else(|| crate::config::reset_date_ms(&snap["resetDate"]));
         let mut entry = json!({
             "window": window,
             "usedPercent": used_pct.clamp(0.0, 100.0),

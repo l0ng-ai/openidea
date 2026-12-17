@@ -332,6 +332,12 @@ export const lspTheme = EditorView.theme({
   },
   // With documentation the doc view pads its own body and keeps its toolbar at the bottom.
   ".cm-lsp-hover.cm-lsp-hover-doc": { padding: "0" },
+  ".cm-lsp-hover-doc > .cm-lsp-hover-append": {
+    borderTop: "1px solid var(--border-popup)",
+    maxHeight: "min(11rem, 26vh)",
+    overflow: "auto",
+    padding: "var(--space-2)",
+  },
   ".cm-lsp-hover-doc > .cm-lsp-hover-diagnostics": {
     padding: "10px 14px",
     borderBottom: "1px solid var(--border-popup)",
@@ -593,7 +599,7 @@ export const lspTheme = EditorView.theme({
     justifyContent: "center",
     width: "18px",
     color: "var(--fg-bulb, var(--warning))",
-    cursor: "pointer",
+    cursor: "default",
   },
   // Above the sticky gutters (z-index 200).
   ".cm-lsp-bulb-gutter": { zIndex: "201", backgroundColor: "var(--bg-editor-gutter, var(--bg-editor))" },
@@ -720,10 +726,34 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-builtin:where(:not(.cm-sem-function))": semanticStyle("builtin", "variable"),
   ".cm-sem-builtin:where(.cm-sem-type)": inheritedStyle("builtin-type", "builtin"),
   ".cm-sem-builtin.cm-sem-python-builtin": semanticStyle("python-builtin", "builtin"),
+  ".cm-sem-php-named-argument": inheritedStyle("php-named-argument", "param"),
+  ".cm-sem-php-this": inheritedStyle("php-this", "param"),
+  ".cm-sem-php-promoted-property": inheritedStyle("php-promoted-property", "param"),
+  ".cm-sem-php-attribute-bracket": inheritedStyle("php-attribute-bracket", "decorator"),
+  ".cm-sem-php-cast": fallbackStyle("php-cast", ["builtin-type", "builtin"]),
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
   ".cm-sem-go-type": semanticStyle("go-type", "type"),
   ".cm-sem-go-call": semanticStyle("go-call", "function-call"),
+  ".cm-sem-rust-macro": inheritedStyle("rust-macro", "decorator"),
+  ".cm-sem-rust-self": inheritedStyle("rust-self", "keyword"),
+  ".cm-sem-rust-enum": inheritedStyle("rust-enum", "type"),
+  ".cm-sem-rust-enum-variant": inheritedStyle("rust-enum-variant", "constant"),
+  ".cm-sem-rust-trait": inheritedStyle("rust-trait", "type"),
+  ".cm-sem-rust-type-parameter": inheritedStyle("rust-type-parameter", "type"),
+  ".cm-sem-rust-lifetime": inheritedStyle("rust-lifetime", "decorator"),
+  ".cm-sem-rust-format-specifier": inheritedStyle("rust-format-specifier", "escape"),
+  ".cm-sem-rust-doc-comment": semanticStyle("doc-comment", "comment"),
+  // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
+  ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
+  ".cm-sem-php-class-constant": {
+    ...inheritedStyle("php-class-constant", "constant"),
+    fontStyle: "var(--syn-php-class-constant-italic, var(--syn-constant-italic, italic))",
+  },
+  ".cm-sem-php-enum-case": {
+    ...inheritedStyle("php-enum-case", "constant"),
+    fontStyle: "var(--syn-php-enum-case-italic, var(--syn-constant-italic, italic))",
+  },
   ".cm-sem-property.cm-sem-static, .cm-sem-property.cm-sem-static *": {
     color: "var(--syn-static-property, var(--syn-property))",
     fontStyle: "var(--syn-static-property-italic, var(--syn-static-italic, italic))",

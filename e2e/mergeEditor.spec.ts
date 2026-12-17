@@ -123,6 +123,24 @@ test("merge gutter buttons stay clickable beside the overview scrollbar", async 
   await expect(ignores).toHaveCount(1);
 });
 
+test("the left merge pane's text does not show beside its gutter, nor its overview lane over it", async ({ page }) => {
+  await page.setViewportSize({ width: 980, height: 660 });
+  const tail = lines(...Array.from({ length: 120 }, (_, i) => `line ${i} ${"of the inventory ".repeat(12)}`));
+  await mountMerge(page, [BASE + tail, OURS + tail, THEIRS + tail]);
+  const geometry = () =>
+    page
+      .getByRole("region", { name: "Your version" })
+      .locator(".cm-editor")
+      .evaluate((ed) => {
+        const rect = (selector: string) => ed.querySelector(selector)!.getBoundingClientRect();
+        return {
+          laneOverPane: Math.max(0, rect(".cm-openidea-overview").right - rect(".cm-scroller").left),
+          gapAfterGutters: ed.getBoundingClientRect().right - rect(".cm-gutters-after").right,
+        };
+      });
+  await expect.poll(geometry).toEqual({ laneOverPane: 0, gapAfterGutters: 0 });
+});
+
 test("the edge of each merge scrollbar pages the pane and the adjacent divider still resizes", async ({ page }) => {
   await page.setViewportSize({ width: 980, height: 660 });
   const tail = lines(...Array.from({ length: 200 }, (_, i) => `line ${i}`));

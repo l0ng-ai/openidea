@@ -5,7 +5,7 @@
  */
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
-import type { FileIconThemeOptions } from "@/bindings";
+import type { FileIconThemeOptions, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
@@ -35,6 +35,8 @@ export const BACKGROUND_IMAGE_ANCHORS = [
 ] as const;
 export type BackgroundImageAnchor = (typeof BACKGROUND_IMAGE_ANCHORS)[number];
 
+export type BackgroundImageScope = "surfaces" | "window";
+
 /** Appearance › Background Image; an empty `path` shows no image. */
 export interface BackgroundImageValid {
   path: string;
@@ -42,7 +44,25 @@ export interface BackgroundImageValid {
   opacity: number;
   fill: BackgroundImageFill;
   anchor: BackgroundImageAnchor;
+  scope: BackgroundImageScope;
 }
+
+/** Appearance › Glass. Solidity is percent; 100 is opaque. */
+export interface GlassSettingsValid {
+  enabled: boolean;
+  uiSolidity: number;
+  popupSolidity: number;
+  blur: number;
+  saturation: number;
+}
+
+export const DEFAULT_GLASS: GlassSettingsValid = {
+  enabled: false,
+  uiSolidity: 30,
+  popupSolidity: 50,
+  blur: 24,
+  saturation: 180,
+};
 export type PresentationAssistantSize = "small" | "medium" | "large";
 export const PRESENTATION_ASSISTANT_POSITIONS = [
   "top-left",
@@ -99,6 +119,7 @@ export interface AppearanceExtras {
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
+  projectColorFullWidth: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
   menuIcons: boolean;
@@ -128,6 +149,8 @@ export interface AppearanceExtras {
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
   backgroundImage: BackgroundImageValid;
+  /** `null` follows the selected theme (`effectiveGlass`). */
+  glass: GlassSettingsValid | null;
   presentationAssistant: PresentationAssistantValid;
 }
 
@@ -211,6 +234,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
+  projectColorFullWidth: false,
   projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
@@ -232,7 +256,8 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectTabs: true,
   showProjectWindowRail: false,
   navigationBar: "statusBar",
-  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
+  backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
+  glass: null,
   presentationAssistant: {
     enabled: false,
     size: "medium",
@@ -308,6 +333,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
+    projectColorFullWidth: b("projectColorFullWidth"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
@@ -336,6 +362,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
       return oneOf(a.navigationBar, NAV_BAR_POSITIONS, d.navigationBar);
     })(),
     backgroundImage: validateBackgroundImage(a.backgroundImage),
+    glass: validateGlass(a.glass),
     presentationAssistant: validatePresentationAssistant(a.presentationAssistant),
   };
 }
@@ -352,6 +379,35 @@ function validatePresentationAssistant(raw: unknown): PresentationAssistantValid
   };
 }
 
+/** The glass in effect: the user's own, else the theme's over the defaults, else off. */
+export function effectiveGlass(own: GlassSettingsValid | null, theme: ThemeGlass | undefined): GlassSettingsValid {
+  if (own) return own;
+  return theme ? (validateGlass({ ...DEFAULT_GLASS, ...theme }) ?? DEFAULT_GLASS) : DEFAULT_GLASS;
+}
+
+function validateGlass(raw: unknown): GlassSettingsValid | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const value = obj(raw);
+  const d = DEFAULT_GLASS;
+  return {
+    enabled: value.enabled === true,
+    uiSolidity: int(value.uiSolidity, d.uiSolidity, { min: 0, max: 100 }),
+    popupSolidity: int(value.popupSolidity, d.popupSolidity, { min: 0, max: 100 }),
+    blur: int(value.blur, d.blur, { min: 0, max: 40 }),
+    saturation: int(value.saturation, d.saturation, { min: 100, max: 300 }),
+  };
+}
+
+/** The background image in effect: the user's own, else the theme's (with the user's "Apply to"). */
+export function effectiveBackgroundImage(
+  own: BackgroundImageValid,
+  theme: ThemeBackgroundImage | undefined,
+): BackgroundImageValid {
+  if (own.path || !theme) return own;
+  const set = Object.fromEntries(Object.entries(theme).filter(([, v]) => v !== null && v !== undefined));
+  return validateBackgroundImage({ ...DEFAULT_APPEARANCE_EXTRAS.backgroundImage, ...set, scope: own.scope });
+}
+
 function validateBackgroundImage(raw: unknown): BackgroundImageValid {
   const b = obj(raw);
   const d = DEFAULT_APPEARANCE_EXTRAS.backgroundImage;
@@ -360,6 +416,7 @@ function validateBackgroundImage(raw: unknown): BackgroundImageValid {
     opacity: int(b.opacity, d.opacity, { min: 0, max: 100 }),
     fill: oneOf(b.fill, ["scale", "plain", "tile"], d.fill),
     anchor: oneOf(b.anchor, BACKGROUND_IMAGE_ANCHORS, d.anchor),
+    scope: oneOf(b.scope, ["surfaces", "window"] as const, d.scope),
   };
 }
 

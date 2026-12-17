@@ -1,0 +1,8 @@
+id = "uss"
+name = "USS"
+# Unity UI Toolkit stylesheet. CSS-like syntax; the editor's CSS mode colours it.
+extensions = ["uss"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "CSS"

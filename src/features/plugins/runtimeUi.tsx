@@ -4,6 +4,7 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
+import { clearDiffReviews } from "@/workbench/review/diffSession";
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
@@ -18,6 +19,7 @@ import {
   contentTabData,
   contentTabKey,
   handleContentTabReplyText,
+  openPluginReviewDiff,
   openPluginDiffRequest,
   PLUGIN_CONTENT_EDITOR_KIND,
   WASM_CONTENT_VIEW,
@@ -95,10 +97,12 @@ import {
   replaceViewBadges,
   setViewBadge,
 } from "./views/viewStore";
+import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
-import { openPluginDialog } from "./views/dialog";
+import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
-import { runPluginCommand, usePlugins } from "./store";
+import { isLive, runPluginCommand, usePlugins } from "./store";
+import { gutterButtonRect } from "./gutterAnchor";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -255,10 +259,20 @@ function statusItemTitle(key: ItemKey, declared: Declared | undefined): string {
 /** One status bar contribution per plugin item (declared or set by code), registered while it exists. */
 function projectStatusItems(): () => void {
   const registered = new Map<ItemKey, { dispose: () => void; sig: string }>();
+  const isDisabledHere = (pluginId: string) => {
+    const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+    return !!plugin && !isLive(plugin.status);
+  };
   const sync = () => {
     const running = usePluginStatusItems.getState().items;
     const declared = useDeclaredStatusItems.getState().items;
-    const live = new Set<ItemKey>([...running.keys(), ...declared.keys()]);
+    const live = new Set<ItemKey>();
+    for (const [key, entry] of running) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
+    for (const [key, entry] of declared) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
     for (const [key, r] of registered) {
       const d = declared.get(key);
       const sig = d ? `${d.align}/${d.priority}` : "";
@@ -286,6 +300,12 @@ function projectStatusItems(): () => void {
   const unsubscribe = [
     usePluginStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
+    usePlugins.subscribe((s, prev) => {
+      if (s.plugins === prev.plugins) return;
+      sync();
+      refreshViewBadges();
+      refreshContextKeys();
+    }),
   ];
   refreshStatusItems();
   refreshViewBadges();
@@ -800,12 +820,17 @@ function anchoredPick(
   if (anchor.line >= doc.lines) return Promise.resolve(null);
   const docLine = doc.line(anchor.line + 1);
   const coords = view.coordsAtPos(docLine.from);
+  // Opened by a gutter button's action on this line: the list drops down from that button.
+  const button = gutterButtonRect(view, anchor.line);
   const x =
+    button?.left ??
     view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
     coords?.left ??
     view.dom.getBoundingClientRect().left;
   let y: number;
-  if (coords) {
+  if (button) {
+    y = button.bottom;
+  } else if (coords) {
     y = coords.bottom + 2;
   } else {
     // The line is outside the rendered viewport: clamp to the visible content edge
@@ -835,6 +860,7 @@ function anchoredPick(
       kind: "list",
       anchor: { x, y },
       title: prompt.title,
+      compact: !!button,
       items: prompt.items.map((item) => ({
         id: item.key,
         label: item.label,
@@ -873,6 +899,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "editorOpen": {
       const r = e.selection;
+      if (e.asText || r) selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
@@ -939,12 +966,16 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         }),
       );
       return true;
+    case "openReviewDiff":
+      openPluginReviewDiff(e);
+      return true;
     case "openDiff":
       try {
-        const { diff, fileName } = e;
+        const { diff, fileName, at } = e;
         openPluginDiffRequest(
           {
             ...diff,
+            at: at ?? undefined,
             leftLabel: diff.leftLabel ?? undefined,
             rightLabel: diff.rightLabel ?? undefined,
             title: diff.title ?? undefined,
@@ -1041,6 +1072,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
       return true;
     case "openLocation":
+      selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
     case "copyToClipboard":
@@ -1071,9 +1103,12 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) {
-        revealWindowView(e.pluginId, e.view);
-      }
+      if (
+        !openPluginDialog(e.pluginId, e.view) &&
+        !revealCustomEditorTab(e.pluginId, e.view) &&
+        !revealWindowView(e.pluginId, e.view)
+      )
+        deferPluginDialog(e.pluginId, e.view);
       return true;
     case "viewBadgeChanged":
       viewBadgesRevision++;
@@ -1125,6 +1160,7 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearDiffReviews();
     clearWebTabs();
     clearPendingWebTabMessages();
     refreshEventKinds();

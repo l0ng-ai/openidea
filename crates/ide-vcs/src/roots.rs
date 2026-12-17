@@ -23,6 +23,8 @@ fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
 
 /// Walks folders up to [`MAX_DEPTH`] levels below `root`, passing the parent's context to
 /// `visit`. A visit can prune the folder or return the context for its children.
+/// Directory symlinks are visited as candidate roots without descending into their children,
+/// avoiding symlink cycles and external subtree crawls.
 fn walk_nested<C: Copy>(
     root: &Path,
     skip: &dyn Fn(&Path) -> bool,
@@ -33,20 +35,56 @@ fn walk_nested<C: Copy>(
     while let Some((dir, depth, context)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let Ok(ft) = entry.file_type() else { continue };
+            let is_symlink = ft.is_symlink();
+            if !ft.is_dir() && !is_symlink {
                 continue;
             }
             let path = entry.path();
-            if not_searched(&path, skip) {
+            if not_searched(&path, skip) || (is_symlink && !path.is_dir()) {
                 continue;
             }
             if let Some(child_context) = visit(&path, context)
+                && !is_symlink
                 && depth + 1 < MAX_DEPTH
             {
                 stack.push((path, depth + 1, child_context));
             }
         }
     }
+}
+
+/// Drops duplicate repositories pointing to the same canonical worktree, preferring non-symlink
+/// roots over symlinked ones and breaking ties lexicographically by root path.
+fn deduplicate_repos(mut repos: Vec<Arc<Repo>>) -> Vec<Arc<Repo>> {
+    let priority = |root: &Path, canon: &Path| -> u8 {
+        if root.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            2
+        } else if canon != root {
+            1
+        } else {
+            0
+        }
+    };
+    let mut entries: Vec<(Arc<Repo>, PathBuf, u8)> = repos
+        .drain(..)
+        .map(|repo| {
+            let root = repo.root();
+            let canon = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let rank = priority(root, &canon);
+            (repo, canon, rank)
+        })
+        .collect();
+    entries.sort_by(|(a, _, rank_a), (b, _, rank_b)| rank_a.cmp(rank_b).then_with(|| a.root().cmp(b.root())));
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for (repo, canon, _) in entries {
+        if seen.insert(canon) {
+            out.push(repo);
+        }
+    }
+    out.sort_by(|a, b| a.root().cmp(b.root()));
+    out
 }
 
 /// Folders below `root` holding one of `markers` (a working copy's `.svn`), searched like
@@ -119,7 +157,7 @@ impl Repos {
                 }
             }
         }
-        repos.sort_by(|a, b| a.root().cmp(b.root()));
+        let repos = deduplicate_repos(repos);
         let primary = (!repos.is_empty()).then_some(0);
         Ok(Self { repos, primary })
     }
@@ -226,14 +264,38 @@ impl Repos {
         Self { repos, primary }
     }
 
+    /// The linked worktrees of this set that Git removed ([`Repo::is_unregistered_worktree`]). Reads
+    /// the disk: call it without holding the lock the set is kept under.
+    pub fn unregistered_worktrees(&self) -> Vec<Arc<Repo>> {
+        self.repos.iter().filter(|r| r.is_unregistered_worktree()).cloned().collect()
+    }
+
+    /// This set without `removed` (the same repositories, not the same paths), keeping the primary
+    /// one; `None` when none of them is in it. A removed primary is replaced as a scan would: the
+    /// repository of `mapped_root` with Directory Mappings ([`Self::mapped`]), otherwise the first
+    /// one ([`Self::discover_roots`]).
+    pub fn without(&self, removed: &[Arc<Repo>], mapped_root: Option<&Path>) -> Option<Self> {
+        let repos: Vec<Arc<Repo>> =
+            self.repos.iter().filter(|r| !removed.iter().any(|x| Arc::ptr_eq(x, r))).cloned().collect();
+        if repos.len() == self.repos.len() {
+            return None;
+        }
+        let kept_primary =
+            self.primary.and_then(|i| self.repos.get(i)).and_then(|p| repos.iter().position(|r| Arc::ptr_eq(r, p)));
+        let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
+        let primary = kept_primary
+            .or_else(|| mapped_root.and_then(|root| innermost(&roots, root, false)))
+            .or((!repos.is_empty()).then_some(0));
+        Some(Self { repos, primary })
+    }
+
     /// Worktree roots, sorted.
     pub fn roots(&self) -> Vec<PathBuf> {
         self.repos.iter().map(|r| r.root().to_path_buf()).collect()
     }
 
-    fn new(mut repos: Vec<Repo>, project_root: &Path) -> Self {
-        repos.sort_by(|a, b| a.root().cmp(b.root()));
-        let repos: Vec<Arc<Repo>> = repos.into_iter().map(Arc::new).collect();
+    fn new(repos: Vec<Repo>, project_root: &Path) -> Self {
+        let repos = deduplicate_repos(repos.into_iter().map(Arc::new).collect());
         let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
         let primary = innermost(&roots, project_root, false).or((!repos.is_empty()).then_some(0));
         Self { repos, primary }
@@ -797,6 +859,88 @@ mod tests {
         assert!(repos.for_path(&root.join("c.txt")).is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn discovers_symlinked_repositories_without_recursing_or_duplicating() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let real = base.join("real");
+        let (api, web, container, inside) =
+            (real.join("api"), real.join("web"), real.join("container"), real.join("container/deep"));
+        git_init(&api);
+        std::fs::write(api.join("main.rs"), "fn main() {}\n").unwrap();
+        git(&api, &["add", "."]);
+        git(&api, &["commit", "-qm", "init"]);
+        std::fs::write(api.join("main.rs"), "fn main() { println!(\"hi\"); }\n").unwrap();
+        std::fs::write(api.join("extra.txt"), "untracked\n").unwrap();
+
+        git_init(&web);
+        std::fs::write(web.join("index.html"), "<h1>v1</h1>\n").unwrap();
+        git(&web, &["add", "."]);
+        git(&web, &["commit", "-qm", "init"]);
+        std::fs::write(web.join("index.html"), "<h1>v2</h1>\n").unwrap();
+
+        // A non-repo directory containing a nested repo: linking to `container` must not crawl into `deep`.
+        git_init(&inside);
+
+        let workspace = base.join("workspace");
+        std::fs::create_dir_all(workspace.join("group")).unwrap();
+        symlink(&api, workspace.join("api")).unwrap();
+        // A second symlink to the same repository: deduplicated deterministically.
+        symlink(&api, workspace.join("api-alias")).unwrap();
+        // A symlink nested below a real folder inside the workspace.
+        symlink(&web, workspace.join("group/web")).unwrap();
+        // A symlink to a non-repo container: not descended into.
+        symlink(&container, workspace.join("linked-container")).unwrap();
+        // A circular symlink back to the workspace and a dangling symlink: ignored safely.
+        symlink(&workspace, workspace.join("self-loop")).unwrap();
+        symlink(base.join("does-not-exist"), workspace.join("dangling")).unwrap();
+        // A real repository inside the workspace plus a symlink to it: the real path wins.
+        let local = workspace.join("local");
+        git_init(&local);
+        symlink(&local, workspace.join("a-local-link")).unwrap();
+
+        let repos = Repos::discover(&workspace, &|_| false).unwrap();
+        let found: Vec<&Path> = repos.all().iter().map(|r| r.root()).collect();
+        assert_eq!(found, [workspace.join("api").as_path(), &workspace.join("group/web"), &local]);
+
+        let status = repos.status().unwrap();
+        let paths: BTreeSet<String> = status
+            .iter()
+            .map(|f| f.path.0.strip_prefix(&workspace).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            paths,
+            BTreeSet::from(["api/extra.txt".into(), "api/main.rs".into(), "group/web/index.html".into()])
+        );
+        assert_eq!(repos.for_path(&workspace.join("api/main.rs")).unwrap().root(), workspace.join("api"));
+        assert_eq!(
+            repos.for_path(&workspace.join("group/web/index.html")).unwrap().root(),
+            workspace.join("group/web")
+        );
+
+        // A symlink to a linked git worktree is discovered too.
+        let wt = real.join("api-wt");
+        git(&api, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        symlink(&wt, workspace.join("api-wt")).unwrap();
+        let repos = Repos::discover(&workspace, &|_| false).unwrap();
+        let found: Vec<&Path> = repos.all().iter().map(|r| r.root()).collect();
+        assert_eq!(
+            found,
+            [workspace.join("api").as_path(), &workspace.join("api-wt"), &workspace.join("group/web"), &local,]
+        );
+
+        // `discover_unignored` skips symlinked repositories matched by the enclosing repo's `.gitignore`.
+        git_init(&workspace);
+        std::fs::write(workspace.join(".gitignore"), "api-wt\n").unwrap();
+        let unignored = Repos::discover_unignored(&workspace, &|_| false).unwrap();
+        let found: Vec<&Path> = unignored.all().iter().map(|r| r.root()).collect();
+        assert!(!found.contains(&workspace.join("api-wt").as_path()), "{found:?}");
+        assert!(found.contains(&workspace.join("api").as_path()), "{found:?}");
+    }
+
     #[test]
     fn stale_worktree_is_marked_stale_and_skipped_on_subsequent_refreshes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -858,6 +1002,89 @@ mod tests {
         assert!(!wt_repo.is_stale(), "a restored worktree is no longer stale");
         assert_eq!(called_roots.into_inner(), vec![root.clone(), wt.clone()]);
         assert!(third.iter().any(|f| f.rel_path.ends_with("wt-dirty.txt")), "{third:?}");
+    }
+
+    #[test]
+    fn retry_drops_only_the_worktrees_git_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join("a.txt"), "1\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+        let removed = root.join("removed");
+        let deleted = root.join("deleted");
+        for (wt, branch) in [(&removed, "removed"), (&deleted, "deleted")] {
+            git(&root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
+        }
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        assert_eq!(repos.all().len(), 3);
+        assert!(repos.without(&repos.unregistered_worktrees(), None).is_none());
+
+        git(&root, &["worktree", "remove", removed.to_str().unwrap()]);
+        // Deleted without Git: still registered (prunable), like a worktree whose drive went away.
+        std::fs::remove_dir_all(&deleted).unwrap();
+        let retried = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        assert_eq!(retried.roots(), [root.clone(), deleted.clone()]);
+        assert_eq!(retried.primary().unwrap().root(), root);
+
+        // A locked checkout moved to the old path has a different registration id.
+        let other = root.join("other");
+        git(&root, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+        git(&root, &["worktree", "move", other.to_str().unwrap(), removed.to_str().unwrap()]);
+        git(&root, &["worktree", "lock", removed.to_str().unwrap()]);
+        std::fs::rename(&removed, root.join("offline")).unwrap();
+        assert!(repos.unregistered_worktrees().is_empty());
+        git(&root, &["worktree", "prune", "--expire=now"]);
+        let kept = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        assert_eq!(kept.roots(), [root.clone(), removed]);
+        assert!(root.join("offline/a.txt").is_file());
+    }
+
+    #[test]
+    fn retry_removing_from_a_newer_set_keeps_what_that_set_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        git(&root, &["commit", "-qm", "init", "--allow-empty"]);
+        let (removed, other) = (root.join("removed"), root.join("other"));
+        for (wt, branch) in [(&removed, "removed"), (&other, "other")] {
+            git(&root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
+        }
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        git(&root, &["worktree", "remove", removed.to_str().unwrap()]);
+        let gone = repos.unregistered_worktrees();
+        // A scan published meanwhile, with `other` excluded in Directory Mappings.
+        let newer = repos.mapped(std::slice::from_ref(&other), &[], &root);
+        assert_eq!(newer.without(&gone, None).unwrap().roots(), std::slice::from_ref(&root));
+    }
+
+    #[test]
+    fn retry_replaces_a_removed_primary_as_a_workspace_scan_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let init = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            git_init(dir);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        };
+        let (z, b, main) = (base.join("z"), base.join("b"), base.join("main"));
+        for dir in [&z, &b, &main] {
+            init(dir);
+        }
+        std::fs::create_dir(z.join("module")).unwrap();
+        let wt = base.join("a-wt");
+        git(&main, &["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()]);
+        // A workspace opened at /z/module with /a-wt and /b attached, no Directory Mappings.
+        let repos = Repos::discover_roots(&[z.join("module"), wt.clone(), b.clone()], &|_| false).unwrap();
+        assert_eq!(repos.primary().unwrap().root(), wt);
+
+        git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+        let retried = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        let scanned = Repos::discover_roots(&[z.join("module"), b.clone()], &|_| false).unwrap();
+        assert_eq!(retried.roots(), scanned.roots());
+        assert_eq!(retried.primary().unwrap().root(), scanned.primary().unwrap().root());
+        assert_eq!(retried.primary().unwrap().root(), b);
     }
 
     #[test]

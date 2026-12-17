@@ -1,4 +1,6 @@
 .root {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
@@ -6,7 +8,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-editor);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
 }
@@ -152,7 +154,6 @@
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
-  background: var(--bg-editor);
 }
 
 .tile:last-child {
@@ -258,6 +259,11 @@
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border);
   background: var(--bg-app);
+}
+/* Over a background image the bars let the page's image show through. */
+:global(:root[data-background-image-scope]) .header,
+:global(:root[data-background-image-scope]) .composerDock {
+  background: transparent;
 }
 
 .targetBar {

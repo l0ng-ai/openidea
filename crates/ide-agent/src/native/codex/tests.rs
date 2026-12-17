@@ -262,6 +262,7 @@ fn settings_follow_the_thread_and_the_models() {
             service_tier: None,
             fast_override: None,
             mode: Mode::Ask,
+            reports_reviewer: false,
             collaboration_mode: DEFAULT_COLLABORATION_MODE.into(),
             collaboration_mode_override: None,
         }
@@ -270,6 +271,23 @@ fn settings_follow_the_thread_and_the_models() {
     let options = config_options(&models, &s);
     let ids: Vec<&str> = options.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [MODEL, EFFORT, MODE, COLLABORATION_MODE]);
+    // The modes carry the names IntelliJ IDEA gives Codex's modes; their ids are what tasks store.
+    let modes: Vec<(&str, &str)> = options[2]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["value"].as_str().unwrap(), o["name"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("read-only", "Read-only"),
+            ("ask", "Ask"),
+            ("auto", "Workspace access"),
+            ("auto-review", "Auto review"),
+            ("full-access", "Full access"),
+        ]
+    );
     assert_eq!(options[0]["options"].as_array().unwrap().len(), 2, "hidden models are left out");
     assert_eq!(options[1]["category"], "thought_level");
     assert_eq!(options[1]["options"][1]["name"], "Extra high");
@@ -383,9 +401,9 @@ fn file_changes_carry_diffs() {
     assert_eq!(
         call["content"],
         json!([
-            {"type": "diff", "path": "/p/new.txt", "oldText": "", "newText": "hello\n"},
-            {"type": "diff", "path": "/p/a.rs", "oldText": "a\nb\nc\nz\n", "newText": "a\nB\nc\ny\nw\n"},
-            {"type": "diff", "path": "/p/old.rs", "oldText": "gone\n", "newText": ""}
+            {"type": "diff", "path": "/p/new.txt", "oldText": "", "newText": "hello\n", "wholeFile": true},
+            {"type": "diff", "path": "/p/a.rs", "oldText": "a\nb\nc\nz\n", "newText": "a\nB\nc\ny\nw\n", "unifiedDiff": item["changes"][1]["diff"]},
+            {"type": "diff", "path": "/p/old.rs", "oldText": "gone\n", "newText": "", "wholeFile": true}
         ])
     );
     let one = json!({"id": "f", "type": "fileChange", "status": "inProgress", "changes": [
@@ -419,8 +437,14 @@ fn other_items() {
     let spawn = json!({"id": "x", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed"});
     assert!(tool_call(&spawn, true, None, None).is_none());
 
-    let plan = plan(&json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "inProgress"}]}));
-    assert_eq!(plan["entries"][1], json!({"content": "b", "priority": "medium", "status": "in_progress"}));
+    let update = plan(&json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "inProgress"}]}));
+    assert_eq!(update["entries"][1], json!({"content": "b", "priority": "medium", "status": "in_progress"}));
+    assert!(update.get("explanation").is_none());
+    let explained =
+        plan(&json!({"explanation": " Ship the goal view ", "plan": [{"step": "a", "status": "completed"}]}));
+    assert_eq!(explained["explanation"], "Ship the goal view");
+    let blank = plan(&json!({"explanation": "  ", "plan": [{"step": "a", "status": "completed"}]}));
+    assert!(blank.get("explanation").is_none());
     let u = usage(
         &json!({"tokenUsage": {"last": {"totalTokens": 20}, "total": {"totalTokens": 99}, "modelContextWindow": 1000}}),
     );
@@ -808,10 +832,15 @@ enum Scenario {
     Steer,
     Simple,
     MultiTurn,
-    ServiceTier { first: Option<bool>, second: Option<bool> },
+    ServiceTier {
+        first: Option<bool>,
+        second: Option<bool>,
+    },
     Approvals,
     UsageLimit,
     Subagent,
+    /// Chooses the mode, then sends one prompt.
+    Mode(&'static str),
 }
 
 impl Scenario {
@@ -831,6 +860,7 @@ impl Scenario {
             Scenario::Approvals => "approvals",
             Scenario::UsageLimit => "usage_limit",
             Scenario::Subagent => "subagent",
+            Scenario::Mode(_) => "simple",
         }
     }
 }
@@ -947,6 +977,10 @@ async fn drive(scenario: Scenario, acp: &Peer, client: &Client, cwd: &str, threa
         Scenario::Approvals => {
             client.answers.lock().extend([Some("accept"), None]);
             out.push(("prompt", request(acp, "session/prompt", prompt("Run `touch b.txt`, then write a.txt.")).await));
+        }
+        Scenario::Mode(mode) => {
+            out.push(("mode", request(acp, "session/set_config_option", set(MODE, mode)).await));
+            out.push(("prompt", request(acp, "session/prompt", prompt("Reply with the single word: hi")).await));
         }
         Scenario::Resume => unreachable!(),
     }
@@ -1573,6 +1607,139 @@ async fn fast_selection_reaches_the_first_and_next_turn_and_standard_clears_it()
     }
 }
 
+#[test]
+fn a_thread_is_auto_review_only_when_it_asks_on_request_through_the_reviewer() {
+    let workspace = json!({"type": "workspaceWrite"});
+    for (approval, sandbox, reviewer, expected) in [
+        (json!("on-request"), &workspace, Some("auto_review"), Mode::AutoReview),
+        (json!("on-request"), &workspace, Some("guardian_subagent"), Mode::AutoReview),
+        (json!("on-request"), &workspace, Some("user"), Mode::Auto),
+        (json!("on-request"), &workspace, None, Mode::Auto),
+        (json!("never"), &workspace, Some("auto_review"), Mode::Auto),
+        (json!({"granular": {}}), &workspace, Some("auto_review"), Mode::Auto),
+        (json!("untrusted"), &workspace, Some("auto_review"), Mode::Ask),
+        (json!("on-request"), &json!({"type": "readOnly"}), Some("auto_review"), Mode::ReadOnly),
+        (json!("on-request"), &json!({"type": "dangerFullAccess"}), Some("auto_review"), Mode::FullAccess),
+    ] {
+        assert_eq!(Mode::of(&approval, sandbox, reviewer), expected, "{approval} {sandbox} {reviewer:?}");
+    }
+}
+
+#[test]
+fn status_names_the_reviewer_codex_is_told_about() {
+    let models = models();
+    let thread = |reviewer: Option<&str>| {
+        let mut result = json!({"model": "big", "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite"}});
+        if let Some(reviewer) = reviewer {
+            result["approvalsReviewer"] = json!(reviewer);
+        }
+        Settings::of(&result, &models)
+    };
+    let status = |settings: &Settings| status_text("s", Some(settings), None, None, None);
+    assert!(status(&thread(Some("user"))).contains("**Reviewer:** user"));
+    // An app-server that never reported a reviewer is told none, and keeps its own default.
+    assert!(!status(&thread(None)).contains("Reviewer"));
+    let mut review = thread(None);
+    review.set(&models, MODE, "auto-review").unwrap();
+    assert!(status(&review).contains("**Reviewer:** auto_review"));
+}
+
+/// The simple recording, with what its thread reported about who reviews escalations replaced.
+fn reviewer_transcript(reported: Option<&str>) -> Transcript {
+    let mut transcript = load(Scenario::Simple.file());
+    let thread = transcript
+        .frames
+        .iter_mut()
+        .find_map(|(out, frame)| (!*out && frame["result"].get("approvalsReviewer").is_some()).then_some(frame))
+        .expect("the thread reports its reviewer");
+    match reported {
+        Some(reviewer) => thread["result"]["approvalsReviewer"] = json!(reviewer),
+        None => {
+            thread["result"].as_object_mut().unwrap().remove("approvalsReviewer");
+        }
+    }
+    transcript
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_mode_tells_codex_who_answers_its_escalations() {
+    // `None` reported: an app-server that predates the field only gets it for Auto review.
+    for (mode, reported, expected) in [
+        ("auto-review", Some("user"), Some("auto_review")),
+        ("auto-review", None, Some("auto_review")),
+        ("auto", Some("user"), Some("user")),
+        ("auto", Some("auto_review"), Some("user")),
+        ("auto", None, None),
+        ("read-only", Some("auto_review"), Some("user")),
+        ("ask", Some("user"), Some("user")),
+        ("full-access", Some("auto_review"), None),
+    ] {
+        let (results, _client, frames, _, _codex) =
+            replay_transcript(Scenario::Mode(mode), reviewer_transcript(reported)).await;
+        assert!(result(&results, "mode").is_ok(), "{mode}");
+        assert!(result(&results, "prompt").is_ok(), "{mode}");
+        let start = &sent(&frames, "turn/start")[0]["params"];
+        assert_eq!(start.get("approvalsReviewer").and_then(Value::as_str), expected, "{mode} after {reported:?}");
+        if mode == "auto-review" {
+            assert_eq!(
+                (start["approvalPolicy"].as_str(), &start["sandboxPolicy"]),
+                (Some("on-request"), &json!({"type": "workspaceWrite"})),
+                "Auto review keeps Workspace access's approvals and sandbox"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_codex_reviews_itself_opens_in_auto_review() {
+    for reported in ["auto_review", "guardian_subagent"] {
+        let (results, _client, frames, _, _codex) =
+            replay_transcript(Scenario::Simple, reviewer_transcript(Some(reported))).await;
+        let options = result(&results, "new").as_ref().unwrap()["configOptions"].as_array().unwrap().clone();
+        assert_eq!(options.iter().find(|o| o["id"] == MODE).unwrap()["currentValue"], "auto-review", "{reported}");
+        assert_eq!(sent(&frames, "turn/start")[0]["params"]["approvalsReviewer"], "auto_review", "{reported}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_auto_review_thread_stays_in_auto_review_and_so_does_its_fork() {
+    let mut transcript = load(Scenario::Resume.file());
+    let resumed = transcript
+        .frames
+        .iter_mut()
+        .find_map(|(out, frame)| (!*out && frame["id"] == 3 && frame.get("result").is_some()).then_some(frame))
+        .expect("thread/resume answers");
+    resumed["result"]["sandbox"] = json!({"type": "workspaceWrite", "writableRoots": [], "networkAccess": false});
+    resumed["result"]["approvalsReviewer"] = json!("auto_review");
+    let (results, _client, frames, _, _codex) = replay_transcript(Scenario::Resume, transcript).await;
+    let options = result(&results, "load").as_ref().unwrap()["configOptions"].as_array().unwrap().clone();
+    assert_eq!(options.iter().find(|o| o["id"] == MODE).unwrap()["currentValue"], "auto-review");
+    let fork = &sent(&frames, "thread/fork")[0]["params"];
+    assert_eq!(
+        (fork["approvalsReviewer"].as_str(), fork["sandbox"].as_str(), fork["approvalPolicy"].as_str()),
+        (Some("auto_review"), Some("workspace-write"), Some("on-request"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_warning_reaches_the_client() {
+    let mut transcript = load(Scenario::Simple.file());
+    let at = transcript.frames.iter().position(|(out, f)| *out && f["method"] == "turn/start").unwrap();
+    transcript.frames.insert(
+        at,
+        (
+            false,
+            json!({"method": "guardianWarning", "params": {
+                "threadId": "01a18300-0000-7000-8000-000000000001",
+                "message": "Automatic approval review is unavailable"
+            }}),
+        ),
+    );
+    let (results, client, _frames, _, _codex) = replay_transcript(Scenario::Simple, transcript).await;
+    assert!(result(&results, "prompt").is_ok());
+    assert_eq!(*client.warnings.lock(), [json!({"message": "Automatic approval review is unavailable"})]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_apply_to_the_next_turn() {
     let (results, client, frames, _) = replay(Scenario::MultiTurn).await;
@@ -1683,6 +1850,7 @@ async fn informational_commands_report_skills_mcp_and_status() {
             "MCP servers:\n- github: connected, 1 tools\n- docs: failed, 0 tools",
         ),
         ("/status", "", Value::Null, "**Session:**"),
+        ("/status", "", Value::Null, "**Reviewer:** user"),
     ] {
         let calls: &[(&str, Value)] = if method.is_empty() { &[] } else { &[(method, response)] };
         let calls: Vec<(&'static str, Value)> = calls
@@ -1867,7 +2035,15 @@ async fn approvals_are_asked_and_answered() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_limits_fail_with_their_reset_time() {
-    let (results, _client, _frames, _) = replay(Scenario::UsageLimit).await;
+    let (results, client, _frames, _) = replay(Scenario::UsageLimit).await;
+    let updates = client.of(&session_of(&results, "new"));
+    let update = updates.iter().find(|u| u["sessionUpdate"] == crate::LIMITS_UPDATE).expect("account limits");
+    let limits = crate::config::limits_of(update);
+    assert_eq!(limits.len(), 2);
+    assert_eq!(limits[0].window, "five_hour");
+    assert_eq!(limits[0].resets_ms, Some(1_793_200_000_000.0));
+    assert_eq!(limits[1].window, "seven_day");
+    assert_eq!(limits[1].used_percent, 61.0);
     match result(&results, "prompt") {
         Err(RpcError::Server { message, data, .. }) => {
             assert!(message.contains("usage limit"), "{message}");
@@ -2063,6 +2239,27 @@ fn scrub(line: &str, paths: &[(&str, &str)]) -> String {
 fn v_method(line: &str) -> Option<&str> {
     let at = line.find("\"method\":\"")? + 10;
     line[at..].split('"').next()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn configured_http_mcp_server_reaches_codex_thread_config() {
+    let (results, _, _, _) = replay(Scenario::Simple).await;
+    let init = crate::acp::Negotiated::from_initialize(result(&results, "initialize").as_ref().unwrap());
+    let server = crate::AgentMcpServer {
+        transport: crate::McpTransport::Http,
+        url: Some("https://example.com/mcp".into()),
+        headers: [("X-Project".into(), "demo".into())].into(),
+        agents: vec!["codex".into()],
+        ..Default::default()
+    };
+    let configured = crate::mcp::servers_from_settings(&[("docs".into(), server)].into(), &Default::default());
+    let servers = crate::mcp::acp_mcp_servers(&configured, "codex", &init, &Default::default());
+    assert_eq!(
+        mcp_config_with_external(&json!({"mcpServers": servers}), &Default::default()),
+        Some(
+            json!({"mcp_servers": {"docs": {"url": "https://example.com/mcp", "http_headers": {"X-Project": "demo"}}}})
+        )
+    );
 }
 
 #[test]
@@ -2504,4 +2701,20 @@ async fn a_command_left_running_by_a_completed_turn_is_not_a_failure() {
         acp.kill();
         native.kill();
     }
+}
+
+#[test]
+fn usage_limits_merge_main_windows_and_ignore_model_pools() {
+    let mut state = State::default();
+    let initial = json!({"planType":"pro","primary":{"usedPercent":46, "windowDurationMins":300},"secondary":{"usedPercent":71,"windowDurationMins":10080}});
+    state.update_limits(&initial, false).unwrap();
+    assert!(state.update_limits(&json!({"limitId":"model", "primary":{"usedPercent":100}}), true).is_none());
+    let update =
+        state.update_limits(&json!({"secondary":{"usedPercent":80,"windowDurationMins":10080}}), true).unwrap();
+    assert_eq!(update["plan"], "pro");
+    let windows = crate::config::limits_of(&update);
+    assert_eq!((windows[0].used_percent, windows[1].used_percent), (46., 80.));
+    let monthly =
+        state.update_limits(&json!({"primary":{"usedPercent":11,"windowDurationMins":43200}}), false).unwrap();
+    assert_eq!(crate::config::limits_of(&monthly)[0].window, "monthly");
 }

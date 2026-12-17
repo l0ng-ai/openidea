@@ -17,7 +17,7 @@ import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
@@ -57,6 +57,23 @@ import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+/** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
+function onLogTab(e: KeyboardEvent<HTMLDivElement>) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
+  const panes = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>(
+      `.${styles.branchTree} [role="tree"], [data-vcs-log-commits], .${styles.fileTree} [role="tree"]`,
+    ),
+  );
+  const index = panes.findIndex((pane) => pane === e.target);
+  if (index < 0) return;
+  const next = panes[index + (e.shiftKey ? -1 : 1)];
+  if (!next) return;
+  e.preventDefault();
+  e.stopPropagation();
+  next.focus({ preventScroll: true });
+}
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
 function useGitTabs() {
@@ -337,9 +354,10 @@ export function LogView() {
     <SplitGroup
       key={showBranches ? "branches" : "no-branches"}
       orientation="horizontal"
+      onKeyDown={onLogTab}
       id={showBranches ? "git-log" : "git-log-no-branches"}
       storageKey={`openidea.vcs.logSplit.${comparison ? "compare" : showBranches ? "branches" : "noBranches"}.${showDetails ? "details" : "noDetails"}`}
-      className={styles.split}
+      className={clsx(styles.split, styles.logPanes)}
     >
       {showBranches && (
         <>
@@ -375,6 +393,8 @@ export function LogView() {
                     disabled={vcsLoading}
                     onClick={() => {
                       void refreshNow();
+                      // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+                      void call(commands.vcsRefreshRoots()).catch(() => undefined);
                       void executeAction("project.refresh");
                     }}
                   >

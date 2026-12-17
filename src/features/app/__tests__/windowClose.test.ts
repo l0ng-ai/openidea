@@ -7,8 +7,9 @@ import { EditorController, useTabs } from "@/editor/core/controller";
 import { initialTabsState } from "@/editor/core/model/tabs";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
-import { disableRemote, enableRemote } from "@/platform/remote";
+import { disableRemote, enableRemote, useRemoteProgress } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { confirmLeave, installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
@@ -33,6 +34,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 const initialProject = useProject.getState();
+const initialPlatform = usePlatform.getState();
 let uninstall: (() => void) | undefined;
 let deps: CloseDeps;
 const forget = vi.fn();
@@ -40,6 +42,9 @@ const keep = vi.fn();
 const flushSession = vi.fn();
 
 beforeEach(() => {
+  // The close-flow expectations below describe the macOS Welcome behavior; the Windows/Linux
+  // exit behavior has its own tests.
+  usePlatform.setState({ os: "macos" });
   vi.spyOn(ipc, "isTauri").mockReturnValue(true);
   vi.spyOn(ipc, "onIdeEvent").mockReturnValue(() => {});
   vi.spyOn(ipc.commands, "windowCloseContext").mockResolvedValue({
@@ -80,6 +85,7 @@ afterEach(() => {
   native.close = undefined;
   disableRemote();
   useProject.setState(initialProject, true);
+  usePlatform.setState(initialPlatform, true);
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -207,6 +213,28 @@ describe("Save All leaves a named document dirty", () => {
 });
 
 describe("native window close", () => {
+  it("closes a remote opening before asking the silent host about shared projects", async () => {
+    const location = "ssh://box/srv/app";
+    useProject.setState({ opening: true, openingPath: location });
+    useRemoteProgress.setState({ location, progress: { stage: "opening", fraction: null } });
+    onTestFinished(() => useRemoteProgress.setState({ location: null, progress: null }));
+    enableRemote({
+      target: { kind: "ssh", config: "box" },
+      host: "box",
+      root: "/srv/app",
+      os: "linux",
+      commands: ["project_shared"],
+    });
+    const disconnect = vi.spyOn(ipc.commands, "remoteDisconnect").mockResolvedValue(undefined);
+    deps.projectShared = vi.fn(async () => false);
+    const prevented = await close({}, false, true);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(deps.ask).not.toHaveBeenCalled();
+    expect(deps.projectShared).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+    expect(prevented).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("keeps old sessions with missing settings (LightEdit=%s)", async (lightEdit) => {
     const prevented = await close({}, lightEdit);
     expect(prevented).toHaveBeenCalledOnce();
@@ -238,6 +266,81 @@ describe("native window close", () => {
     expect(prevented).not.toHaveBeenCalled();
     expect(ipc.commands.closeProject).not.toHaveBeenCalled();
     expect(forget).not.toHaveBeenCalled();
+  });
+
+  // appQuit requests another close with the quit flag set, just as File › Exit does.
+  function simulateQuit() {
+    const veto = vi.fn();
+    vi.spyOn(ipc.commands, "appQuit").mockImplementation(async () => {
+      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+        quitting: true,
+        windows: 1,
+        hasDocumentWindows: false,
+        batch: true,
+      });
+      await native.close!({ preventDefault: veto });
+    });
+    return veto;
+  }
+
+  it.each(["windows", "linux"])("exits when the last %s project window closes with default settings", async (os) => {
+    usePlatform.setState({ os });
+    const veto = simulateQuit();
+    const prevented = await close({});
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+    expect(veto).not.toHaveBeenCalled();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+  });
+
+  it.each(["windows", "linux"])("exits when the last %s LightEdit window closes", async (os) => {
+    usePlatform.setState({ os });
+    const veto = simulateQuit();
+    const prevented = await close({}, true);
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+    expect(veto).not.toHaveBeenCalled();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+  });
+
+  it.each(["windows", "linux"])("keeps the %s window open when the unsaved-changes prompt is cancelled", async (os) => {
+    usePlatform.setState({ os });
+    const veto = simulateQuit();
+    const cancel = vi.fn();
+    deps.prepareClose = async () => ({ dirty: 1, discard: vi.fn(), commit: vi.fn(), cancel });
+    const prevented = await close({});
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(veto).toHaveBeenCalledOnce();
+    expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  });
+
+  it("asks to confirm the exit before a Windows close of the last project window", async () => {
+    usePlatform.setState({ os: "windows" });
+    simulateQuit();
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true });
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+  });
+
+  it("asks about running processes even when a paired phone shares the last Linux project", async () => {
+    usePlatform.setState({ os: "linux" });
+    const veto = simulateQuit();
+    deps.projectShared = async () => true;
+    deps.runningProcesses = async () => ["server.js"];
+    await close({});
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(veto).toHaveBeenCalledOnce();
+    expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
   });
 
   it("keeps a tab returning to Welcome from covering a peer's close dialog", async () => {
@@ -789,5 +892,42 @@ describe("quitting from outside the window", () => {
       "Close Remote Development Window",
       "Agent Task 'Remote build' Is Running",
     ]);
+  });
+});
+
+describe("Don't Save on a project another window keeps", () => {
+  function withDirtyEditor() {
+    vi.mocked(services.maybeEditorService).mockReturnValue({
+      forgetSavedTabs: forget,
+      keepSavedTabs: keep,
+      flushSession,
+      dirtyDocumentIds: () => [7],
+      cancelClose: vi.fn(),
+    } as never);
+    return vi.spyOn(ipc.commands, "docClose").mockResolvedValue({ status: "ok", data: null });
+  }
+
+  it("closes only this window's dirty documents so a discarded draft cannot reappear elsewhere", async () => {
+    vi.mocked(ipc.onIdeEvent).mockRestore();
+    deps.projectShared = vi.fn(async () => true);
+    const release = withDirtyEditor();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    // Another window's dirty document reaches this window over the shared project's event stream.
+    ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: true, version: 1 });
+    try {
+      await close({});
+      expect(release).toHaveBeenCalledExactlyOnceWith(7);
+      expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+    } finally {
+      ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: false, version: 1 });
+    }
+  });
+
+  it("leaves documents alone when the close stops the project", async () => {
+    deps.projectShared = vi.fn(async () => false);
+    const release = withDirtyEditor();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    await close({ closeWithoutWelcome: true });
+    expect(release).not.toHaveBeenCalled();
   });
 });

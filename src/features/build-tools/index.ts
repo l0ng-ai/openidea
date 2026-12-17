@@ -50,7 +50,9 @@ import {
   importModuleFromExistingSources,
   linkedByUser,
   linkGradleProjects,
+  linkSbtProjects,
   unlinkGradleProjects,
+  unlinkSbtProjects,
   requestSync,
   unlinkProjects,
   cancelSync,
@@ -264,6 +266,17 @@ export function activate(): () => void {
     });
     toolWindowService().show("gradle", true);
   };
+  const showSbt = () => {
+    registered.sbt ??= registerToolWindow({
+      id: "sbt",
+      title: "sbt",
+      icon: "toolwindow-sbt",
+      anchor: "right",
+      order: 12,
+      component: SbtView,
+    });
+    toolWindowService().show("sbt", true);
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const scheduleLoad = () => {
     clearTimeout(timer);
@@ -338,7 +351,10 @@ export function activate(): () => void {
       if (s.project) void loadModel();
     }),
     onEditorEvent((e) => {
-      if (e.type === "docSaved" && isBuildFile(e.path)) noteIdeSave(e.path);
+      if (e.type !== "docSaved" || !isBuildFile(e.path)) return;
+      noteIdeSave(e.path);
+      // A build file's save may have no watcher event. Share its debounce when both arrive.
+      scheduleLoad();
     }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed].filter(isBuildFile);
@@ -689,6 +705,40 @@ export function activate(): () => void {
         hidden: true,
         when: SBT_WHEN,
         run: () => useSbtTree.setState({ expanded: new Set() }),
+      },
+      {
+        id: "sbt.linkProjects",
+        title: "Link sbt Projects",
+        description:
+          "Choose one or more build.sbt files inside or outside the opened project. The opened folder stays the project root.",
+        category: "sbt",
+        icon: "plus",
+        when: "projectOpen && !workspaceOpen",
+        run: async () => {
+          showSbt();
+          await linkSbtProjects();
+        },
+      },
+      {
+        id: "sbt.unlinkProjects",
+        title: "Unlink sbt Project",
+        category: "sbt",
+        hidden: true,
+        when: `${SBT_WHEN} && !workspaceOpen`,
+        run: async ({ arg }) => {
+          const dir = (arg as { buildDir?: unknown } | undefined)?.buildDir;
+          await unlinkSbtProjects(typeof dir === "string" ? dir : null);
+        },
+      },
+      {
+        id: "sbt.settings",
+        title: "sbt Settings…",
+        description: "Opens Settings › Build, Execution, Deployment › sbt",
+        category: "sbt",
+        icon: "settings",
+        when: SBT_WHEN,
+        keywords: ["sbt home", "launcher", "settings", "preferences"],
+        run: () => void executeAction("file.settings", "build.sbt"),
       },
     ]),
   ];
