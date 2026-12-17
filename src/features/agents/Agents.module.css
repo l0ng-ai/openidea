@@ -323,6 +323,12 @@
   height: min(420px, 65vh);
   overflow: hidden;
 }
+.previewPopup {
+  width: min(420px, calc(100vw - 24px));
+  max-height: min(380px, 60vh);
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-3);
+}
 .historyTitle {
   flex: none;
   padding: 8px 12px;

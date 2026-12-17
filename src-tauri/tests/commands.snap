@@ -96,6 +96,7 @@ agent_rollback_changes                       trusted            project_host bin
 agent_send_queued_now                        trusted            project_host bindings async
 agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async
+agent_session_preview                        always             project_host bindings async
 agent_session_schedule_create                trusted            project_host bindings async
 agent_session_schedule_delete                trusted            project_host bindings async
 agent_session_schedule_run_now               trusted            project_host bindings async

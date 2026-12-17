@@ -40,6 +40,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   resumeInterrupted: "ask",
   confirmTerminateOnClose: true,
   idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
+  previewLines: 20,
   defaults: {},
   customModels: {},
   mcpServers: {},

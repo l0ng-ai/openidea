@@ -139,6 +139,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "agents.whileRunning",
   "agents.attachOpenFile",
   "agents.confirmTerminateOnClose",
+  "agents.previewLines",
 ] as const;
 
 export function isClientSetting(key: string): boolean {
@@ -154,7 +155,10 @@ export function overlayClientSettings<T>(remote: T, local: unknown): T {
   const copy = (target: unknown, source: unknown, path: string[]): unknown => {
     const [head, ...tail] = path;
     const value = object(source)[head!];
-    return { ...object(target), [head!]: tail.length ? copy(object(target)[head!], value, tail) : value };
+    return {
+      ...object(target),
+      [head!]: tail.length ? copy(object(target)[head!], value, tail) : value,
+    };
   };
   return CLIENT_SETTINGS_KEYS.reduce((settings, key) => copy(settings, local, key.split(".")) as T, remote);
 }

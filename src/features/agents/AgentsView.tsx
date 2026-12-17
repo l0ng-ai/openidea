@@ -82,6 +82,7 @@ import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskAct
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
 import { SessionEditor } from "./SessionEditor";
+import { SessionPreview } from "./SessionPreview";
 import { HomeEditor } from "./HomeEditor";
 import { AgentsPhone } from "./AgentsPhone";
 import { useFormFactor } from "@/platform/formFactor";
@@ -125,7 +126,13 @@ type Node =
   | { kind: "custom"; group: OrganizeGroup; tasks: ListedTask[] }
   | { kind: "group"; group: TaskGroup }
   | { kind: "project"; root: string; tasks: ListedTask[] }
-  | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
+  | {
+      kind: "comparison";
+      key: string;
+      batchId: string;
+      title: string;
+      members: ListedTask[];
+    }
   | { kind: "task"; task: ListedTask; inComparison?: boolean };
 
 function nodeKey(n: Node): string {
@@ -301,6 +308,8 @@ function AgentsDesktopView() {
   const [historyOpen, setHistoryOpen] = useState(false);
   // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
   const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
+  // The session preview popup anchors to the row button that opened it.
+  const [preview, setPreview] = useState<{ task: string; x: number; y: number } | null>(null);
   const external = useAgents((s) => s.external);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
@@ -417,7 +426,11 @@ function AgentsDesktopView() {
   useEffect(() => {
     if (!tasksEl) return;
     let frame = 0;
-    let pointer: { data: { type: string; payload: string }; x: number; y: number } | null = null;
+    let pointer: {
+      data: { type: string; payload: string };
+      x: number;
+      y: number;
+    } | null = null;
     const resolveDrop = (data: { type: string; payload: string }, x: number, y: number) => {
       const rowEl = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tree-key]");
       if (!rowEl || !tasksEl.contains(rowEl)) return null;
@@ -647,12 +660,18 @@ function AgentsDesktopView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link" | "scale", run: () => void) => (
+  const rowButton = (
+    label: string,
+    icon: "archive" | "agent-resume" | "external-link" | "scale" | "eye",
+    run: () => void,
+    hasPopup?: "dialog",
+  ) => (
     <button
       type="button"
       className={styles.rowAction}
       aria-label={tx(label)}
       title={tx(label)}
+      aria-haspopup={hasPopup}
       // The row selects on mouse down and opens on double click; these buttons do neither.
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -989,6 +1008,27 @@ function AgentsDesktopView() {
                       {!n.inComparison &&
                         n.task.batch &&
                         rowButton("Open Model Comparison", "scale", () => openComparison(n.task.batch!.id))}
+                      <button
+                        type="button"
+                        className={styles.rowAction}
+                        aria-label={tx("Preview")}
+                        title={tx("Preview")}
+                        aria-haspopup="dialog"
+                        aria-expanded={preview?.task === n.task.id}
+                        // The row selects on mouse down and opens on double click; these buttons do neither.
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPreview((prev) =>
+                            prev?.task === n.task.id ? null : { task: n.task.id, x: rect.left, y: rect.bottom },
+                          );
+                        }}
+                      >
+                        <Icon name="eye" size={14} />
+                      </button>
                       {(interrupted || isWaitingForNetwork(n.task)) &&
                         rowButton(
                           "Resume",
@@ -1172,6 +1212,17 @@ function AgentsDesktopView() {
             )}
           </Popup>
         )}
+        <Popup
+          open={preview !== null}
+          anchor={preview ? { x: preview.x, y: preview.y } : null}
+          placement="right"
+          offset={4}
+          onClose={() => setPreview(null)}
+          aria-label={tx("Session preview")}
+          className={styles.previewPopup}
+        >
+          {preview && <SessionPreview task={preview.task} />}
+        </Popup>
       </div>
     </div>
   );

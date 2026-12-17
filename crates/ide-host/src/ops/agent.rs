@@ -788,6 +788,74 @@ fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?))
 }
 
+/// One line of a past session's tail, as plain text for a session-list preview popup.
+#[derive(serde::Serialize, specta::Type)]
+pub struct AgentSessionPreview {
+    lines: Vec<AgentSessionPreviewLine>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct AgentSessionPreviewLine {
+    role: AgentSessionPreviewRole,
+    text: String,
+}
+
+#[derive(serde::Serialize, specta::Type, Copy, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentSessionPreviewRole {
+    User,
+    Agent,
+    Tool,
+}
+
+const PREVIEW_LINE_CAP: usize = 2000;
+
+/// The latest lines of `task`'s conversation as plain text: a local read of its task file, no
+/// agent spawned and no ACP session loaded. On the blocking pool for the same reason as
+/// [`agent_entries_mobile`].
+#[command(trust = always)]
+pub async fn agent_session_preview(
+    host: &Host,
+    window: &str,
+    task: String,
+    max_lines: Option<u32>,
+) -> IdeResult<AgentSessionPreview> {
+    let preview = host
+        .automations
+        .route_entries(host, window, task, None, move |entries| session_preview(entries, max_lines))
+        .await?;
+    Ok(preview)
+}
+
+fn session_preview(entries: &[AgentEntry], max_lines: Option<u32>) -> AgentSessionPreview {
+    let max_lines = max_lines.unwrap_or(20).clamp(1, 200) as usize;
+    let mut lines: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let (role, text) = match entry {
+                AgentEntry::User { text, .. } => (AgentSessionPreviewRole::User, text),
+                AgentEntry::Agent { text } => (AgentSessionPreviewRole::Agent, text),
+                AgentEntry::Tool { title, .. } => (AgentSessionPreviewRole::Tool, title),
+                _ => return None,
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let mut chars = text.chars();
+            let mut line: String = chars.by_ref().take(PREVIEW_LINE_CAP).collect();
+            if chars.next().is_some() {
+                line.push('…');
+            }
+            Some(AgentSessionPreviewLine { role, text: line })
+        })
+        .collect();
+    if lines.len() > max_lines {
+        lines.drain(..lines.len() - max_lines);
+    }
+    AgentSessionPreview { lines }
+}
+
 /// Sessions of the project on this machine that no task holds yet, newest first.
 #[command(trust = trusted)]
 pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
@@ -4084,6 +4152,7 @@ ide_command::domain!(
     agent_session_schedule_delete,
     agent_session_schedule_run_now,
     agent_session_schedule_set_paused,
+    agent_session_preview,
     agent_set_additional_args,
     agent_set_auto_resume_once,
     agent_set_command,
@@ -4119,3 +4188,95 @@ ide_command::domain!(
     agent_unsubscribe,
     agent_workspace_observability,
 );
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use ide_agent::AgentToolStatus;
+
+    fn user(text: &str) -> AgentEntry {
+        AgentEntry::User {
+            text: text.into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
+        }
+    }
+
+    fn agent(text: &str) -> AgentEntry {
+        AgentEntry::Agent { text: text.into() }
+    }
+
+    fn tool(title: &str) -> AgentEntry {
+        AgentEntry::Tool {
+            id: "t".into(),
+            title: title.into(),
+            kind: "execute".into(),
+            status: AgentToolStatus::Completed,
+            locations: Vec::new(),
+            images: Vec::new(),
+            output: None,
+            diffs: Vec::new(),
+            started_ms: None,
+            ended_ms: None,
+            command: None,
+            description: None,
+            attribution: None,
+        }
+    }
+
+    #[test]
+    fn preview_keeps_only_the_tail() {
+        let entries: Vec<_> = (0..10).map(|i| agent(&format!("line {i}"))).collect();
+        let preview = session_preview(&entries, Some(3));
+        let texts: Vec<_> = preview.lines.iter().map(|l| l.text.clone()).collect();
+        assert_eq!(texts, ["line 7", "line 8", "line 9"]);
+    }
+
+    #[test]
+    fn preview_clamps_max_lines() {
+        let entries: Vec<_> = (0..10).map(|i| agent(&format!("line {i}"))).collect();
+        assert_eq!(session_preview(&entries, Some(0)).lines.len(), 1);
+        assert_eq!(session_preview(&entries, None).lines.len(), 10);
+        let many: Vec<_> = (0..300).map(|i| agent(&format!("line {i}"))).collect();
+        assert_eq!(session_preview(&many, Some(500)).lines.len(), 200);
+    }
+
+    #[test]
+    fn preview_caps_line_text() {
+        let long = "x".repeat(3000);
+        let preview = session_preview(&[agent(&long)], Some(20));
+        let line = &preview.lines[0];
+        assert_eq!(line.text.chars().count(), PREVIEW_LINE_CAP + 1);
+        assert!(line.text.ends_with('…'));
+    }
+
+    #[test]
+    fn preview_empty_session_and_skipped_entries() {
+        let preview = session_preview(&[], None);
+        assert!(preview.lines.is_empty());
+        let thought = AgentEntry::Thought { text: "thinking".into(), started_ms: None };
+        let preview = session_preview(&[thought, user("  "), agent("hello")], None);
+        assert_eq!(preview.lines.len(), 1);
+        assert_eq!(preview.lines[0].role, AgentSessionPreviewRole::Agent);
+        assert_eq!(preview.lines[0].text, "hello");
+    }
+
+    #[test]
+    fn preview_marks_roles_and_trims() {
+        let preview = session_preview(&[user(" hi "), agent("done"), tool("Ran cargo test")], None);
+        let roles: Vec<_> = preview.lines.iter().map(|l| l.role).collect();
+        assert_eq!(
+            roles,
+            [AgentSessionPreviewRole::User, AgentSessionPreviewRole::Agent, AgentSessionPreviewRole::Tool]
+        );
+        assert_eq!(preview.lines[0].text, "hi");
+        assert_eq!(preview.lines[2].text, "Ran cargo test");
+    }
+}

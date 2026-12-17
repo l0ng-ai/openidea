@@ -314,6 +314,12 @@ export const commands = {
 	 *  so streaming UI refreshes avoid rebuilding skill/memory/plugin discovery on every entry.
 	 */
 	agentSessionObservability: (task: string, scope: ObservabilityScope) => typedError<SessionObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_session_observability", { task, scope })),
+	/**
+	 *  The latest lines of `task`'s conversation as plain text: a local read of its task file, no
+	 *  agent spawned and no ACP session loaded. On the blocking pool for the same reason as
+	 *  [`agent_entries_mobile`].
+	 */
+	agentSessionPreview: (task: string, maxLines: number | null) => typedError<AgentSessionPreview, IdeError>(__TAURI_INVOKE("agent_session_preview", { task, maxLines })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
 	agentSessionScheduleCreate: (input: CreateSessionScheduleInput_Deserialize) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
 	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
@@ -5755,6 +5761,18 @@ export type AgentSegment = {
 	endEntry: number,
 };
 
+/**  One line of a past session's tail, as plain text for a session-list preview popup. */
+export type AgentSessionPreview = {
+	lines: AgentSessionPreviewLine[],
+};
+
+export type AgentSessionPreviewLine = {
+	role: AgentSessionPreviewRole,
+	text: string,
+};
+
+export type AgentSessionPreviewRole = "user" | "agent" | "tool";
+
 export type AgentSessionStats = {
 	/**  The last turn's tokens (`session/prompt` result `usage`). */
 	tokens?: AgentTokens | null,
@@ -5783,6 +5801,8 @@ export type AgentSettings_Deserialize = {
 	optimizePromptButton?: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton?: boolean,
+	/**  Lines of a past session a session-list preview shows. */
+	previewLines?: number,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
 	readAloudVoice?: string,
 	readAloudSpeed?: ReadAloudSpeed,
@@ -5895,6 +5915,8 @@ export type AgentSettings_Serialize = {
 	optimizePromptButton: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton: boolean,
+	/**  Lines of a past session a session-list preview shows. */
+	previewLines: number,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
 	readAloudVoice: string,
 	readAloudSpeed: ReadAloudSpeed,

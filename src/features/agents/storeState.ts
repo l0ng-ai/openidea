@@ -107,6 +107,8 @@ export interface AgentsState {
   sessionLocation: SessionLocation;
   lastTask: string | null;
   homeOpen: boolean;
+  /** Task whose session tail the phone preview page shows (desktop uses a popup). */
+  previewTask: string | null;
   /** The group the New Task page starts its task in, set by that group's New Task. */
   homeGroup: { id: string } | null;
   pinnedModels: string[];
@@ -149,6 +151,7 @@ export const useAgents = create<AgentsState>(() => ({
   sessionLocation: load<unknown>(SESSION_LOCATION_KEY, null) === "toolWindow" ? "toolWindow" : "editor",
   lastTask: null,
   homeOpen: false,
+  previewTask: null,
   homeGroup: null,
   pinnedModels: load<string[]>(PINNED_MODELS_KEY, []),
   scrollPositions: new Map(),

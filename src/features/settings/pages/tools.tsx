@@ -29,7 +29,7 @@ import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
 import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
-import { DEFAULT_SETTINGS } from "../model/schema";
+import { DEFAULT_SETTINGS, LIMITS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
@@ -1151,6 +1151,14 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.fitWindowWidth",
             label: "Fit conversation to the window width",
+          },
+          {
+            kind: "number",
+            key: "agents.previewLines",
+            label: "Session Preview Lines",
+            ...LIMITS.previewLines,
+            integer: true,
+            hint: "The tail of a past session a list row's preview shows.",
           },
           {
             kind: "toggle",

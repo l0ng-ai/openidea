@@ -366,3 +366,13 @@ button.hit::after {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+
+/* Session preview page */
+.previewList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  list-style: none;
+}

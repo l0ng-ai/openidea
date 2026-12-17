@@ -1194,6 +1194,7 @@ export function disconnect() {
     docked: null,
     lastTask: null,
     homeOpen: false,
+    previewTask: null,
     homeGroup: null,
     external: [],
     externalError: null,
@@ -1812,6 +1813,11 @@ export function closeInline() {
   const { docked } = useAgents.getState();
   useAgents.setState({ docked: null, homeOpen: false });
   if (docked) releaseClosedTaskCache(docked);
+}
+
+/** Back from the session preview page to the task list (a phone). */
+export function closePreview() {
+  useAgents.setState({ previewTask: null });
 }
 
 /** Dragging a session into the tool window selects the same placement for other tasks. */

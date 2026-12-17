@@ -42,7 +42,15 @@ function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }
   useEffect(() => () => opener.focus({ preventScroll: true }), [opener]);
   if (!task) return null;
   const { remote, host, branch } = execution(task, swarm, workspace);
-  const actions: MenuItem[] = [{ id: "changes", label: "Show Changes", icon: "diff", run: () => openTaskChanges(id) }];
+  const actions: MenuItem[] = [
+    { id: "changes", label: "Show Changes", icon: "diff", run: () => openTaskChanges(id) },
+    {
+      id: "preview:open",
+      label: "Preview",
+      icon: "eye",
+      run: () => useAgents.setState({ previewTask: id }),
+    },
+  ];
   if (!remote)
     actions.push({
       kind: "action",

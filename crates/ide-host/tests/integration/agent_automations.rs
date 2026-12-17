@@ -18,7 +18,7 @@ use ide_host::ops::agent::{
     agent_automation_delete, agent_automation_export_markdown, agent_automation_import_markdown,
     agent_automation_mark_read, agent_automation_pause_all, agent_automation_preview_schedule,
     agent_automation_run_now, agent_automation_runs, agent_automation_save, agent_automation_set_enabled,
-    agent_automation_snapshot, agent_entries, agent_respond, agent_session_schedule_create,
+    agent_automation_snapshot, agent_entries, agent_respond, agent_session_preview, agent_session_schedule_create,
     agent_session_schedule_delete, agent_session_schedule_run_now, agent_session_schedule_set_paused,
 };
 use ide_workspace::settings::SettingsScope;
@@ -3886,6 +3886,71 @@ async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_t
         ],
         "SameTask live session must apply updated model, effort, and context_tier on each run while holding Ask ceiling"
     );
+
+    host.automations.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_preview_reads_tail_and_rejects_unknown_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, root) = setup_host_and_repo(tmp.path());
+
+    let auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Preview Tail".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "clean-run".into(), ..Default::default() },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let run = agent_automation_run_now(&host, "main", auto.id.clone()).await.unwrap();
+    wait_until("preview run finished", || {
+        host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let task_id = run.task_id.clone().unwrap();
+
+    let err = match agent_session_preview(&host, "main", "no-such-task".into(), None).await {
+        Ok(_) => panic!("preview must reject an unknown task"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("no agent task"), "unexpected error: {err}");
+    let err = match agent_session_preview(&host, "no-such-window", task_id.clone(), None).await {
+        Ok(_) => panic!("preview must reject an unknown window"),
+        Err(err) => err,
+    };
+    assert!(!err.to_string().is_empty());
+
+    let preview = agent_session_preview(&host, "main", task_id.clone(), None).await.unwrap();
+    let lines = serde_json::to_value(&preview).unwrap()["lines"].as_array().unwrap().clone();
+    assert!(!lines.is_empty());
+    let preview = agent_session_preview(&host, "main", task_id, Some(1)).await.unwrap();
+    let lines = serde_json::to_value(&preview).unwrap()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 1);
 
     host.automations.stop();
 }

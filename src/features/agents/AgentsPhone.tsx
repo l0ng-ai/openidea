@@ -14,8 +14,18 @@ import { SESSION_KIND, sessionKey } from "./model";
 import { PhoneTaskList, TaskMenuButton } from "./PhoneTaskList";
 import { PhoneSession } from "./phoneTasks";
 import { SessionEditor } from "./SessionEditor";
-import { closeInline, openHome, openTask, useAgents } from "./store";
+import { SessionPreview } from "./SessionPreview";
+import { closeInline, closePreview, openHome, openTask, useAgents } from "./store";
 import styles from "./AgentsPhone.module.css";
+
+/** The latest lines of a session, as its own page with the shell's back button (a phone). */
+function PreviewPage({ task }: { task: string }) {
+  return (
+    <div className={styles.page}>
+      <SessionPreview task={task} className={styles.previewList} />
+    </div>
+  );
+}
 
 export function AgentsPhone() {
   const workspace = useActiveWorkspace((s) => s.current);
@@ -34,6 +44,8 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
   const loaded = useAgents((s) => s.loaded && !s.error);
   const docked = useAgents((s) => (loaded ? s.docked : null));
   const homeOpen = useAgents((s) => loaded && s.homeOpen);
+  const previewTask = useAgents((s) => (loaded ? s.previewTask : null));
+  const previewTitle = useAgents((s) => (previewTask ? (s.tasks.get(previewTask)?.title ?? null) : null));
   const title = useAgents((s) => (docked ? s.tasks.get(docked)?.title : null));
   const [picker, setPicker] = useState(false);
   const [pendingOnly, setPendingOnly] = useState(false);
@@ -97,6 +109,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
   }, [workspace, shown, docked, title]);
 
   const nav = useMemo(() => {
+    if (previewTask) return { title: tx("Preview"), detail: previewTitle ?? undefined, back: closePreview };
     if (homeOpen) return { title: tx("New Task"), detail, back };
     if (!docked) return null;
     return {
@@ -121,7 +134,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
       back,
       actions: title ? <TaskMenuButton key={docked} id={docked} /> : null,
     };
-  }, [homeOpen, docked, title, tx, pick, picker, back, detail]);
+  }, [previewTask, previewTitle, homeOpen, docked, title, tx, pick, picker, back, detail]);
   useToolWindowPageNav(nav);
 
   const session = useMemo(() => {
@@ -155,7 +168,9 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
       returned: !!returned && returned === docked,
     };
   }, [workspace, origin, previous, originTitle, docked, selected, pick, select, returned, tx]);
-  const page = homeOpen ? (
+  const page = previewTask ? (
+    <PreviewPage task={previewTask} />
+  ) : homeOpen ? (
     <HomeEditor docked />
   ) : docked ? (
     <PhoneSession.Provider value={session}>

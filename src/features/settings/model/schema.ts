@@ -78,7 +78,13 @@ export function validateJsonSchemas(raw: unknown): JsonSchemaMappingValid[] {
   return raw.flatMap((m) => {
     const o = obj(m);
     return typeof o.name === "string"
-      ? [{ name: o.name, schema: typeof o.schema === "string" ? o.schema : "", files: stringList(o.files) }]
+      ? [
+          {
+            name: o.name,
+            schema: typeof o.schema === "string" ? o.schema : "",
+            files: stringList(o.files),
+          },
+        ]
       : [];
   });
 }
@@ -102,7 +108,11 @@ export interface ValidSettings extends WorkflowSettings {
   database: ReturnType<typeof validateSqlDialectSettings> & {
     inEditorResults: boolean;
     outputDestination: "databaseOutput" | "services";
-    resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
+    resolutionScopes: Array<{
+      path: string;
+      dataSource: string;
+      schema: string;
+    }>;
   };
   general: {
     reopenLastProject: boolean;
@@ -112,7 +122,12 @@ export interface ValidSettings extends WorkflowSettings {
     /** Closing a window drops its saved editor tabs. */
     closeTabsWithWindow: boolean;
   } & GeneralExtras;
-  appearance: { theme: ThemeId; accent: string; uiFontSize: number; locale: Locale } & AppearanceExtras;
+  appearance: {
+    theme: ThemeId;
+    accent: string;
+    uiFontSize: number;
+    locale: Locale;
+  } & AppearanceExtras;
   editor: {
     fontFamily: string;
     fontSize: number;
@@ -277,7 +292,13 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     closeTabsWithWindow: false,
     ...DEFAULT_GENERAL_EXTRAS,
   },
-  appearance: { theme: "light", accent: "#3871e1", uiFontSize: 13, locale: "en", ...DEFAULT_APPEARANCE_EXTRAS },
+  appearance: {
+    theme: "light",
+    accent: "#3871e1",
+    uiFontSize: 13,
+    locale: "en",
+    ...DEFAULT_APPEARANCE_EXTRAS,
+  },
   editor: {
     fontFamily: "JetBrains Mono",
     fontSize: 13,
@@ -325,7 +346,12 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   toolchains: [],
   projectStructure: DEFAULT_PROJECT_STRUCTURE,
   inspections: DEFAULT_INSPECTIONS,
-  spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
+  spelling: {
+    ideWords: [],
+    projectWords: [],
+    customDictionaries: [],
+    defaultDictionary: "",
+  },
   tools: {},
   languageServers: {},
   agents: DEFAULT_AGENT_SETTINGS,
@@ -355,6 +381,7 @@ export const LIMITS = {
   tabSize: { min: 1, max: 16 },
   localHistoryDays: { min: 1, max: 365 },
   localHistoryMaxMb: { min: 16, max: 16384 },
+  previewLines: { min: 5, max: 100 },
 } as const;
 
 const theme = (v: unknown, d: ThemeId): ThemeId => (v === "system" || isThemeChoiceId(v) ? v : d);
@@ -412,7 +439,9 @@ function agentSkillPolicies(v: unknown): Required<AgentSettings>["skills"] {
   const out: Required<AgentSettings>["skills"] = {};
   for (const [name, raw] of Object.entries(obj(v))) {
     if (!name.trim()) continue;
-    out[name] = { mode: oneOf(obj(raw).mode, ["auto", "slashOnly", "off"] as const, "auto") };
+    out[name] = {
+      mode: oneOf(obj(raw).mode, ["auto", "slashOnly", "off"] as const, "auto"),
+    };
   }
   return out;
 }
@@ -423,7 +452,9 @@ function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
   const providers: NonNullable<Required<AgentSettings>["memory"]["providers"]> = {};
   for (const [id, raw] of Object.entries(obj(m.providers))) {
     if (!id.trim()) continue;
-    providers[id] = { autoMemory: oneOf(obj(raw).autoMemory, autoModes, "inherit") };
+    providers[id] = {
+      autoMemory: oneOf(obj(raw).autoMemory, autoModes, "inherit"),
+    };
   }
   return { providers };
 }
@@ -504,7 +535,9 @@ function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm
       enabled: bool(m.enabled, name === "local"),
       parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
       ...(Array.isArray(m.excludedAgents)
-        ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
+        ? {
+            excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string"),
+          }
         : {}),
       ...(remoteRepoPath ? { remoteRepoPath } : {}),
     };
@@ -549,7 +582,11 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
   for (const [id, raw] of Object.entries(obj(root.customKeymaps))) {
     const k = obj(raw);
     if (!id.trim()) continue;
-    customKeymaps[id] = { name: str(k.name, id), parent: str(k.parent, d.keymap), overrides: bindingMap(k.overrides) };
+    customKeymaps[id] = {
+      name: str(k.name, id),
+      parent: str(k.parent, d.keymap),
+      overrides: bindingMap(k.overrides),
+    };
   }
   return {
     plugins: Object.fromEntries(Object.entries(obj(root.plugins)).map(([id, values]) => [id, obj(values)])),
@@ -708,6 +745,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       ),
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       idleReleaseMinutes: num(agents.idleReleaseMinutes, d.agents.idleReleaseMinutes, AGENT_IDLE_RELEASE_LIMITS, true),
+      previewLines: num(agents.previewLines, d.agents.previewLines, LIMITS.previewLines, true),
       defaults: agentDefaults(agents.defaults),
       customModels: agentCustomModels(agents.customModels),
       mcpServers: agentMcpServers(agents.mcpServers),
@@ -778,7 +816,10 @@ export function getAt(source: unknown, key: string): unknown {
 export function setAt<T>(source: T, key: string, value: unknown): T {
   const [head, ...rest] = key.split(".");
   const base = obj(source);
-  return { ...base, [head!]: rest.length ? setAt(base[head!], rest.join("."), value) : value } as T;
+  return {
+    ...base,
+    [head!]: rest.length ? setAt(base[head!], rest.join("."), value) : value,
+  } as T;
 }
 
 /** Like `setAt`, but `null` / `undefined` removes the key (as a settings write of `null` does). */
