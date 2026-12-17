@@ -27,6 +27,7 @@ import org.apache.maven.lifecycle.LifecycleExecutor;
 import org.apache.maven.lifecycle.MavenExecutionPlan;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.model.Model;
+import org.apache.maven.model.Plugin;
 import org.apache.maven.model.io.xpp3.MavenXpp3Writer;
 import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.BuildPluginManager;
@@ -55,12 +56,12 @@ import org.eclipse.aether.resolution.DependencyRequest;
 import org.eclipse.aether.resolution.DependencyResult;
 
 /**
- * Records how each project of the session compiles, for the IDE's own Java build. Loaded only
- * by the IDE's prepare run ({@code -Dmaven.ext.class.path=<jar> -Dopenidea.build.model=<file>
- * process-resources resources:testResources}): generated sources exist and resources are
- * processed, and nothing is compiled. Test source generators run after {@code compile} in
- * Maven's lifecycle, so they don't run; the source roots build-helper adds are read from its
- * configuration, and any other generator is listed so the IDE leaves those tests to Maven.
+ * Redirects resources into the IDE's Java build outputs. The prepare run also records how
+ * each project compiles, after {@code process-resources} and the resources plugin's
+ * {@code testResources} goal. Generated sources exist and nothing is compiled. Test source
+ * generators run after {@code compile} in Maven's lifecycle, so they don't run here.
+ * The source roots build-helper adds are read from its configuration, and any other
+ * generator is listed so the IDE leaves those tests to Maven.
  *
  * <p>Per project and source set (main, test): the source roots (including the ones generated
  * sources added), the output directory, the compile classpath with reactor projects as their
@@ -78,6 +79,7 @@ import org.eclipse.aether.resolution.DependencyResult;
 @Singleton
 public final class BuildModel extends AbstractMavenLifecycleParticipant {
     private static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
+    private static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
     /** Test phases before test-compile, which the prepare run doesn't reach. */
     private static final Set<String> TEST_GENERATE_PHASES = new HashSet<>(Arrays.asList(
         "generate-test-sources", "process-test-sources", "generate-test-resources", "process-test-resources"));
@@ -90,7 +92,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         "org.codehaus.mojo:animal-sniffer-maven-plugin", "org.apache.maven.plugins:maven-checkstyle-plugin",
         "com.github.spotbugs:spotbugs-maven-plugin", "org.apache.maven.plugins:maven-pmd-plugin",
         "com.diffplug.spotless:spotless-maven-plugin", "org.apache.maven.plugins:maven-dependency-plugin",
-        "org.apache.maven.plugins:maven-resources-plugin", "org.codehaus.mojo:build-helper-maven-plugin",
+        RESOURCES, "org.codehaus.mojo:build-helper-maven-plugin",
         "pl.project13.maven:git-commit-id-plugin", "io.github.git-commit-id:git-commit-id-maven-plugin"));
 
     private final LifecycleExecutor lifecycle;
@@ -117,13 +119,38 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     @Override public void afterProjectsRead(MavenSession session) {
         String output = session.getUserProperties().getProperty("openidea.build.output");
         if (output == null) return;
+        // A pom aggregator has no default resources binding. Without a version Maven still
+        // needs repository metadata for the command-line goal, even with the full plugin name.
+        // Reuse a version the reactor already needs without overriding a module's own choice.
+        String resourceVersion = null;
+        for (MavenProject project : session.getAllProjects()) {
+            Plugin plugin = project.getPlugin(RESOURCES);
+            if (plugin != null && plugin.getVersion() != null) {
+                resourceVersion = plugin.getVersion();
+                break;
+            }
+        }
         for (MavenProject project : session.getProjects()) {
+            if (resourceVersion != null) supplyResourcesVersion(project, resourceVersion);
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
             relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
             relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
             project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
         }
+    }
+
+    private static void supplyResourcesVersion(MavenProject project, String version) {
+        Plugin plugin = project.getPlugin(RESOURCES);
+        if (plugin == null && project.getPluginManagement() != null)
+            plugin = project.getPluginManagement().getPluginsAsMap().get(RESOURCES);
+        if (plugin == null) {
+            plugin = new Plugin();
+            plugin.setArtifactId("maven-resources-plugin");
+            project.getBuild().addPlugin(plugin);
+            project.getBuild().flushPluginMap();
+        }
+        if (plugin.getVersion() == null) plugin.setVersion(version);
     }
 
     // Maven already interpolated ${project.build.outputDirectory} in targetPath. Make those
@@ -212,7 +239,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
                     others.add(plugin + ":" + execution.getGoal() + "@" + execution.getExecutionId());
                 } else if (phase != null && TEST_GENERATE_PHASES.contains(phase)) {
                     String goal = plugin + ":" + execution.getGoal();
-                    if (goal.equals("org.apache.maven.plugins:maven-resources-plugin:testResources")) continue;
+                    if (goal.equals(RESOURCES + ":testResources")) continue;
                     if (goal.equals("org.codehaus.mojo:build-helper-maven-plugin:add-test-source")) {
                         try {
                             buildPlugins.getPluginRealm(session, execution.getMojoDescriptor().getPluginDescriptor());
