@@ -137,7 +137,6 @@ it("marks a dormant tab with a moon marker and a Sleeping tooltip", () => {
   expect(docs).toHaveAttribute("title", "/docs (Sleeping)");
   const item = docs.closest("[data-project-tab='dormant-1']")!;
   expect(item).toHaveAttribute("data-dormant", "");
-  expect(item).toHaveClass(styles.dormant!);
   expect(docs.querySelector(`.${styles.dormantIcon}`)).not.toBeNull();
   // Live tabs carry neither the marker nor the state.
   for (const name of ["Frontend", "Backend"]) {

@@ -159,7 +159,7 @@ export function WindowGroupTabs() {
                 if (el) itemRefs.current.set(tab.label, el);
                 else itemRefs.current.delete(tab.label);
               }}
-              className={`${styles.item} ${tab.current ? styles.selected : ""} ${tab.dormant ? styles.dormant : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
+              className={`${styles.item} ${tab.current ? styles.selected : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
               key={tab.label}
               data-project-tab={tab.label}
               data-dormant={tab.dormant ? "" : undefined}
