@@ -1025,6 +1025,20 @@ function outsideProject(path: string): boolean {
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
 const navigatedLibraryFiles = new Set<string>();
 
+/** Per library file: the project file the navigation that last opened it started from. */
+const libraryNavigationOrigins = new Map<string, string>();
+/** The project the origins belong to: another project's open starts them afresh. */
+let originsRoot: string | null = null;
+const currentRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * The project file the navigation that last opened library file `path` started from: through
+ * other library files, the one it began in (Select In then picks that file's .NET project).
+ */
+export function libraryNavigationOrigin(path: string): string | null {
+  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+}
+
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
 export function markLibraryFile(path: string): void {
   navigatedLibraryFiles.add(path);
@@ -1041,7 +1055,20 @@ export async function openCodeLocation(
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
-  if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
+  if (!isVirtualUri(path) && outsideProject(path)) {
+    if (originsRoot !== currentRoot()) {
+      libraryNavigationOrigins.clear();
+      originsRoot = currentRoot();
+    }
+    const from = maybeEditorService()?.activePath() ?? null;
+    // A csharp: or other virtual document is no project file: its navigation keeps no origin.
+    const origin =
+      from &&
+      !isVirtualUri(from) &&
+      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+    if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
+    navigatedLibraryFiles.add(path);
+  }
   await maybeEditorService()?.openFile(path, { selection, scroll: options.scroll, focus: options.focus ?? true });
 }
 
