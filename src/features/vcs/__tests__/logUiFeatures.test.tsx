@@ -744,6 +744,27 @@ describe("commit details", () => {
     expect(list).toHaveFocus();
   });
 
+  it("names the commit's repository in the message only when the log spans repositories", async () => {
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"] });
+    const view = render(<CommitMessage commit={{ ...c("tip"), repo: "/p/api" }} />);
+    expect(await screen.findByText("Repository: api")).toBeInTheDocument();
+    view.unmount();
+    useVcs.setState({ root: "/repo", roots: ["/repo"] });
+    render(<CommitMessage commit={{ ...c("tip"), repo: "/repo" }} />);
+    expect(screen.queryByText(/Repository:/)).toBeNull();
+  });
+
+  it("drops the row's plain tooltips while its hover card is open", async () => {
+    api.commits = [c("hover-tip", ["middle"], ["main"]), c("middle")];
+    render(<LogView />);
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    const chip = within(list).getByText("main").parentElement!;
+    expect(chip).toHaveAttribute("title", "main");
+    fireEvent.pointerMove(within(list).getByText("hover-tip").parentElement!);
+    await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    expect(chip).not.toHaveAttribute("title");
+  });
+
   it("keeps the file when both selected history commits predate its rename", async () => {
     const commits = [c("tip", ["middle"]), c("middle", ["base"])].map((revision) => ({
       ...revision,
