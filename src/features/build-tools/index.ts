@@ -351,7 +351,10 @@ export function activate(): () => void {
       if (s.project) void loadModel();
     }),
     onEditorEvent((e) => {
-      if (e.type === "docSaved" && isBuildFile(e.path)) noteIdeSave(e.path);
+      if (e.type !== "docSaved" || !isBuildFile(e.path)) return;
+      noteIdeSave(e.path);
+      // A build file's save may have no watcher event. Share its debounce when both arrive.
+      scheduleLoad();
     }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed].filter(isBuildFile);

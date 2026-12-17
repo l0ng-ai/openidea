@@ -565,7 +565,6 @@
   font: inherit;
   font-size: var(--fs-small);
   border-radius: var(--radius-small);
-  cursor: pointer;
 }
 .filesCounter:hover,
 .filesCounter[aria-expanded="true"] {

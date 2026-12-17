@@ -20,6 +20,7 @@ import {
   type RemoteSession,
   type RemoteStage,
   type RemoteTarget,
+  type RemoteUpgradeResult,
 } from "./ipc";
 import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
@@ -452,6 +453,29 @@ export async function switchRemoteTransport(nextTarget: RemoteTarget): Promise<v
     } finally {
       transportSwitchSource = null;
     }
+  } finally {
+    useRemote.setState({ reconnecting: false });
+  }
+}
+
+/**
+ * Updates `openidea-server` on the active P2P remote host (via host-side signed release fetch,
+ * direct P2P binary upload, or linked SSH fallback) and reconnects this window over P2P.
+ */
+export async function upgradeRemoteServer(
+  onProgress?: (progress: RemoteProgress) => void,
+): Promise<RemoteUpgradeResult | null> {
+  const session = useRemote.getState().session;
+  if (!session || session.target.kind !== "iroh") return null;
+  useRemote.setState({ reconnecting: true });
+  try {
+    const channel = new Channel<RemoteProgress>();
+    if (onProgress) channel.onmessage = onProgress;
+    const upgraded = await call(commands.remoteUpgradeServer(channel));
+    const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
+    useProject.setState({ project: null });
+    await attachRemote(r, session.root);
+    return upgraded;
   } finally {
     useRemote.setState({ reconnecting: false });
   }

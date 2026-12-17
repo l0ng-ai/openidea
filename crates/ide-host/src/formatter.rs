@@ -507,8 +507,9 @@ fn php_cs_fixer_edits(
 /// Where a container finds the copy PHP-CS-Fixer fixes.
 const PHP_CS_FIXER_COPY: &str = "/openidea-php-cs-fixer";
 
-/// [`php_cs_fixer_edits`] with the PHP of `target`, the container run target PHP runs in: the
-/// folder of the copy is mounted for this run, the configuration and `vendor` are in the project.
+/// [`php_cs_fixer_edits`] with the PHP of `target`, the container or WSL run target PHP runs in:
+/// for a container the folder of the copy is mounted for this run; for WSL it is read through its
+/// Linux path. The configuration and `vendor` are in the project.
 fn php_cs_fixer_container_edits(
     data_dir: &Path,
     root: &Path,
@@ -518,7 +519,8 @@ fn php_cs_fixer_container_edits(
     unsaved: &str,
 ) -> IdeResult<Vec<TextEdit>> {
     copy_edits("PHP-CS-Fixer", path, unsaved, |dir, name| {
-        let php = crate::ops::run::container::PhpContainer::open(data_dir, root, target)?;
+        let php = crate::ops::run::container::PhpSandbox::open(data_dir, root, target)?;
+        let (copy_dir, volumes) = php.temp_dir(dir, PHP_CS_FIXER_COPY)?;
         let args = [
             php.path(&fixer.bin)?,
             "fix".into(),
@@ -527,14 +529,15 @@ fn php_cs_fixer_container_edits(
             "--using-cache=no".into(),
             "--no-interaction".into(),
             "--show-progress=none".into(),
-            format!("{PHP_CS_FIXER_COPY}/{}", name.to_string_lossy()),
+            format!("{copy_dir}/{}", name.to_string_lossy()),
         ];
         let cwd = php.path(fixer.config.parent().unwrap_or(root))?;
-        let volumes = [(dir.to_path_buf(), PHP_CS_FIXER_COPY.to_owned())];
         let (command, container) = php.command(&cwd, &volumes, &args)?;
         formatter::run_php_cs_fixer(command, &Default::default()).map(drop).inspect_err(|_| {
             // A run that timed out left its container behind.
-            php.remove(&container);
+            if let Some(name) = &container {
+                php.remove(name);
+            }
         })
     })
 }
@@ -561,8 +564,9 @@ fn pint_edits(
 /// Where a container finds the copy Laravel Pint fixes.
 const PINT_COPY: &str = "/openidea-pint";
 
-/// [`pint_edits`] with the PHP of `target`, the container run target PHP runs in: the folder of
-/// the copy is mounted for this run; `vendor` and the configuration are in folders it mounts.
+/// [`pint_edits`] with the PHP of `target`, the container or WSL run target PHP runs in: for a
+/// container the folder of the copy is mounted for this run; for WSL it is read through its Linux
+/// path. `vendor` and the configuration are in the project.
 fn pint_container_edits(
     data_dir: &Path,
     root: &Path,
@@ -572,22 +576,24 @@ fn pint_container_edits(
     unsaved: &str,
 ) -> IdeResult<Vec<TextEdit>> {
     copy_edits("Laravel Pint", path, unsaved, |dir, name| {
-        let php = crate::ops::run::container::PhpContainer::open(data_dir, root, target)?;
+        let php = crate::ops::run::container::PhpSandbox::open(data_dir, root, target)?;
         let config = pint_container_config(pint, &|file| php.path(file))?;
-        let copy = format!("{PINT_COPY}/{}", name.to_string_lossy());
+        let (copy_dir, volumes) = php.temp_dir(dir, PINT_COPY)?;
+        let copy = format!("{copy_dir}/{}", name.to_string_lossy());
         let args = [
             php.path(&pint.bin)?,
             format!("--config={config}"),
             "--no-interaction".into(),
-            format!("--cache-file={PINT_COPY}/{PINT_CACHE}"),
+            format!("--cache-file={copy_dir}/{PINT_CACHE}"),
             copy.clone(),
         ];
         let cwd = php.path(&pint.root)?;
-        let volumes = [(dir.to_path_buf(), PINT_COPY.to_owned())];
         let (command, container) = php.command(&cwd, &volumes, &args)?;
         formatter::run_pint(command, &copy, &Default::default()).inspect_err(|_| {
             // A run that timed out left its container behind.
-            php.remove(&container);
+            if let Some(name) = &container {
+                php.remove(name);
+            }
         })
     })
 }
@@ -2355,5 +2361,46 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
                 end_col: 3,
             }
         );
+    }
+
+    #[test]
+    fn wsl_target_errors_cleanly_for_php_formatters_instead_of_falling_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::write(root.join("vendor/bin/php-cs-fixer"), "").unwrap();
+        std::fs::write(root.join(".php-cs-fixer.php"), "").unwrap();
+        std::fs::write(root.join("vendor/bin/pint"), "").unwrap();
+        std::fs::write(root.join("pint.json"), "{}").unwrap();
+        let file = root.join("src/A.php");
+        let data = root.join("data");
+
+        let bad_wsl = ide_core::remote_settings::RunTarget {
+            id: "wsl".into(),
+            name: "Ubuntu".into(),
+            kind: ide_core::remote_settings::RunTargetKind::Wsl,
+            distro: String::new(),
+            ..Default::default()
+        };
+        let fixer =
+            formatter::PhpCsFixer { bin: root.join("vendor/bin/php-cs-fixer"), config: root.join(".php-cs-fixer.php") };
+        let pint =
+            formatter::Pint { root: root.clone(), bin: root.join("vendor/bin/pint"), config: root.join("pint.json") };
+
+        let fixer_err = php_cs_fixer_container_edits(&data, &root, &bad_wsl, &fixer, &file, "<?php\n").unwrap_err();
+        let pint_err = pint_container_edits(&data, &root, &bad_wsl, &pint, &file, "<?php\n").unwrap_err();
+        let expected = if cfg!(windows) { "no WSL distribution" } else { "WSL needs Windows" };
+        assert!(fixer_err.message.contains(expected), "{}", fixer_err.message);
+        assert!(pint_err.message.contains(expected), "{}", pint_err.message);
+
+        #[cfg(windows)]
+        {
+            let wsl = ide_core::remote_settings::RunTarget { distro: "Ubuntu-24.04".into(), ..bad_wsl };
+            let unc_root = Path::new(r"\\server\share\proj");
+            let err = php_cs_fixer_container_edits(&data, unc_root, &wsl, &fixer, &file, "<?php\n").unwrap_err();
+            assert!(err.message.contains("set the project's Linux path"), "{}", err.message);
+            let err = pint_container_edits(&data, unc_root, &wsl, &pint, &file, "<?php\n").unwrap_err();
+            assert!(err.message.contains("set the project's Linux path"), "{}", err.message);
+        }
     }
 }

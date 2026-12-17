@@ -237,7 +237,6 @@
   color: var(--fg-strong);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .stashPreview {
   display: -webkit-box;

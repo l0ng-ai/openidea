@@ -1271,7 +1271,8 @@ pub(crate) fn pending_changes(
         &[]
     };
     // `--cached` compares with HEAD, or with an empty tree on an unborn branch.
-    let base = ["diff", "--cached", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative"];
+    let [c, no_relative] = cli::NO_RELATIVE_DIFF;
+    let base = [c, no_relative, "diff", "--cached", "-M", "--no-ext-diff", "--no-textconv", "--no-color"];
     let names = cli::run_env(r.root(), &[&base[..], &["--name-status", "-z"]].concat(), None, env)?;
     let patch = cli::run_env(
         r.root(),

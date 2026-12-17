@@ -39,6 +39,13 @@ describe("Rust semantic tokens", () => {
     expect(token("Error", "derive")).toEqual(["cm-sem-rust-macro"]);
   });
 
+  it("colours a format string's placeholder braces and the variable it names (#10824)", () => {
+    expect(token("{", "formatSpecifier")).toEqual(["cm-sem-rust-format-specifier"]);
+    // `info!("terminated by {code}")`: the variable lies inside the string literal.
+    expect(token("code", "variable")).toEqual(["cm-sem-variable"]);
+    expect(token("count", "variable", ["mutable"])).toEqual(["cm-sem-variable", "cm-sem-mutable"]);
+  });
+
   it("tells doc comments, enums, variants and traits apart", () => {
     expect(token("/// Docs", "comment", ["documentation"])).toEqual(["cm-sem-rust-doc-comment"]);
     expect(token("// Note", "comment")).toBeUndefined();

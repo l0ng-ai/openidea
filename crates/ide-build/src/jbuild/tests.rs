@@ -471,6 +471,51 @@ fn builds_a_maven_reactor_with_inherited_javac_launcher_options() {
 }
 
 #[test]
+fn maven_resource_goals_work_without_plugin_metadata_at_the_reactor_root() {
+    // #10825: only the child binds the resources plugin. A mirror can have all the
+    // artifacts and still lack both prefix and version metadata for the aggregator.
+    let root = r#"<project><modelVersion>4.0.0</modelVersion>
+        <groupId>t</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+        <modules><module>app</module></modules></project>"#;
+    let app = r#"<project><modelVersion>4.0.0</modelVersion>
+        <parent><groupId>t</groupId><artifactId>root</artifactId><version>1</version></parent>
+        <artifactId>app</artifactId>
+        <properties><maven.compiler.release>11</maven.compiler.release></properties>
+        <build><plugins>
+          <plugin><artifactId>maven-resources-plugin</artifactId><version>3.4.0</version></plugin>
+          <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+        </plugins></build></project>"#;
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", root),
+        ("app/pom.xml", app),
+        ("app/src/main/java/a/A.java", "package a; public class A {}"),
+        ("app/src/main/resources/main.txt", "one"),
+        ("app/src/test/resources/test.txt", "one"),
+    ]) else {
+        return;
+    };
+    let build = f.launch(true);
+    assert_eq!(build.failure, None, "{:?}", build.messages);
+    let steps = f.steps();
+    assert!(steps[0].contains("org.apache.maven.plugins:maven-resources-plugin:testResources"), "{steps:?}");
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/main.txt")).unwrap(), "one");
+    assert_eq!(fs::read_to_string(f.out("t.app/test-classes/test.txt")).unwrap(), "one");
+
+    f.write("app/src/main/resources/main.txt", "two");
+    f.write("app/src/test/resources/test.txt", "two");
+    assert_eq!(f.launch(true).failure, None);
+    let steps = f.steps();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert!(steps[0].contains("org.apache.maven.plugins:maven-resources-plugin:resources"), "{steps:?}");
+    assert!(steps[0].contains("org.apache.maven.plugins:maven-resources-plugin:testResources"), "{steps:?}");
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/main.txt")).unwrap(), "two");
+    assert_eq!(fs::read_to_string(f.out("t.app/test-classes/test.txt")).unwrap(), "two");
+    assert_eq!(f.launch(true).failure, None);
+    assert!(f.steps().is_empty());
+}
+
+#[test]
 fn builds_maven_modules_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::new(&[
         (
@@ -514,7 +559,7 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     f.write("app/src/main/resources/app.properties", "version=${project.version}\nmore=1\n");
     let steps = f.steps_of_launch();
     assert_eq!(steps.len(), 1, "{steps:?}");
-    assert!(steps[0].contains("resources:resources") && steps[0].contains("-pl t:app"), "{steps:?}");
+    assert!(steps[0].contains(MAVEN_RESOURCES) && steps[0].contains("-pl t:app"), "{steps:?}");
     // #7340: content replaced without a newer mtime is copied too.
     assert!(steps[0].contains("-Dmaven.resources.overwrite=true"), "{steps:?}");
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\nmore=1\n");
@@ -742,7 +787,7 @@ fn redirects_interpolated_resource_targets_in_a_resource_only_maven_module() {
 
     f.write("lib/src/main/resources/jdbc.properties", "port=22");
     let steps = f.steps_of_launch();
-    assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains("resources:resources")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains(MAVEN_RESOURCES)), "{steps:?}");
     assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=22");
     let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
     let recorded: BTreeSet<PathBuf> = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
@@ -766,7 +811,7 @@ fn repairs_resource_records_outside_the_output_without_deleting_the_files() {
     let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
     model::write_json(&state, &[&external]).unwrap();
 
-    assert!(f.steps_of_launch().iter().any(|s| s.contains("resources:resources")));
+    assert!(f.steps_of_launch().iter().any(|s| s.contains(MAVEN_RESOURCES)));
     assert_eq!(fs::read_to_string(external).unwrap(), "terminal build");
     assert_eq!(fs::read_to_string(jdbc).unwrap(), "port=1");
     assert!(f.steps_of_launch().is_empty());
@@ -788,7 +833,7 @@ fn deletes_the_output_of_a_resource_removed_from_the_sources() {
     // A deleted resource leaves no copy behind: the launch would read a file the sources no longer have.
     fs::remove_file(f.root.join("app/src/main/resources/META-INF/spring.factories")).unwrap();
     let steps = f.steps_of_launch();
-    assert!(steps.iter().any(|s| s.contains("resources:resources")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.contains(MAVEN_RESOURCES)), "{steps:?}");
     assert!(!f.out("t.app/classes/META-INF/spring.factories").exists(), "the removed resource stays on the classpath");
     // The resource that is still there keeps its copy, and a launch with nothing changed runs nothing.
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
@@ -1460,7 +1505,7 @@ fn resources_under_a_linked_folder_are_copied_refreshed_and_pruned() {
     // An edit behind the link reaches the copy the launch reads.
     f.write("shared/r/x.txt", "two\n");
     let steps = f.steps_of_launch();
-    assert!(steps.iter().any(|s| s.contains("resources:resources")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.contains(MAVEN_RESOURCES)), "{steps:?}");
     assert_eq!(fs::read_to_string(f.out("t.app/classes/r/x.txt")).unwrap(), "two\n");
 
     // So does a file deleted behind it.

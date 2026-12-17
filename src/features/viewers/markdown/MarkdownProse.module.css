@@ -1,0 +1,115 @@
+/* Shared Markdown document typography and block styling composed by both
+   Preview Only (.preview) and Live Preview (.prose) so switching modes keeps
+   the same weights, sizes, and vertical rhythm. */
+.prose {
+  font-family: var(--font-ui);
+  font-size: calc(var(--markdown-preview-font-size, 14px) + var(--markdown-font-zoom, 0px));
+  line-height: 1.6;
+  color: var(--fg-editor, var(--fg));
+  overflow-wrap: break-word;
+}
+.prose :global(h1),
+.prose :global(h2) {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border-strong);
+}
+.prose :global(h1),
+.prose :global(h2),
+.prose :global(h3),
+.prose :global(h4),
+.prose :global(h5),
+.prose :global(h6) {
+  margin: 1.2em 0 0.6em;
+  color: var(--fg-editor, var(--fg-strong));
+  font-weight: 700;
+  line-height: 1.25;
+}
+.prose :global(h1) {
+  font-size: 1.9em;
+}
+.prose :global(h2) {
+  font-size: 1.5em;
+}
+.prose :global(h3) {
+  font-size: 1.25em;
+}
+.prose :global(h4) {
+  font-size: 1em;
+}
+.prose :global(h5) {
+  font-size: 0.83em;
+}
+.prose :global(h6) {
+  font-size: 0.67em;
+}
+.prose :global(strong) {
+  font-weight: 700;
+}
+.prose :global(p),
+.prose :global(ul),
+.prose :global(ol),
+.prose :global(blockquote),
+.prose :global(pre),
+.prose :global(table) {
+  margin: 0 0 1em;
+}
+.prose :global(a) {
+  color: var(--link);
+  text-decoration: none;
+  cursor: pointer;
+}
+.prose :global(a:hover) {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.prose :global(code) {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.1em 0.35em;
+  border-radius: var(--radius-small);
+  background: var(--bg-editor-inline, var(--bg-elev));
+}
+.prose :global(pre) {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-editor-inline, var(--bg-elev));
+  overflow: auto;
+  line-height: 1.45;
+}
+.prose :global(pre code) {
+  padding: 0;
+  background: none;
+  font-size: 0.93em;
+}
+.prose :global(blockquote) {
+  padding: 0 1em;
+  border-left: 3px solid var(--border-strong);
+  color: var(--fg-editor, var(--fg-secondary));
+  opacity: 0.8;
+}
+.prose :global(table) {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.prose :global(th),
+.prose :global(td) {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  overflow-wrap: normal;
+}
+.prose :global(td code),
+.prose :global(td a) {
+  overflow-wrap: anywhere;
+}
+.prose :global(th) {
+  font-weight: 700;
+  background: var(--bg-editor-inline, var(--bg-elev));
+}
+.prose :global(hr) {
+  border: none;
+  border-top: 1px solid var(--border-strong);
+  margin: 1.5em 0;
+}

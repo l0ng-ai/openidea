@@ -1,13 +1,15 @@
 /* Agent Automations editor tab, creation dialog, and status widgets (Islands style). */
 
 .editor {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   container-type: inline-size;
-  background: var(--bg-editor);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
@@ -214,7 +216,6 @@
 }
 
 .scheduleRow {
-  cursor: pointer;
   transition: background var(--dur-fast) var(--ease);
 }
 
@@ -230,7 +231,6 @@
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .rowTitleButton:focus-visible {
@@ -356,7 +356,6 @@
 
 .tagButton {
   border: 0;
-  cursor: pointer;
   font: inherit;
   font-size: var(--fs-tiny);
   font-weight: 600;
@@ -1226,10 +1225,6 @@
   align-items: flex-start;
   gap: var(--space-2);
   padding: var(--space-3) 0;
-}
-
-.inspectorRunRow {
-  cursor: pointer;
 }
 
 .inspectorFooter {

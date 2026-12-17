@@ -1,5 +1,59 @@
 /** pytest: verbose lines, `-rA` / short summary lines, progress dots and failure sections. */
+import { formatArgs, parseArgs } from "@/platform/commandLine";
+import type { RunConfig } from "@/platform/ipc";
+import { commandName } from "../commandName";
 import { parseDuration, type TestEvent, type TestLocation, type TestOutputParser, type TestStatus } from "./types";
+
+// For command lines without a configuration form, an option's value can itself be a test path.
+const VALUE_OPTIONS = new Set(
+  (
+    "-c -k -m -o -p -r -W -n --config-file --override-ini --rootdir --confcutdir --ignore --ignore-glob --deselect " +
+    "--pythonwarnings --lfnf --last-failed-no-failures --pastebin --debug --cache-show " +
+    "--basetemp --junitxml --junit-xml --junitprefix --junit-prefix --log-file --log-level --log-format " +
+    "--log-date-format --log-cli-level --log-cli-format --log-cli-date-format --log-file-level --log-file-format " +
+    "--log-file-date-format --log-file-mode --log-auto-indent --log-disable --capture --maxfail --import-mode " +
+    "--tb --show-capture --color --code-highlight --verbosity --durations --durations-min --assert --pdbcls " +
+    "--doctest-glob --doctest-report --cov --cov-config --cov-report --cov-fail-under --dist --numprocesses"
+  ).split(" "),
+);
+
+/** Replace pytest's positional targets, leaving the launcher and the saved configuration intact. */
+export function pytestSelection(
+  config: RunConfig,
+  targets: string[],
+  rerun = false,
+): Pick<RunConfig, "args" | "params"> {
+  const { command, args } = config;
+  const params = config.kind === "pytest" ? config.params : undefined;
+  const direct = commandName(command) === "pytest";
+  const runner =
+    params?.runnerArgs !== undefined
+      ? parseArgs(params.runnerArgs).length
+      : direct
+        ? 0
+        : args.findIndex((a) => commandName(a) === "pytest") + 1;
+  if (!runner && !direct && config.kind !== "pytest") return { args: [...args, ...targets] };
+
+  // The form already separates the target and options, including third-party plugin options.
+  const rest = params?.options !== undefined ? parseArgs(params.options) : args.slice(runner);
+  const options: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (arg === "--") break;
+    if (rerun && arg === "-k") {
+      i++;
+      continue;
+    }
+    if (rerun && arg.startsWith("-k=")) continue;
+    if (params?.options === undefined && !arg.startsWith("-")) continue;
+    options.push(arg);
+    if (VALUE_OPTIONS.has(arg) && i + 1 < rest.length) options.push(rest[++i]!);
+  }
+  return {
+    args: [...args.slice(0, runner), ...options, ...targets],
+    ...(params && { params: { ...params, target: formatArgs(targets), options: formatArgs(options) } }),
+  };
+}
 
 type Outcome = "PASSED" | "FAILED" | "ERROR" | "SKIPPED" | "XFAIL" | "XPASS";
 

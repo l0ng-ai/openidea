@@ -82,6 +82,19 @@ describe("imports on paste dialog", () => {
 });
 
 describe("list popup", () => {
+  it("shows no header row for an untitled list", () => {
+    openPopup({
+      kind: "list",
+      anchor: { x: 0, y: 0 },
+      title: "",
+      compact: true,
+      items: [{ id: "a", label: "CK", run: vi.fn() }],
+    });
+    const { container } = render(<LspPopups />);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["CK"]);
+    expect(container.ownerDocument.querySelector("[class*=listHeader]")).toBeNull();
+  });
+
   it("numbers rows 1-9 and runs a row by its number", () => {
     const run = vi.fn();
     openPopup({

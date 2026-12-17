@@ -1371,6 +1371,74 @@ describe("project producers", () => {
     }
   });
 
+  it("pytest: a saved suite is narrowed to the selected method, class, function, file or directory", () => {
+    const command = "venv/Scripts/python.exe";
+    const args = ["-m", "pytest", "tests", "-v", "--tb=line"];
+    const base = cfg({
+      id: "suite",
+      kind: "pytest",
+      isTest: true,
+      detected: false,
+      command,
+      args: [...args],
+      params: { command, runnerArgs: "-m pytest", target: "tests", options: "-v --tb=line" },
+      cwd: "app",
+      env: { MODE: "test" },
+      debugAdapter: "debugpy",
+    });
+    const file = "tests/test_example.py";
+    const input = {
+      root: ROOT,
+      path: `${ROOT}/app/${file}`,
+      configs: [base],
+      content: "class TestExample:\n    def test_specific_case(self): pass\n\ndef test_function(): pass",
+    };
+    const expected = (target: string) => ({
+      command,
+      args: ["-m", "pytest", "-v", "--tb=line", target],
+      cwd: "app",
+      env: base.env,
+      debugAdapter: "debugpy",
+      params: { ...base.params, target },
+    });
+    expect(produceContextChoices({ ...input, line: 1 }, ALL)[0]?.config).toMatchObject(
+      expected(file + "::TestExample::test_specific_case"),
+    );
+    expect(produceContext({ ...input, line: 0 }, ALL)?.config).toMatchObject(expected(file + "::TestExample"));
+    expect(produceContext({ ...input, line: 3 }, ALL)?.config).toMatchObject(expected(file + "::test_function"));
+    expect(produceFile(input, ALL)?.config).toMatchObject(expected(file));
+    expect(produceDirectory({ ...input, path: `${ROOT}/app/tests/test_sub` })?.config).toMatchObject(
+      expected("tests/test_sub"),
+    );
+    expect(base.args).toEqual(args);
+    expect(base.params?.target).toBe("tests");
+  });
+
+  it("pytest: keeps plugin options and runner arguments from the saved form", () => {
+    const params = {
+      command: "uv",
+      runnerArgs: "run --with pytest pytest",
+      target: "old",
+      options: '--data "test files" -k fast',
+    };
+    const args = ["run", "--with", "pytest", "pytest", "old", "--data", "test files", "-k", "fast"];
+    const base = cfg({ id: "uv", kind: "pytest", isTest: true, command: "uv", args, params });
+    const input = { root: ROOT, path: `${ROOT}/test_new.py`, configs: [base], content: "def test_new(): pass" };
+    expect(produceFile(input, ALL)?.config?.args).toEqual([...args.slice(0, 4), ...args.slice(5), "test_new.py"]);
+  });
+
+  it.each([
+    ["pytest", [], "integration"],
+    [".venv/bin/pytest", [], "old/test_old.py"],
+    ["uv", ["run", "--project", "app", "pytest"], "old/test_old.py::TestOld::test_old[1]"],
+    ["poetry", ["run", "pytest"], "test suite"],
+  ] as const)("pytest: keeps %s runner arguments and option values", (command, prefix, old) => {
+    const options = ["--ignore", "tests", "--config-file", "ci/pytest.ini", "--log-file=out.py", "-m", "fast"];
+    const base = cfg({ id: "suite", kind: "pytest", isTest: true, command, args: [...prefix, old, ...options] });
+    const input = { root: ROOT, path: `${ROOT}/test_new.py`, configs: [base], content: "def test_new(): pass" };
+    expect(produceFile(input, ALL)?.config?.args).toEqual([...prefix, ...options, "test_new.py"]);
+  });
+
   it("python: runs a unittest module, class and method outside test paths", () => {
     const input = {
       path: `${ROOT}/checks.py`,

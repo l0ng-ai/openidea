@@ -1257,3 +1257,50 @@ async fn remote_projects_take_a_plugins_project_structure() {
     assert!(!project.join(".openidea/settings.toml").exists());
     plugins.host().shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_sync_recovers_pending_uninstall_without_desktop_secret_access() {
+    let _providers = common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop =
+        PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap();
+    let id = "test.ai-completion";
+    desktop.install_from_dir(&fixture("ai-completion"), &Consent::all()).unwrap();
+    desktop.set_secret(id, "api-key", Some("keep")).unwrap();
+
+    let data = tmp.path().join("data");
+    let root = data.join("remote-plugins");
+    let old = root.join(id).join("0.1.0");
+    let marker = root.join(".uninstall/test.ai-completion.json");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(".awaiting-start"), "").unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(
+        &marker,
+        json!({
+            "id": id, "name": "AI Completion", "version": "0.1.0", "flat": false,
+            "secrets": ["api-key"], "error": "cannot delete secret"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // No peer: even an attempted secret deletion would fail the sync.
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    let slot = Arc::new(OnceLock::<Peer>::new());
+    let remote = RemotePlugins::start(&data, &host, slot).unwrap();
+    assert_eq!(remote.host().info_of(id).unwrap().status, PluginStatus::Failed);
+    let sync_once = || remote.sync(desktop.remote_packages(), Default::default());
+    let first = sync_once();
+    assert_eq!(first.missing, [id], "{first:?}");
+    assert!(first.failed.is_empty() && !marker.exists() && !old.exists());
+    let files = [(id.to_owned(), desktop.remote_package_files(id).unwrap())].into_iter().collect();
+    let second = remote.sync(desktop.remote_packages(), files);
+    assert_eq!(second.installed, [id], "{second:?}");
+    assert_eq!(sync_once(), PackageSyncReport::default());
+    let removed = remote.sync(vec![], Default::default());
+    assert_eq!(removed.removed, [id], "{removed:?}");
+    assert_eq!(desktop.declared_secret(id, "api-key").as_deref(), Some("keep"));
+    remote.host().shutdown();
+}

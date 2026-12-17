@@ -38,7 +38,6 @@
   background: transparent;
   color: var(--link);
   font: inherit;
-  cursor: pointer;
 }
 .textButton:hover {
   background: var(--bg-hover);

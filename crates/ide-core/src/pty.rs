@@ -2,8 +2,31 @@
 
 pub fn native_pty_system() -> Box<dyn portable_pty::PtySystem + Send> {
     #[cfg(windows)]
-    windows::initialize();
+    {
+        if let Some(build) = crate::platform::windows_build_number().filter(|b| !conpty_supported(*b)) {
+            return Box::new(windows::Unsupported(build));
+        }
+        windows::initialize();
+    }
     portable_pty::native_pty_system()
+}
+
+/// ConPTY, the console API behind every PTY on Windows, first shipped in Windows 10 1809.
+const CONPTY_MIN_BUILD: u32 = 17763;
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn conpty_supported(build: u32) -> bool {
+    build >= CONPTY_MIN_BUILD
+}
+
+#[cfg(test)]
+mod requirement {
+    #[test]
+    fn conpty_needs_windows_10_1809() {
+        assert!(!super::conpty_supported(16299));
+        assert!(super::conpty_supported(17763));
+        assert!(super::conpty_supported(26100));
+    }
 }
 
 #[cfg(windows)]
@@ -38,6 +61,20 @@ mod windows {
         include_bytes!("../resources/conpty/x86/conpty.dll"),
         include_bytes!("../resources/conpty/x86/OpenConsole.exe"),
     );
+
+    /// A Windows without ConPTY: opening a PTY reports the requirement, where portable-pty would
+    /// panic looking the API up in kernel32.
+    pub(super) struct Unsupported(pub(super) u32);
+
+    impl portable_pty::PtySystem for Unsupported {
+        fn openpty(&self, _: portable_pty::PtySize) -> anyhow::Result<portable_pty::PtyPair> {
+            anyhow::bail!(
+                "terminals need Windows 10 version 1809 (build {}) or later; this system is build {}",
+                super::CONPTY_MIN_BUILD,
+                self.0
+            )
+        }
+    }
 
     pub(super) fn initialize() -> bool {
         static BUNDLED: OnceLock<bool> = OnceLock::new();

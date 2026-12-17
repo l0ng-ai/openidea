@@ -98,6 +98,9 @@ describe("ServerMismatchBanner", () => {
         "openidea-server on build-box is a different build than this OpenIDEA app. Some features may not work until the server is updated.",
       ),
     ).toBeTruthy();
+    const exec = vi.spyOn(actions, "executeAction").mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Update Remote Server" }));
+    expect(exec).toHaveBeenCalledWith("remote.upgradeServer");
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Reconnect via SSH" })).toBeNull();
     });
