@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
+import * as actions from "@/platform/actions";
 import { commands, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
@@ -214,6 +215,21 @@ describe("scriptMenuItems", () => {
     useProject.setState({ settings: { languages: { node: { packageManager: "npm" } } } as never });
     const items = await scriptMenuItems({ name: "new", line: 0 }, "/project/package.json", "{}");
     expect(items).toMatchObject([{ label: "Run 'npm run new'" }, { label: "Debug 'npm run new'" }]);
+  });
+
+  it("runs an undetected script in a terminal so the script can prompt", async () => {
+    const run = vi.spyOn(actions, "executeAction").mockResolvedValue(undefined as never);
+    const items = await scriptMenuItems({ name: "new", line: 0 }, "/project/package.json", "{}");
+    items[0]!.run!();
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        "run.runConfig",
+        expect.objectContaining({
+          temporary: true,
+          config: expect.objectContaining({ emulateTerminal: true }),
+        }),
+      ),
+    );
   });
 
   it("inherits the backend's workspace manager from a sibling script", async () => {

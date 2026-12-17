@@ -285,6 +285,9 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     detected: true,
     isTest: isTestScript(entry.name),
     debugAdapter: "js-debug",
+    // npm scripts prompt like a shell command: run them on a PTY so an interactive
+    // script asks instead of erroring on a pipe stdin (see detect.rs).
+    emulateTerminal: true,
   };
   return entryMenuItems(config, !!matched);
 }

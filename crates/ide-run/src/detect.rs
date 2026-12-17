@@ -398,6 +398,9 @@ fn push_scripts(
             None => (format!("npm:{script}"), format!("{pm} run {script}")),
         };
         let mut c = config(id, name, "npm", pm, &["run", script]).in_dir(cwd.clone()).debug("js-debug");
+        // npm scripts prompt and read keys like a shell command: run them on a PTY (TERM set),
+        // so an interactive script asks instead of erroring on a pipe stdin.
+        c.extras.emulate_terminal = true;
         c.extras.module = cwd.as_deref().map(ide_core::ipc_path::to_ipc);
         let runner = scripts[script].as_str().and_then(script_test_runner);
         if is_test_script(script) || runner.is_some() {
