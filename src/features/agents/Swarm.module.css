@@ -409,10 +409,14 @@
   padding: var(--space-2) var(--space-3);
   border: none;
   border-top: 1px solid var(--border);
-  background: transparent;
+  background: var(--bg-app);
   color: var(--fg-secondary);
   font: inherit;
   text-align: left;
+}
+/* Over a background image the row lets the panel's image show through. */
+:global(:root[data-background-image-scope]) .graphPost {
+  background: transparent;
 }
 .graphPost:hover,
 .disclosure:hover {

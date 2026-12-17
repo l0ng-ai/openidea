@@ -22,6 +22,7 @@
   height: var(--h-header);
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
   overflow: hidden;
 }
 
@@ -257,6 +258,12 @@
   gap: var(--space-1-5);
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border);
+  background: var(--bg-app);
+}
+/* Over a background image the bars let the page's image show through. */
+:global(:root[data-background-image-scope]) .header,
+:global(:root[data-background-image-scope]) .composerDock {
+  background: transparent;
 }
 
 .targetBar {
