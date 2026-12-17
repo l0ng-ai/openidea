@@ -846,7 +846,11 @@ describe("Built-in executable overrides", () => {
     await openCommands(commands);
     const picker = await screen.findByRole("button", { name: "Provider" });
     fireEvent.click(picker);
-    expect(screen.queryByRole("option", { name: /Other/ })).toBeNull();
+    const other = await screen.findByRole("option", { name: /Other/ });
+    expect(other.querySelector('[aria-disabled="true"]')).not.toBeNull();
+    expect(other).toHaveTextContent("Needs Anthropic Messages");
+    fireEvent.click(other);
+    expect(picker).toHaveTextContent("Use agent settings");
     fireEvent.click(await screen.findByRole("option", { name: /Team/ }));
     expect(save).not.toHaveBeenCalled();
     expect(picker).toHaveTextContent("Team");
@@ -860,6 +864,54 @@ describe("Built-in executable overrides", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Use agent settings" }));
     await act(async () => fireEvent.click(apply()));
     expect(save).toHaveBeenLastCalledWith(data);
+  });
+
+  it("explains required protocol when a provider has no compatible models for Codex", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("codex"),
+        id: "codex",
+        name: "Codex",
+        command: "codex app-server",
+        defaultProgram: "codex",
+      },
+    ];
+    const data: AiCatalog = {
+      revision: "r",
+      services: [
+        {
+          id: "new-api",
+          name: "New API",
+          protocol: "chatCompletions",
+          baseUrl: "https://example.org",
+          preset: "newApi",
+          openaiPath: "/v1",
+          anthropicPath: "",
+          geminiPath: "",
+          timeoutSeconds: 12,
+          models: [{ id: "gpt-6.3-astra", protocol: "chatCompletions", enabled: true }],
+          hasKey: true,
+          apiKey: null,
+        },
+      ],
+      bindings: {},
+    };
+    commands.modelServices = {
+      load: async () => data,
+      save: vi.fn(async (services: AiCatalog) => services),
+      test: vi.fn(),
+      testModel: vi.fn(),
+    };
+    await openCommands(commands, vi.fn(), "Codex");
+    expect(await screen.findByText("Requires an OpenAI Responses model in Providers.")).toBeInTheDocument();
+    const picker = screen.getByRole("button", { name: "Provider" });
+    fireEvent.click(picker);
+    const incompatible = await screen.findByRole("option", { name: /New API/ });
+    expect(incompatible.querySelector('[aria-disabled="true"]')).not.toBeNull();
+    expect(incompatible).toHaveTextContent("Needs OpenAI Responses");
+    fireEvent.click(incompatible);
+    expect(picker).toHaveTextContent("Use agent settings");
   });
 
   it("writes the agent's environment variables on Apply and shows them again", async () => {

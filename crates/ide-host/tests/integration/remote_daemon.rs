@@ -1399,3 +1399,111 @@ async fn a_phone_the_desktop_lets_in_connects_to_the_host_directly() {
     back.exited().await;
     endpoint.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replacing_a_named_client_resubscribes_agent_events_for_new_automation_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp_path = tmp.path().canonicalize().unwrap();
+    let home = tmp_path.join("h");
+    let server_home = tmp_path.join("s");
+    let project = home.join("demo");
+    std::fs::create_dir_all(&project).unwrap();
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
+
+    let agents_dir = server_home.join("config/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let agent_script = home.join("mock-auto-agent.py");
+    std::fs::write(
+        &agent_script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 2, "capabilities": {}, "info": {"name": "mock", "version": "1.0"}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-auto", "configOptions": []}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"messageId": "u1"}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-auto", "update": {"sessionUpdate": "agent_message_chunk", "messageId": "a1", "content": {"type": "text", "text": "automation ok"}}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-auto", "update": {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}}})
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        agents_dir.join("mock-agent.toml"),
+        format!("name = \"Mock Agent\"\ncommand = \"{}\"\nargs = []\n", agent_script.display()),
+    )
+    .unwrap();
+
+    // First connection (e.g. SSH) opens the project and subscribes to agent events.
+    let (first, _) = attach_client(&home, &server_home, "~/demo", 60);
+    initialize_as(&first, "laptop.project-1").await;
+    invoke(&first, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&first, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    invoke(&first, "agent_subscribe", json!({ "subscriber": "project-1", "onEvent": { "$channel": 101 } }))
+        .await
+        .unwrap();
+
+    // Second connection replaces the same named client (simulating SSH <-> P2P transport switch).
+    let (second, second_client) = attach_client(&home, &server_home, "~/demo", 60);
+    initialize_as(&second, "laptop.project-1").await;
+    tokio::time::timeout(Duration::from_secs(5), first.closed())
+        .await
+        .expect("replaced client connection did not close");
+    invoke(&second, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&second, "agent_subscribe", json!({ "subscriber": "project-1", "onEvent": { "$channel": 202 } }))
+        .await
+        .unwrap();
+
+    // Save and run an automation on the replacement connection; its task event must stream on channel 202.
+    let saved = invoke(
+        &second,
+        "agent_automation_save",
+        json!({
+            "input": {
+                "name": "Transport Switch Smoke",
+                "enabled": false,
+                "prompt": { "text": "hello", "files": [], "images": [] },
+                "workspace": { "kind": "project", "root": project, "isolation": "local", "autoCleanWorktree": false },
+                "continuity": "newTask",
+                "provider": "mock-agent",
+                "config": [],
+                "permissions": "allowAll",
+                "mcpOverrides": {},
+                "skillOverrides": {},
+                "trigger": { "kind": "manual" }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let auto_id = saved["id"].as_str().unwrap().to_owned();
+    let run = invoke(&second, "agent_automation_run_now", json!({ "id": auto_id })).await.unwrap();
+    let task_id = run["taskId"].as_str().expect("automation run should attach taskId").to_owned();
+
+    until("replacement client received automation task event", || {
+        second_client.channels.lock().iter().any(|m| {
+            m.id == 202
+                && m.data["type"] == "task"
+                && m.data["task"]["id"] == task_id
+                && m.data["task"]["status"] == "ready"
+        })
+    })
+    .await;
+
+    shutdown(&second).await;
+}

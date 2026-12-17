@@ -12,7 +12,6 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
-  cursor: pointer;
 }
 
 /* The globe before a Spring mapping's path. */
@@ -27,7 +26,6 @@
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--fg-secondary);
-  cursor: pointer;
 }
 .urlIcon:hover {
   background: var(--bg-tree-hover);

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { useMemo } from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
 import { CLEAR_COLOR, _setSchemeSource, resolvedAttribute } from "@/platform/colorScheme";
@@ -9,7 +9,8 @@ import { useProject } from "@/platform/project";
 import { usePlugins } from "@/features/plugins/store";
 import { addContributedScheme, pluginSchemeRef, useContributedSchemes } from "@/platform/themes";
 import { DEFAULT_SETTINGS } from "../model/schema";
-import { languagePageId } from "../pages/editor/colorSchemeMeta";
+import { SCHEME_SUBPAGES, languagePageId } from "../pages/editor/colorSchemeMeta";
+import editorStyles from "../pages/editor/Editor.module.css";
 import { openSettings, stage, stagedValue, useSettingsDialog } from "../model/staging";
 import { PageContext } from "../components/context";
 import { COLOR_SCHEME_PAGES } from "../pages/editor/colorScheme";
@@ -616,6 +617,47 @@ describe("Git colors", () => {
     expect(bold).toBeEnabled();
     act(() => fireEvent.click(bold));
     expect(value("colorOverrides")).toEqual({ dark: { gitLocalBranch: { bold: true } } });
+  });
+});
+
+describe("preview token hover outline", () => {
+  it("hugs the token text in every preview, leaving edge whitespace outside", () => {
+    // Samples keep spaces inside coloured segments ("import ", '    """', blame suffixes).
+    // The hover outline must wrap only the visible token, never those edge spaces.
+    const clickable = editorStyles.clickable!;
+    const tokenCore = editorStyles.tokenCore!;
+    let edgeWhitespace = 0;
+    const javaCores: string[] = [];
+    for (const page of SCHEME_SUBPAGES) {
+      // Diff & Merge paints editor diff lines through CodeMirror and has no hover outline.
+      if (page.id === "editor.colorScheme.diff-and-merge") continue;
+      const { container } = schemePage(page.id);
+      const preview = container.querySelector('[aria-label="Color scheme preview"]')!;
+      for (const token of preview.querySelectorAll(`.${clickable}`)) {
+        const full = token.textContent ?? "";
+        const core = full.trim();
+        const box = Array.from(token.children).find((el) => el.classList.contains(tokenCore));
+        if (!core) {
+          expect(box, `${page.title}: ${JSON.stringify(full)}`).toBeUndefined();
+          continue;
+        }
+        if (core !== full) edgeWhitespace++;
+        expect(box, `${page.title}: ${JSON.stringify(full)}`).toBeDefined();
+        expect(box!.textContent, page.title).toBe(core);
+        expect(box!.textContent, page.title).not.toMatch(/^\s|\s$/);
+        // Keywords and operators are separate lexical tokens: "public class" is two keywords and
+        // the space between them belongs to neither outline.
+        const style = token.getAttribute("style") ?? "";
+        if (/--syn-(keyword|punct)/.test(style)) {
+          expect(box!.textContent, `${page.title}: ${JSON.stringify(full)}`).not.toMatch(/\s/);
+        }
+        if (page.id === "editor.colorScheme.java") javaCores.push(box!.textContent ?? "");
+      }
+      cleanup();
+    }
+    expect(edgeWhitespace).toBeGreaterThan(0);
+    expect(javaCores).toEqual(expect.arrayContaining(["public", "class"]));
+    expect(javaCores).not.toContain("public class");
   });
 });
 

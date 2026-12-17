@@ -4,7 +4,7 @@
  * so `validateSettings` never throws — anything unknown or malformed falls
  * back to the default (mirrors `ide-core::settings` defaults).
  */
-import { DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
+import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
@@ -700,6 +700,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         d.agents.resumeInterrupted,
       ),
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
+      idleReleaseMinutes: num(agents.idleReleaseMinutes, d.agents.idleReleaseMinutes, AGENT_IDLE_RELEASE_LIMITS, true),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",

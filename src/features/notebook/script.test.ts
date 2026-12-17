@@ -63,6 +63,20 @@ describe("scriptToCells", () => {
     ]);
   });
 
+  it("does not mistake a cell title starting with md or markdown for a type marker", () => {
+    const cells = scriptToCells("# %% MD5 checksum\nprint(123)\n# %% markdownify\nprint(456)");
+    expect(cells).toEqual([
+      { cellType: "code", source: "print(123)" },
+      { cellType: "code", source: "print(456)" },
+    ]);
+  });
+
+  it("still recognizes a Markdown marker followed by a title", () => {
+    for (const marker of ["MD", "[md]", "markdown", "[Markdown]"]) {
+      expect(scriptToCells(`# %% ${marker} Notes\n# hello`)).toEqual([{ cellType: "markdown", source: "hello" }]);
+    }
+  });
+
   it("makes a script without markers one code cell", () => {
     expect(scriptToCells("print(1)\n\nprint(2)\n")).toEqual([{ cellType: "code", source: "print(1)\n\nprint(2)" }]);
     expect(scriptToCells("")).toEqual([]);

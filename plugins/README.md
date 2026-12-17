@@ -127,6 +127,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `themes`            | `path` (theme JSON), `editor-scheme?`                                                                                                                                                                                                                                                                                                                                                      | no            |
 | `iconThemes`        | `id`, `label`, `path` (icon theme JSON, see §5)                                                                                                                                                                                                                                                                                                                                            | no            |
 | `languages`         | `path` (`languages/<id>.toml` format, see §6)                                                                                                                                                                                                                                                                                                                                              | no            |
+| `languageServers`   | a `[[language-servers]]` entry plus `languages` (1–64 ids it serves; API 1.24; §6.3) — a server for languages the plugin doesn't define, its `command` runs behind a `process:` grant, appended after the definition's own servers (same-name ones win)                                                                                                                                    | no            |
 | `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?` (API 1.4; §6.2)                                                                                                                                                                                                                                                                                                           | no            |
 | `runConfigurations` | `files`: marker files for the optional `run-configurations` export (API 1.4)                                                                                                                                                                                                                                                                                                               | yes           |
 | `javaAgents`        | `path` (a jar in the package), `args?`, `vmOptions?`, `jdk?`, `executor?` — a Java agent for Java run configurations, behind `java.agent` (API 1.10; `vmOptions`/`jdk` in 1.14; `executor` in 1.18; _Java agents_)                                                                                                                                                                         | no            |
@@ -446,6 +447,10 @@ built-in `generators/<id>.toml`, with an optional package SVG `icon` and
 options). A program a generator runs derives a `process:<program>` capability and a
 remote field's host a `net:<host>` capability.
 
+`[[contributes.languageServers]]` (§6.3) gives a language the plugin doesn't
+define a server: one `[[language-servers]]` entry plus `languages`, the ids it
+serves. The entry's `command` derives a `process:<command>` capability.
+
 Declare `modeless = true` on a `[[contributes.dialogs]]` entry to keep the
 workbench interactive while the dialog is open, and to reveal it from a
 background event: the desktop opens it in the last focused window whose project
@@ -494,6 +499,24 @@ file tree, diff preview and read-only snapshots. For inline discussions, see
   plugin removes it. A folder outside the project, a duplicate library, an unknown scope, a
   dependency on a library the contribution doesn't define, or a JDK `Project::sdks(Some("jdk"))` doesn't list is `Error::Invalid`. High risk; trusted
   projects only.
+  A plugin with the `ide.commands` capability can call these **hidden stable actions**
+  through `host::execute_command(id, arg)` to switch the local operating system's
+  input language (Windows only):
+
+| Action id                     | `arg`               | Effect                                              |
+| ----------------------------- | ------------------- | --------------------------------------------------- |
+| `inputMethod.switchToEnglish` | `EN=<hkl>,CN=<hkl>` | Switch to an English layout.                        |
+| `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
+| `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
+
+`EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
+An omitted value is discovered from the installed layouts; `CN` can be omitted when
+no Chinese layout is installed. The switch is performed in the desktop process on
+the UI thread, including from a remote project window, because the OS input state
+is local to that desktop. These actions have no default shortcut and are hidden
+from Find Action. On macOS/Linux the underlying commands return `unavailable`;
+a plugin should treat that as "switching not supported here" and keep any
+reminder or status display it already shows.
 
 ### API 1.23
 
@@ -2783,8 +2806,8 @@ Each mount gets its own resource, even in two windows on the same project.
 Return `none` from `open` to use the ordinary view provider for that mount.
 
 Return groups before their children. Keep grouping and expansion on the
-resource. The host renders the tree, handles selection and requests a preview
-only for the selected file while the preview is visible. Echo both target
+resource. The host renders the tree, handles selection and calls `read-preview`
+only for the selected file while the inline preview is visible. Echo both target
 keys. The row key tracks selection. The comparison key identifies the exact
 pair of immutable snapshots, so keep it stable across regrouping and change
 it when either side changes.
@@ -2801,6 +2824,19 @@ literal sides. A missing side represents an addition or deletion. The IDE
 opens the read-only Diff in the originating window. For Locate, reveal the
 exact comparison and its ancestors or return `not-found`. The host drops
 the resource on unmount or project close.
+
+By default, **Preview Diff** starts on and selecting a file previews it
+inside the tool window. Set `reviewInEditor = true` alongside `review = true`
+to start with **Preview Diff** off and preview selections in a reusable,
+read-only Diff tab in the same window, even when ordinary preview tabs are
+disabled. Turn **Preview Diff** on to return to inline previews.
+
+In editor preview mode, a single click or keyboard navigation can send
+`activate` after `select` so the plugin can open the Diff. Opening a context
+menu does not activate the file. If the same comparison is already open for
+this review, the host reuses it without another `activate`. Double-click or
+Enter keeps the tab open. Keep `activate` safe to repeat while browsing.
+For example, use a separate action to mark a file as reviewed.
 
 Toolbar labels and status text use the plugin's translation catalog. File
 names and comparison keys stay unchanged. The focused review exposes Preview
@@ -4389,6 +4425,29 @@ test = true                  # results go to the test tree
 
 The configuration appears among the detected ones while `process:<command>` is
 granted, and starts the approved program.
+
+### 6.3 Language servers (API 1.24)
+
+A plugin that doesn't define a language can still give one a server: one
+`[[language-servers]]` entry (the same table as in a language definition, §6)
+plus `languages`, the ids it serves (1–64, lowercased and deduped):
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"     # needs process:gh-actions-ls
+languages = ["yaml"]          # ids of languages it serves
+args = ["--stdio"]
+root-markers = [".github"]
+```
+
+The server is appended after the definition's own ones; a definition server
+with the same name wins, so a plugin can't replace a built-in server. Until
+`process:<command>` is granted the server is left out, and with the grant it
+runs the approved file (a remote server pins the same file there). Disabling
+the plugin removes its servers; Settings › Language Servers can disable one
+by name like any other. A plugin can contribute the same server name only
+once.
 
 ## 7. Installing and developing
 

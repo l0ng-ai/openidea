@@ -167,6 +167,10 @@ pub struct AgentSettings {
     /// Warn before closing a local window whose project still has running agent tasks.
     /// User settings only.
     pub confirm_terminate_on_close: bool,
+    /// Minutes an idle resumable agent stays alive after its turn before being stopped (at most
+    /// 1440); 0 disables automatic idle release (the agent still stops on archive, window close,
+    /// or quit). User settings only.
+    pub idle_release_minutes: u32,
     /// Settings new tasks of an agent start with: agent id → option id → value.
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
@@ -237,6 +241,7 @@ impl Default for AgentSettings {
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,
+            idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
@@ -248,6 +253,16 @@ impl Default for AgentSettings {
             observability: AgentObservabilitySettings::default(),
         }
     }
+}
+
+/// Default for [`AgentSettings::idle_release_minutes`]: stop idle resumable agents after 5 minutes.
+pub const DEFAULT_AGENT_IDLE_RELEASE_MINUTES: u32 = 5;
+/// Upper bound for [`AgentSettings::idle_release_minutes`]: 24 hours (0 disables idle release).
+pub const MAX_AGENT_IDLE_RELEASE_MINUTES: u32 = 24 * 60;
+
+/// Duration an idle resumable agent stays alive; `None` when `minutes` is 0 (idle release off).
+pub fn agent_idle_release_delay(minutes: u32) -> Option<std::time::Duration> {
+    (minutes > 0).then(|| std::time::Duration::from_secs(u64::from(minutes.min(MAX_AGENT_IDLE_RELEASE_MINUTES)) * 60))
 }
 
 /// Returns `true` when an HTTP header name looks like it carries credentials or secrets and must
@@ -1460,6 +1475,8 @@ pub struct AppearanceSettings {
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
     pub project_colors_in_toolbar: bool,
+    /// Spread the project colour across the toolbar instead of centring it on the project icon.
+    pub project_color_full_width: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
     pub dnd_with_alt_only: bool,
@@ -1643,6 +1660,7 @@ impl Default for AppearanceSettings {
             full_path_in_title: false,
             project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
+            project_color_full_width: false,
             project_color_strength: 22,
             dnd_with_alt_only: false,
             menu_icons: true,
@@ -1901,6 +1919,8 @@ impl Default for FileSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LanguagesSettings {
+    /// User-registered installations by SDK kind. JDK and Python keep their existing lists.
+    pub sdks: BTreeMap<String, Vec<String>>,
     /// Explicit plugin formatter, by language id. Empty entries use the normal formatter policy.
     pub plugin_formatters: BTreeMap<String, String>,
     pub python: PythonSettings,
@@ -1932,6 +1952,7 @@ pub struct LanguagesSettings {
 impl Default for LanguagesSettings {
     fn default() -> Self {
         Self {
+            sdks: BTreeMap::new(),
             plugin_formatters: BTreeMap::new(),
             python: PythonSettings::default(),
             node: NodeSettings::default(),
@@ -3521,6 +3542,29 @@ mod tests {
             let restored: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(restored.mcp_server, settings.mcp_server);
         }
+    }
+
+    #[test]
+    fn agent_idle_release_minutes_defaults_to_5_round_trips_and_clamps_delay() {
+        for settings in [Settings::default(), serde_json::from_str(r#"{"agents":{}}"#).unwrap()] {
+            assert_eq!(settings.agents.idle_release_minutes, DEFAULT_AGENT_IDLE_RELEASE_MINUTES);
+            assert_eq!(settings.agents.idle_release_minutes, 5);
+        }
+        for minutes in [0, 5, 30, MAX_AGENT_IDLE_RELEASE_MINUTES] {
+            let mut settings = Settings::default();
+            settings.agents.idle_release_minutes = minutes;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(&format!(r#""idleReleaseMinutes":{minutes}"#)), "{json}");
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.agents.idle_release_minutes, minutes);
+        }
+        assert_eq!(agent_idle_release_delay(0), None);
+        assert_eq!(agent_idle_release_delay(5), Some(std::time::Duration::from_secs(5 * 60)));
+        assert_eq!(agent_idle_release_delay(60), Some(std::time::Duration::from_secs(60 * 60)));
+        assert_eq!(
+            agent_idle_release_delay(MAX_AGENT_IDLE_RELEASE_MINUTES + 500),
+            Some(std::time::Duration::from_secs(u64::from(MAX_AGENT_IDLE_RELEASE_MINUTES) * 60))
+        );
     }
 }
 

@@ -773,7 +773,8 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "-s R5 install -r -t -d /out/x.apk");
-            assert_eq!(lines[0], "Performing Streamed Install");
+            // stdout and stderr are read concurrently, so their lines may arrive in either order.
+            assert!(lines.iter().any(|l| l == "Performing Streamed Install"), "{lines:?}");
             assert!(err.message.contains("Uninstall a.b from R5"), "{}", err.message);
             let adb = fake_adb(temp.path(), "echo 'Performing Streamed Install'; echo Success");
             install_with(&adb, "R5", &[], Path::new("x.apk"), "a.b", &cancel, &mut |_, _| {}).unwrap();
@@ -857,7 +858,9 @@ mod tests {
             let (ok, lines) = follow(&adb, 3);
             assert!(ok);
             assert_eq!(lines, ["a.b is not running"]);
-            assert!(started.elapsed() < Duration::from_secs(5));
+            // Three 0.2 s polls; the bound only catches a follower that keeps waiting,
+            // with room for a loaded test machine.
+            assert!(started.elapsed() < Duration::from_secs(20));
         }
 
         #[test]

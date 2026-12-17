@@ -4524,6 +4524,7 @@ dependencies = [
 name = "ide-core"
 version = "0.1.60"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "dirs 6.0.0",
  "dunce",
@@ -7687,6 +7688,7 @@ dependencies = [
  "brotli-decompressor",
  "dirs 6.0.0",
  "dunce",
+ "flate2",
  "gtk",
  "ide-agent",
  "ide-android",

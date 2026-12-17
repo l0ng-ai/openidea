@@ -487,6 +487,31 @@ describe("terminal start directory fallback", () => {
     session.dispose();
   });
 
+  it.each([
+    { kind: "default shell", command: undefined, enabled: true },
+    { kind: "shell profile", command: { program: "pwsh", args: [], shell: true }, enabled: true },
+    { kind: "command tab", command: { program: "tool", args: [] }, enabled: false },
+  ])(
+    "applies the project SDK preference to a $kind independently of shell integration",
+    async ({ command, enabled }) => {
+      ipc.commands.fsEntryKind.mockResolvedValue("dir");
+      ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "shell" });
+      const settings = useProject.getState().settings;
+      const session = new TerminalSession({ key: "sdk", cwd: "/repo", command, onChange() {}, onFocus() {} });
+      try {
+        useProject.setState({ settings: { terminal: { useProjectSdks: true, shellIntegration: false } } } as never);
+        await session.start();
+        expect(ipc.commands.termSpawn).toHaveBeenLastCalledWith(
+          expect.objectContaining({ useProjectSdks: enabled, shellIntegration: false }),
+          expect.anything(),
+        );
+      } finally {
+        session.dispose();
+        useProject.setState({ settings });
+      }
+    },
+  );
+
   it("spawns a restored session in the project root when its saved directory is gone", async () => {
     ipc.commands.fsEntryKind.mockRejectedValue(new Error("gone"));
     ipc.commands.termSpawn.mockResolvedValue({ id: 7, title: "zsh" });
@@ -517,7 +542,7 @@ describe("terminal start directory fallback", () => {
     });
     await session.start();
     expect(ipc.commands.termSpawn).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: "/repo/logs" }),
+      expect.objectContaining({ cwd: "/repo/logs", useProjectSdks: false }),
       expect.anything(),
     );
     expect(session.state.cwd).toBe("/repo/logs");

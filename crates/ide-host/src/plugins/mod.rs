@@ -430,6 +430,8 @@ pub struct PluginHost {
     project_policy: RwLock<ProjectPolicy>,
     engine: PluginEngine,
     plugins_dir: PathBuf,
+    // A remote mirror borrows the desktop secret store only for explicit plugin operations.
+    owns_secrets: bool,
     unpacked_packages: Mutex<HashMap<PathBuf, Arc<tempfile::TempDir>>>,
     sink: Arc<dyn PluginEventSink>,
     limits: Limits,
@@ -626,6 +628,7 @@ impl PluginHost {
             engine: PluginEngine::new().map_err(IdeError::internal)?,
             ledger,
             plugins_dir,
+            owns_secrets: true,
             unpacked_packages: Mutex::default(),
             sink,
             limits,
@@ -1857,16 +1860,19 @@ impl PluginHost {
                 "development plugins are removed by deleting them from .openidea/plugins or unlinking them",
             ));
         }
-        // Its secrets (kept outside its directory, in the OS keychain on the desktop) go with it.
-        let secrets: Vec<String> = plugin
-            .manifest()
-            .contributes
-            .get(providers::SECRETS_POINT)
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
-            .collect();
+        let secrets: Vec<String> = if self.owns_secrets {
+            plugin
+                .manifest()
+                .contributes
+                .get(providers::SECRETS_POINT)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut pending = install::PendingUninstall {
             id: id.to_owned(),
             name: plugin.manifest().name.clone(),
@@ -3357,6 +3363,28 @@ impl PluginHost {
                     })
                     .collect();
                 remote::RemoteLanguage { plugin, language, granted }
+            })
+            .collect()
+    }
+
+    /// `languageServers` entries for a remote project's server (API 1.24), with
+    /// the programs granted to each, as [`remote::RemoteServer`]s.
+    pub fn remote_servers_for(&self, project_key: Option<&str>) -> Vec<remote::RemoteServer> {
+        let subjects: HashMap<String, Subject> =
+            self.plugins.read().iter().map(|(id, p)| (id.clone(), p.subject())).collect();
+        let ledger = self.ledger.lock();
+        self.languages
+            .servers_with_owners()
+            .into_iter()
+            .filter(|(plugin, _, _)| self.is_enabled_for_key(plugin, project_key))
+            .filter_map(|(plugin, server, languages)| {
+                let cap = Capability::Process(server.command.clone());
+                let grant = subjects.get(&plugin).and_then(|subject| ledger.get(subject).cloned());
+                let granted = (grant.is_some_and(|g| g.confirmed && g.has(&cap)))
+                    .then(|| server.command.clone())
+                    .into_iter()
+                    .collect();
+                (!languages.is_empty()).then_some(remote::RemoteServer { plugin, server, languages, granted })
             })
             .collect()
     }

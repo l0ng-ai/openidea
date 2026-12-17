@@ -93,6 +93,7 @@ export function findInCutLines<T extends { id: number; text: string }>(
   continues: (row: T) => boolean,
   query: string,
   options: FindOptions,
+  limit = MAX_MATCHES,
 ): FindResult {
   const joined: { id: number; text: string }[] = [];
   const firstRow: number[] = [];
@@ -104,7 +105,7 @@ export function findInCutLines<T extends { id: number; text: string }>(
       firstRow.push(i);
     }
   });
-  const res = findInLines(joined, query, options);
+  const res = findInLines(joined, query, options, limit);
   const matches = res.matches.map((m) => {
     let row = firstRow[m.line]!;
     let offset = 0;
@@ -112,6 +113,53 @@ export function findInCutLines<T extends { id: number; text: string }>(
     return { line: row, lineId: rows[row]!.id, start: m.start - offset, end: m.end - offset };
   });
   return { ...res, matches };
+}
+
+/**
+ * `findInCutLines` kept up to date as a console's output streams in. `ConsoleModel` only appends
+ * rows, changes its last one and drops rows from the front, so a call searches again only from the
+ * line the last row is on; anything else (trimmed or cleared output, a new query) searches all.
+ * One match past the cap is kept, so overflow is known without searching the earlier rows again.
+ */
+export class AppendedFind<T extends { id: number; text: string }> {
+  private last: {
+    rows: readonly T[];
+    first: T | undefined;
+    length: number;
+    query: string;
+    options: FindOptions;
+    matches: ConsoleMatch[];
+  } | null = null;
+
+  constructor(private readonly continues: (row: T) => boolean) {}
+
+  find(rows: readonly T[], query: string, options: FindOptions): FindResult {
+    const last = this.last;
+    let matches: ConsoleMatch[] = [];
+    let from = 0;
+    let invalid = false;
+    if (
+      last &&
+      last.rows === rows &&
+      last.first === rows[0] &&
+      rows.length >= last.length &&
+      last.query === query &&
+      last.options === options
+    ) {
+      from = Math.max(0, last.length - 1);
+      while (from > 0 && this.continues(rows[from - 1]!)) from--;
+      matches = last.matches.filter((m) => m.line < from);
+    }
+    if (matches.length <= MAX_MATCHES) {
+      const res = findInCutLines(rows.slice(from), this.continues, query, options, MAX_MATCHES + 1 - matches.length);
+      invalid = res.invalid;
+      for (const m of res.matches) matches.push({ ...m, line: m.line + from });
+    }
+    this.last = { rows, first: rows[0], length: rows.length, query, options, matches };
+    return matches.length > MAX_MATCHES
+      ? { matches: matches.slice(0, MAX_MATCHES), overflow: true, invalid: false }
+      : { matches, overflow: false, invalid };
+  }
 }
 
 /** Highlights per row for `findInCutLines` matches: a match across a cut is marked on each row it covers. */

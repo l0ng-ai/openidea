@@ -300,17 +300,24 @@ fn system_ui_language() -> Option<String> {
         .find(|value| !value.is_empty())
 }
 
+/// The window that shows a credential prompt asked while `focused` has focus. Settings (Test
+/// Connection asks for a key's passphrase) and Get from VCS (a clone asks for a password) show it
+/// themselves: they stay above their project window, which would hide the prompt. Other
+/// auxiliary windows hand it to their project window.
+fn askpass_window(focused: &str) -> String {
+    use crate::windows::AuxKind;
+    match crate::windows::auxiliary(focused) {
+        Some((AuxKind::Settings | AuxKind::Clone, _)) => focused.to_owned(),
+        _ => AppState::owner_window(focused).to_owned(),
+    }
+}
+
 /// Serves askpass prompts to the focused window and routes `git`'s prompts there.
 fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let exe = std::env::current_exe().ok()?;
     let handle = app.clone();
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
-        // A focused Settings window shows the prompt itself (Test Connection asks for a key's
-        // passphrase there); other auxiliary windows hand it to their project window.
-        let window = crate::windows::target_window(&handle).map(|w| match crate::windows::auxiliary(w.label()) {
-            Some((crate::windows::AuxKind::Settings, _)) => w.label().to_owned(),
-            _ => AppState::owner_window(w.label()).to_owned(),
-        });
+        let window = crate::windows::target_window(&handle).map(|w| askpass_window(w.label()));
         TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
@@ -335,5 +342,16 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
             tracing::warn!("askpass unavailable: {}", e.message);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn credential_prompts_show_in_settings_and_get_from_vcs_windows() {
+        assert_eq!(super::askpass_window("main"), "main");
+        assert_eq!(super::askpass_window("settings-main"), "settings-main");
+        assert_eq!(super::askpass_window("clone-project-2"), "clone-project-2");
+        assert_eq!(super::askpass_window("new-project-main"), "main");
     }
 }

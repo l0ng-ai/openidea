@@ -45,6 +45,7 @@
 }
 
 /* Clear pane: no tint, no image, no second blur. Consumers opt in where an ancestor already blurs. */
+:global(:root[data-glass]) .surface.glassClear,
 :global(:root[data-glass]) .glassClear {
   background-color: transparent;
   background-image: none;

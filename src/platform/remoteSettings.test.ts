@@ -47,7 +47,7 @@ const remote = {
   terminal: { fontSize: 13, shellPath: "/remote" },
   agents: { fitWindowWidth: false, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
 };
-const served = new Set(["settings_get", "settings_set", "project_current"]);
+const served = new Set(["settings_get", "settings_set", "project_current", "project_rename", "workspace_update"]);
 let invoke: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -161,6 +161,7 @@ describe("remote client settings", () => {
     "agents.newTaskApprovals",
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
+    "agents.idleReleaseMinutes",
     "agents.defaults",
     "agents.mcpServers",
     "keymapExtra",
@@ -443,6 +444,15 @@ describe("remote client settings", () => {
       keymap: "my-map",
       editor: { tabSize: 2, fontSize: 19 },
     });
+  });
+  it("keeps client preferences when a workspace or project is changed on the host (#10809)", async () => {
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke" ? JSON.stringify({ root: "/remote", settings: remote }) : local,
+    );
+    const updated = await call(commands.workspaceUpdate("ws", ["/remote/a", "/remote/b"]));
+    expect(updated.settings).toMatchObject({ appearance: { theme: "dark" }, keymap: "my-map" });
+    const renamed = await call(commands.projectRename("renamed"));
+    expect(renamed.settings).toMatchObject({ appearance: { theme: "dark" }, editor: { tabSize: 2, fontSize: 19 } });
   });
   it("keeps client preferences after a remote tooling write", async () => {
     expect(await call(commands.settingsSet("project", "editor.tabSize", "2"))).toMatchObject({

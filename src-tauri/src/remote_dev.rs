@@ -103,8 +103,12 @@ pub struct Connection {
     pub host: String,
     /// The server's `std::env::consts::OS`: where the project's commands run.
     pub os: String,
+    /// The server's `std::env::consts::ARCH`: which platform binary matches the host.
+    pub server_arch: String,
     /// The version the server reports; another version than this app's lacks newer commands.
     pub server_version: String,
+    /// Present when a P2P server's version or binary build differs from this desktop build.
+    pub server_mismatch: Option<RemoteServerMismatch>,
     pub commands: Vec<String>,
     /// Streaming arguments by connection-wide id: where their values go (each webview numbers
     /// its own channels, a settings window shares this connection with its parent, and paired
@@ -234,6 +238,7 @@ impl Connection {
             commands: self.commands.clone(),
             idle_policy: self.idle_policy,
             taken_over: self.taken_over.load(Ordering::Acquire),
+            server_mismatch: self.server_mismatch.clone(),
         }
     }
 
@@ -295,9 +300,9 @@ impl Connection {
     /// Runs `cmd` on the server in `window`, one of the project's windows there.
     pub(crate) async fn invoke(&self, window: &str, cmd: String, args: Value) -> IdeResult<Value> {
         let call = Invoke { window: window.to_owned(), cmd, args };
-        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30))
-            .await
-            .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
+        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30)).await.map_err(|e| {
+            lost_connection_error(older_server_error(e, &self.target, &self.server_version, &self.host), self)
+        })
     }
 }
 
@@ -569,6 +574,17 @@ pub struct ChannelFrame {
     pub data: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteServerMismatch {
+    pub server_version: String,
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteProject {
@@ -580,6 +596,8 @@ pub struct RemoteProject {
     pub os: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_policy: Option<RemoteIdlePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_mismatch: Option<RemoteServerMismatch>,
     /// Commands routed to the server (the rest run locally).
     pub commands: Vec<String>,
     pub project: ide_host::ops::project::ProjectInfo,
@@ -1198,6 +1216,16 @@ pub async fn remote_connect(
     if !server_path(&root) {
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
+    let server_mismatch = if matches!(target, RemoteTarget::Iroh { .. }) {
+        let local_data = state.local_data_dir.clone();
+        let info_for_check = info.clone();
+        tokio::task::spawn_blocking(move || detect_iroh_server_mismatch(&local_data, &info_for_check))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let connection = Arc::new(Connection {
         peer,
         stopping: AtomicBool::new(false),
@@ -1208,7 +1236,9 @@ pub async fn remote_connect(
         display_name: project.display_name.clone(),
         host: host.clone(),
         os: info.os.clone(),
+        server_arch: info.arch.clone(),
         server_version: info.version.clone(),
+        server_mismatch: server_mismatch.clone(),
         commands: commands.clone(),
         channels,
         next_channel: std::sync::atomic::AtomicU64::new(1),
@@ -1326,20 +1356,25 @@ pub async fn remote_connect(
         server_version: info.version,
         os: info.os,
         idle_policy: info.idle_policy,
+        server_mismatch,
         commands,
         project,
     })
 }
 
-/// Sends the desktop's plugin languages, with the programs granted to them, to
-/// the window's server: `Workspace` contributions take effect where the project
-/// is. A server without the command answers an error, which is logged.
+/// Sends the desktop's plugin languages and `languageServers` entries, with
+/// the programs granted to them, to the window's server: `Workspace`
+/// contributions take effect where the project is. A server without the
+/// command answers an error, which is logged.
 pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &Connection, _window: &str) {
     use ide_host::plugins::remote::{SYNC_COMMAND, SyncReport};
     let call = Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_COMMAND.into(),
-        args: serde_json::json!({ "languages": plugins.remote_languages_for(Some(&c.project_key())) }),
+        args: serde_json::json!({
+            "languages": plugins.remote_languages_for(Some(&c.project_key())),
+            "servers": plugins.remote_servers_for(Some(&c.project_key())),
+        }),
     };
     match c.peer.request::<_, SyncReport>("invoke", call, None).await {
         Ok(report) => {
@@ -1520,6 +1555,8 @@ pub struct RemoteSession {
     pub idle_policy: Option<RemoteIdlePolicy>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken_over: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_mismatch: Option<RemoteServerMismatch>,
 }
 
 /// The remote session of this window (a settings window: its parent's), if any.
@@ -1969,6 +2006,373 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
     Ok(())
 }
 
+/// How an active P2P host's `openidea-server` was updated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteUpgradeMethod {
+    /// Downloaded and verified directly from GitHub/CNB releases on the remote host.
+    Release,
+    /// Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream.
+    Upload,
+    /// Installed and restarted in the background through the host's linked SSH configuration.
+    Ssh,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteUpgradeResult {
+    pub version: String,
+    pub build: String,
+    pub method: RemoteUpgradeMethod,
+}
+
+const P2P_UPGRADE_CHUNK_BYTES: usize = 256 * 1024;
+const P2P_UPGRADE_RECONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+const DOGFOOD_MARKER_FILE: &str = ".dogfood-build-id";
+
+fn has_local_server_override(local_data_dir: &std::path::Path, version: &str, os: &str, arch: &str) -> bool {
+    if local_server_binary(os, arch).is_some() {
+        return true;
+    }
+    let cached = ide_tools::server::cached_path(local_data_dir, version, os, arch);
+    cached.is_file() && cached.parent().is_some_and(|dir| dir.join(DOGFOOD_MARKER_FILE).is_file())
+}
+
+fn is_missing_remote_command(e: &IdeError) -> bool {
+    e.message.contains("is not available remotely")
+}
+
+async fn open_iroh_upgrade_peer(c: &Connection) -> IdeResult<Peer> {
+    let quic =
+        c.iroh.as_ref().ok_or_else(|| IdeError::unavailable("P2P connection is not available for server upgrade"))?;
+    let (send, recv) = ide_pair::open_rpc_stream(quic)
+        .await
+        .map_err(|e| IdeError::unavailable(format!("cannot open upgrade stream to {}: {e}", c.host)))?;
+    let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+    let upgrade_client = format!("{}-upgrade", c.client_id);
+    if let Err(e) = peer
+        .request::<_, ServerInfo>(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": upgrade_client }),
+            None,
+        )
+        .await
+    {
+        peer.kill();
+        return Err(ide_host::rpc::error_from_reply(e));
+    }
+    Ok(peer)
+}
+
+async fn upgrade_over_p2p_release(state: &AppState, c: &Connection, app_version: &str) -> IdeResult<(String, String)> {
+    let source = server_release_source(state);
+    let peer = open_iroh_upgrade_peer(c).await?;
+    let call = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "host_upgrade_release".into(),
+        args: serde_json::json!({
+            "version": app_version,
+            "preferMirror": source.prefer_mirror,
+            "updaterPubkey": source.updater_pubkey,
+        }),
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(300), peer.request::<_, Value>("invoke", call, None))
+        .await
+        .map_err(|_| {
+            IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                format!("Timed out downloading openidea-server on {}", c.host),
+            )
+        })
+        .and_then(|r| r.map_err(ide_host::rpc::error_from_reply));
+    peer.kill();
+    let value = reply?;
+    let version = value.get("version").and_then(Value::as_str).unwrap_or(app_version).to_owned();
+    let build = value.get("build").and_then(Value::as_str).unwrap_or_default().to_owned();
+    Ok((version, build))
+}
+
+async fn upgrade_over_p2p_upload(
+    state: &AppState,
+    c: &Connection,
+    app_version: &str,
+    progress: Arc<Progress>,
+) -> IdeResult<(String, String)> {
+    use base64::Engine as _;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+
+    let (local_path, expected_build, release_hash) =
+        match local_server(state, app_version, &c.os, &c.server_arch, &[], progress.clone()).await? {
+            LocalServer::Binary { path, build, release_hash } => (path, build, release_hash),
+            LocalServer::Installed(_) => {
+                return Err(IdeError::unavailable(format!(
+                    "No local openidea-server {app_version} binary is available for {}-{}",
+                    c.os, c.server_arch
+                )));
+            }
+        };
+
+    let peer = open_iroh_upgrade_peer(c).await?;
+    let begin = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "host_upgrade_begin".into(),
+        args: serde_json::json!({
+            "version": app_version,
+            "expectedBuild": expected_build,
+            "compressed": true,
+        }),
+    };
+    let begin_reply = match peer.request::<_, Value>("invoke", begin, None).await {
+        Ok(v) => v,
+        Err(e) => {
+            peer.kill();
+            return Err(ide_host::rpc::error_from_reply(e));
+        }
+    };
+    let upload_id = begin_reply
+        .get("uploadId")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| IdeError::internal("remote host returned an invalid upload id"))?;
+
+    progress(RemoteStage::Uploading, Some(0.0));
+    let compressed = match tokio::task::spawn_blocking(move || -> IdeResult<Vec<u8>> {
+        if let Some(hash) = release_hash
+            && let Some(archive) = ide_tools::server::matching_archive(&local_path, hash)
+        {
+            return Ok(archive);
+        }
+        let raw = std::fs::read(&local_path)?;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&raw)?;
+        Ok(encoder.finish()?)
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))
+    .and_then(|r| r)
+    {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let cancel = Invoke {
+                window: SERVER_WINDOW.into(),
+                cmd: "host_upgrade_cancel".into(),
+                args: serde_json::json!({ "uploadId": upload_id }),
+            };
+            let _ = peer.request::<_, Value>("invoke", cancel, None).await;
+            peer.kill();
+            return Err(e);
+        }
+    };
+
+    let total = compressed.len().max(1);
+    let mut sent = 0usize;
+    for chunk in compressed.chunks(P2P_UPGRADE_CHUNK_BYTES) {
+        let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+        let call = Invoke {
+            window: SERVER_WINDOW.into(),
+            cmd: "host_upgrade_chunk".into(),
+            args: serde_json::json!({ "uploadId": upload_id, "data": data }),
+        };
+        if let Err(e) = peer.request::<_, Value>("invoke", call, None).await {
+            let cancel = Invoke {
+                window: SERVER_WINDOW.into(),
+                cmd: "host_upgrade_cancel".into(),
+                args: serde_json::json!({ "uploadId": upload_id }),
+            };
+            let _ = peer.request::<_, Value>("invoke", cancel, None).await;
+            peer.kill();
+            return Err(ide_host::rpc::error_from_reply(e));
+        }
+        sent += chunk.len();
+        progress(RemoteStage::Uploading, Some((sent as f64 / total as f64).min(1.0)));
+    }
+
+    progress(RemoteStage::Starting, None);
+    let apply = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "host_upgrade_apply".into(),
+        args: serde_json::json!({ "uploadId": upload_id }),
+    };
+    let apply_reply = tokio::time::timeout(Duration::from_secs(60), peer.request::<_, Value>("invoke", apply, None))
+        .await
+        .map_err(|_| {
+            IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                format!("Timed out applying openidea-server update on {}", c.host),
+            )
+        })
+        .and_then(|r| r.map_err(ide_host::rpc::error_from_reply));
+    peer.kill();
+    let value = apply_reply?;
+    let version = value.get("version").and_then(Value::as_str).unwrap_or(app_version).to_owned();
+    let build = value.get("build").and_then(Value::as_str).unwrap_or(&expected_build).to_owned();
+    Ok((version, build))
+}
+
+async fn upgrade_via_linked_ssh(
+    state: &AppState,
+    ssh_id: &str,
+    progress: Arc<Progress>,
+) -> IdeResult<(String, String)> {
+    let session = state.ssh.session(ssh_id).await?;
+    let bin = ensure_server(state, &session, progress.clone()).await?;
+    progress(RemoteStage::Starting, None);
+    let q = ide_ssh::shell::quote;
+    let command = format!("{} --attach ~ --replace </dev/null", q(&bin));
+    tokio::time::timeout(Duration::from_secs(45), session.exec(&command, None))
+        .await
+        .map_err(|_| {
+            IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                format!("Timed out restarting openidea-server on {}", session.label()),
+            )
+        })??
+        .into_stdout("restarting openidea-server")?;
+    let build = std::path::Path::new(&bin)
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    Ok((env!("CARGO_PKG_VERSION").to_owned(), build))
+}
+
+async fn wait_for_restarted_iroh_host(state: &AppState, host_id: &str, old_instance: Option<&str>) -> IdeResult<()> {
+    let deadline = tokio::time::Instant::now() + P2P_UPGRADE_RECONNECT_TIMEOUT;
+    let mut backoff = Duration::from_millis(250);
+    let mut last_error = None;
+    while tokio::time::Instant::now() < deadline {
+        state.iroh.evict(host_id).await;
+        match state.iroh.open_rpc(host_id).await {
+            Ok((_conn, _name, send, recv)) => {
+                let probe = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+                let ready = match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    probe.request::<_, ServerInfo>(
+                        "initialize",
+                        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": "upgrade-probe" }),
+                        None,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => match host_instance(&probe).await {
+                        Ok(instance) if old_instance != Some(instance.as_str()) => true,
+                        Ok(_) => false,
+                        Err(e) => {
+                            last_error = Some(e.message);
+                            false
+                        }
+                    },
+                    Ok(Err(e)) => {
+                        last_error = Some(ide_host::rpc::error_from_reply(e).message);
+                        false
+                    }
+                    Err(_) => false,
+                };
+                probe.kill();
+                if ready {
+                    return Ok(());
+                }
+            }
+            Err(e) => last_error = Some(e.message),
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(1));
+    }
+    Err(IdeError::new(
+        ide_core::error::ErrorKind::TimedOut,
+        format!(
+            "openidea-server restarted, but did not become reachable over P2P in time{}",
+            last_error.map(|e| format!(" ({e})")).unwrap_or_default()
+        ),
+    ))
+}
+
+/// Updates `openidea-server` on the active P2P (`iroh://`) remote host, restarts the daemon, and
+/// waits until the upgraded server is ready to accept a P2P reconnect.
+///
+/// Order of strategies:
+/// 1. Release builds without a local/dogfood override ask the host to download and verify the
+///    signed release binary directly (`host_upgrade_release`), falling back to QUIC upload if the
+///    host cannot reach GitHub/CNB.
+/// 2. Dogfood/local builds stream the desktop's staged binary over a dedicated QUIC bi-stream
+///    (`host_upgrade_begin`/`chunk`/`apply`).
+/// 3. Older servers that predate P2P self-upgrade fall back to the host's linked SSH config.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_upgrade_server(
+    window: Window,
+    state: State<'_, AppState>,
+    on_progress: Channel<RemoteProgress>,
+) -> IdeResult<RemoteUpgradeResult> {
+    let c = connection(&window, &state)?;
+    let RemoteTarget::Iroh { host: host_id } = c.target.clone() else {
+        return Err(IdeError::invalid("P2P server upgrade is only available for P2P (iroh) remote windows."));
+    };
+    if c.stopping.swap(true, Ordering::AcqRel) {
+        return Err(IdeError::unavailable("The remote backend is already stopping or updating."));
+    }
+    let progress: Arc<Progress> = Arc::new(move |stage, fraction| {
+        let _ = on_progress.send(RemoteProgress { stage, fraction });
+    });
+    let app_version = env!("CARGO_PKG_VERSION");
+    let old_instance = host_instance(&c.peer).await.ok();
+    let local_override = has_local_server_override(&state.local_data_dir, app_version, &c.os, &c.server_arch);
+
+    let outcome: IdeResult<(String, String, RemoteUpgradeMethod)> = async {
+        let mut predates_p2p = false;
+        if !local_override {
+            progress(RemoteStage::Downloading, None);
+            match upgrade_over_p2p_release(&state, &c, app_version).await {
+                Ok((version, build)) => return Ok((version, build, RemoteUpgradeMethod::Release)),
+                Err(e) if is_missing_remote_command(&e) => predates_p2p = true,
+                Err(e) => {
+                    tracing::warn!(host = %c.host, error = %e.message, "host-side release download failed; falling back to P2P binary upload");
+                }
+            }
+        }
+        if !predates_p2p {
+            match upgrade_over_p2p_upload(&state, &c, app_version, progress.clone()).await {
+                Ok((version, build)) => return Ok((version, build, RemoteUpgradeMethod::Upload)),
+                Err(e) if is_missing_remote_command(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Older remote daemon predating `host_upgrade_*`: use linked SSH if configured.
+        let linked_ssh = state.iroh.hosts().into_iter().find(|h| h.id == host_id).and_then(|h| h.ssh_config);
+        let Some(ssh_id) = linked_ssh else {
+            return Err(IdeError::unavailable(format!(
+                "openidea-server on {} predates P2P self-upgrade. Update openidea-server on {} once (or link an SSH \
+                 configuration in Remote Development Settings) to enable one-click P2P upgrades.",
+                c.host, c.host
+            )));
+        };
+        let (version, build) = upgrade_via_linked_ssh(&state, &ssh_id, progress.clone()).await?;
+        Ok((version, build, RemoteUpgradeMethod::Ssh))
+    }
+    .await;
+
+    let (version, build, method) = match outcome {
+        Ok(res) => res,
+        Err(e) => {
+            c.stopping.store(false, Ordering::Release);
+            return Err(e);
+        }
+    };
+
+    progress(RemoteStage::Starting, None);
+    c.peer.kill();
+    if !matches!(method, RemoteUpgradeMethod::Ssh) {
+        // Give the old daemon a moment to finish its reply flush and begin exec replacement.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    wait_for_restarted_iroh_host(&state, &host_id, old_instance.as_deref()).await?;
+    Ok(RemoteUpgradeResult { version, build, method })
+}
+
 /// Runs a command on the window's remote server; `args` and the result are JSON
 /// text. Streaming arguments are `{ "$channel": id }`; their values arrive on
 /// `on_channel` tagged with the id.
@@ -2025,7 +2429,7 @@ pub async fn remote_invoke(
             // The console can use the old command. This rejection happens before execution.
             e
         } else {
-            lost_connection_error(older_server_error(e, &c.server_version, &c.host), &c)
+            lost_connection_error(older_server_error(e, &c.target, &c.server_version, &c.host), &c)
         }
     })?;
     if web_url && let Some(url) = result.as_str() {
@@ -2109,11 +2513,73 @@ pub async fn remote_download_local(
     result
 }
 
-/// A command the server does not know, from a server of another version than this app: says so,
-/// instead of the bare JSON-RPC error.
-fn older_server_error(e: IdeError, server_version: &str, host: &str) -> IdeError {
+/// Compares a P2P server's reported version and binary build hash against this desktop build
+/// (checking any locally staged or cached `openidea-server` without downloading over the network).
+fn detect_iroh_server_mismatch(
+    local_data_dir: &std::path::Path,
+    info: &ide_host::rpc::ServerInfo,
+) -> Option<RemoteServerMismatch> {
+    let app_version = env!("CARGO_PKG_VERSION");
+    let local_bin = local_server_binary(&info.os, &info.arch).or_else(|| {
+        let cached = ide_tools::server::cached_path(local_data_dir, app_version, &info.os, &info.arch);
+        cached.is_file().then_some(cached)
+    });
+    let expected_build = local_bin.and_then(|p| binary_hash(&p).ok()).map(|h| h.to_hex()[..16].to_owned());
+    compare_iroh_server_build(info, app_version, expected_build)
+}
+
+fn compare_iroh_server_build(
+    info: &ide_host::rpc::ServerInfo,
+    app_version: &str,
+    expected_build: Option<String>,
+) -> Option<RemoteServerMismatch> {
+    if info.version != app_version {
+        return Some(RemoteServerMismatch {
+            server_version: info.version.clone(),
+            app_version: app_version.to_owned(),
+            server_build: info.build.clone(),
+            expected_build,
+        });
+    }
+    // Servers predating `ServerInfo.build` never send a build hash; same-version servers whose
+    // hash differs from a locally staged/cached binary (e.g. dogfood builds) also mismatch.
+    let build_mismatch = match (&info.build, &expected_build) {
+        (None, _) => true,
+        (Some(server), Some(expected)) => server != expected,
+        (Some(_), None) => false,
+    };
+    build_mismatch.then(|| RemoteServerMismatch {
+        server_version: info.version.clone(),
+        app_version: app_version.to_owned(),
+        server_build: info.build.clone(),
+        expected_build,
+    })
+}
+
+/// A command the server does not know, from a server of another version or build than this app:
+/// says so instead of the bare JSON-RPC error.
+fn older_server_error(e: IdeError, target: &RemoteTarget, server_version: &str, host: &str) -> IdeError {
     let app = env!("CARGO_PKG_VERSION");
-    if server_version == app || !e.message.contains("is not available remotely") {
+    if !e.message.contains("is not available remotely") {
+        return e;
+    }
+    if matches!(target, RemoteTarget::Iroh { .. }) {
+        let message = if server_version != app {
+            format!(
+                "openidea-server {server_version} on {host} does not match OpenIDEA {app}: {}. Update \
+                 openidea-server on {host} or reconnect over SSH to update it.",
+                e.message
+            )
+        } else {
+            format!(
+                "openidea-server on {host} is an older build than this OpenIDEA app: {}. Update openidea-server on \
+                 {host} or reconnect over SSH to update it.",
+                e.message
+            )
+        };
+        return IdeError::unavailable(message);
+    }
+    if server_version == app {
         return e;
     }
     IdeError::unavailable(format!(
@@ -2214,8 +2680,10 @@ mod tests {
 
     #[test]
     fn a_command_missing_on_a_server_of_another_version_says_which_versions() {
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
         let missing = || IdeError::unavailable("-32601: command web_url is not available remotely");
-        let e = older_server_error(missing(), "0.1.32", "box");
+        let e = older_server_error(missing(), &ssh, "0.1.32", "box");
         assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
         assert!(
             e.message.starts_with(&format!(
@@ -2226,10 +2694,59 @@ mod tests {
             e.message
         );
         assert!(e.message.contains("command web_url is not available remotely"), "{}", e.message);
-        // The same version, or another error: unchanged.
-        assert_eq!(older_server_error(missing(), env!("CARGO_PKG_VERSION"), "box").message, missing().message);
-        let other = older_server_error(IdeError::unavailable("No such file"), "0.1.32", "box");
+        // The same version over SSH, or another error: unchanged.
+        assert_eq!(older_server_error(missing(), &ssh, env!("CARGO_PKG_VERSION"), "box").message, missing().message);
+        let other = older_server_error(IdeError::unavailable("No such file"), &ssh, "0.1.32", "box");
         assert_eq!(other.message, "No such file");
+
+        // Over P2P, both cross-version and same-version missing commands explain how to update instead of SSH reopen.
+        let p2p_ver = older_server_error(missing(), &iroh, "0.1.32", "box");
+        assert!(p2p_ver.message.contains("does not match OpenIDEA"), "{}", p2p_ver.message);
+        assert!(p2p_ver.message.contains("reconnect over SSH"), "{}", p2p_ver.message);
+        assert!(!p2p_ver.message.contains("Reopen the remote project"), "{}", p2p_ver.message);
+
+        let p2p_same = older_server_error(missing(), &iroh, env!("CARGO_PKG_VERSION"), "box");
+        assert!(p2p_same.message.contains("is an older build"), "{}", p2p_same.message);
+        assert!(p2p_same.message.contains("command web_url is not available remotely"), "{}", p2p_same.message);
+    }
+
+    #[test]
+    fn p2p_server_mismatch_detects_version_missing_build_and_dogfood_hash_differences() {
+        let info = |version: &str, build: Option<&str>| ide_host::rpc::ServerInfo {
+            version: version.into(),
+            protocol: ide_host::rpc::PROTOCOL_VERSION,
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            home: "/home/me".into(),
+            build: build.map(str::to_owned),
+            idle_policy: None,
+        };
+        // Version mismatch always flags.
+        let m = compare_iroh_server_build(&info("0.1.59", Some("aaaa1111bbbb2222")), "0.1.60", None).unwrap();
+        assert_eq!(m.server_version, "0.1.59");
+        assert_eq!(m.app_version, "0.1.60");
+        // Older server without `build` flags even with same version and no local binary.
+        assert!(compare_iroh_server_build(&info("0.1.60", None), "0.1.60", None).is_some());
+        // Same version with a build hash and no locally staged binary: no false positive.
+        assert!(compare_iroh_server_build(&info("0.1.60", Some("aaaa1111bbbb2222")), "0.1.60", None).is_none());
+        // Same version with a different local dogfood binary hash: flags mismatch.
+        let m = compare_iroh_server_build(
+            &info("0.1.60", Some("aaaa1111bbbb2222")),
+            "0.1.60",
+            Some("cccc3333dddd4444".into()),
+        )
+        .unwrap();
+        assert_eq!(m.server_build.as_deref(), Some("aaaa1111bbbb2222"));
+        assert_eq!(m.expected_build.as_deref(), Some("cccc3333dddd4444"));
+        // Matching version and build hash: clean.
+        assert!(
+            compare_iroh_server_build(
+                &info("0.1.60", Some("cccc3333dddd4444")),
+                "0.1.60",
+                Some("cccc3333dddd4444".into()),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -2329,7 +2846,9 @@ mod tests {
             display_name: "app".into(),
             host: "host".into(),
             os: "linux".into(),
+            server_arch: "x86_64".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
+            server_mismatch: None,
             commands: Vec::new(),
             channels: Arc::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
@@ -2437,6 +2956,17 @@ mod tests {
     }
 
     #[test]
+    fn dogfood_marker_switches_p2p_upgrade_to_local_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = ide_tools::server::cached_path(dir.path(), "0.1.60", "linux", "aarch64");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"release").unwrap();
+        assert!(!has_local_server_override(dir.path(), "0.1.60", "linux", "aarch64"));
+        std::fs::write(bin.parent().unwrap().join(DOGFOOD_MARKER_FILE), b"0123456789abcdef\n").unwrap();
+        assert!(has_local_server_override(dir.path(), "0.1.60", "linux", "aarch64"));
+    }
+
+    #[test]
     fn a_dev_container_target_is_its_local_folder_and_configuration() {
         let target = RemoteTarget::DevContainer { folder: "/Users/me/app".into(), config: String::new() };
         let json = serde_json::to_value(&target).unwrap();
@@ -2464,4 +2994,5 @@ ide_command::desktop_domain!(
     remote_trust_remove_location,
     remote_trust_set,
     remote_trust_status,
+    remote_upgrade_server,
 );

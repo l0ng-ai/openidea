@@ -1010,6 +1010,7 @@ export class TerminalSession {
     try {
       const t = workflowSettings().terminal;
       const [shellPath, ...shellArgs] = parseShellCommand(t.shellPath, hostOs() === "windows");
+      const interactive = !custom || !!custom.shell;
       const shell = custom ? custom.program : shellPath;
       const args = custom ? custom.args : shellArgs;
       const cwd = await resolveStartCwd(this.opts.cwd, this.opts.fallbackRoot);
@@ -1025,7 +1026,8 @@ export class TerminalSession {
                 env: custom?.onExit ? { ...custom.env } : { ...t.env, ...custom?.env },
                 cols,
                 rows,
-                shellIntegration: (!custom || !!custom.shell) && t.shellIntegration,
+                shellIntegration: interactive && t.shellIntegration,
+                useProjectSdks: interactive && t.useProjectSdks,
               },
               channel,
             ),

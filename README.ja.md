@@ -88,7 +88,7 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 
 - WeChat グループ — スキャンして参加：
 
-  <img src=".github/assets/wechat-group-7.png" alt="WeChat グループ QR コード" width="200">
+  <img src=".github/assets/wechat-group-8.png" alt="WeChat グループ QR コード" width="200">
 
 - コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
 

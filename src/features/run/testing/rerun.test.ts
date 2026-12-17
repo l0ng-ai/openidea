@@ -174,6 +174,13 @@ describe("rerunFailedConfig", () => {
     expect(c.args).toEqual(["-q", "tests/test_x.py::TestC::test_y[1]", "tests/test_z.py::test_a"]);
   });
 
+  it("pytest: rerunning a case replaces suite paths without dropping option values", async () => {
+    const options = ["--ignore", "tests", "--log-file", "out.py", "--rootdir=tests", "-v"];
+    const base = cfg("pytest", "python", ["-m", "pytest", "integration", ...options, "test_old.py::test_old"]);
+    const c = await rerunFailedConfig(base, [["test_new.py", "test_new", "[two]"]]);
+    expect(c?.args).toEqual(["-m", "pytest", ...options, "test_new.py::test_new[two]"]);
+  });
+
   it("pytest: a parametrized test reruns all of its cases, a case only itself", async () => {
     const c = (await rerunFailedConfig(cfg("pytest", "pytest", []), [
       ["tests/test_x.py", "test_div"],
