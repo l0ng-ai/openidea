@@ -125,13 +125,17 @@ const WITH_VALUE: &[&str] = &[
     "--enable-native-access",
 ];
 
+fn ends_vm_options(arg: &str) -> bool {
+    matches!(arg, "-jar" | "-m" | "--module") || arg.starts_with("--module=") || !arg.starts_with(['-', '@'])
+}
+
 /// Indices of the `-cp` and `--module-path` values among the VM options (before the main class).
 fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     let (mut cp, mut mp) = (None, None);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || !a.starts_with(['-', '@']) {
+        if ends_vm_options(a) {
             break;
         }
         if WITH_VALUE.contains(&a) {
@@ -156,7 +160,7 @@ pub fn vm_options_end(args: &[String]) -> usize {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || a.starts_with("--module=") || !a.starts_with(['-', '@']) {
+        if ends_vm_options(a) {
             return i;
         }
         i += if WITH_VALUE.contains(&a) { 2 } else { 1 };
@@ -474,6 +478,20 @@ mod tests {
         // An argument file is one of the VM options (#8815).
         let a = strings(&[r"@C:\opts.vmoptions", "-cp", "x.jar", "Main"]);
         assert_eq!(path_options(&a), (Some(2), None));
+    }
+
+    #[test]
+    fn shortening_preserves_program_arguments_after_inline_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = strings(&["-cp", "extras", "--module-path", "mods"]);
+        let main = strings(&["--module=demo/hello.Main", "-cp", "user.txt", "--module-path", "user-libs"]);
+        args.extend_from_slice(&main);
+        for method in [Shortening::JarManifest, Shortening::ArgFile] {
+            let launch =
+                shorten_as(Path::new("java"), &args, dir.path(), false, dir.path(), Some(method)).unwrap().unwrap();
+            assert!(launch.args.ends_with(&main), "{:?}", launch.args);
+        }
+        assert_eq!(path_options(&main), (None, None));
     }
 
     #[test]
