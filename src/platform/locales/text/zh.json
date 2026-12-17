@@ -14508,5 +14508,17 @@
   "No runs yet": "暂无运行",
   "1 run": "1 次运行",
   "{runCountDisplay} runs": "{runCountDisplay} 次运行",
-  "Resize inspector": "调整检查器宽度"
+  "Resize inspector": "调整检查器宽度",
+  "Couldn't load the plan": "无法加载计划",
+  "Execute in goal mode": "以目标模式执行此计划",
+  "Execute the plan": "按计划执行",
+  "Follow the current plan to complete the task.": "按照当前计划执行任务。",
+  "Implement this plan?": "实施此计划？",
+  "Loading plan…": "正在加载计划…",
+  "Open Plan": "打开计划",
+  "Send plan changes": "发送计划调整",
+  "Tell the agent how the plan should change…": "告诉智能体计划需要如何调整…",
+  "This plan has no content yet.": "此计划暂无内容。",
+  "Turn off plan mode": "关闭计划模式",
+  "Work toward the goal, keep going, and adjust the next steps based on results.": "以完成目标为导向，持续执行，并根据结果调整后续步骤。"
 }

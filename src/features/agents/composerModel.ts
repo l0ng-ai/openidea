@@ -33,6 +33,8 @@ export interface ComposerDraft {
   images: AgentImage[];
   /** The highest label allocated in this draft, including images removed since. */
   imageSequence?: number;
+  /** Plan mode for agents without a native one: the sent prompt asks for a plan first. */
+  planMode?: boolean;
 }
 
 export const emptyDraft = (): ComposerDraft => ({
@@ -613,6 +615,10 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
+/** Instructions prepended to messages for agents that have no native plan mode. */
+export const PLAN_MODE_PROMPT =
+  "You are in plan mode. Do not modify files or run commands that change the workspace. Reply with an actionable plan covering goals and non-goals, relevant files or modules, implementation steps, risks and dependencies, and tests or verification. Wait for my approval before implementing.";
+
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();
@@ -621,9 +627,10 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     seen.add(f.path);
     return true;
   });
+  const text = draft.text.trim();
   return {
     ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
-    text: draft.text.trim(),
+    text: draft.planMode ? [PLAN_MODE_PROMPT, text].filter(Boolean).join("\n\n") : text,
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
   };
@@ -804,6 +811,27 @@ export function nextValue(option: AgentConfigOption, current = option.current): 
   if (!option.values.length) return null;
   const i = option.values.findIndex((v) => v.value === current);
   return option.values[(i + 1) % option.values.length]!.value;
+}
+
+/** The agent's Plan mode option and value, when its config offers one. */
+export function planModeChoice(config: readonly AgentConfigOption[]) {
+  for (const option of config) {
+    if (option.category !== "mode" && option.category !== "collaboration_mode") continue;
+    const value = option.values.find((v) => modeIcon(v.value) === "todo");
+    if (value) return { option, value: value.value };
+  }
+  return null;
+}
+
+/** A non-plan mode to return to when leaving plan mode. */
+export function planOffMode(option: AgentConfigOption): string | null {
+  const usable = (value: string | null | undefined): value is string =>
+    !!value && modeIcon(value) !== "todo" && option.values.some((v) => v.value === value);
+  if (usable(option.defaultValue)) return option.defaultValue;
+  const named = option.values.find(
+    (v) => modeIcon(v.value) !== "todo" && ["default", "ask", "acceptEdits"].includes(v.value),
+  );
+  return named?.value ?? option.values.find((v) => modeIcon(v.value) !== "todo")?.value ?? null;
 }
 
 /** A pending API retry: "3/10" (or "3" when the agent gives no limit) and the seconds left. */

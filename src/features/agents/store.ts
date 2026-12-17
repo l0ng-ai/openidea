@@ -62,6 +62,8 @@ import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
   CHANGES_KIND,
+  PLAN_KIND,
+  planKey,
   USAGE_KIND,
   usageKey,
   COMPARE_KIND,
@@ -422,7 +424,7 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
       return queuedEdit ? { queuedEdits } : s;
     }
     const composers = new Map(s.composers);
-    composers.set(key, queuedEdit?.stashed ?? emptyDraft());
+    composers.set(key, queuedEdit?.stashed ?? { ...emptyDraft(), ...(submitted.planMode && { planMode: true }) });
     saveComposerDraftsImmediate(composers);
     return { composers, queuedEdits };
   });
@@ -807,6 +809,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
     if (
       (t.input.kind === SESSION_KIND ||
         t.input.kind === CHANGES_KIND ||
+        t.input.kind === PLAN_KIND ||
         t.input.kind === USAGE_KIND ||
         t.input.kind === SWARM_KIND) &&
       task &&
@@ -983,7 +986,7 @@ function closeTaskTabs(taskId: string) {
   if (!close) return;
   const tabs = editors.openTabs?.();
   let pending = Promise.resolve(close(sessionKey(taskId)));
-  for (const key of [changesKey(taskId), usageKey(taskId)]) {
+  for (const key of [changesKey(taskId), planKey(taskId), usageKey(taskId)]) {
     if (tabs?.some((t) => t.input.key === key)) pending = pending.then(() => close(key));
   }
 }
@@ -993,7 +996,12 @@ function isTaskOpenInUi(taskId: string): boolean {
   if (s.docked === taskId) return true;
   const batchId = s.tasks.get(taskId)?.batch?.id ?? null;
   return (editorService().openTabs?.() ?? []).some((t) => {
-    if (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === USAGE_KIND) {
+    if (
+      t.input.kind === SESSION_KIND ||
+      t.input.kind === CHANGES_KIND ||
+      t.input.kind === PLAN_KIND ||
+      t.input.kind === USAGE_KIND
+    ) {
       return (t.input.data as { task?: string } | undefined)?.task === taskId;
     }
     if (batchId && t.input.kind === COMPARE_KIND) {
@@ -1782,6 +1790,7 @@ export async function startTask(
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
+    if (composer.planMode) updateComposer(task.id, { planMode: true });
     clearSubmittedComposer(HOME, composer, started);
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) openTask(task.id);

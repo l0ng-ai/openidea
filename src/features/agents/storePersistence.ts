@@ -114,6 +114,7 @@ interface SavedComposerDraft {
   targetConfig?: AgentConfigChoice[];
   text: string;
   files: FileRef[];
+  planMode?: boolean;
 }
 
 /** Loads persisted text/file drafts from localStorage (images are omitted to respect storage quota). */
@@ -132,6 +133,7 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
       text: entry.text,
       files,
       images: [],
+      ...(entry.planMode === true && { planMode: true }),
       ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
       ...(Array.isArray(entry.targetConfig) && {
         targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
@@ -159,7 +161,13 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     }
     entries.push([
       key,
-      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+      {
+        text: draft.text,
+        files: draft.files,
+        ...(draft.planMode && { planMode: true }),
+        targetProvider: draft.targetProvider,
+        targetConfig: draft.targetConfig,
+      },
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);

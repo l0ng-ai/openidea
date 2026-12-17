@@ -7700,5 +7700,18 @@
   "1 run": "1 run",
   "{runCountDisplay} runs": "{runCountDisplay} runs",
   "Resize inspector": "Resize inspector",
-  "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server."
+  "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.",
+  "Couldn't load the plan": "Couldn't load the plan",
+  "Execute in goal mode": "Execute in goal mode",
+  "Execute the plan": "Execute the plan",
+  "Follow the current plan to complete the task.": "Follow the current plan to complete the task.",
+  "Implement this plan?": "Implement this plan?",
+  "Loading plan…": "Loading plan…",
+  "Open File": "Open File",
+  "Open Plan": "Open Plan",
+  "Send plan changes": "Send plan changes",
+  "Tell the agent how the plan should change…": "Tell the agent how the plan should change…",
+  "This plan has no content yet.": "This plan has no content yet.",
+  "Turn off plan mode": "Turn off plan mode",
+  "Work toward the goal, keep going, and adjust the next steps based on results.": "Work toward the goal, keep going, and adjust the next steps based on results."
 }

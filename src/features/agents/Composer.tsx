@@ -98,8 +98,11 @@ import {
   imageFromDataUrl,
   matchCommands,
   mentionOf,
+  modeIcon,
   modeOption,
   nextValue,
+  planModeChoice,
+  planOffMode,
   recall,
   toPrompt,
   type Completion,
@@ -1758,6 +1761,28 @@ export function Composer(props: ComposerProps) {
         ? "Select an available model to optimize the prompt"
         : "Optimize Prompt requires an agent with a read-only mode"
       : null;
+  const planChoice = planModeChoice(props.config);
+  const nativePlan = !!(planChoice && props.onConfig);
+  const planActive = nativePlan ? planChoice.option.current === planChoice.value : !!draft?.planMode;
+  const previousPlanModes = useRef(new Map<string, string>());
+  const setPlanMode = (on: boolean) => {
+    if (nativePlan && planChoice) {
+      const { option, value } = planChoice;
+      if (on) {
+        if (option.current && modeIcon(option.current) !== "todo")
+          previousPlanModes.current.set(option.id, option.current);
+        props.onConfig!(option.id, value);
+        return;
+      }
+      const previous = previousPlanModes.current.get(option.id);
+      const usable = (v: string | null | undefined): v is string =>
+        !!v && modeIcon(v) !== "todo" && option.values.some((o) => o.value === v);
+      const next = usable(previous) ? previous : planOffMode(option);
+      if (next) props.onConfig!(option.id, next);
+      return;
+    }
+    updateComposer(id, { planMode: on });
+  };
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
@@ -2103,6 +2128,21 @@ export function Composer(props: ComposerProps) {
               onClick={() => viewRef.current?.focus()}
             />
           )}
+          {planActive && (
+            <button
+              type="button"
+              className={clsx(styles.chip, styles.chipActive)}
+              title={tx("Turn off plan mode")}
+              aria-label={tx("Turn off plan mode")}
+              aria-pressed
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPlanMode(false)}
+            >
+              <Icon name="plan" size={14} />
+              <span className={styles.chipValue}>{tx("Plan")}</span>
+              <Icon name="close" size={12} />
+            </button>
+          )}
           <Menu
             open={addOpen}
             anchor={addAnchor}
@@ -2111,6 +2151,14 @@ export function Composer(props: ComposerProps) {
             items={[
               { id: "reference", label: "Reference a File (@)", icon: "paperclip", run: insertMention },
               { id: "image", label: "Attach Image…", icon: "image", run: () => imageInput.current?.click() },
+              {
+                id: "plan",
+                label: "Plan",
+                icon: "plan",
+                checked: planActive,
+                disabled: !!planChoice && !props.onConfig,
+                run: () => setPlanMode(!planActive),
+              },
               ...(!props.hideStash
                 ? [
                     {
