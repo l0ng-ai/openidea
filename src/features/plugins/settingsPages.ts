@@ -1,7 +1,7 @@
 /**
  * Settings › Plugins for the standalone Settings window: registers the Plugins
- * page, projects plugin commands/keymaps/settings/themes, and follows plugin
- * updates without pulling in CodeMirror editor extensions.
+ * page, projects plugin commands/keymaps/settings/themes/snippets/templates,
+ * and follows plugin updates without pulling in CodeMirror editor extensions.
  */
 import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
@@ -17,6 +17,7 @@ import { defineUiPoint } from "./projection";
 import { refreshRunTargets, startRunTargets } from "./runTargets";
 import { projectSettings, type SettingsDecl } from "./settings";
 import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
+import { defineTemplateUiPoints } from "./templatePoints";
 import { providePluginThemePreviews, syncPluginProjection, trackPluginTheme } from "./themeRuntime";
 
 export function registerPluginsPage(): () => void {
@@ -59,13 +60,12 @@ const VIEW_ONLY_POINTS: ReadonlyArray<[string, string]> = [
   ["markerIcons", "Marker Icons"],
   ["fileIcons", "File Icons"],
   ["commitChecks", "Commit Checks"],
-  ["snippets", "Snippets"],
-  ["fileTemplates", "File Templates"],
 ];
 
 function defineSettingsUiPoints(): () => void {
   const disposers = [
     defineCoreUiPoints(),
+    defineTemplateUiPoints(),
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
