@@ -1123,7 +1123,8 @@ exit(1);
             assert!(err.message.contains("WSL needs Windows"), "{}", err.message);
         }
 
-        // An invalid WSL target surfaces a clean error in plan() instead of falling back to host PHP.
+        // On Windows an invalid WSL target surfaces a clean error in plan() instead of falling back
+        // to host PHP; elsewhere a WSL target does not apply and PHPStan runs here.
         let config_dir = root.join("config");
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(root.join(".openidea")).unwrap();
@@ -1137,11 +1138,12 @@ exit(1);
         let (checks, unchecked) = plan(&root, &config_dir, &data_dir, &store, BTreeSet::from([file]));
         assert!(unchecked.is_empty());
         assert_eq!(checks.len(), 1);
-        let err = checks[0].run.as_ref().err().unwrap();
         if cfg!(windows) {
+            let err = checks[0].run.as_ref().err().unwrap();
             assert!(err.contains("no WSL distribution"), "{err}");
         } else {
-            assert!(err.contains("WSL needs Windows"), "{err}");
+            let run = checks[0].run.as_ref().unwrap();
+            assert!(run.target.is_none(), "PHPStan runs here, not in WSL");
         }
     }
 }

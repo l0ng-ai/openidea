@@ -200,7 +200,8 @@ fn compose_service_of(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeRe
 }
 
 /// The Docker, Compose or WSL run target PHP runs in: **Run in target** of Settings › PHP, else
-/// the project's default target.
+/// the project's default target. A WSL target counts on Windows only: elsewhere, such as for a
+/// teammate sharing the project's settings, PHP runs here as it would without one.
 pub(crate) fn php_target(settings: &ide_core::settings::Settings) -> Option<RunTarget> {
     let id = match settings.languages.php.run_target.trim() {
         "local" => return None,
@@ -208,7 +209,12 @@ pub(crate) fn php_target(settings: &ide_core::settings::Settings) -> Option<RunT
         id => id,
     };
     let supported = |t: &&RunTarget| {
-        t.id == id && matches!(t.kind, RunTargetKind::Docker | RunTargetKind::Compose | RunTargetKind::Wsl)
+        t.id == id
+            && match t.kind {
+                RunTargetKind::Docker | RunTargetKind::Compose => true,
+                RunTargetKind::Wsl => cfg!(windows),
+                RunTargetKind::Ssh => false,
+            }
     };
     settings.run_targets.iter().find(supported).cloned()
 }
@@ -543,10 +549,14 @@ mod tests {
             ..Default::default()
         };
 
-        for id in ["docker", "compose", "wsl"] {
+        for id in ["docker", "compose"] {
             s.languages.php.run_target = id.into();
             assert_eq!(php_target(&s).map(|t| t.id), Some(id.to_owned()));
         }
+        // WSL only exists on Windows; elsewhere PHP runs here.
+        let wsl = cfg!(windows).then(|| "wsl".to_owned());
+        s.languages.php.run_target = "wsl".into();
+        assert_eq!(php_target(&s).map(|t| t.id), wsl);
 
         s.languages.php.run_target = "ssh".into();
         assert_eq!(php_target(&s), None);
@@ -556,7 +566,9 @@ mod tests {
         // Empty falls back to the project's default target; "local" overrides it.
         s.languages.php.run_target = String::new();
         s.run.default_target = "wsl".into();
-        assert_eq!(php_target(&s).map(|t| t.id), Some("wsl".to_owned()));
+        assert_eq!(php_target(&s).map(|t| t.id), wsl);
+        s.run.default_target = "docker".into();
+        assert_eq!(php_target(&s).map(|t| t.id), Some("docker".to_owned()));
 
         s.languages.php.run_target = "local".into();
         assert_eq!(php_target(&s), None);
