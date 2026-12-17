@@ -60,6 +60,8 @@ import { hasEmmet, loadEmmet } from "./emmet/model";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
+import { isTauri } from "@/platform/ipc";
+import { knownUser, loadUserName } from "./userName";
 
 export interface TemplateDocInfo {
   path: string;
@@ -101,11 +103,6 @@ const EXTRA_COMPLETION_KEY = "openideaCompletion";
  */
 export const EXCLUSIVE_COMPLETION_KEY = "openideaExclusiveCompletion";
 
-function userName(): string {
-  const root = useProject.getState().project?.root ?? "";
-  return /^\/(?:Users|home)\/([^/]+)/.exec(root)?.[1] ?? /^[A-Za-z]:\\Users\\([^\\]+)/.exec(root)?.[1] ?? "";
-}
-
 async function readClipboard(): Promise<string> {
   try {
     return await readClipboardPlainText();
@@ -138,6 +135,7 @@ function expansionAt(
   t: Pick<LiveTemplate, "body" | "variables">,
   from: number,
   clipboard: string,
+  user: string,
   opts: ExpandOptions,
 ) {
   const { path, language } = state.facet(templateDoc);
@@ -148,7 +146,7 @@ function expansionAt(
       path,
       language,
       clipboard,
-      user: userName(),
+      user,
       expression: opts.expression,
     }),
     selection: opts.selection,
@@ -164,15 +162,21 @@ async function expandAtSites(
   opts: ExpandOptions = {},
 ): Promise<void> {
   const state = view.state;
-  const clipboard = needsClipboard(t) ? await readClipboard() : "";
+  let clipboard = "";
+  let user = knownUser();
+  if (needsClipboard(t) || user === null) {
+    const [clip, name] = await Promise.all([needsClipboard(t) ? readClipboard() : "", user ?? loadUserName()]);
+    clipboard = clip;
+    user = name;
+  }
   if (view.state.doc !== state.doc || !view.state.selection.eq(state.selection) || view.state.readOnly) return;
-  let expansions = sites.map(({ from }) => expansionAt(state, t, from, clipboard, opts));
+  let expansions = sites.map(({ from }) => expansionAt(state, t, from, clipboard, user, opts));
   if (sites.length > 1) {
     // A variable stays editable everywhere if any caret needs it as a tab stop.
     const editable = new Set(expansions.flatMap((e) => e.fields));
     if (expansions.some((e) => e.fields.length !== editable.size)) {
       const variables = t.variables?.map((v) => (editable.has(v.name) ? { ...v, skipIfDefined: false } : v));
-      expansions = sites.map(({ from }) => expansionAt(state, { ...t, variables }, from, clipboard, opts));
+      expansions = sites.map(({ from }) => expansionAt(state, { ...t, variables }, from, clipboard, user, opts));
     }
   }
   const exp = expansions[0]!;
@@ -700,6 +704,7 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
 export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language)) void loadEmmet().catch(() => {});
+  if (isTauri()) void loadUserName();
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
     fieldCompletion,

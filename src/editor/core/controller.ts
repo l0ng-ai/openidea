@@ -7,7 +7,7 @@ import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { isSameOrInside } from "@/platform/paths";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -139,7 +139,9 @@ import {
 } from "./splitSizes";
 import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
-export const fileKey = (path: string) => `file:${path}`;
+// A native Windows spelling of the same file must not mint a second tab: the UI's canonical
+// paths are `/`-separated, so use that form for tab identity as well.
+export const fileKey = (path: string) => `file:${ipcPath(path)}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
 
 /** `data` of a `virtual` editor input: what the tab and its notice show. */

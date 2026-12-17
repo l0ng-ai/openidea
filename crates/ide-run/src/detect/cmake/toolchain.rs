@@ -74,15 +74,22 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
             if value.is_empty() { profile.cmake_args.get(index + 1).map_or("", String::as_str) } else { value }
         })
     });
-    // CMake might choose Visual Studio or NMake on Windows, so name the MinGW generator
-    // when the profile leaves that choice to the IDE.
-    if toolchain.kind == ToolchainKind::MinGw
+    // CMake might choose Visual Studio or NMake on Windows, so name the toolchain's generator
+    // when the profile leaves that choice to the IDE. With a Visual Studio toolchain CMake would
+    // pick the Visual Studio generator, which writes no compile_commands.json for code insight;
+    // vcvarsall puts nmake (and Visual Studio's Ninja) on PATH.
+    if matches!(toolchain.kind, ToolchainKind::MinGw | ToolchainKind::VisualStudio)
         && profile.preset.is_none()
         && profile.generator.trim().is_empty()
         && explicit_generator.is_none()
     {
         let ninja = tools.build_tool.as_deref().is_some_and(is_ninja);
-        profile.generator = if ninja { "Ninja" } else { "MinGW Makefiles" }.into();
+        profile.generator = match (ninja, toolchain.kind == ToolchainKind::MinGw) {
+            (true, _) => "Ninja",
+            (false, true) => "MinGW Makefiles",
+            (false, false) => "NMake Makefiles",
+        }
+        .into();
     }
     let generator = explicit_generator.unwrap_or(&profile.generator);
     let preset = profile.preset.as_ref();
@@ -219,6 +226,30 @@ mod tests {
         assert_eq!(std::env::split_paths(&profile.env["PATH"]).next(), Some(bin.clone()));
         assert_eq!(profile.debugger, Some(bin.join(exe("gdb"))));
         assert!(profile.cmake_program.is_none());
+    }
+
+    #[test]
+    fn visual_studio_names_a_generator_that_writes_a_compilation_database() {
+        let vs = Toolchain { name: "VS".into(), kind: ToolchainKind::VisualStudio, ..Default::default() };
+        let mut profile = CMakeProfile::default();
+        apply(&mut profile, &vs);
+        assert_eq!(profile.generator, "NMake Makefiles");
+
+        let ninja = Toolchain { build_tool: "ninja".into(), ..vs.clone() };
+        let mut profile = CMakeProfile::default();
+        apply(&mut profile, &ninja);
+        assert_eq!(profile.generator, "Ninja");
+
+        // A generator the profile, its options or its preset chose stays.
+        let mut chosen = CMakeProfile { generator: "Visual Studio 17 2022".into(), ..Default::default() };
+        apply(&mut chosen, &vs);
+        assert_eq!(chosen.generator, "Visual Studio 17 2022");
+        let mut option = CMakeProfile { cmake_args: vec!["-G".into(), "Ninja".into()], ..Default::default() };
+        apply(&mut option, &vs);
+        assert!(option.generator.is_empty());
+        let mut preset = CMakeProfile { preset: Some(Default::default()), ..Default::default() };
+        apply(&mut preset, &vs);
+        assert!(preset.generator.is_empty());
     }
 
     #[test]

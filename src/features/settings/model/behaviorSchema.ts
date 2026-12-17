@@ -119,6 +119,7 @@ export interface AppearanceExtras {
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
+  projectColorFullWidth: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
   menuIcons: boolean;
@@ -233,6 +234,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
+  projectColorFullWidth: false,
   projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
@@ -331,6 +333,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
+    projectColorFullWidth: b("projectColorFullWidth"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),

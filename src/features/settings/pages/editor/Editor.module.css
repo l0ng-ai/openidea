@@ -456,7 +456,7 @@
 .previewCaretLine .previewGutter {
   color: var(--fg-line-number-current, var(--fg-muted));
 }
-.clickable:hover {
+.clickable:hover .tokenCore {
   outline: 1px dashed var(--fg-subtle);
   outline-offset: 1px;
 }
