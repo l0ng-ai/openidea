@@ -228,10 +228,10 @@ impl Timeline {
         if update.get("locations").is_some_and(Value::is_array) {
             *locs = locations(update.get("locations"));
         }
-        if locs.is_empty() {
-            if let Some(path) = raw_input_path(update) {
-                *locs = vec![IpcPath(path.into())];
-            }
+        if locs.is_empty()
+            && let Some(path) = raw_input_path(update)
+        {
+            *locs = vec![IpcPath(path.into())];
         }
         let mut raw_text_bytes: Option<u32> = None;
         if let Some(content) = update.get("content").and_then(Value::as_array) {

@@ -17,14 +17,29 @@ export interface PlanDocument {
   hasPlanItems: boolean;
 }
 
-// Plans live under a `plans` directory (`.qoder/plans`, `.claude/plans`, `.codex/plans`,
-// workspace `plans/…`) or directly in an agent config dir with `plan` in the file name
-// (`.codex/plan.md`). Plain docs such as `docs/plan.md` stay ordinary files.
-const PLAN_DIR_PATH_RE = /(?:^|[\\/])plans[\\/][^\\/]+\.md$/i;
-const AGENT_PLAN_FILE_RE = /(?:^|[\\/])\.[^\\/]+[\\/][^\\/]*plan[^\\/]*\.md$/i;
+/** A recognizable plan artifact location; add a rule here for a new agent-specific layout. */
+export interface PlanFilePathRule {
+  name: string;
+  matches: (path: string) => boolean;
+}
+
+/**
+ * Plan artifact locations for every supported agent. Keep agent-specific extensions as data in this
+ * list so adding a new native plan path never needs another branch in the matching logic.
+ */
+export const PLAN_FILE_LOCATIONS: readonly PlanFilePathRule[] = [
+  {
+    name: "plans-directory",
+    matches: (path) => /(?:^|[\\/])plans[\\/][^\\/]+\.md$/i.test(path),
+  },
+  {
+    name: "agent-config-plan-file",
+    matches: (path) => /(?:^|[\\/])\.[^\\/]+[\\/][^\\/]*plan[^\\/]*\.md$/i.test(path),
+  },
+];
 
 export function isPlanFilePath(path: string): boolean {
-  return PLAN_DIR_PATH_RE.test(path) || AGENT_PLAN_FILE_RE.test(path);
+  return PLAN_FILE_LOCATIONS.some((rule) => rule.matches(path));
 }
 
 function pathFromTitle(title: string): string | null {
