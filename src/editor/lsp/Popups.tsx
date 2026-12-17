@@ -440,23 +440,26 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
       style={popupSize}
     >
       <div className={styles.listMain} data-testid="list-popup" aria-busy={popup.busy || undefined}>
-        <div className={styles.listHeader}>
-          <span className={styles.listTitle}>{popup.title}</span>
-          {popup.busy && <Spinner size={12} />}
-          {query && <span className={styles.query}>{query}</span>}
-          {popup.pin && (
-            <IconButton
-              icon="pin"
-              size="small"
-              title={popup.pin.label}
-              onClick={() => {
-                const run = popup.pin!.run;
-                closePopup();
-                run();
-              }}
-            />
-          )}
-        </div>
+        {/* A plugin's untitled gutter menu has no header until there is something to show. */}
+        {(popup.title || popup.busy || query || popup.pin) && (
+          <div className={styles.listHeader}>
+            <span className={styles.listTitle}>{popup.title}</span>
+            {popup.busy && <Spinner size={12} />}
+            {query && <span className={styles.query}>{query}</span>}
+            {popup.pin && (
+              <IconButton
+                icon="pin"
+                size="small"
+                title={popup.pin.label}
+                onClick={() => {
+                  const run = popup.pin!.run;
+                  closePopup();
+                  run();
+                }}
+              />
+            )}
+          </div>
+        )}
         <div ref={bodyRef} onKeyDown={onKeyDown} className={styles.listBody} style={{ height }}>
           <List
             items={rows}
