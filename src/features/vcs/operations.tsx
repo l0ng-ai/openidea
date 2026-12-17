@@ -4,7 +4,7 @@ import { commitKey, commitRepo, type RepoCommit } from "./multiRoot";
  * cherry-pick or revert, and the Git Log commit actions (Cherry-Pick, Revert
  * Commit, Reset Current Branch to Here, New Tag, Compare with Local).
  */
-import { useEffect, useId, useMemo, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   ApplyCommitOptions,
   ChangedFile,
@@ -1103,7 +1103,7 @@ export interface ComparisonFile extends ChangedFile {
   removed?: number;
 }
 
-interface ComparisonResults {
+export interface ComparisonResults {
   repositories: Array<Omit<CompareResult["repositories"][number], "files" | "revision"> & { files: ComparisonFile[] }>;
   skippedPaths: CompareResult["skippedPaths"];
 }
@@ -1185,6 +1185,9 @@ export function ChangesBetweenDialog({
   diffRoot,
   listOnly = false,
   fileMenu,
+  cached,
+  onResult,
+  refreshToken,
 }: {
   from: Revision;
   to: Revision | null;
@@ -1209,15 +1212,26 @@ export function ChangesBetweenDialog({
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
   fileMenu?: (file: ComparisonFile, diff: () => DiffData) => MenuItem[];
+  /** A last loaded comparison to show at once (the Compare tool window keeps one per tab). */
+  cached?: ComparisonResults | null;
+  /** Receives every loaded comparison so its owner can keep it. */
+  onResult?: (result: ComparisonResults) => void;
+  /** Bumped by the owner's Refresh: reloads while the shown list stays up. */
+  refreshToken?: number;
 }) {
   const [repo] = useState(() => repositories?.[0] ?? (givenRepo === undefined ? currentRepo() : givenRepo));
   const [root] = useState(() => repo ?? currentRepoRoot());
-  const [result, setResult] = useState<ComparisonResults | null>(null);
+  const [result, setResultState] = useState<ComparisonResults | null>(() => cached ?? null);
   const [error, setError] = useState<string | null>(null);
   const [ownCurrent, setOwnCurrent] = useState<ComparisonFile | null>(null);
   const [ownerDriven] = useState(() => selected !== undefined);
   const current = ownerDriven ? (selected ?? null) : ownCurrent;
   const [loads, setLoads] = useState(0);
+  const onResultRef = useRef(onResult);
+  useEffect(() => {
+    onResultRef.current = onResult;
+  }, [onResult]);
+  const skipFirstLoad = useRef(cached != null);
   const setCurrent = (file: ComparisonFile | null) => {
     if (!ownerDriven) setOwnCurrent(file);
     onSelect?.(file);
@@ -1226,6 +1240,10 @@ export function ChangesBetweenDialog({
   const toRev = to?.rev ?? null;
   const grouped = !!scope || (repositories?.length ?? 0) > 1;
   useEffect(() => {
+    if (skipFirstLoad.current) {
+      skipFirstLoad.current = false;
+      return;
+    }
     let alive = true;
     let pending = true;
     const request = nextRequestId();
@@ -1241,16 +1259,19 @@ export function ChangesBetweenDialog({
       };
     };
     const load = async () => {
+      setError(null);
       if (scope) {
         const r = await call(commands.vcsComparePaths(scope.paths, fromRev, scope.repositories, request));
         if (!alive) return;
-        setResult({
+        const next = {
           skippedPaths: r.skippedPaths,
           repositories: r.repositories.map(({ revision, files, ...repo }) => ({
             ...repo,
             files: revision ? files.map((f) => ({ ...f, root: repo.root, revision })) : [],
           })),
-        });
+        };
+        setResultState(next);
+        onResultRef.current?.(next);
         return;
       }
       const results =
@@ -1266,7 +1287,11 @@ export function ChangesBetweenDialog({
               ),
             )
           : [await compareRepo(repo, root ?? "")];
-      if (alive) setResult({ repositories: results, skippedPaths: [] });
+      if (alive) {
+        const next = { repositories: results, skippedPaths: [] };
+        setResultState(next);
+        onResultRef.current?.(next);
+      }
     };
     void load()
       .catch((e) => alive && setError(e instanceof Error ? e.message : String(e)))
@@ -1277,7 +1302,7 @@ export function ChangesBetweenDialog({
       alive = false;
       if (scope && pending) void commands.cancelRequest(request);
     };
-  }, [fromRev, toRev, repo, root, scope, repositories, loads]);
+  }, [fromRev, toRev, repo, root, scope, repositories, loads, refreshToken]);
   const files = useMemo(() => result?.repositories.flatMap((repo) => repo.files) ?? null, [result]);
   const tree = useMemo(() => {
     if (!grouped) return buildFileTree(files ?? [], (f) => f.path);

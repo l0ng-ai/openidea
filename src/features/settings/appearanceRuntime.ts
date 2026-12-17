@@ -97,7 +97,8 @@ export function applyAppearanceOptions(
   flag(root, "redGreen", a.redGreenVision);
   flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
-  flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  if (a.projectColorsInToolbar) flag(root, "projectColors", a.projectColorFullWidth, "full-width");
+  else root.dataset.projectColors = "off";
   flag(root, "projectTabs", a.projectTabsFitNames, "fit");
   if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
     root.style.removeProperty("--project-gradient-strength");

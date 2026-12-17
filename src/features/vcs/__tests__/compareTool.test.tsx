@@ -503,7 +503,7 @@ describe("CompareToolWindow", () => {
     act(() => useCompareTool.getState().show({ rev: "dev", label: "dev" }, null));
     fireEvent.mouseDown(await screen.findByText("new.ts"), { button: 0 });
     act(() => useCompareTool.getState().activate(first));
-    expect(screen.getByRole("button", { name: "Show Diff" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Jump to Source" })).toBeDisabled();
   });
 
   it("refreshes through its action, clearing the selection and keeping the repository", async () => {
@@ -725,6 +725,41 @@ describe("comparison tabs", () => {
     fireEvent.click(closeButtons()[0]!);
     // The last close clears the comparison (and the tool window body) entirely.
     expect(screen.queryByRole("tablist", { name: "Comparisons" })).toBeNull();
+  });
+
+  it("shows a tab's loaded comparison again without reloading it when switching back", async () => {
+    useCompareTool.getState().show({ rev: "main", label: "main" }, { rev: "next", label: "next" });
+    useCompareTool.getState().show({ rev: "dev", label: "dev" }, null);
+    renderCompare();
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+    expect(mocks.worktree).toHaveBeenCalledTimes(1);
+    const tabs = () => within(strip()).getAllByRole("tab");
+    fireEvent.click(tabs()[0]!);
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+    expect(mocks.revisions).toHaveBeenCalledTimes(1);
+    fireEvent.click(tabs()[1]!);
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+    expect(mocks.worktree).toHaveBeenCalledTimes(1);
+    expect(mocks.revisions).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the shown list up while Refresh rereads the comparison", async () => {
+    let finish: (value: { status: "ok"; data: ComparisonFile[] }) => void = () => {};
+    const pending = new Promise<{ status: "ok"; data: ComparisonFile[] }>((resolve) => {
+      finish = resolve;
+    });
+    useCompareTool.getState().show({ rev: "dev", label: "dev" }, null);
+    renderCompare();
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+    mocks.worktree.mockReturnValueOnce(pending);
+    const offs = registerCompareActions();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("app.ts")).toBeInTheDocument();
+    finish({ status: "ok", data: [{ ...modified, path: "src/next.ts" }] });
+    expect(await screen.findByText("next.ts")).toBeInTheDocument();
+    expect(screen.queryByText("app.ts")).toBeNull();
+    offs();
   });
 
   it("hides the window when its last header tab closes", async () => {

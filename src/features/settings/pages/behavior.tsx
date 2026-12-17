@@ -401,6 +401,7 @@ function ProjectColorsOption() {
             onChange={setStrength}
           />
         </Row>
+        <BoundToggle k="appearance.projectColorFullWidth" label="Use full-width project color" disabled={!on} />
       </Indented>
     </>
   );
@@ -1269,6 +1270,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Always show full path in window header",
               "Use project colors in main toolbar",
               "Project color strength",
+              "Use full-width project color",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
               "Enable mnemonics in menu",
