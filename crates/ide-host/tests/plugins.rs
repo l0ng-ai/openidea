@@ -7537,7 +7537,12 @@ fn api14_command_requests_preserve_window_result_and_reject_cycles() {
     let f = Arc::new(fixture(Limits::default()));
     f.install(&sample("api14"));
     assert!(f.run("api14", "execute", Some("plugin.api14.execute")).unwrap_err().contains("recursive"));
-    for answer in [CommandAnswer::Value(Some("result".into())), CommandAnswer::Value(None), CommandAnswer::NotFound] {
+    for answer in [
+        CommandAnswer::Value(Some("result".into())),
+        CommandAnswer::Value(None),
+        CommandAnswer::NotFound,
+        CommandAnswer::Failed("action failed".into()),
+    ] {
         f.take_events();
         let runner = f.clone();
         let worker = std::thread::spawn(move || runner.run("api14", "execute", Some("test.action")));
@@ -7560,7 +7565,7 @@ fn api14_command_requests_preserve_window_result_and_reject_cycles() {
         match answer {
             CommandAnswer::Value(value) => assert_eq!(result.unwrap(), value),
             CommandAnswer::NotFound => assert!(result.unwrap_err().contains("test.action")),
-            _ => unreachable!(),
+            CommandAnswer::Failed(message) => assert!(result.unwrap_err().contains(&message)),
         }
     }
 }
