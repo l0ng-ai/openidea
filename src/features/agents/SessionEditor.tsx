@@ -74,15 +74,10 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
   });
 }
 
-// Subscribe at the two consumers so streamed text doesn't render the composer or question forms.
+// Subscribe at the stream so streamed text and in-place entry updates don't render the header, composer or question forms.
 function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
   const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(session) ?? 0);
   return <Stream {...props} revision={revision} />;
-}
-
-function LiveHeader(props: Omit<ComponentProps<typeof SessionHeader>, "entriesRevision">) {
-  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(props.task.id) ?? 0);
-  return <SessionHeader {...props} entriesRevision={revision} />;
 }
 
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
@@ -183,7 +178,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     >
       <div className={styles.conversation}>
         {!view && (
-          <LiveHeader
+          <SessionHeader
             task={task}
             entries={entries ?? null}
             head={head}
