@@ -102,7 +102,10 @@ impl HostUpgrade {
         })
     }
 
+    /// The scheduled handoff, if any. Unfinished uploads are dropped (removing their staging
+    /// files) first, as `exec` runs no destructors.
     pub fn take_pending_exec(&self) -> Option<UpgradeExec> {
+        self.uploads.lock().clear();
         self.pending_exec.lock().take()
     }
 
@@ -420,8 +423,11 @@ fn smoke_test_binary(path: &Path) -> IdeResult<()> {
     Ok(())
 }
 
+/// Removes the version's other builds, except the running one: it is the fallback if `exec`
+/// of the new build fails.
 fn prune_other_builds(version_dir: &Path, keep_build: &str) {
     let Ok(entries) = std::fs::read_dir(version_dir) else { return };
+    let running = std::env::current_exe().ok();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
@@ -429,6 +435,9 @@ fn prune_other_builds(version_dir: &Path, keep_build: &str) {
             continue;
         }
         let path = entry.path();
+        if running.as_deref().is_some_and(|exe| exe.starts_with(&path)) {
+            continue;
+        }
         if path.is_dir() {
             let _ = std::fs::remove_dir_all(path);
         }
@@ -520,6 +529,13 @@ mod tests {
         let part = tmp.path().join(format!("server/0.1.60/.upload-{}-{}.part", std::process::id(), begin.upload_id));
         assert!(part.exists());
         upgrade.upload_cancel(begin.upload_id);
+        assert!(!part.exists());
+
+        // An upload abandoned by a disconnected desktop is removed before the `exec` handoff.
+        let begin = upgrade.upload_begin("0.1.60".into(), "0123456789abcdef".into(), true).unwrap();
+        let part = tmp.path().join(format!("server/0.1.60/.upload-{}-{}.part", std::process::id(), begin.upload_id));
+        assert!(part.exists());
+        assert!(upgrade.take_pending_exec().is_none());
         assert!(!part.exists());
     }
 }

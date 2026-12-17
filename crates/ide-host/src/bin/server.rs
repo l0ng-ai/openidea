@@ -298,9 +298,10 @@ fn main() {
     init_process_env(&base);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let outcome = runtime.block_on(run(base, mode));
-    drop(runtime);
     #[cfg(unix)]
     if let Some(upgrade) = outcome.upgrade {
+        // Bounded: a blocking task that never returns must not keep the old server alive.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(2));
         ide_host::upgrade::exec_replacement(&upgrade);
     }
     std::process::exit(outcome.code);

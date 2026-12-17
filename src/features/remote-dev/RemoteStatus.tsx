@@ -154,7 +154,7 @@ export function RemoteStatus() {
               },
             ]
           : []),
-        ...(session.target.kind === "iroh"
+        ...(session.target.kind === "iroh" && session.serverMismatch
           ? [{ kind: "action" as const, action: "remote.upgradeServer", disabled: reconnecting }]
           : []),
         ...(canMonitorRemoteHost(session) ? [{ kind: "action" as const, action: "remote.showResources" }] : []),

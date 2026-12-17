@@ -48,7 +48,21 @@ test("updates openidea-server from the P2P status menu and reconnects over P2P",
     setContext("projectRemote", true);
   });
 
+  // A server that already matches this build offers no update in the status menu.
   const status = page.getByRole("button", { name: "P2P: build-box" });
+  await status.press("Enter");
+  await expect(page.getByText("Disconnect from Remote Host", { exact: true })).toBeVisible();
+  await expect(page.getByText("Update Remote Server…", { exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(async () => {
+    const remote = "/src/platform/remote.ts";
+    const { enableRemote, useRemote } = await import(/* @vite-ignore */ remote);
+    enableRemote({
+      ...useRemote.getState().session!,
+      serverMismatch: { serverVersion: "0.1.59", appVersion: "0.1.60" },
+    });
+  });
   await status.press("Enter");
   const item = page.getByText("Update Remote Server…", { exact: true });
   await expect(item).toBeVisible();
