@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BarButton, Icon, Menu, type MenuItem } from "@/ui";
+import { BarButton, Icon, Menu, copyText, type MenuItem } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import type { IosSimulator } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -7,6 +7,7 @@ import {
   bootIosSimulator,
   currentIosSimulator,
   openSimulatorApp,
+  rebootIosSimulator,
   refreshIosSimulators,
   selectIosSimulator,
   shutDownIosSimulator,
@@ -43,6 +44,12 @@ function Chooser() {
     run: () => togglePinnedIosSimulator(s),
   });
 
+  const copyUdidItem = (s: { udid: string }): MenuItem => ({
+    label: tx("Copy UDID"),
+    icon: "copy",
+    run: () => void copyText(s.udid),
+  });
+
   const row = (s: IosSimulator): MenuItem => ({
     id: s.udid,
     label: `${s.name} · ${s.runtime}`,
@@ -53,9 +60,21 @@ function Chooser() {
     run: () => selectIosSimulator(s.udid),
     submenuIcon: "more",
     submenu: [
-      booted(s)
-        ? { label: tx("Shut Down"), disabled: !!busy, run: () => void shutDownIosSimulator(s) }
-        : { label: tx("Boot"), disabled: !!busy || s.state !== "Shutdown", run: () => void bootIosSimulator(s) },
+      ...(booted(s)
+        ? [
+            { label: tx("Reboot"), icon: "rerun", disabled: !!busy, run: () => void rebootIosSimulator(s) },
+            { label: tx("Shut Down"), icon: "stop", disabled: !!busy, run: () => void shutDownIosSimulator(s) },
+          ]
+        : [
+            {
+              label: tx("Boot"),
+              icon: "run",
+              disabled: !!busy || s.state !== "Shutdown",
+              run: () => void bootIosSimulator(s),
+            },
+          ]),
+      { kind: "separator" },
+      copyUdidItem(s),
       pinItem(s),
     ],
   });
@@ -76,7 +95,7 @@ function Chooser() {
       performOnSelect: true,
       run: () => selectIosSimulator(s.udid),
       submenuIcon: "more",
-      submenu: [pinItem(s)],
+      submenu: [copyUdidItem(s), pinItem(s)],
     };
   };
   // A pinned destination missing from the listing (a phone that is not connected) stays, so the pin isn't lost.
@@ -86,7 +105,7 @@ function Chooser() {
     verbatim: true,
     hint: p.udid,
     submenuIcon: "more",
-    submenu: [{ label: "Unpin", icon: "pin", run: () => togglePinnedIosSimulator(p) }],
+    submenu: [copyUdidItem(p), { label: "Unpin", icon: "pin", run: () => togglePinnedIosSimulator(p) }],
   });
   const listed = new Map((list ?? []).map((s) => [s.udid, s]));
   const pinnedItems = pins.map((p) => {
