@@ -133,6 +133,18 @@ describe("Spring mappings (Java)", () => {
     });
   });
 
+  it("encodes literal query parameters without escaping request variables", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping(path = "/search", params = "tag=R&D")
+    String search(@RequestParam(name = "lang+id", defaultValue = "C++ #1") String lang,
+                  @RequestParam("q") String q) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?lang%2Bid=C%2B%2B%20%231&q={{q}}&tag=R%26D\n",
+    );
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
