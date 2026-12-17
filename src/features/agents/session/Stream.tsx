@@ -103,6 +103,20 @@ function markUnmeasuredRows(el: HTMLElement) {
   }
 }
 
+/**
+ * Effective inline width that conversation rows lay out to. In capped mode (`!fitWindowWidth`),
+ * resizing a wide pane only shifts horizontal margins while every row stays at the same capped
+ * width; comparing the row width avoids unmarking and synchronously re-laying out the whole
+ * history on every resize settle.
+ */
+function effectiveRowWidth(el: HTMLElement): number {
+  const row =
+    el.querySelector<HTMLElement>(`:scope > .${styles.conversationRow}[data-near]`) ??
+    el.querySelector<HTMLElement>(`:scope > .${styles.conversationRow}`);
+  const rowWidth = row ? Math.round(row.getBoundingClientRect().width) : 0;
+  return rowWidth > 0 ? rowWidth : el.clientWidth;
+}
+
 function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
@@ -111,7 +125,7 @@ function useOffscreenRows(
   fontZoom: number,
   onRemeasure?: () => void,
 ) {
-  // The container width, column mode and font zoom the marked rows were laid out at.
+  // The row layout width, column mode and font zoom the marked rows were laid out at.
   const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
   const onRemeasureRef = useRef(onRemeasure);
   useLayoutEffect(() => {
@@ -126,13 +140,14 @@ function useOffscreenRows(
       return;
     }
     if (!visible) return;
+    const width = effectiveRowWidth(el);
     if (
-      measured.current?.width === el.clientWidth &&
+      measured.current?.width === width &&
       measured.current.fitWindowWidth === fitWindowWidth &&
       measured.current.fontZoom === fontZoom
     )
       return;
-    measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
+    measured.current = { width, fitWindowWidth, fontZoom };
     unmarkMeasuredRows(el);
   }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
   const visibleRef = useRef(visible);
@@ -158,13 +173,14 @@ function useOffscreenRows(
     };
     const remeasure = () => {
       if (!visibleRef.current || el.ownerDocument.visibilityState === "hidden") return false;
+      const width = effectiveRowWidth(el);
       if (
-        measured.current?.width === el.clientWidth &&
+        measured.current?.width === width &&
         measured.current.fitWindowWidth === fitWindowWidth &&
         measured.current.fontZoom === fontZoom
       )
         return false;
-      measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
+      measured.current = { width, fitWindowWidth, fontZoom };
       unmarkMeasuredRows(el);
       return true;
     };
