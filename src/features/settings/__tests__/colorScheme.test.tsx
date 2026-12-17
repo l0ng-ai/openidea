@@ -627,6 +627,7 @@ describe("preview token hover outline", () => {
     const clickable = editorStyles.clickable!;
     const tokenCore = editorStyles.tokenCore!;
     let edgeWhitespace = 0;
+    const javaCores: string[] = [];
     for (const page of SCHEME_SUBPAGES) {
       // Diff & Merge paints editor diff lines through CodeMirror and has no hover outline.
       if (page.id === "editor.colorScheme.diff-and-merge") continue;
@@ -644,10 +645,19 @@ describe("preview token hover outline", () => {
         expect(box, `${page.title}: ${JSON.stringify(full)}`).toBeDefined();
         expect(box!.textContent, page.title).toBe(core);
         expect(box!.textContent, page.title).not.toMatch(/^\s|\s$/);
+        // Keywords and operators are separate lexical tokens: "public class" is two keywords and
+        // the space between them belongs to neither outline.
+        const style = token.getAttribute("style") ?? "";
+        if (/--syn-(keyword|punct)/.test(style)) {
+          expect(box!.textContent, `${page.title}: ${JSON.stringify(full)}`).not.toMatch(/\s/);
+        }
+        if (page.id === "editor.colorScheme.java") javaCores.push(box!.textContent ?? "");
       }
       cleanup();
     }
     expect(edgeWhitespace).toBeGreaterThan(0);
+    expect(javaCores).toEqual(expect.arrayContaining(["public", "class"]));
+    expect(javaCores).not.toContain("public class");
   });
 });
 
