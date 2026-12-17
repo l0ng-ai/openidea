@@ -264,9 +264,6 @@
   border-bottom: 1px solid var(--border);
   color: var(--fg-subtle);
 }
-.columnHeader:hover {
-  background: var(--bg-app);
-}
 .columnCell {
   flex: 0 1 auto;
   min-width: 0;
@@ -373,7 +370,8 @@
   --log-row-bg: var(--bg-log-current-branch);
   background: var(--log-row-bg);
 }
-.row:hover {
+/* The sticky header stays opaque under the pointer; a translucent tint would let rows show through it. */
+.row:not(.columnHeader):hover {
   background: var(--bg-tree-hover);
 }
 .list[data-hover-paused] .row:not(.columnHeader):hover {
