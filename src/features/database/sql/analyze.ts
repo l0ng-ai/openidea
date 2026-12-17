@@ -287,6 +287,31 @@ function isProjectionStar(st: Token[], i: number): boolean {
   return isW(st[prev], "SELECT", "DISTINCT", "ALL") || isP(st[prev], ",");
 }
 
+/** The projection at the caret and its FROM items, limited to this query block and UNION branch. */
+export function projectionAt(text: string, pos: number, driver: SqlDriver) {
+  const { tokens } = lex(text, driver);
+  const { start, end } = statementTokenRange(tokens, pos);
+  const st = tokens.slice(start, end);
+  const i = st.findIndex((t) => isP(t, "*") && t.from <= pos && pos <= t.to);
+  if (i < 0 || !isProjectionStar(st, i) || !(isP(st[i + 1], ",") || isW(st[i + 1], "FROM"))) return null;
+
+  const parens = new Parens(st);
+  const block = parens.parent[i]!;
+  if (clauseAt(st, parens, block, block, i, driver) !== "select") return null;
+  const [, b] = blockRange(st, parens, block, i);
+  const level = parens.level(block, i + 1, b);
+  const from = level.find((j) => isW(st[j], "FROM"));
+  if (from === undefined) return null;
+  const qualifier = isP(st[i - 1], ".") ? st[i - 2] : undefined;
+  if (qualifier && isP(st[i - 3], ".")) return null;
+  // USING and NATURAL merge columns. Concatenating the two tables would change the result.
+  if (!qualifier && level.some((j) => isW(st[j], "USING", "NATURAL"))) return null;
+  const { ctes } = parseCtes(st, parens, driver);
+  const refs = parseRefs(st, parens, block, from, b, ctes, 0, driver, "catalog").map(({ ref }) => ref);
+  if (!refs.length || refs.some((r) => r.kind !== "table" || r.database)) return null;
+  return { star: st[i]!, qualifier, refs };
+}
+
 /** Token range of block `g`, cut to the UNION / INTERSECT / EXCEPT branch containing `caret` (a token index). */
 function blockRange(st: Token[], parens: Parens, g: number, caret: number): [number, number] {
   let a = g + 1;
@@ -429,12 +454,15 @@ function parseRefs(
   ctes: TableRef[],
   depth: number,
   driver: SqlDriver,
+  mode: "completion" | "catalog" = "completion",
 ): Array<{ ref: TableRef; end: number }> {
   const out: Array<{ ref: TableRef; end: number }> = [];
+  let items = 0;
   const level = parens.level(g, a, b);
   const eq = nameMatcher(driver);
   let clause: Clause = "other";
   const item = (j: number, viaJoin = false, into = false) => {
+    items++;
     while (isW(st[j], "LATERAL", "ONLY")) j++;
     const t = st[j];
     if (!t || j >= b) return;
@@ -469,6 +497,7 @@ function parseRefs(
     }
     let end = k - 1;
     if (isP(st[k], "(") && !into) {
+      if (mode === "catalog") return;
       // Table function: `generate_series(1, 3) g` (`INSERT INTO t (` is a column list).
       end = parens.close.get(k) ?? k;
       k = end + 1;
@@ -477,6 +506,8 @@ function parseRefs(
     const name = identName(last);
     const schema = parts.length > 1 ? identName(parts.at(-2)!) : null;
     const al = alias(st, k, b, driver);
+    // An alias with a column list hides the column names from the catalog.
+    if (mode === "catalog" && al && isP(st[al.end + 1], "(")) return;
     const cte = schema === null ? ctes.find((c) => eq(c.name, name)) : undefined;
     out.push({
       ref: {
@@ -506,8 +537,10 @@ function parseRefs(
       }
       const c = clauseOf(t, driver);
       if (c) clause = c;
-    } else if (isP(t, ",") && clause === "from") item(i + 1);
+    } else if (isP(t, ",") && (clause === "from" || (mode === "catalog" && clause === "on"))) item(i + 1);
   }
+  // Completion tolerates a partial FROM list. Expanding one would silently drop columns.
+  if (mode === "catalog" && items !== out.length) return [];
   return out;
 }
 
