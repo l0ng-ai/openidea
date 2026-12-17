@@ -29,12 +29,13 @@ function writeBrandAssets() {
   function svg(width: number, height: number, viewBox: string, body: string, label = "OpenIDEA") {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${viewBox}" role="img" aria-label="${label}">\n${body}\n</svg>\n`;
   }
-  // Fit the continuous-corner plate in the centered 824 × 824 macOS icon grid.
+  // macOS Dock icons share one rounded-square shape, so draw the mark on a dark continuous-corner
+  // plate (matching its core) that fills the centered 824 × 824 macOS icon grid.
   const macPlate =
-    '<path id="plate" d="M174 34h164c108 0 140 32 140 140v164c0 108-32 140-140 140H174c-108 0-140-32-140-140V174c0-108 32-140 140-140Z"/>';
-  const macArtwork = artwork.replace(/<rect id="plate"[^>]*\/>/, macPlate);
-  if (macArtwork === artwork) throw new Error("The logo is missing its plate rectangle");
-  const macIcon = `<g transform="translate(50 50) scale(${412 / 444}) translate(-34 -34)">${macArtwork}</g>`;
+    '<defs><linearGradient id="mac-plate" x2="0" y2="1"><stop stop-color="#2D2A45"/><stop offset="1" stop-color="#0D0C15"/></linearGradient></defs>' +
+    `<g transform="translate(50 50) scale(${412 / 444}) translate(-34 -34)">` +
+    '<path fill="url(#mac-plate)" d="M174 34h164c108 0 140 32 140 140v164c0 108-32 140-140 140H174c-108 0-140-32-140-140V174c0-108 32-140 140-140Z"/></g>';
+  const macIcon = `${macPlate}\n${mark(68, 376)}`;
   for (const [suffix, icon] of [
     ["", mark(24, 464)],
     ["-windows", mark(-20, 552)],
