@@ -12,6 +12,8 @@ import { registerDebugActions } from "../actions";
 import {
   adoptSession,
   appendConsole,
+  clearConsole,
+  removeSession,
   handleDebugEvent,
   publishContext,
   rerunSession,
@@ -65,6 +67,24 @@ it("announces the app's web server port once it appears on the console", () => {
   // Later output without a new port keeps the announced one without republishing.
   appendConsole(1, "stdout", "application output\n");
   expect(useDebugRunSessions.getState().serviceSessions).toBe(withPort);
+});
+
+it("keeps the first complete HTTP announcement across split chunks, a cleared console and later ports", () => {
+  adoptSession(1, { runConfig: config });
+  appendConsole(1, "stdout", "Tomcat started on port 80");
+  appendConsole(1, "stdout", "80 (http) with context path '/orders'\n");
+  clearConsole(1);
+  appendConsole(1, "stdout", "Tomcat started on port 2509 (http)\nTomcat started on port 2509 (http)\n");
+  expect(useDebugRunSessions.getState().serviceSessions[0]).toMatchObject({
+    httpPort: 8080,
+    httpPath: "/orders",
+    otherHttpPorts: [2509],
+  });
+  removeSession(1);
+  adoptSession(1, { runConfig: config });
+  appendConsole(1, "stdout", "Netty started on port 2509\n");
+  expect(useDebugRunSessions.getState().serviceSessions[0]?.httpPort).toBe(2509);
+  expect(useDebugRunSessions.getState().serviceSessions[0]?.otherHttpPorts).toBeUndefined();
 });
 
 it("stops shared-process debugger roots without stopping their process until requested", async () => {

@@ -30,6 +30,8 @@ export interface ServiceTreeItem {
   icon: string;
   /** Grey text after the label (status, counts…). */
   detail?: string;
+  /** Optional full detail for the status tooltip. */
+  detailTitle?: string;
   /** Greyed label (stopped, not running). */
   dim?: boolean;
   /** Expanded the first time the node appears. */

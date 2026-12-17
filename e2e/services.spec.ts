@@ -1589,3 +1589,36 @@ test("Services context menu shows shortcuts and keyboard shortcuts control the s
   await page.keyboard.press("Meta+F2");
   await expect.poll(async () => (await ipcCalls(page, "run_stop")).length).toBe(1);
 });
+
+test("Services keeps the application URL when a management port starts later", async ({ workbench: page }) => {
+  await configure(page);
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const runModule = "/src/features/run/store.ts";
+    const debugModule = "/src/features/debugger/state.ts";
+    const { useRun } = await import(/* @vite-ignore */ runModule);
+    const { adoptSession, appendConsole } = await import(/* @vite-ignore */ debugModule);
+    const config = useRun.getState().configs.find((c: { id: string }) => c.id === "gateway");
+    useRun.setState({
+      selectedId: config.id,
+      sessions: [
+        {
+          id: "gateway-run",
+          runId: 42,
+          config,
+          status: "running",
+          exitCode: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          stdinClosed: true,
+        },
+      ],
+    });
+    adoptSession(7, { name: "gateway", runConfig: config, process: 42 });
+    appendConsole(7, "stdout", "Tomcat started on port 8080 (http) with context path '/api'\n");
+    appendConsole(7, "stdout", "Tomcat started on port 2509 (http) with context path '/'\n");
+  });
+  const row = page.getByRole("tree", { name: "Services", exact: true }).getByRole("treeitem", { name: /gateway/ });
+  await expect(row).toContainText(":8080/api/");
+  await expect(row.getByTitle(":8080/api/ · :2509")).toBeVisible();
+});
