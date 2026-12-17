@@ -109,6 +109,12 @@ export interface EditorContribution {
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).
    */
   diffExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /**
+   * Extensions for an editable diff viewer pane that shows a file's open document
+   * (the working copy, Compare Files): editing features the text editor has,
+   * such as code completion and live templates. `ctx` is that document's.
+   */
+  diffEditExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
   /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
   revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
 }
@@ -241,6 +247,23 @@ export function diffSideExtensions(ctx: EditorDocContext): Extension[] {
     if (!c.diffExtensions) continue;
     try {
       out.push(c.diffExtensions(ctx));
+    } catch (e) {
+      console.error(`editor contribution ${c.id} failed`, e);
+    }
+  }
+  return out;
+}
+
+/**
+ * The `diffEditExtensions` of every contribution, for an editable diff pane
+ * showing the open document of `ctx`.
+ */
+export function diffEditSideExtensions(ctx: EditorDocContext): Extension[] {
+  const out: Extension[] = [];
+  for (const c of editorContributions()) {
+    if (!c.diffEditExtensions) continue;
+    try {
+      out.push(c.diffEditExtensions(ctx));
     } catch (e) {
       console.error(`editor contribution ${c.id} failed`, e);
     }
