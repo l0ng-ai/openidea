@@ -10,7 +10,19 @@ import { tauriCommands } from "./registry";
 import { newService, parseNewApi, presets, validEndpoint } from "./servicePresets";
 import styles from "./ModelServicesPage.module.css";
 
-const protocols = Object.entries(protocolLabels).map(([value, label]) => ({ value: value as AiProtocol, label }));
+const protocolAgents: Record<AiProtocol, string> = {
+  anthropic: "Claude Code, OpenCode",
+  anthropicBearer: "Claude Code, OpenCode",
+  responses: "Codex, OpenCode",
+  chatCompletions: "Qwen Code, OpenCode",
+  gemini: "Gemini CLI",
+};
+const protocols = Object.entries(protocolLabels).map(([value, label]) => ({
+  value: value as AiProtocol,
+  label,
+  detail: protocolAgents[value as AiProtocol],
+  verbatimDetail: true,
+}));
 function hasName(services: AiService[], name: string) {
   return services.some((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase());
 }

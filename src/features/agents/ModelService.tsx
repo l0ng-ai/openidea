@@ -1,15 +1,43 @@
 import type { AgentProvider, AiProtocol, AiSelection } from "@/bindings";
-import { IconButton, Select, T } from "@/ui";
+import { tx } from "@/platform/i18n";
+import { IconButton, Select, type SelectOption, T } from "@/ui";
 import { compatibleServices, ModelPicker, useModelServices } from "@/workbench/modelServices";
 import type { CommandsBackend } from "./registry";
 import { Row } from "./AgentSettingsRow";
 import styles from "./AgentList.module.css";
-const protocols: Record<string, [AiProtocol, ...AiProtocol[]]> = {
-  claude: ["anthropic", "anthropicBearer"],
-  codex: ["responses"],
-  gemini: ["gemini"],
-  qwen: ["chatCompletions"],
-  opencode: ["chatCompletions", "responses", "anthropic"],
+const agentProtocols: Record<
+  string,
+  {
+    protocols: [AiProtocol, ...AiProtocol[]];
+    needs: string;
+    emptyHint: string;
+  }
+> = {
+  claude: {
+    protocols: ["anthropic", "anthropicBearer"],
+    needs: "Needs Anthropic Messages",
+    emptyHint: "Requires an Anthropic Messages model in Providers.",
+  },
+  codex: {
+    protocols: ["responses"],
+    needs: "Needs OpenAI Responses",
+    emptyHint: "Requires an OpenAI Responses model in Providers.",
+  },
+  gemini: {
+    protocols: ["gemini"],
+    needs: "Needs Gemini",
+    emptyHint: "Requires a Gemini model in Providers.",
+  },
+  qwen: {
+    protocols: ["chatCompletions"],
+    needs: "Needs OpenAI Chat Completions",
+    emptyHint: "Requires an OpenAI Chat Completions model in Providers.",
+  },
+  opencode: {
+    protocols: ["chatCompletions", "responses", "anthropic"],
+    needs: "Needs OpenAI or Anthropic",
+    emptyHint: "Requires an OpenAI or Anthropic model in Providers.",
+  },
 };
 export function ModelServiceRow({
   agent,
@@ -21,9 +49,9 @@ export function ModelServiceRow({
   refresh: () => Promise<void>;
 }) {
   const api = backend.modelServices;
-  const supported = protocols[agent.base ?? agent.id];
-  const field = useModelServices(supported ? api : undefined, refresh);
-  if (!supported || !field.available) return null;
+  const spec = agentProtocols[agent.base ?? agent.id];
+  const field = useModelServices(spec ? api : undefined, refresh);
+  if (!spec || !field.available) return null;
   if (field.error)
     return (
       <Row label={<T>Provider</T>}>
@@ -35,9 +63,27 @@ export function ModelServiceRow({
   const data = field.value;
   if (!data) return null;
   const consumer = "agent/" + agent.id;
-  const services = compatibleServices(data, supported);
+  const services = compatibleServices(data, spec.protocols);
+  const compatibleIds = new Set(services.map((s) => s.id));
+  const incompatible = data.services.filter((s) => !compatibleIds.has(s.id));
   const selection = data.bindings[consumer];
   const current = services.find((s) => s.id === selection?.serviceId);
+  const options: SelectOption[] = [
+    { value: "", label: "Use agent settings" },
+    ...services.map((s) => ({ value: s.id, label: s.name, verbatim: true })),
+    ...(incompatible.length
+      ? [
+          { value: "__incompatible__", label: "Incompatible", section: true },
+          ...incompatible.map((s) => ({
+            value: "__incompatible__:" + s.id,
+            label: s.name,
+            verbatim: true,
+            detail: spec.needs,
+            disabled: true,
+          })),
+        ]
+      : []),
+  ];
   const change = (value?: AiSelection) => {
     const bindings = { ...data.bindings };
     if (value) bindings[consumer] = value;
@@ -46,16 +92,13 @@ export function ModelServiceRow({
   };
   return (
     <>
-      <Row label={<T>Provider</T>} hint={!services.length ? <T>Add a compatible model in Providers.</T> : undefined}>
+      <Row label={<T>Provider</T>} hint={!services.length ? tx(spec.emptyHint) : undefined}>
         <div className={styles.field}>
           <Select
             aria-label="Provider"
             disabled={field.saving}
             value={current?.id ?? ""}
-            options={[
-              { value: "", label: "Use agent settings" },
-              ...services.map((s) => ({ value: s.id, label: s.name, verbatim: true })),
-            ]}
+            options={options}
             onChange={(id) => {
               if (id === current?.id) return;
               const first = services.find((s) => s.id === id)?.models[0];
