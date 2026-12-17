@@ -569,6 +569,31 @@ describe("Tomcat launch build progress and startup detection", () => {
     expect(isTomcatStartupLine("Starting service [Catalina]")).toBe(false);
   });
 
+  it("waits for the start line, not the earlier initialization line (#10806)", () => {
+    // Tomcat 9 in Chinese: the connector binds and the server initializes long before deployment ends.
+    expect(
+      isTomcatStartupLine(
+        "17-Dec-2026 09:28:57.140 信息 [main] org.apache.catalina.startup.Catalina.load 服务器在[1062]毫秒内初始化",
+      ),
+    ).toBe(false);
+    expect(isTomcatStartupLine("信息: 服务器在 1062 毫秒内初始化")).toBe(false);
+    expect(isTomcatStartupLine("情報: 伺服器在 [1062] 毫秒內初始化")).toBe(false);
+    expect(isTomcatStartupLine("정보: 서버가 [1062] 밀리초 내에 초기화되었습니다.")).toBe(false);
+    expect(
+      isTomcatStartupLine(
+        "17-Dec-2026 09:29:47.254 信息 [main] org.apache.catalina.startup.Catalina.start [50112]毫秒后服务器启动",
+      ),
+    ).toBe(true);
+    expect(isTomcatStartupLine("信息: [50112]毫秒后服务器启动")).toBe(true);
+    expect(isTomcatStartupLine("情報: 伺服器在 [4567] 毫秒內啟動")).toBe(true);
+    expect(isTomcatStartupLine("정보: 서버가 [4567] 밀리초 내에 시작되었습니다.")).toBe(true);
+    expect(
+      isTomcatStartupLine(
+        "INFO [main] org.apache.catalina.startup.Catalina.load Server initialization in [1062] milliseconds",
+      ),
+    ).toBe(false);
+  });
+
   it("trims browserUrl and normalizes trailing slashes on contextPath", () => {
     const c = {
       ...newConfigOfType(tomcatType, []),
