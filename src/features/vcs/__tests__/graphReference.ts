@@ -5,6 +5,13 @@
 import { emptyGraphState, graphLayout } from "../graph";
 import type { GraphCommit, GraphRow, GraphSegment, GraphState, EdgeKind } from "../graph";
 
+/** Java's `String.hashCode`, the branch colour id. */
+function javaHash(text: string): number {
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(31, hash) + text.charCodeAt(i)) | 0;
+  return hash;
+}
+
 interface Lane {
   id: string;
   source?: string;
@@ -36,14 +43,51 @@ export function referenceComputeGraph(
   const track = commits.some((c) => c.refs !== undefined);
   const positions = new Map(commits.map((c, i) => [c.id, i]));
   const layout = graphLayout(commits);
-  const refAware = commits.some((c) => c.refs?.length);
+  const refAware = commits.some((c) => c.refs?.length || c.containingBranches?.length);
+  // The colour a commit shows: the branch order decides between the branches that contain it, and
+  // one that outranks the branch whose walk claimed the commit wins.
+  const refRank = (c: GraphCommit, ref: string) => {
+    const remote = !!c.remoteNames?.some((name) => {
+      const prefix = name.slice(0, name.indexOf("/") < 0 ? name.length : name.indexOf("/"));
+      return ref === name || ref === prefix || ref.startsWith(`${prefix}/`);
+    });
+    return ref.startsWith("tag: ")
+      ? 4
+      : ref === "HEAD"
+        ? 5
+        : remote
+          ? ref === "origin/main" || ref === "origin/master"
+            ? 0
+            : 1
+          : ref === "main" || ref === "master"
+            ? 2
+            : 3;
+  };
+  const outranks = (c: GraphCommit, a: string, b: string) => {
+    const rank = refRank(c, a) - refRank(c, b);
+    return rank < 0 || (rank === 0 && a < b);
+  };
   const stableColor = (id: string, fallback: number) => {
     if (!refAware) return fallback;
     const index = positions.get(id);
-    const owner = index == null ? id : layout.owners[index]!;
-    let hash = 2166136261;
-    for (const char of owner) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-    return hash >>> 0;
+    if (index == null) return fallback;
+    const head = layout.headOf(index);
+    const headFragmentIndex = layout.layout[head]!;
+    const fragmentIndex = layout.layout[index]!;
+    const ref = layout.headRefs[head];
+    const containing = commits[index]!.containingBranches ?? [];
+    let best: string | undefined;
+    for (const name of containing) if (best === undefined || outranks(commits[index]!, name, best)) best = name;
+    if (best !== undefined && (ref === undefined || outranks(commits[index]!, best, ref))) return javaHash(best);
+    if (headFragmentIndex !== fragmentIndex) return fragmentIndex;
+    return ref ? javaHash(ref) : 0;
+  };
+  /** An edge takes the colour of the endpoint with the larger layout index. */
+  const edgeColor = (child: string, parent: string, fallback: number) => {
+    const a = positions.get(child);
+    const b = positions.get(parent);
+    if (!refAware || a == null || b == null) return fallback;
+    return layout.layout[a]! >= layout.layout[b]! ? stableColor(child, fallback) : stableColor(parent, fallback);
   };
   const describe = (s: GraphSegment, lane: Lane) =>
     track ? { ...s, edge: `${lane.source ?? ""}\0${lane.id}`, source: lane.source, kind: lane.kind } : s;
@@ -66,6 +110,7 @@ export function referenceComputeGraph(
       lane = !lanes[preferred] ? preferred : firstFree(lanes);
       color = stableColor(c.id, nextColor++);
     }
+    if (refAware) color = stableColor(c.id, color);
     const widthBefore = lanes.length;
 
     const up: GraphSegment[] = [];
@@ -109,21 +154,21 @@ export function referenceComputeGraph(
       // The first parent continues this lane even if another lane also leads to it
       // (both lines then converge at the parent's node, like `git log --graph`).
       if (k === 0) {
-        lanes[lane] = { ...laneOf(p, color, dashed), ...info };
-        down.push(describe(seg(lane, lane, color, dashed), { ...info, color }));
+        const col = edgeColor(c.id, p, color);
+        lanes[lane] = { ...laneOf(p, col, dashed), ...info };
+        down.push(describe(seg(lane, lane, col, dashed), { ...info, color: col }));
         downTargets.push(p);
         return;
       }
       const existing = lanes.findIndex((l) => l?.id === p);
       if (existing >= 0) {
-        down.push(
-          describe(seg(lane, existing, lanes[existing]!.color, dashed), { ...info, color: lanes[existing]!.color }),
-        );
+        const col = edgeColor(c.id, p, lanes[existing]!.color);
+        down.push(describe(seg(lane, existing, col, dashed), { ...info, color: col }));
         downTargets.push(p);
         return;
       }
       const slot = firstFree(lanes);
-      const col = stableColor(p, nextColor++);
+      const col = edgeColor(c.id, p, stableColor(p, nextColor++));
       lanes[slot] = { ...laneOf(p, col, dashed), ...info };
       down.push(describe(seg(lane, slot, col, dashed), { ...info, color: col }));
       downTargets.push(p);
