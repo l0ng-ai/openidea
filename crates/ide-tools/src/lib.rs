@@ -1369,7 +1369,9 @@ impl Tools {
         let dotnet = self.which("dotnet").expect("checked");
         let version = self.dotnet_tool_version(spec, options, langs, &dotnet, cancel, emit)?;
         let mut c = self.command(&dotnet);
-        c.args(["tool", "install", package, "--tool-path"]).arg(&tool).args(["--verbosity", "normal"]);
+        c.args(["tool", "install", package, "--tool-path"]).arg(&tool);
+        // Machines with only an offline source (Visual Studio's NuGetPackages) have no nuget.org.
+        c.args(["--add-source", dotnet::NUGET_ORG_SOURCE, "--verbosity", "normal"]);
         match &version {
             Some(version) => {
                 c.args(["--version", version]);
