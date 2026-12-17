@@ -1,0 +1,192 @@
+/**
+ * State for the EF Core migration dialog: opens immediately with project info,
+ * then loads DbContexts in the background so the dialog is never blocked.
+ */
+import { create } from "zustand";
+import { dotnet, type DotnetProject } from "@/platform/dotnet";
+import { dirname, useProject } from "@/platform/project";
+import { startupProjects, efData, efToolProblem, type EfCommand } from "./ef";
+import { contextTarget, ensureDotnetModel, useDotnet } from "./store";
+import { isDotnetProjectPath } from "./target";
+import { notifications } from "@/workbench/contributions";
+import { tx } from "@/platform/i18n";
+import { pickItems } from "@/workbench/inputDialogs";
+
+export interface EfDialogRequest {
+  command: EfCommand;
+  project: string;
+  projects: DotnetProject[];
+  startupProjects: string[];
+  contexts: Array<{ fullName: string; safeName: string }>;
+  frameworks: string[];
+  configurations: string[];
+  loadingContexts: boolean;
+}
+
+export interface EfSettings {
+  migrationName: string;
+  startup: string;
+  context: string;
+  framework: string;
+  outputDir: string;
+  configuration: string;
+  noBuild: boolean;
+  additionalArgs: string;
+}
+
+const STORAGE_KEY = "openidea.ef.settings";
+
+function loadSaved(projectRoot: string): Partial<EfSettings> {
+  try {
+    const raw = localStorage.getItem(`${STORAGE_KEY}:${projectRoot}`);
+    return raw ? (JSON.parse(raw) as Partial<EfSettings>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePersisted(projectRoot: string, s: EfSettings) {
+  try {
+    const { startup, context, framework, outputDir, configuration, noBuild, additionalArgs } = s;
+    localStorage.setItem(
+      `${STORAGE_KEY}:${projectRoot}`,
+      JSON.stringify({ startup, context, framework, outputDir, configuration, noBuild, additionalArgs }),
+    );
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export const useEfDialog = create<{ request: EfDialogRequest | null; settings: EfSettings | null }>(() => ({
+  request: null,
+  settings: null,
+}));
+
+export function closeEfDialog() {
+  useEfDialog.setState({ request: null, settings: null });
+}
+
+export function updateEfSettings(patch: Partial<EfSettings>) {
+  useEfDialog.setState((s) => ({ settings: s.settings ? { ...s.settings, ...patch } : null }));
+}
+
+/** Persists the current settings and closes the dialog. Returns the settings for execution. */
+export function confirmEfDialog(): { request: EfDialogRequest; settings: EfSettings } | null {
+  const { request, settings } = useEfDialog.getState();
+  if (!request || !settings) return null;
+  const root = useProject.getState().project?.root;
+  if (root) savePersisted(root, settings);
+  closeEfDialog();
+  return { request, settings };
+}
+
+const fail = (title: string, error: unknown) =>
+  notifications().notify({ level: "error", title, body: String(error).trim(), group: "tools" });
+
+/** Opens the dialog immediately, then loads DbContexts in the background. */
+export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<void> {
+  const root = useProject.getState().project?.root;
+  const target = await contextTarget(arg);
+  let project: string | null = null;
+  if (target && isDotnetProjectPath(target)) {
+    project = target;
+  } else {
+    await ensureDotnetModel();
+    const paths = useDotnet.getState().model.projects.map((p) => p.path);
+    if (paths.length === 1) {
+      project = paths[0]!;
+    } else if (paths.length > 1) {
+      const items = paths.map((p) => ({ key: p, label: p.split("/").pop()! }));
+      const picked = await pickItems({ title: tx("Select Project"), items, multiple: false, verbatim: true });
+      project = picked?.[0] ?? null;
+    }
+  }
+  if (!project) return;
+
+  const cwd = dirname(project);
+
+  // Check tool availability (fast — just runs `dotnet ef --version`).
+  try {
+    await dotnet(["ef", "--version"], cwd);
+  } catch (e) {
+    const problem = efToolProblem(String(e));
+    if (problem) {
+      const cmd = problem === "restore" ? "dotnet tool restore" : "dotnet tool install --global dotnet-ef";
+      notifications().notify({
+        level: "warning",
+        title: problem === "restore" ? tx("dotnet-ef is not restored") : tx("dotnet-ef is not installed"),
+        body: tx`Run ${cmd} to use EF Core migrations.`,
+        group: "tools",
+      });
+    } else {
+      fail(tx("Could not run dotnet ef"), e);
+    }
+    return;
+  }
+
+  await ensureDotnetModel();
+  const { projects } = useDotnet.getState().model;
+  const candidates = startupProjects(project, projects);
+  const frameworksOf = (path: string) => projects.find((p) => p.path === path)?.frameworks ?? [];
+  const startup = candidates[0] ?? project;
+  const frameworks = frameworksOf(startup);
+  const projectData = projects.find((p) => p.path === project);
+  const saved = root ? loadSaved(root) : {};
+
+  // Open the dialog immediately — DbContexts load in the background.
+  const request: EfDialogRequest = {
+    command,
+    project,
+    projects,
+    startupProjects: candidates.length > 0 ? candidates : [project],
+    contexts: [],
+    frameworks,
+    configurations: projectData?.configurations ?? ["Debug", "Release"],
+    loadingContexts: true,
+  };
+
+  const settings: EfSettings = {
+    migrationName: "",
+    startup: saved.startup && candidates.includes(saved.startup) ? saved.startup : startup,
+    context: saved.context ?? "",
+    framework: saved.framework && frameworks.includes(saved.framework) ? saved.framework : (frameworks[0] ?? ""),
+    outputDir: saved.outputDir ?? "",
+    configuration: saved.configuration ?? "",
+    noBuild: saved.noBuild ?? false,
+    additionalArgs: saved.additionalArgs ?? "",
+  };
+
+  useEfDialog.setState({ request, settings });
+
+  // Load DbContexts in the background.
+  try {
+    await dotnet(["restore", startup], cwd);
+    const output = await dotnet(
+      [
+        "ef", "dbcontext", "list",
+        "--project", project,
+        "--startup-project", startup,
+        ...(frameworks.length > 1 && frameworks[0] ? ["--framework", frameworks[0]] : []),
+        "--json", "--prefix-output",
+      ],
+      cwd,
+    );
+    const contexts: Array<{ fullName: string; safeName: string }> = efData(output);
+    // Update the dialog if it's still open for this project.
+    const current = useEfDialog.getState();
+    if (current.request?.project === project) {
+      useEfDialog.setState({
+        request: { ...current.request, contexts, loadingContexts: false },
+        settings: current.settings && !current.settings.context && contexts[0]
+          ? { ...current.settings, context: saved.context && contexts.some((c) => c.fullName === saved.context) ? saved.context : contexts[0].fullName }
+          : current.settings,
+      });
+    }
+  } catch {
+    // Mark loading as done even on failure — user can proceed without DbContext selection.
+    const current = useEfDialog.getState();
+    if (current.request?.project === project) {
+      useEfDialog.setState({ request: { ...current.request, loadingContexts: false } });
+    }
+  }
+}
