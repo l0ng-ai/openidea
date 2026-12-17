@@ -36,8 +36,8 @@ import {
   templateCompletionSource,
   templateEditorExtension,
   templatesAt,
-  userNameFromPath,
 } from "../editor";
+import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";

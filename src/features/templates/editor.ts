@@ -52,6 +52,7 @@ import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
 import { isTauri } from "@/platform/ipc";
+import { knownUser, loadUserName } from "./userName";
 
 export interface TemplateDocInfo {
   path: string;
@@ -76,40 +77,6 @@ const EXTRA_COMPLETION_KEY = "openideaCompletion";
  * queries only that source (⌘J lists live templates only).
  */
 export const EXCLUSIVE_COMPLETION_KEY = "openideaExclusiveCompletion";
-
-/** User name in a home-style path: `/Users/me/x`, `/home/me/x`, `C:\Users\me\x` or `C:/Users/me/x`. */
-export function userNameFromPath(path: string): string {
-  const p = path.replace(/\\/g, "/");
-  return /^(?:\/(?:Users|home)\/|[A-Za-z]:\/Users\/)([^/]+)/.exec(p)?.[1] ?? "";
-}
-
-let osUser: string | null = null;
-let loadingUser: Promise<string> | null = null;
-
-function rootUser(): string {
-  return userNameFromPath(useProject.getState().project?.root ?? "");
-}
-
-function loadUserName(): Promise<string> {
-  if (!isTauri()) return Promise.resolve(rootUser());
-  loadingUser ??= import("@tauri-apps/api/path")
-    .then(({ homeDir }) => homeDir())
-    .then((home) => {
-      const p = home.replace(/\\/g, "/").replace(/\/+$/, "");
-      return p.slice(p.lastIndexOf("/") + 1);
-    })
-    .catch(() => "")
-    .then((name) => {
-      osUser = name || null;
-      return osUser ?? rootUser();
-    });
-  return loadingUser;
-}
-
-/** Current OS user name if already known, so expansions without async variables stay synchronous. */
-function knownUser(): string | null {
-  return isTauri() ? osUser : rootUser();
-}
 
 async function readClipboard(): Promise<string> {
   try {
