@@ -7,11 +7,12 @@ import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
-import { EditorShownProvider } from "@/workbench/contributions";
+import { EditorShownProvider, provideNotificationService } from "@/workbench/contributions";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import { CONVERSATION_WIDTH_STORAGE_KEY, rememberConversationWidth } from "./useConversationWidth";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
@@ -84,6 +85,9 @@ const backend = vi.hoisted(() => ({
   },
   confirmed: [] as string[],
   confirmAnswer: true,
+  settingsCalls: [] as Array<[string, string, string]>,
+  settingsError: null as string | null,
+  settingsWait: null as Promise<void> | null,
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
@@ -187,6 +191,23 @@ vi.mock("@/platform/ipc", async (original) => ({
           provider,
         },
       };
+    },
+    settingsSet: async (scope: string, key: string, value: string) => {
+      backend.settingsCalls.push([scope, key, value]);
+      await backend.settingsWait;
+      if (backend.settingsError !== null) {
+        return { status: "error", error: { kind: "unknown", message: backend.settingsError } };
+      }
+      const next = JSON.parse(JSON.stringify(useProject.getState().settings ?? {})) as Record<string, unknown>;
+      let target = next;
+      const parts = key.split(".");
+      for (const part of parts.slice(0, -1)) {
+        const child = target[part];
+        if (child === null || typeof child !== "object") target[part] = {};
+        target = target[part] as Record<string, unknown>;
+      }
+      target[parts.at(-1)!] = JSON.parse(value);
+      return { status: "ok", data: next };
     },
   },
 }));
@@ -339,6 +360,11 @@ beforeEach(() => {
   };
   backend.confirmed = [];
   backend.confirmAnswer = true;
+  backend.settingsCalls = [];
+  backend.settingsError = null;
+  backend.settingsWait = null;
+  localStorage.removeItem(CONVERSATION_WIDTH_STORAGE_KEY);
+  rememberConversationWidth(900);
   backend.entries = new Map([
     ["A", [{ type: "agent", text: "Answer A" }, subagent]],
     [entriesKey("A", "child"), [{ type: "agent", text: "Child answer" }]],
@@ -3207,6 +3233,125 @@ describe("meters in the task header", () => {
     } finally {
       raf.mockRestore();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("sizes the conversation column from the remembered width and persists drags from the edge handles", async () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    const widthSpy = vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      return this.hasAttribute("data-conversation-stream") ? 400 : 0;
+    });
+    const pointer = (type: string, init: MouseEventInit & { button?: number } = {}) =>
+      new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+    const remembered = () => JSON.parse(localStorage.getItem(CONVERSATION_WIDTH_STORAGE_KEY) ?? "null") as unknown;
+    try {
+      rememberConversationWidth(320);
+      useProject.setState({
+        settings: { agents: { fitWindowWidth: false } } as never,
+      });
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+      const row = container.querySelector(`.${styles.conversationRow}`)!;
+      act(flushFrames);
+      expect(root.style.getPropertyValue("--session-content-width")).toBe("320px");
+      expect(root).not.toHaveClass(styles.fitWidth!);
+      expect(row).toHaveAttribute("data-measured");
+      const right = screen
+        .getAllByRole("separator", { name: "Resize conversation width" })
+        .find((el) => el.getAttribute("data-side") === "right")!;
+
+      fireEvent(right, pointer("pointerdown", { button: 0, clientX: 100 }));
+      fireEvent(right, pointer("pointermove", { clientX: 130 }));
+      expect(root.style.getPropertyValue("--session-content-width")).toBe("380px");
+      expect(backend.settingsCalls).toEqual([]);
+      fireEvent(right, pointer("pointerup", { clientX: 130 }));
+      await waitFor(() => expect(remembered()).toBe(380));
+      await waitFor(() => expect(root.style.getPropertyValue("--session-content-width")).toBe("380px"));
+      expect(backend.settingsCalls).toEqual([]);
+      expect(useProject.getState().settings?.agents).toMatchObject({ fitWindowWidth: false });
+      await waitFor(() => expect(row).not.toHaveAttribute("data-measured"));
+      act(flushFrames);
+      expect(row).toHaveAttribute("data-measured");
+
+      // Dragging outward to the pane width switches to the fitted state without overwriting the width.
+      fireEvent(right, pointer("pointerdown", { button: 0, clientX: 100 }));
+      fireEvent(right, pointer("pointermove", { clientX: 110 }));
+      fireEvent(right, pointer("pointerup", { clientX: 110 }));
+      await waitFor(() => expect(backend.settingsCalls).toEqual([["global", "agents.fitWindowWidth", "true"]]));
+      await waitFor(() => expect(root).toHaveClass(styles.fitWidth!));
+      expect(root.style.getPropertyValue("--session-content-width")).toBe("");
+      expect(remembered()).toBe(380);
+      expect(useProject.getState().settings?.agents).toMatchObject({ fitWindowWidth: true });
+
+      // Dragging inward from the fitted state returns to a custom width.
+      fireEvent(right, pointer("pointerdown", { button: 0, clientX: 100 }));
+      fireEvent(right, pointer("pointermove", { clientX: 80 }));
+      fireEvent(right, pointer("pointerup", { clientX: 80 }));
+      await waitFor(() =>
+        expect(backend.settingsCalls).toEqual([
+          ["global", "agents.fitWindowWidth", "true"],
+          ["global", "agents.fitWindowWidth", "false"],
+        ]),
+      );
+      await waitFor(() => expect(root).not.toHaveClass(styles.fitWidth!));
+      await waitFor(() => expect(root.style.getPropertyValue("--session-content-width")).toBe("360px"));
+      expect(remembered()).toBe(360);
+      expect(useProject.getState().settings?.agents).toMatchObject({ fitWindowWidth: false });
+    } finally {
+      widthSpy.mockRestore();
+      raf.mockRestore();
+    }
+  });
+
+  it("rolls back the conversation width preview and reports a failed save", async () => {
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const widthSpy = vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      return this.hasAttribute("data-conversation-stream") ? 400 : 0;
+    });
+    const pointer = (type: string, init: MouseEventInit & { button?: number } = {}) =>
+      new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+    try {
+      rememberConversationWidth(320);
+      useProject.setState({
+        settings: { agents: { fitWindowWidth: false } } as never,
+      });
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+      const right = screen
+        .getAllByRole("separator", { name: "Resize conversation width" })
+        .find((el) => el.getAttribute("data-side") === "right")!;
+
+      backend.settingsError = "disk full";
+      fireEvent(right, pointer("pointerdown", { button: 0, clientX: 100 }));
+      fireEvent(right, pointer("pointermove", { clientX: 140 }));
+      // The drag previews the fitted state before the failed save rolls it back.
+      expect(root).toHaveClass(styles.fitWidth!);
+      expect(root.style.getPropertyValue("--session-content-width")).toBe("");
+      fireEvent(right, pointer("pointerup", { clientX: 140 }));
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledWith(
+          expect.objectContaining({ level: "error", title: "Cannot save conversation width", body: "disk full" }),
+        ),
+      );
+      await waitFor(() => expect(root).not.toHaveClass(styles.fitWidth!));
+      await waitFor(() => expect(root.style.getPropertyValue("--session-content-width")).toBe("320px"));
+      expect(JSON.parse(localStorage.getItem(CONVERSATION_WIDTH_STORAGE_KEY) ?? "null")).toBe(320);
+      expect(useProject.getState().settings?.agents).toMatchObject({ fitWindowWidth: false });
+    } finally {
+      widthSpy.mockRestore();
+      provideNotificationService({ notify: () => {} });
     }
   });
 
