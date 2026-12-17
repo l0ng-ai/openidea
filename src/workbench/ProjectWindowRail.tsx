@@ -81,6 +81,7 @@ export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
                   label: tx("Change Project Color…"),
                   run: () => executeAction("window.setTabColor", tab.label),
                 },
+                { kind: "separator" },
                 ...(!tab.current && !tab.dormant && !remote
                   ? [
                       {
@@ -89,7 +90,6 @@ export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
                       },
                     ]
                   : []),
-                { kind: "separator" },
                 {
                   label: "Close Tab",
                   run: () => executeAction("window.closeTab", tab.label),

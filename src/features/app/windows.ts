@@ -10,7 +10,7 @@
 import { executeAction, type Action } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { t, tx } from "@/platform/i18n";
-import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
+import { call, commands, isCancelled, isTauri, onIdeEvent } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { isWebMode } from "@/platform/webBridge";
 import {
@@ -28,11 +28,12 @@ import { confirmProjectTrust } from "@/platform/projectTrust";
 import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
-import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
+import { editorService, maybeEditorService, notifications, useEditorDocuments } from "@/workbench/contributions";
 import { chooseProjectWindow, openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
 import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
-import { editorSwitching } from "@/editor/api";
+import { editorSwitching, onEditorEvent } from "@/editor/api";
+import { hasUnsavedChanges } from "./closeGuard";
 import { showWorkspaceDialog } from "./WorkspaceDialog";
 import { sharedWindowActions } from "./sharedWindowActions";
 
@@ -610,7 +611,16 @@ export function windowActions(): Action[] {
       when: "windowGrouped",
       whileProjectOpens: true,
       run: async ({ arg }) => {
-        if (typeof arg === "string") await call(commands.windowGroupHibernate(arg));
+        if (typeof arg !== "string") return;
+        try {
+          await call(commands.windowGroupHibernate(arg));
+        } catch (e) {
+          notifications().notify({
+            level: "error",
+            title: tx("Cannot hibernate tab"),
+            body: errorText(e),
+          });
+        }
       },
     },
     {
@@ -800,8 +810,9 @@ export function installLightEditAutoClose(closeWindow: () => Promise<void> = clo
 
 /**
  * Tells the backend whether this window holds state a hibernated tab could not bring back: an
- * unfinished database session, a pull request draft or an open dialog. Idle hibernation then
- * leaves its tab awake. `window.hibernateTab` is refused by the backend instead.
+ * unfinished database session, a pull request draft, unsaved documents (custom ones included) or
+ * an unsaved Automation prompt, or an open dialog. Idle hibernation then leaves its tab awake.
+ * `window.hibernateTab` is refused by the backend instead.
  */
 const hasOpenDialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
 
@@ -810,19 +821,33 @@ export function installHibernationGuard(): () => void {
   let reported: boolean | undefined;
   const sync = () => {
     const { databaseSessionState, pullRequestDraft } = useContextKeys.getState();
-    const blocked = Boolean(databaseSessionState || pullRequestDraft || hasOpenDialog());
+    const blocked = Boolean(databaseSessionState || pullRequestDraft || hasOpenDialog() || hasUnsavedChanges());
     if (blocked === reported) return;
     reported = blocked;
     void commands.windowGroupSetHibernationBlocked(blocked).catch(() => {});
   };
-  const watched = ["databaseSessionState", "pullRequestDraft", "popupOpen"] as const;
-  const off = useContextKeys.subscribe((state, previous) => {
+  const watched = ["databaseSessionState", "pullRequestDraft", "unsavedAutomationPrompt", "popupOpen"] as const;
+  const offKeys = useContextKeys.subscribe((state, previous) => {
     if (watched.some((key) => state[key] !== previous[key])) sync();
   });
+  const offDocuments = useEditorDocuments.subscribe(sync);
+  const offEditorEvents = onEditorEvent((event) => {
+    if (
+      event.type === "docChanged" ||
+      event.type === "docSaved" ||
+      event.type === "docOpened" ||
+      event.type === "docClosed"
+    )
+      sync();
+  });
+  const offIdeEvents = onIdeEvent("docDirty", sync);
   document.addEventListener("visibilitychange", sync);
   sync();
   return () => {
-    off();
+    offKeys();
+    offDocuments();
+    offEditorEvents();
+    offIdeEvents();
     document.removeEventListener("visibilitychange", sync);
   };
 }

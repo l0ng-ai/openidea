@@ -897,6 +897,7 @@
   "Cannot find type declaration": "Cannot find type declaration",
   "Cannot find writable variable `{name}` in this frame": "Cannot find writable variable `{name}` in this frame",
   "Cannot generate the HTTP request": "Cannot generate the HTTP request",
+  "Cannot hibernate tab": "Cannot hibernate tab",
   "Cannot ignore the commit": "Cannot ignore the commit",
   "Cannot import recent projects": "Cannot import recent projects",
   "Cannot install dependencies": "Cannot install dependencies",

@@ -1572,6 +1572,7 @@
   "Cannot generate the SQL script": "无法生成 SQL 脚本",
   "Cannot get the DDL of {name}": "无法获取 {name} 的 DDL",
   "Cannot get the definition of {name}": "无法获取 {name} 的定义",
+  "Cannot hibernate tab": "无法休眠标签页",
   "Cannot ignore the commit": "无法忽略该提交",
   "Cannot import recent projects": "无法导入最近项目",
   "Cannot import run configurations": "无法导入运行配置",

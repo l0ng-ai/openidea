@@ -99,6 +99,8 @@ const {
 const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
   await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
+const { notifyEditorDocumentChanged } = await import("@/workbench/contributions");
+const { _emitEditorEvent } = await import("@/editor/api");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
 const { ask, confirm } = await import("@/workbench/messages");
 const { confirmProjectTrust } = await import("@/platform/projectTrust");
@@ -113,6 +115,8 @@ const openEditorFile = vi.fn<import("@/workbench/contributions").EditorService["
       `${path}${options?.focus ? " (focus)" : ""}${options?.selection ? ` @${options.selection.line}:${options.selection.col}` : ""}`,
     ),
 );
+const dirtyDocuments = vi.fn<() => number[]>(() => []);
+const dirtyCustomDocuments = vi.fn<() => number>(() => 0);
 provideEditorService({
   openFile: openEditorFile,
   openInput: async () => {},
@@ -120,6 +124,8 @@ provideEditorService({
   activeCursor: () => null,
   saveAll: async () => {},
   cancelClose,
+  dirtyDocumentIds: () => dirtyDocuments(),
+  dirtyCustomDocumentCount: () => dirtyCustomDocuments(),
 });
 
 const ok = (data: unknown) => ({ status: "ok", data });
@@ -166,6 +172,8 @@ beforeEach(() => {
   listen.mockReset();
   holdSplash.mockClear();
   openEditorFile.mockClear();
+  dirtyDocuments.mockReset().mockReturnValue([]);
+  dirtyCustomDocuments.mockReset().mockReturnValue(0);
   openDiff.mockClear();
   vi.mocked(isRemoteWindow).mockReturnValue(false);
   opened.length = 0;
@@ -954,6 +962,19 @@ describe("Project tabs", () => {
   });
 });
 
+describe("Hibernate Tab action", () => {
+  it("notifies the user when the backend refuses to hibernate a tab", async () => {
+    windowGroupHibernate.mockRejectedValueOnce(new Error("Project has an open terminal session"));
+    const action = windowActions().find((a) => a.id === "window.hibernateTab")!;
+    await action.run({ arg: "project-1" } as never);
+    expect(notify).toHaveBeenCalledWith({
+      level: "error",
+      title: "Cannot hibernate tab",
+      body: "Project has an open terminal session",
+    });
+  });
+});
+
 describe("installHibernationGuard", () => {
   const blockedCalls = () => windowGroupSetHibernationBlocked.mock.calls.map(([blocked]) => blocked);
 
@@ -985,6 +1006,44 @@ describe("installHibernationGuard", () => {
       clearContext("pullRequestDraft");
       clearContext("databaseSessionState");
       clearContext("editorFocus");
+    }
+  });
+
+  it("counts dirty documents, custom documents and an unsaved Automation prompt", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      expect(blockedCalls()).toEqual([false]);
+      dirtyDocuments.mockReturnValue([1]);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true]);
+      dirtyDocuments.mockReturnValue([]);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true, false]);
+
+      dirtyCustomDocuments.mockReturnValue(1);
+      notifyEditorDocumentChanged();
+      expect(blockedCalls()).toEqual([false, true, false, true]);
+      dirtyCustomDocuments.mockReturnValue(0);
+      notifyEditorDocumentChanged();
+      expect(blockedCalls()).toEqual([false, true, false, true, false]);
+
+      dirtyCustomDocuments.mockReturnValue(1);
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/a.ts" });
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true]);
+      dirtyCustomDocuments.mockReturnValue(0);
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/a.ts" });
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true, false]);
+
+      setContext("unsavedAutomationPrompt", true);
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true, false, true]);
+      clearContext("unsavedAutomationPrompt");
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true, false, true, false]);
+    } finally {
+      dispose();
+      dirtyDocuments.mockReturnValue([]);
+      dirtyCustomDocuments.mockReturnValue(0);
+      clearContext("unsavedAutomationPrompt");
     }
   });
 

@@ -1574,7 +1574,8 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         };
         state.groups.lock().merge(group.members.clone(), &active)?;
         let selected_label = if state.is_dormant(&group.selected) {
-            select_returning_label(app, &active, &group.selected).or_else(|_| select_returning_label(app, &active, &active))?
+            select_returning_label(app, &active, &group.selected)
+                .or_else(|_| select_returning_label(app, &active, &active))?
         } else {
             select_returning_label(app, &active, &active)?
         };
@@ -1638,13 +1639,13 @@ pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
         return Err("Project has unsaved changes");
     }
     let term_key = host.terminal_key(label);
-    if host.terminals.list_key(&term_key, label).iter().any(|t| t.command_running) {
-        return Err("Project has an active terminal session");
+    if !host.terminals.list_key(&term_key, label).is_empty() {
+        return Err("Project has an open terminal session");
     }
     if !host.processes.running_in(&project.root).is_empty() {
         return Err("Project has running tasks");
     }
-    if !host.debugger.sessions(Some(label)).is_empty() {
+    if !host.debugger.sessions(Some(label)).is_empty() || host.debugger.has_live_under(&project.root) {
         return Err("Project has an active debug session");
     }
     if project.agents.has_live_work() {

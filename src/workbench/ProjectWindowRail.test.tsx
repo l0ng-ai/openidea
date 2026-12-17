@@ -84,6 +84,8 @@ it("offers Hibernate Tab on a live local background project window only", () => 
   fireEvent.contextMenu(screen.getByRole("button", { name: "Backend" }));
   void hibernate()?.run?.();
   expect(executeAction).toHaveBeenLastCalledWith("window.hibernateTab", "project-1");
+  const labels = useContextMenuStore.getState().menu!.items.map((i) => ("label" in i ? i.label : "separator"));
+  expect(labels[labels.indexOf("Hibernate Tab") + 1]).toBe("Close Tab");
   for (const name of ["Frontend", "idea", "Docs"]) {
     fireEvent.contextMenu(screen.getByRole("button", { name }));
     expect(hibernate()).toBeUndefined();

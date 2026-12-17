@@ -196,6 +196,7 @@ export function WindowGroupTabs() {
                     label: tx("Change Project Color…"),
                     run: () => executeAction("window.setTabColor", tab.label),
                   },
+                  { kind: "separator" },
                   ...(!tab.current && !tab.dormant && !remote
                     ? [
                         {
@@ -204,7 +205,6 @@ export function WindowGroupTabs() {
                         },
                       ]
                     : []),
-                  { kind: "separator" },
                   {
                     label: "Close Tab",
                     run: () => executeAction("window.closeTab", tab.label),

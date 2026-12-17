@@ -2950,6 +2950,11 @@ impl DebugManager {
         }
     }
 
+    /// Whether a live debug session was started from `root` or below.
+    pub fn has_live_under(&self, root: &Path) -> bool {
+        self.live_sessions().iter().any(|s| s.spec.cwd.starts_with(root))
+    }
+
     /// Stops every debug session started from `root` or below — closing a project stops the
     /// programs it launched even when the session's owner key does not name the window doing
     /// the closing (window groups, auxiliary windows).
