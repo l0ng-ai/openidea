@@ -334,6 +334,67 @@ describe("Python Packages", () => {
     );
   });
 
+  it("upgrades, uninstalls and installs a package from its context menu", async () => {
+    const menu = () => (mocks.menu.mock.lastCall![1] as { label: string; disabled?: boolean }[]).map((i) => i.label);
+    const row = (name: string) => screen.getByRole("option", { name: new RegExp(`^${name}`) });
+    open();
+    await screen.findByTitle("Upgrade available: 2.34.2");
+    fireEvent.contextMenu(row("urllib3"));
+    // Up to date: nothing to upgrade to.
+    expect(menu()).toEqual(["Uninstall"]);
+    // The row is selected, so the details pane shows the package the menu acts on.
+    expect(row("urllib3")).toHaveAttribute("aria-selected", "true");
+    fireEvent.contextMenu(row("requests"));
+    expect(menu()).toEqual(["Upgrade to 2.34.2", "Uninstall"]);
+    act(() => pick("Upgrade to 2.34.2"));
+    expect(mocks.pip).toHaveBeenLastCalledWith(
+      "/p/.venv/bin/python",
+      "requests",
+      false,
+      true,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+    // While pip runs, the menu offers nothing to start.
+    fireEvent.contextMenu(row("requests"));
+    expect((mocks.menu.mock.lastCall![1] as { disabled?: boolean }[]).every((i) => i.disabled)).toBe(true);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Uninstall" })).toBeEnabled());
+    fireEvent.contextMenu(row("requests"));
+    act(() => pick("Uninstall"));
+    expect(mocks.pip).toHaveBeenLastCalledWith(
+      "/p/.venv/bin/python",
+      "requests",
+      true,
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Uninstall" })).toBeEnabled());
+
+    search("six");
+    fireEvent.contextMenu(await screen.findByRole("option", { name: /^six/ }));
+    expect(menu()).toEqual(["Install"]);
+    act(() => pick("Install"));
+    expect(mocks.pip).toHaveBeenLastCalledWith(
+      "/p/.venv/bin/python",
+      "six",
+      false,
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("offers no package context menu for a read-only container interpreter", async () => {
+    mocks.container.mockResolvedValue(ok({ packages: [{ name: "Django", version: "5.1.3" }] }));
+    open("target:web");
+    fireEvent.contextMenu(await screen.findByText("Django"));
+    expect(mocks.menu).not.toHaveBeenCalled();
+  });
+
   it("says so when the project has no interpreter", async () => {
     mocks.effective.mockResolvedValue(ok(null));
     open();
