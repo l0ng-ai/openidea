@@ -4786,6 +4786,7 @@
   "Forward Port": "转发端口",
   "Forward a port of the remote host to reach it from this machine, e.g. a web server in a browser.": "转发远程主机的端口后，就能在本机访问它，例如在浏览器中打开 Web 服务。",
   "Forwarded ports": "已转发的端口",
+  "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "在项目外的祖先目录中检测到 node_modules（{path}）。TypeScript 语言服务器会将其一并索引，可能导致内存占用偏高或出现无关的自动导入。如非刻意配置，建议移走或清理，然后重启语言服务器。",
   "Found on PATH": "已在 PATH 中找到",
   "Found usages": "找到的用法",
   "Fragment": "片段",
