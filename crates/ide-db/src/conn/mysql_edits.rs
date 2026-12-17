@@ -16,13 +16,17 @@ pub(super) async fn submit(handle: &mut MysqlHandle, statements: &[(String, bool
     sqlx::raw_sql(begin_statement(DbDriver::Mysql)).execute(&mut conn).await.map_err(db_err)?;
     let total = match apply(&mut conn, statements).await {
         Ok(n) => n,
-        Err(mut error) => {
-            if let Err(rollback) = sqlx::raw_sql("ROLLBACK").execute(&mut conn).await {
-                error.message = format!(
-                    "{}. MySQL ROLLBACK was not confirmed. Refresh the table before retrying. {}",
-                    error.message,
-                    db_err(rollback).message
-                );
+        Err((mut error, mismatch)) => {
+            match sqlx::raw_sql("ROLLBACK").execute(&mut conn).await {
+                Ok(_) if mismatch => error.message.push_str("; nothing was saved"),
+                Ok(_) => {}
+                Err(rollback) => {
+                    error.message = format!(
+                        "{}. MySQL ROLLBACK was not confirmed. Refresh the table before retrying. {}",
+                        error.message,
+                        db_err(rollback).message
+                    );
+                }
             }
             return Err(error);
         }
@@ -36,14 +40,18 @@ pub(super) async fn submit(handle: &mut MysqlHandle, statements: &[(String, bool
     Ok(total)
 }
 
-async fn apply(conn: &mut MySqlConnection, statements: &[(String, bool)]) -> IdeResult<u64> {
+/// The rows the batch changed, or its error and whether a row count did not match.
+async fn apply(conn: &mut MySqlConnection, statements: &[(String, bool)]) -> Result<u64, (IdeError, bool)> {
     let mut total = 0;
     for (sql, expect_one) in statements {
         // sqlx negotiates CLIENT_FOUND_ROWS, so a matched row with unchanged values counts.
-        let n =
-            sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut *conn).await.map_err(db_err)?.rows_affected();
+        let n = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| (db_err(e), false))?
+            .rows_affected();
         if *expect_one && n != 1 {
-            return Err(IdeError::invalid(format!("{sql}: expected to change 1 row, changed {n}")));
+            return Err((IdeError::invalid(format!("{sql}: expected to change 1 row, changed {n}")), true));
         }
         total += n;
     }

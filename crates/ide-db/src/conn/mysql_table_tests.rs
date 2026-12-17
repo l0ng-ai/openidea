@@ -141,7 +141,7 @@ async fn proxy_insert_update_delete_share_one_transaction() {
 async fn missing_row_rolls_back_the_batch() {
     let missing = "DELETE FROM demo WHERE id=0";
     let (result, log) = submit(Mode::Proxy, &[CHANGE, (missing, true)]).await;
-    assert!(result.unwrap_err().message.contains("changed 0"));
+    assert!(result.unwrap_err().message.ends_with("changed 0; nothing was saved"));
     assert_eq!(log, ["START TRANSACTION", CHANGE.0, missing, "ROLLBACK"]);
 }
 
