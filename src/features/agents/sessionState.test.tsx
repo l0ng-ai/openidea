@@ -95,6 +95,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       status: "ok",
       data: { size: 1, binary: false, tooLarge: false },
     }),
+    agentRefreshUsageLimits: vi.fn(async () => ({ status: "ok", data: null })),
     agentContextUsage: vi.fn(async () => ({
       status: "ok",
       data: {
@@ -2731,7 +2732,81 @@ describe("session state across tasks and hosts", () => {
 describe("meters in the task header", () => {
   afterEach(() => {
     useProject.setState({ settings: null });
-    useAgents.setState({ limits: new Map() });
+    useAgents.setState({ limits: new Map(), limitInfo: new Map(), composers: new Map() });
+  });
+
+  it("refreshes only the current provider's stale report when Session Info opens", async () => {
+    const { commands } = await import("@/platform/ipc");
+    const expired = [{ window: "five_hour", usedPercent: 100, resetsMs: Date.now() - 5000 }];
+    useAgents.setState({
+      tasks: new Map([["A", { ...task("A"), usage: { used: 24000, size: 200000, cost: null } }]]),
+      limits: new Map([
+        ["codex", expired],
+        ["claude", expired],
+      ]),
+      limitInfo: new Map([
+        ["codex", { plan: "pro", updated: Date.now() }],
+        ["claude", { plan: "max", updated: 1 }],
+      ]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const trigger = screen.getByRole("button", { name: /^Context window/ });
+    expect(trigger).not.toHaveAccessibleName(/100%/);
+    expect(commands.agentRefreshUsageLimits).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.getByText("pro")).toBeVisible();
+    expect(dialog.queryByText("max")).toBeNull();
+    expect(dialog.getByText("Refresh required")).toBeVisible();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+  });
+
+  it("reads a new model on demand without displaying the previous model's limits", async () => {
+    const { commands } = await import("@/platform/ipc");
+    const { limitKey } = await import("./storeState");
+    vi.mocked(commands.agentRefreshUsageLimits).mockClear();
+    const t = task("A");
+    const active: AgentTask = { ...t, model: "current", capabilities: { ...t.capabilities!, usageLimits: true } };
+    const value = [{ window: "Gemini · five_hour", usedPercent: 89, resetsMs: null }];
+    useAgents.setState({
+      tasks: new Map([["A", active]]),
+      limits: new Map([[limitKey(t.provider, t.id, "old"), value]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    expect(commands.agentRefreshUsageLimits).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Session Info" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.queryByText("89%")).toBeNull();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+    act(() => useAgents.setState({ limits: new Map([[limitKey(t.provider, t.id, active.model), value]]) }));
+    expect(dialog.getByText("Gemini · 5-hour limit")).toBeVisible();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers an agent switch while limited and follows the next recipient's quota", async () => {
+    const resetsMs = Date.now() + 3_600_000;
+    const limited: AgentTask = { ...task("A"), status: "limited", resetsMs };
+    useAgents.setState({
+      providers: [claudeProvider, { ...claudeProvider, id: "codex", name: "Codex" }],
+      tasks: new Map([["A", limited]]),
+      limits: new Map([
+        ["codex", [{ window: "five_hour", usedPercent: 100, resetsMs }]],
+        ["claude", [{ window: "seven_day", usedPercent: 85, resetsMs: null }]],
+      ]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    expect(screen.getByText(/Codex usage limit reached/)).toHaveTextContent("Resets in 1h 00m");
+    expect(screen.getByRole("button", { name: "Switch agent" })).toBeVisible();
+    act(() => updateComposer("A", { targetProvider: "claude" }));
+    expect(screen.queryByText(/Codex usage limit reached/)).toBeNull();
+    const trigger = screen.getByRole("button", {
+      name: /Weekly limit: 85% used/,
+    });
+    expect(trigger).not.toHaveTextContent("85%");
+    expect(trigger).not.toHaveAccessibleName(/5-hour limit/);
   });
 
   it("queries the active task only when Session Info is opened and renders System and User Context breakdown", async () => {
@@ -2872,7 +2947,7 @@ describe("meters in the task header", () => {
     expect(within(costOnly).queryByText("Context Window")).toBeNull();
   });
 
-  it("keeps warning/danger usage limits visible inline next to a neutral context meter while hiding safe limits in Session Info", async () => {
+  it("keeps a single neutral context meter and puts quota warnings in the tooltip and Session Info", async () => {
     const reported: AgentTask = {
       ...task("A"),
       usage: { used: 84_000, size: 200_000, cost: null },
@@ -2890,11 +2965,9 @@ describe("meters in the task header", () => {
 
     const trigger = screen.getByRole("button", { name: /^Context window/ });
     expect(trigger).not.toHaveAttribute("data-tone");
-    expect(trigger).toHaveTextContent("42%");
-    const fiveHourInline = within(trigger).getByLabelText(/^5-hour limit: 92% used/);
-    expect(fiveHourInline).toHaveTextContent("5h 92%");
-    expect(fiveHourInline).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).queryByText(/7d/)).toBeNull();
+    expect(trigger).toHaveAccessibleName(/5-hour limit: 92% used/);
+    expect(trigger).not.toHaveAccessibleName(/Weekly limit/);
+    expect(trigger).toHaveTextContent(/^42%$/);
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Session Info" });
@@ -2923,8 +2996,8 @@ describe("meters in the task header", () => {
 
     const trigger = screen.getByRole("button", { name: /^Context window/ });
     expect(trigger).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).getByLabelText(/^5-hour limit: 82% used/)).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).getByLabelText("Weekly limit: 95% used")).toHaveAttribute("data-tone", "danger");
+    expect(trigger).toHaveTextContent(/^82%$/);
+    expect(trigger).toHaveAccessibleName(/5-hour limit: 82% used.*Weekly limit: 95% used/);
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Session Info" });

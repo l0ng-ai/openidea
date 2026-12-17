@@ -844,6 +844,7 @@ pub(super) struct Shared {
     pub(super) run_targets: Mutex<super::run_targets::Targets>,
     pub(super) operations: Mutex<BTreeMap<String, super::execution::Operation>>,
     pub(super) active_plugin_runs: Mutex<BTreeMap<ide_core::RunId, super::execution::ActivePluginRun>>,
+    pub(super) diff_reviews: Mutex<BTreeMap<String, super::diff_review::Session>>,
     pub(super) content_tabs: Mutex<BTreeMap<(String, String, String), ide_plugin::ContentTab>>,
     pub(super) content_requests: Mutex<ContentRequests>,
 
@@ -966,6 +967,7 @@ impl Shared {
             run_targets: Mutex::default(),
             operations: Mutex::default(),
             active_plugin_runs: Mutex::default(),
+            diff_reviews: Mutex::default(),
             content_tabs: Mutex::default(),
             content_requests: Mutex::default(),
 
@@ -1135,6 +1137,7 @@ impl Shared {
         self.window_status.lock().retain(|(window, ..), _| window != client);
         self.view_badges.lock().retain(|(window, ..), _| window != client);
         self.operations.lock().retain(|_, op| op.client != client);
+        self.diff_reviews.lock().retain(|_, r| r.client != client);
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
         self.event_editors.write().remove(client);
@@ -1216,6 +1219,7 @@ impl Shared {
         self.run_configurations.write().retain(|(p, _), _| p != plugin);
         self.run_config_refresh_at.lock().retain(|(p, _), _| p != plugin);
         self.operations.lock().retain(|_, op| op.plugin != plugin);
+        self.diff_reviews.lock().retain(|_, r| r.plugin != plugin);
         self.content_tabs.lock().retain(|(p, _, _), _| p != plugin);
         self.content_requests.lock().retain(|(p, _, _), _| p != plugin);
 
@@ -1664,10 +1668,21 @@ impl PluginApi {
     }
 
     fn require_process_trust(&self, root: Option<&Path>) -> Result<(), HostError> {
-        if let Some(root) = root
-            && !self.shared.workspace().is_some_and(|workspace| workspace.trusted(root))
-        {
-            return Err(HostError::Denied("project is not trusted for process execution".into()));
+        match root {
+            Some(root) => {
+                if !self.shared.workspace().is_some_and(|workspace| workspace.trusted(root)) {
+                    return Err(HostError::Denied("project is not trusted for process execution".into()));
+                }
+            }
+            None => {
+                if self
+                    .shared
+                    .workspace()
+                    .is_some_and(|workspace| workspace.projects().iter().any(|p| !workspace.trusted(p)))
+                {
+                    return Err(HostError::Denied("project is not trusted for process execution".into()));
+                }
+            }
         }
         Ok(())
     }
@@ -2597,9 +2612,53 @@ impl HostApi for PluginApi {
         }
         Ok(())
     }
-    fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
+    fn register_diff_review(
+        &self,
+        client: &str,
+        diff: &ide_plugin::FileDiff,
+        key: String,
+        path: &str,
+        review: &ide_plugin::DiffReview,
+    ) -> Result<String, HostError> {
+        self.shared.register_diff_review(self.id(), client, diff, key, path, review)
+    }
+
+    fn show_diff_review(
+        &self,
+        client: &str,
+        session: String,
+        diff: ide_plugin::FileDiff,
+        path: String,
+        review: ide_plugin::DiffReview,
+    ) {
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenReviewDiff { plugin_id: self.id().into(), session, diff, path, review },
+        );
+    }
+
+    fn close_diff_review(&self, client: &str, session: &str) {
+        self.shared.close_diff_review(client, session);
+    }
+
+    fn reply_diff_review(
+        &self,
+        client: &str,
+        request: &str,
+        reply: Result<ide_plugin::DiffReview, String>,
+    ) -> Result<(), HostError> {
+        self.shared.reply_diff_review(self.id(), client, request, reply)
+    }
+
+    fn open_diff(
+        &self,
+        client: &str,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        at: Option<ide_plugin::DiffPosition>,
+    ) -> Result<(), HostError> {
         ide_plugin::validate_file_diff(&diff, file_name.as_deref())?;
-        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
+        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name, at });
         Ok(())
     }
     fn open_revision_comparison(
@@ -4817,6 +4876,13 @@ impl HostApi for PluginApi {
             Err(e) => return Err(not_writable(real, e)),
         };
         let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
         check_write_path(real)?;
         if private {
             let bytes = ide_vfs::encode(text, &encoding, has_bom).map_err(|e| not_writable(real, e))?;
@@ -4829,6 +4895,13 @@ impl HostApi for PluginApi {
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError> {
         check_unsaved(self.shared.workspace(), real)?;
         let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
         check_write_path(real)?;
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))

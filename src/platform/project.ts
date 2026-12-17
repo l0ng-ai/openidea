@@ -183,6 +183,15 @@ export function dirname(path: string): string {
   return i <= 0 ? "/" : path.slice(0, i);
 }
 
+/** Paths compared as the OS does: Windows paths (`C:/…`, `c:\…`) without case. */
+export function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const s = p.replace(/\\/g, "/");
+    return /^[A-Za-z]:\//.test(s) ? s.toLowerCase() : s;
+  };
+  return norm(a) === norm(b);
+}
+
 /** The user-visible folder containing a file; workspace state is never a content root. */
 export function projectFolder(project: ProjectInfo | null, path: string): { root: string; name: string } | null {
   if (!project) return null;

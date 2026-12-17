@@ -1103,7 +1103,11 @@ impl LspManager {
         }
         // The members only: a container window's own folder holds no sources, and an attached
         // workspace's opened project is one of the members.
-        server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()])
+        let mut roots = server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()]);
+        if server.name == "java-analyzer" {
+            roots.extend(server.nested_java_builds());
+        }
+        roots
     }
 
     fn project_and_import_roots(&self) -> Vec<PathBuf> {
@@ -1546,6 +1550,12 @@ impl LspManager {
                 // A missing binary still asks to be installed first.
                 let missing = !me.launcher.available(&cfg, &root);
                 return Err(if missing { LaunchError::Missing } else { LaunchError::Config(message.clone()) });
+            }
+            if cfg.name == "java-analyzer" && root == me.project_root && tail.java_workspace_folders.is_none() {
+                let linked = me.linked_build_roots.read().clone();
+                let excludes = me.java_build_exclusions.read().clone();
+                let builds = java_project::nested_builds(&root, &linked, excludes, &launch_cancel);
+                tail.set_nested_java_builds(generation, builds);
             }
             if !me.execution_allowed.load(Ordering::Acquire) || launch_cancel.is_cancelled() {
                 return Err(LaunchError::Config("Project is in Restricted Mode".into()));

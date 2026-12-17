@@ -33,6 +33,7 @@ mod node_runtime;
 pub mod observability;
 pub mod plugins;
 mod provider;
+mod quota;
 pub mod registry;
 pub mod security;
 mod shell;
@@ -162,6 +163,9 @@ pub use backend_changes::WorkingCopyHook;
 pub type RecoverySettingsHook = Arc<
     dyn Fn() -> (ide_core::settings::NetworkRetryWindow, ide_core::settings::ResumeInterruptedPolicy) + Send + Sync,
 >;
+
+/// Returns how long an idle resumable agent stays alive after its turn (`None`: never release on idle).
+pub type IdleReleaseHook = Arc<dyn Fn() -> Option<Duration> + Send + Sync>;
 
 type NetworkProbeFn = dyn Fn(&str) -> bool + Send + Sync;
 
@@ -361,8 +365,12 @@ type ProvidersFlight = Arc<(Mutex<Option<Vec<AgentProvider>>>, parking_lot::Cond
 
 #[derive(Default)]
 struct ProviderLimits {
+    revision: u64,
+    last_read: Option<std::time::Instant>,
     generation: u64,
     windows: Vec<AgentLimit>,
+    /// Task/model-scoped reports were sent; clearing must reach them too.
+    scoped: bool,
 }
 
 struct Shared {
@@ -415,8 +423,9 @@ struct Shared {
     terminal_auth_args: RwLock<HashMap<String, Vec<String>>>,
     /// Copilot CLI installs where `--headless` failed and fell back to `--acp`.
     copilot_acp_fallback: Mutex<HashSet<CopilotBinaryKey>>,
-    /// [`IDLE_RELEASE`], in milliseconds (shorter in tests).
-    idle_release_ms: AtomicU64,
+    /// Configured idle-release delay (`None` hook defaults to [`IDLE_RELEASE`]; hook returning
+    /// `None` disables idle release).
+    idle_release_hook: RwLock<Option<IdleReleaseHook>>,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
     /// Other machines swarm members can run on.
@@ -481,20 +490,93 @@ impl Shared {
         self.limits.read().get(provider).map_or(0, |p| p.generation)
     }
 
-    fn record_limits(&self, provider: String, limits: Vec<AgentLimit>, generation: u64) {
+    async fn read_limits(&self, live: &Live, scope: Option<(&str, Option<&str>)>) -> IdeResult<()> {
+        let revision = {
+            let mut cache = self.limits.write();
+            let entry = cache.entry(live.provider.clone()).or_default();
+            if entry.generation != live.limits_generation
+                || (scope.is_none() && entry.last_read.is_some_and(|t| t.elapsed() < Duration::from_secs(300)))
+            {
+                return Ok(());
+            }
+            entry.last_read = Some(std::time::Instant::now());
+            entry.revision
+        };
+        let request = async {
+            match live.quota.as_deref()? {
+                quota::Source::Native => live
+                    .peer
+                    .request::<_, Value>("_openidea/usage_limits", json!({"sessionId":live.session}), None)
+                    .await
+                    .ok(),
+                source => source.read(scope?.1).await,
+            }
+        };
+        let update = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .ok()
+            .flatten()
+            .filter(|u| u["limits"].as_array().is_some_and(|v| !v.is_empty()))
+            .ok_or_else(|| IdeError::unavailable("usage limits unavailable"))?;
+        let scope = scope.filter(|_| !matches!(live.quota.as_deref(), Some(quota::Source::Native)));
+        // Reads from different task/model pairs may complete independently.
+        self.record_limits(
+            live.provider.clone(),
+            &update,
+            live.limits_generation,
+            scope.is_none().then_some(revision),
+            scope,
+        );
+        Ok(())
+    }
+
+    fn record_limits(
+        &self,
+        provider: String,
+        update: &Value,
+        generation: u64,
+        revision: Option<u64>,
+        scope: Option<(&str, Option<&str>)>,
+    ) {
+        let mut limits = config::limits_of(update);
         let changed = {
             let mut cache = self.limits.write();
             let entry = cache.entry(provider.clone()).or_default();
-            if entry.generation != generation {
+            // A notification received during an account read wins over that older response.
+            if entry.generation != generation || revision.is_some_and(|r| r != entry.revision) {
                 return;
             }
-            let changed = entry.windows != limits;
-            if changed {
-                entry.windows.clone_from(&limits);
+            // A task/model-scoped read may come from another account than the provider's
+            // shared report: only that task hears of it.
+            if scope.is_some() {
+                entry.scoped = true;
+                false
+            } else {
+                entry.revision += 1;
+                if update["partial"] == true {
+                    for old in &entry.windows {
+                        if let Some(next) = limits.iter_mut().find(|w| w.window == old.window) {
+                            next.resets_ms = next.resets_ms.or(old.resets_ms.filter(|t| *t > now_ms()));
+                        } else if old.resets_ms.is_none_or(|t| t > now_ms()) {
+                            limits.push(old.clone());
+                        }
+                    }
+                }
+                let changed = entry.windows != limits;
+                if changed {
+                    entry.windows.clone_from(&limits);
+                }
+                changed
             }
-            changed
         };
-        self.emit(AgentEvent::Limits { provider: provider.clone(), limits });
+        let plan = update["plan"].as_str().map(str::to_owned);
+        self.emit(AgentEvent::Limits {
+            provider: provider.clone(),
+            limits,
+            plan,
+            task: scope.map(|(task, _)| task.to_owned()),
+            model: scope.and_then(|(_, model)| model.map(str::to_owned)),
+        });
         if changed && let Some(hook) = self.limits_changed_hook.read().clone() {
             hook(&provider);
         }
@@ -511,14 +593,23 @@ impl Shared {
             if generation.is_some_and(|g| g != entry.generation) {
                 return false;
             }
-            entry.generation += 1;
-            !std::mem::take(&mut entry.windows).is_empty()
+            let generation = entry.generation + 1;
+            let old = std::mem::replace(entry, ProviderLimits { generation, ..Default::default() });
+            (!old.windows.is_empty(), old.scoped)
         };
-        if removed {
-            self.emit(AgentEvent::Limits { provider: provider.to_owned(), limits: Vec::new() });
-            if let Some(hook) = self.limits_changed_hook.read().clone() {
-                hook(provider);
-            }
+        if removed.0 || removed.1 {
+            self.emit(AgentEvent::Limits {
+                provider: provider.to_owned(),
+                limits: Vec::new(),
+                plan: None,
+                task: None,
+                model: None,
+            });
+        }
+        if removed.0
+            && let Some(hook) = self.limits_changed_hook.read().clone()
+        {
+            hook(provider);
         }
         true
     }
@@ -568,6 +659,14 @@ impl Shared {
             ide_core::settings::NetworkRetryWindow::Hour1,
             ide_core::settings::ResumeInterruptedPolicy::Ask,
         ))
+    }
+
+    fn idle_release_delay(&self) -> Option<Duration> {
+        let hook = self.idle_release_hook.read().clone();
+        match hook {
+            Some(hook) => hook().filter(|d| !d.is_zero()),
+            None => Some(IDLE_RELEASE),
+        }
     }
 
     async fn probe_network(&self, provider: &str) -> bool {
@@ -1129,6 +1228,9 @@ struct TaskState {
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
+    /// When the live session entered idle with no background tasks running, so live changes
+    /// to the idle-release timeout measure elapsed idle time accurately.
+    idle_since: Option<std::time::Instant>,
 }
 
 impl TaskState {
@@ -1239,6 +1341,8 @@ impl Drop for McpSessionNonceGuard {
 /// A running agent and its session.
 #[derive(Clone)]
 struct Live {
+    quota: Option<Arc<quota::Source>>,
+    limits_generation: u64,
     provider: String,
     driver: provider::Driver,
     sign_in_message: String,
@@ -1355,7 +1459,8 @@ struct SavedFile {
 impl AgentManager {
     #[cfg(test)]
     fn set_idle_release(&self, delay: Duration) {
-        self.shared.idle_release_ms.store(delay.as_millis() as u64, Ordering::Relaxed);
+        self.set_idle_release_hook(Arc::new(move || Some(delay)));
+        self.notify_idle_release_changed();
     }
 
     #[cfg(test)]
@@ -1484,7 +1589,7 @@ impl AgentManager {
             listed_sessions: Mutex::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
             copilot_acp_fallback: Mutex::new(HashSet::new()),
-            idle_release_ms: AtomicU64::new(IDLE_RELEASE.as_millis() as u64),
+            idle_release_hook: RwLock::new(None),
             mcp_servers_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
             machines: RwLock::new(None),
@@ -1580,7 +1685,13 @@ impl AgentManager {
 
     /// Replaces the cached usage-limit windows for `provider`, notifying listeners when they change.
     pub fn set_usage_limits(&self, provider: &str, limits: Vec<AgentLimit>) {
-        self.shared.record_limits(provider.to_owned(), limits, self.shared.limits_generation(provider));
+        self.shared.record_limits(
+            provider.to_owned(),
+            &json!({"limits": limits}),
+            self.shared.limits_generation(provider),
+            None,
+            None,
+        );
     }
 
     /// Clears cached usage-limit windows for `provider`, notifying listeners when any were cached.
@@ -1612,6 +1723,16 @@ impl AgentManager {
     /// Sets the callback that reads session recovery and transient network retry settings.
     pub fn set_recovery_settings_hook(&self, hook: RecoverySettingsHook) {
         *self.shared.recovery_settings.write() = Some(hook);
+    }
+
+    /// Sets the callback that reads how long an idle resumable agent stays alive (`None`: never).
+    pub fn set_idle_release_hook(&self, hook: IdleReleaseHook) {
+        *self.shared.idle_release_hook.write() = Some(hook);
+    }
+
+    /// Returns the currently configured idle-release delay (`None`: disabled).
+    pub fn idle_release_delay(&self) -> Option<Duration> {
+        self.shared.idle_release_delay()
     }
 
     /// Unique identifier for this `AgentManager` process incarnation.
@@ -4047,6 +4168,23 @@ impl AgentManager {
         }
     }
 
+    /// Refresh limits for a connected agent without opening a session or sending a prompt.
+    pub async fn refresh_usage_limits(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let live = task
+            .live
+            .lock()
+            .clone()
+            .filter(|l| {
+                l.quota.is_some()
+                    && !l.peer.is_closed()
+                    && l.limits_generation == self.shared.limits_generation(&l.provider)
+            })
+            .ok_or_else(|| IdeError::unavailable("no connected agent"))?;
+        let model = task.state.lock().task.model.clone();
+        self.shared.read_limits(&live, Some((id, model.as_deref()))).await
+    }
+
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
         let task = self.task(id)?;
         let live = task.live.lock().clone().ok_or_else(|| IdeError::unavailable("the agent session is offline"))?;
@@ -4167,6 +4305,11 @@ impl AgentManager {
 
     /// Renames the task. A blank title clears the custom name: the title from before
     /// the user named it comes back, and the agent's own later titles apply again.
+    /// The agent's own id for task `id`'s session (what its CLI resumes), once it has one.
+    pub fn session_id(&self, id: &str) -> IdeResult<Option<String>> {
+        Ok(self.task(id)?.state.lock().session_id.clone())
+    }
+
     pub fn rename(&self, id: &str, title: &str) -> IdeResult<()> {
         let title = title.trim();
         let task = self.task(id)?;
@@ -5523,6 +5666,22 @@ impl AgentManager {
         }
     }
 
+    /// Re-evaluates idle release for currently idle tasks after the timeout setting changes.
+    pub fn notify_idle_release_changed(&self) {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let live_tasks: Vec<Arc<Task>> = tasks
+            .into_iter()
+            .filter(|task| task.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()))
+            .collect();
+        if live_tasks.is_empty() {
+            return;
+        }
+        let delay = self.shared.idle_release_delay();
+        for task in live_tasks {
+            task.schedule_idle_release_with(delay, true, None);
+        }
+    }
+
     /// Stops sending events to UI sinks (project closing).
     pub fn detach_sinks(&self) {
         self.shared.sinks.write().clear();
@@ -5769,6 +5928,7 @@ impl Task {
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
+                idle_since: None,
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -6118,6 +6278,7 @@ impl Task {
                 }
                 s.autonomous = AutonomousTurn::Running;
                 s.busy = true;
+                s.idle_since = None;
                 s.active_scheduled_turn = None;
                 s.change_status(AgentStatus::Running, None);
             }
@@ -7183,6 +7344,7 @@ impl Task {
             if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
         };
         if let Some(live) = live {
+            self.state.lock().idle_since = None;
             tracing::debug!("agent task {}: recycling idle resumable session", self.id);
             live.peer.kill();
             self.cancel_permissions();
@@ -7354,34 +7516,126 @@ impl Task {
     }
 
     fn release_when_idle(self: &Arc<Self>) {
+        let since = std::time::Instant::now();
+        {
+            let mut state = self.state.lock();
+            if state.busy || state.task.status == AgentStatus::Archived {
+                return;
+            }
+            state.idle_since = if state.background_tasks.is_empty() { Some(since) } else { None };
+        }
+        self.schedule_idle_release(false);
+    }
+
+    fn schedule_idle_release(self: &Arc<Self>, use_existing_since: bool) {
+        if !self.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
+            self.idle_epoch.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        let delay = self.shared.idle_release_delay();
+        self.schedule_idle_release_with(delay, use_existing_since, None);
+    }
+
+    fn schedule_idle_release_with(
+        self: &Arc<Self>,
+        delay: Option<Duration>,
+        use_existing_since: bool,
+        expected_epoch: Option<u64>,
+    ) {
+        let Some(delay) = delay else {
+            // Disabling idle release voids any pending timer even if the task is transiently busy.
+            self.idle_epoch.fetch_add(1, Ordering::AcqRel);
+            return;
+        };
+        let wait = {
+            let state = self.state.lock();
+            if state.busy || state.task.status == AgentStatus::Archived {
+                // Leave `idle_epoch` untouched while transiently busy (e.g. `checkout_branch`):
+                // active turns bump `turns` and reschedule on completion; non-turn guards keep
+                // their existing timer, which re-reads the updated delay on wakeup.
+                return;
+            }
+            if !state.background_tasks.is_empty() {
+                delay
+            } else if use_existing_since {
+                match state.idle_since {
+                    Some(since) => delay.saturating_sub(since.elapsed()),
+                    None => delay,
+                }
+            } else {
+                delay
+            }
+        };
+        if !self.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
+            return;
+        }
+        let epoch = match expected_epoch {
+            Some(prev) => {
+                if self.idle_epoch.compare_exchange(prev, prev + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                    return;
+                }
+                prev + 1
+            }
+            None => self.idle_epoch.fetch_add(1, Ordering::AcqRel) + 1,
+        };
         let turn = self.turns.load(Ordering::Acquire);
-        let epoch = self.idle_epoch.load(Ordering::Acquire);
         let shutdown = self.shared.shutdown_epoch();
-        let delay = Duration::from_millis(self.shared.idle_release_ms.load(Ordering::Relaxed));
         let task = Arc::downgrade(self);
         self.shared.runtime.spawn(async move {
-            tokio::time::sleep(delay).await;
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
             let Some(task) = task.upgrade() else { return };
-            if task.shared.shut_down_since(shutdown)
-                || task.turns.load(Ordering::Acquire) != turn
-                || task.idle_epoch.load(Ordering::Acquire) != epoch
-                || task.state.lock().busy
-                || !task.permissions.lock().is_empty()
-            {
+            let is_stale = || {
+                task.shared.shut_down_since(shutdown)
+                    || task.turns.load(Ordering::Acquire) != turn
+                    || task.idle_epoch.load(Ordering::Acquire) != epoch
+            };
+            if is_stale() {
+                return;
+            }
+            let Some(current_delay) = task.shared.idle_release_delay() else { return };
+            if is_stale() {
+                return;
+            }
+            let (busy, archived, waiting, since) = {
+                let s = task.state.lock();
+                (s.busy, s.task.status == AgentStatus::Archived, !s.background_tasks.is_empty(), s.idle_since)
+            };
+            if busy || archived || !task.permissions.lock().is_empty() || is_stale() {
                 return;
             }
             // Stopping now would orphan what the agent still runs in the background: its
             // result would never reach the conversation. Wait for the last task; when it
             // is done, its report voids this schedule and starts the delay over.
-            let waiting = !task.state.lock().background_tasks.is_empty();
             if waiting && task.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
                 tracing::debug!("agent task {}: idle, waiting for its background tasks", task.id);
-                task.release_when_idle();
+                task.schedule_idle_release_with(Some(current_delay), false, Some(epoch));
                 return;
+            }
+            if let Some(since) = since {
+                let remaining = current_delay.saturating_sub(since.elapsed());
+                if !remaining.is_zero() {
+                    task.schedule_idle_release_with(Some(current_delay), true, Some(epoch));
+                    return;
+                }
             }
             let live = {
                 let mut live = task.live.lock();
-                if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
+                let mut state = task.state.lock();
+                if is_stale()
+                    || state.busy
+                    || state.task.status == AgentStatus::Archived
+                    || !state.background_tasks.is_empty()
+                    || !task.permissions.lock().is_empty()
+                {
+                    None
+                } else if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
+                    state.idle_since = None;
+                    live.take()
+                } else {
+                    None
+                }
             };
             if let Some(live) = live {
                 tracing::debug!("agent task {}: idle, stopping the agent until the next message", task.id);
@@ -7503,7 +7757,6 @@ impl Task {
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
-    #[allow(clippy::result_large_err)] // The prompt comes back whole when the agent can't take it.
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
@@ -7612,7 +7865,11 @@ impl Task {
     async fn turn(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> Result<String, Failure> {
         self.turns.fetch_add(1, Ordering::AcqRel);
         self.turn_started.store(false, Ordering::Release);
-        self.state.lock().task.resets_ms = None;
+        {
+            let mut s = self.state.lock();
+            s.task.resets_ms = None;
+            s.idle_since = None;
+        }
         let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
         if self.shared.shut_down_since(epoch) {
             return Ok("cancelled".into());
@@ -7718,38 +7975,7 @@ impl Task {
         } else {
             Vec::new()
         };
-        blocks(prompt, &contents, self.editor_note(prompt).await)
-    }
-
-    async fn editor_note(&self, prompt: &AgentPrompt) -> Option<String> {
-        let editor = prompt_editor(prompt)?;
-        // Tasks saved before per-task roots have none: they ran in the backend's project.
-        let (cwd, root) = {
-            let s = self.state.lock();
-            if s.active_scheduled_turn.is_some() || s.task.automation.is_some() {
-                return None;
-            }
-            (
-                s.task.cwd.0.clone(),
-                s.task
-                    .project_root
-                    .as_ref()
-                    .map(|r| r.0.clone())
-                    .unwrap_or_else(|| self.shared.paths.project_root.clone()),
-            )
-        };
-        // Looking up attached projects and checking a worktree can both touch the filesystem.
-        let roots = self.shared.workspace_roots.read().clone();
-        tokio::task::spawn_blocking(move || {
-            let path = &editor.path.0;
-            let known = path.starts_with(&cwd)
-                || path.starts_with(&root)
-                || roots.is_some_and(|hook| hook().iter().any(|r| path.starts_with(r)));
-            known.then(|| editor_context_text(&editor, &cwd, Some(&root)))
-        })
-        .await
-        .ok()
-        .flatten()
+        blocks(prompt, &contents)
     }
 
     /// What a failed request means for the user: signed out, out of quota, or the agent's message.
@@ -7965,6 +8191,13 @@ impl Task {
             *slot = Some(live.clone());
         }
         *self.connecting_peer.lock() = None;
+        if matches!(live.quota.as_deref(), Some(quota::Source::Native)) && !self.state.lock().ephemeral {
+            let shared = self.shared.clone();
+            let connected = live.clone();
+            self.shared.runtime.spawn(async move {
+                let _ = shared.read_limits(&connected, None).await;
+            });
+        }
         Ok(live)
     }
 
@@ -8088,7 +8321,9 @@ impl Task {
         }
         let sign_in_message = login_spec.sign_in_message(&init.auth_methods);
         let can_load = init.load_session();
-        let (capabilities, embedded) = capabilities_of(&init);
+        let (mut capabilities, embedded) = capabilities_of(&init);
+        let quota = quota::Source::for_session(login_spec, remote.is_some()).map(Arc::new);
+        capabilities.usage_limits = quota.is_some();
         let (mcp_overrides, project_root) = {
             let s = self.state.lock();
             (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
@@ -8595,6 +8830,8 @@ impl Task {
         self.emit_task();
         stop_on_err.hand_off();
         Ok(Live {
+            quota,
+            limits_generation: client.limits_generation,
             provider: provider_id.to_owned(),
             driver: spec.driver,
             sign_in_message,
@@ -8766,7 +9003,7 @@ impl Task {
                         self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
                     }
                 } else {
-                    self.shared.record_limits(provider, config::limits_of(update), limits_generation);
+                    self.shared.record_limits(provider, update, limits_generation, None, None);
                 }
             }
             return;
@@ -9372,6 +9609,7 @@ impl Task {
             peer.kill();
         }
         let live = self.live.lock().take()?;
+        self.state.lock().idle_since = None;
         live.peer.kill();
         self.clear_shown_background();
         Some(live.peer)
@@ -9586,7 +9824,7 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
 
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<String>) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -9614,14 +9852,6 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
     if start < prompt.text.len() {
         out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
-    // After the message, so the agent reads the question first and the hint as its setting.
-    if let Some(text) = editor {
-        out.push(json!({
-            "type": "text",
-            "text": format!("<ide-context>\n{text}\n</ide-context>"),
-            "_meta": { "openidea": { "editorContext": true } },
-        }));
-    }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
         out.push(match contents.get(i).cloned().flatten() {
@@ -9631,53 +9861,6 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
-}
-
-/// Leave slash commands alone. A path such as `/tmp/x.rs` is not a command.
-fn prompt_editor(prompt: &AgentPrompt) -> Option<EditorContext> {
-    let editor = prompt.editor.as_ref()?;
-    if editor.path.0.components().any(|c| c == std::path::Component::ParentDir) {
-        return None;
-    }
-    let first = prompt.text.split_whitespace().next().unwrap_or_default();
-    let command = first.strip_prefix('/').is_some_and(|word| {
-        word.starts_with(|c: char| c.is_ascii_alphabetic())
-            && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
-    });
-    (!command).then(|| editor.clone())
-}
-
-/// What the `<ide-context>` block says about the open file. The path is the one the agent
-/// can use from its working folder: a task in a worktree works on a copy of the project, so
-/// the file is named by its place in that copy, and when the copy lacks it the project's
-/// file is named with a note, so the agent doesn't look for it in the worktree.
-fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<&Path>) -> String {
-    let shown = |p: &Path| ide_core::ipc_path::to_ipc(p);
-    let path = &editor.path.0;
-    let place = if let Ok(rel) = path.strip_prefix(cwd) {
-        shown(rel)
-    } else if let Some(rel) = project_root.and_then(|root| path.strip_prefix(root).ok()) {
-        if cwd.join(rel).is_file() { shown(rel) } else { format!("{} (in the main checkout)", shown(rel)) }
-    } else {
-        shown(path)
-    };
-    // The path is text a repository's author chose: it must not end the block or start a line.
-    let place: String = place
-        .chars()
-        .flat_map(|c| match c {
-            '<' => "&lt;".chars().collect::<Vec<_>>(),
-            '>' => "&gt;".chars().collect(),
-            '&' => "&amp;".chars().collect(),
-            c if c.is_control() => vec!['\u{FFFD}'],
-            c => vec![c],
-        })
-        .collect();
-    let dirty = if editor.dirty { " (unsaved changes)" } else { "" };
-    if editor.visible {
-        format!("The user has {place} open in the editor{dirty}.")
-    } else {
-        format!("The user last had {place} open in the editor{dirty}; another tab is shown now.")
-    }
 }
 
 /// The text of a referenced file, when it is a small UTF-8 file.
@@ -9888,7 +10071,6 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
         ),
         files: Vec::new(),
         images: Vec::new(),
-        editor: None,
     }
 }
 
@@ -9966,6 +10148,7 @@ fn capabilities_of(init: &acp::Negotiated) -> (AgentCapabilities, bool) {
         steer: steer_method(init).is_some(),
         background_tasks: meta("/openidea/backgroundTasks"),
         context_usage: meta("/openidea/contextUsage"),
+        usage_limits: false,
     };
     (capabilities, init.prompt("embeddedContext"))
 }
@@ -10178,7 +10361,6 @@ fn title_of_text(text: &str) -> String {
         text: text.to_owned(),
         files: Vec::new(),
         images: Vec::new(),
-        editor: None,
     })
 }
 
@@ -10583,7 +10765,6 @@ async fn start_judge_task(
         images: Vec::new(),
         target_provider: None,
         target_config: Vec::new(),
-        editor: None,
     };
     let file = TaskFile {
         task: task.clone(),

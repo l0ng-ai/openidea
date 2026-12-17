@@ -132,7 +132,7 @@ Tasks open in editor tabs by default. **Chat in Tool Window** and **Chat in Edit
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
 
-Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes and started again when you send the next message.
+Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
 ## Manage agents
 
@@ -165,7 +165,13 @@ To run a built-in agent a second way, such as Claude Code with another account, 
 
 For **GitHub Copilot**, **Sign In › GitHub account** selects which GitHub account's Copilot subscription is used for AI model requests—either Copilot CLI's own default login (**Sign In…**) or any account signed into GitHub CLI (**Add account…**). When an agent or `gh` prints an OAuth device verification code during in-IDE sign-in (including on remote hosts), the sign-in dialog surfaces the one-time code above the terminal with **Copy** and **Copy Code & Open Browser** so you can authorize in your local browser in one click. **New Tasks** model options load automatically for the selected authenticated account, and **Apply** / **OK** saves the selection for new sessions.
 
-**Settings › Agents › General** chooses what the task header shows: **Context window usage**, **Time spent on the task**, **Usage limits** (when the agent reports them, such as Claude Code) and **Session cost**.
+Click the context ring in the message box to open **Session Info**. The ring shows how much of this conversation’s context window is in use. If the agent reports subscription limits, the popover shows them separately with their reset times.
+
+Claude Code, Codex and GitHub Copilot can update limits during a session. When you open **Session Info**, OpenIDEA can also check limits for local Cursor, Gemini CLI, Kimi CLI, OpenCode, Antigravity, Hermes, OMP and Jcode sessions using the agent’s existing login or usage command. macOS may ask for access to Cursor’s Keychain entry. Remote sessions never use your local login.
+
+For OpenCode, the selected model determines which provider to check. For a configured model service, OpenIDEA queries only recognized first-party endpoints. API keys without a stated limit have no usage percentage.
+
+In **Settings › Agents › General › Session Info**, choose whether to show **Context window usage**, **Usage limits** and **Session cost**.
 
 ### External MCP servers
 

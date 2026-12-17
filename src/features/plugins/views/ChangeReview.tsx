@@ -18,7 +18,7 @@ import {
 import { pluginsBackend } from "../backend";
 import { usePluginT } from "../pluginText";
 import { bindReviewControls, runReviewAction } from "./reviewActions";
-import { pluginDiffData } from "./contentTab";
+import { openPluginReviewDiff, pluginDiffData, reviewDiffPath } from "./contentTab";
 import { PluginView, openItemMenu, viewItemProps, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
 import styles from "./ChangeReview.module.css";
@@ -76,7 +76,7 @@ function snapshot(diff: FileDiff, name: string, mount: string, comparison: strin
   const data = pluginDiffData(diff, name, name);
   return {
     ...data,
-    path: data.path.replace("plugin-diff:/", `plugin-diff:/review/${mount}/${encodeURIComponent(comparison)}/`),
+    path: reviewDiffPath(data.path, mount, comparison),
   };
 }
 
@@ -225,13 +225,15 @@ function ReviewPane({
     setError(undefined);
     enqueue(async () => {
       if (mine !== generation.current) return;
+      const backend = pluginsBackend();
       const reply = await request({ kind: "activate", value });
-      if (
-        live.current &&
-        mine === generation.current &&
-        reply.kind === "opened" &&
-        location === currentViewLocation()
-      ) {
+      if (!live.current || mine !== generation.current || location !== currentViewLocation()) {
+        if (reply.kind === "discussion") await backend.closeDiffReview(reply.value.session);
+        return;
+      }
+      if (reply.kind === "discussion") {
+        openPluginReviewDiff(reply.value, { mount, comparison: value.comparisonKey });
+      } else if (reply.kind === "opened") {
         await executeAction(
           "vcs.openDiff",
           snapshot(reply.value.diff, reply.value.name ?? entry.name, mount, value.comparisonKey),

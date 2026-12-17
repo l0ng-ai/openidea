@@ -105,7 +105,7 @@ pub async fn spawn_ssh(
     let out = feed.clone();
     let process = session
         .spawn(
-            &ssh_shell_command(cwd),
+            &ssh_shell_command(session_dir(cwd, &config)),
             Some(size),
             Box::new(move |chunk| match chunk {
                 ide_ssh::Output::Stdout(data) | ide_ssh::Output::Stderr(data) => out.output(data),
@@ -151,6 +151,11 @@ pub async fn spawn_ssh(
 /// The exec command of an SSH terminal: empty for the account's shell, or a `cd` into `cwd` that
 /// then replaces itself with the login shell. A `cd` that fails prints its error and leaves the
 /// shell in the home folder.
+/// An explicit folder (Start SSH Session in Directory) wins over the configuration's start directory.
+fn session_dir<'a>(cwd: Option<&'a str>, config: &'a ide_core::remote_settings::SshConfiguration) -> Option<&'a str> {
+    cwd.filter(|d| !d.trim().is_empty()).or(Some(config.start_directory.as_str()))
+}
+
 fn ssh_shell_command(cwd: Option<&str>) -> String {
     match cwd.map(str::trim).filter(|d| !d.is_empty()) {
         None => String::new(),
@@ -282,6 +287,19 @@ mod tests {
         let error = term_store_image(&host, id, vec![0; MAX_IMAGE_BYTES].into(), "image/png".into()).await.unwrap_err();
         assert_eq!(error.message, "terminal session not found");
         assert!(!host.data_dir.join("terminal-images").exists());
+    }
+
+    #[test]
+    fn an_ssh_session_starts_in_the_chosen_folder_then_the_configured_one() {
+        let config = ide_core::remote_settings::SshConfiguration {
+            start_directory: "/var/www/app".into(),
+            ..Default::default()
+        };
+        assert_eq!(ssh_shell_command(session_dir(None, &config)), "cd -- /var/www/app; exec \"${SHELL:-/bin/sh}\" -l");
+        assert_eq!(session_dir(Some("/srv/other"), &config), Some("/srv/other"));
+        assert_eq!(session_dir(Some(" "), &config), Some("/var/www/app"));
+        // No start directory: the login shell in the home directory, as before.
+        assert_eq!(ssh_shell_command(session_dir(None, &Default::default())), "");
     }
 }
 

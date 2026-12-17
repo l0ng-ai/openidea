@@ -63,6 +63,7 @@ beforeEach(() => {
     plugins: [
       {
         id: "test",
+        name: "MyBatis",
         version: "1",
         status: "active",
         contributions: [{ point: "documentIndexers", label: "xml, java" }],
@@ -217,7 +218,7 @@ it("keeps unrelated language-server queries available when plugin discovery fail
   expect(mocks.index).not.toHaveBeenCalled();
 });
 
-it("indexes the first files of a large project and says how many it covers, in one sentence", async () => {
+it("indexes the first files of a large project and says which plugins it limits, what is missed and what to do", async () => {
   mocks.files.mockResolvedValue({
     status: "ok",
     data: { paths: ["/project/A.java"], indexing: false, extensions: ["java"], total: 28684, truncated: true },
@@ -235,7 +236,9 @@ it("indexes the first files of a large project and says how many it covers, in o
     expect(notify).toHaveBeenCalledTimes(1);
     const { title, body } = notify.mock.calls[0]![0];
     expect(tx(title)).toBe("插件导航索引已截断");
-    expect(body).toBe("插件导航仅覆盖 big-demo 中 28,684 个文件里的 1 个；可排除文件夹以缩小范围");
+    expect(body).toBe(
+      "MyBatis 只索引了 big-demo 中 28,684 个文件里的 1 个：这些插件提供的「转到声明」「查找用法」和行号栏标记覆盖不到其余文件。可以在项目视图中把不需要的文件夹（构建输出、依赖、生成的代码）标记为「已排除」，让项目文件数降到上限以内。",
+    );
     // The balloon and the OS toast look the text up again: it stays whole.
     expect(txTemplate(body)).toBe(body);
   } finally {

@@ -15,12 +15,18 @@ module.exports = ({ typescript }) => ({
     }
     const VUE = ".vue";
     const DECLARATION = ".d.vue.ts";
+    const SCHEME_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
+    const NON_VUE_EXT =
+      /\.(?:[cm]?[jt]sx?|json|d\.ts|css|scss|sass|less|styl|stylus|pcss|svg|png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|eot|otf|mp[34]|webm|wav|ogg|pdf|wasm|ya?ml|toml|xml|html?|md|mdx|txt|graphql|gql)$/i;
     // Specifiers TypeScript never resolves on its own that could still name an SFC: without a
     // known extension, relative (`./ChildButton`, `./ChildButton/`) or mapped by `paths`
     // (`@/views/ChildButton`, as webpack and Vite resolve it with `.vue` in their extensions).
     const withVueExtension = (moduleName) => {
+      if (!moduleName || moduleName.includes("?") || SCHEME_PREFIX.test(moduleName)) {
+        return undefined;
+      }
       const base = moduleName.replace(/\/+$/, "");
-      if (!base || base.endsWith(VUE) || /\.[cm]?[jt]sx?$/.test(base) || /\.json$/.test(base)) {
+      if (!base || base.endsWith(VUE) || NON_VUE_EXT.test(base)) {
         return undefined;
       }
       return base + VUE;
@@ -81,12 +87,54 @@ module.exports = ({ typescript }) => ({
           ? host.useCaseSensitiveFileNames.bind(host)
           : host.useCaseSensitiveFileNames,
     };
+    // Per-projectVersion caches avoid repeated filesystem probes and `readFile` calls when
+    // hundreds of files import the same components, while invalidating on any project change.
+    let cachedVersion;
+    let resolutionCache;
+    const scriptExtCache = new Map();
+    const syncCaches = () => {
+      if (typeof host.getProjectVersion !== "function") {
+        scriptExtCache.clear();
+        resolutionCache = undefined;
+        return;
+      }
+      const version = host.getProjectVersion();
+      if (version === cachedVersion) {
+        return;
+      }
+      cachedVersion = version;
+      scriptExtCache.clear();
+      if (typeof ts.createModuleResolutionCache === "function") {
+        const cwd = typeof host.getCurrentDirectory === "function" ? host.getCurrentDirectory() : "";
+        const caseSensitive =
+          typeof host.useCaseSensitiveFileNames === "function"
+            ? host.useCaseSensitiveFileNames()
+            : Boolean(host.useCaseSensitiveFileNames);
+        resolutionCache = ts.createModuleResolutionCache(
+          cwd,
+          (fileName) => (caseSensitive ? fileName : fileName.toLowerCase()),
+          undefined,
+        );
+      } else {
+        resolutionCache = undefined;
+      }
+    };
+    const arbitraryOptions = (options) =>
+      options?.allowArbitraryExtensions ? options : { ...options, allowArbitraryExtensions: true };
     // The SFC's service script is TypeScript when it says `<script lang="ts">`, else JavaScript.
     const scriptExtension = (vueFileName) => {
+      const cached = scriptExtCache.get(vueFileName);
+      if (cached) {
+        return cached;
+      }
       const head = readFile(vueFileName)?.slice(0, 4096) ?? "";
-      return /<script\b[^>]*\blang\s*=\s*["']tsx?["']/i.test(head) ? ".ts" : ".js";
+      const ext = /<script\b[^>]*\blang\s*=\s*["']tsx?["']/i.test(head) ? ".ts" : ".js";
+      if (cachedVersion !== undefined) {
+        scriptExtCache.set(vueFileName, ext);
+      }
+      return ext;
     };
-    const resolveVue = (moduleName, containingFile, options, redirectedReference, resolutionMode) => {
+    const resolveVue = (moduleName, containingFile, resolveOptions, redirectedReference, resolutionMode) => {
       // `withVueExtension` returns the full `<specifier>.vue`; its stem drives the
       // bundler-order probes: the file, then a directory's `<stem>/index.vue`
       // (`import X from "@/components/DetailLayout"` → `DetailLayout/index.vue`).
@@ -99,9 +147,9 @@ module.exports = ({ typescript }) => ({
         const result = ts.resolveModuleName(
           candidate,
           containingFile,
-          { ...options, allowArbitraryExtensions: true },
+          resolveOptions,
           moduleResolutionHost,
-          undefined,
+          resolutionCache,
           redirectedReference,
           resolutionMode,
         );
@@ -110,9 +158,11 @@ module.exports = ({ typescript }) => ({
           continue;
         }
         const vueFileName = resolved.resolvedFileName.slice(0, -DECLARATION.length) + VUE;
-        resolved.resolvedFileName = vueFileName;
-        resolved.extension = scriptExtension(vueFileName);
-        return resolved;
+        return {
+          ...resolved,
+          resolvedFileName: vueFileName,
+          extension: scriptExtension(vueFileName),
+        };
       }
       return undefined;
     };
@@ -136,12 +186,19 @@ module.exports = ({ typescript }) => ({
           containingSourceFile,
           ...rest,
         );
+        let synced = false;
+        let resolveOptions;
         return moduleLiterals.map((literal, i) => {
           if (results[i]?.resolvedModule) {
             return results[i];
           }
+          if (!synced) {
+            syncCaches();
+            resolveOptions = arbitraryOptions(options);
+            synced = true;
+          }
           const mode = ts.getModeForUsageLocation?.(containingSourceFile, literal, options);
-          const resolved = resolveVue(literal.text, containingFile, options, redirectedReference, mode);
+          const resolved = resolveVue(literal.text, containingFile, resolveOptions, redirectedReference, mode);
           return resolved ? { resolvedModule: resolved } : results[i];
         });
       };
@@ -165,9 +222,19 @@ module.exports = ({ typescript }) => ({
           containingSourceFile,
         );
         const mode = containingSourceFile?.impliedNodeFormat;
-        return moduleNames.map(
-          (moduleName, i) => results[i] ?? resolveVue(moduleName, containingFile, options, redirectedReference, mode),
-        );
+        let synced = false;
+        let resolveOptions;
+        return moduleNames.map((moduleName, i) => {
+          if (results[i]) {
+            return results[i];
+          }
+          if (!synced) {
+            syncCaches();
+            resolveOptions = arbitraryOptions(options);
+            synced = true;
+          }
+          return resolveVue(moduleName, containingFile, resolveOptions, redirectedReference, mode);
+        });
       };
     }
     return info.languageService;

@@ -36,7 +36,7 @@ import {
   type MenuItem,
 } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
+import { boundRange, Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
 import {
   AGGREGATE_ROWS,
@@ -336,6 +336,7 @@ export function DataView(props: DataViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealCell]);
   const shown = order ? order.length : rowCount;
+  const activeRange = useMemo(() => boundRange(range, shown, columns.length), [range, shown, columns.length]);
   const extractor = props.extractor;
   const copySelectedCells =
     extractor && SQL_FORMATS.has(extractor.value)
@@ -536,14 +537,17 @@ export function DataView(props: DataViewProps) {
               panel={panel}
               onPanelChange={onPanelChange}
               columns={columns}
-              range={range}
+              range={activeRange}
               value={(r, c) => value(at(r), c)}
               truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
               loadFull={
                 props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
               }
               editable={
-                !!props.editable && !!props.onEdit && !!range && props.rowState?.(at(range.lead.row)) !== "deleted"
+                !!props.editable &&
+                !!props.onEdit &&
+                !!activeRange &&
+                props.rowState?.(at(activeRange.lead.row)) !== "deleted"
               }
               onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
             />

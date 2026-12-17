@@ -157,6 +157,64 @@ it("keeps web links external", () => {
   expect(openFile).not.toHaveBeenCalled();
 });
 
+it("turns inline-code http(s) URLs into external links and leaves commands, templates, and code blocks plain", () => {
+  const { container } = render(
+    <Markdown
+      text={[
+        "**Dashboard (`https://status.example.org` / staging `http://localhost:5173/docs?tab=api#links`)**",
+        "",
+        "Plain: `curl https://status.example.org`, `https://<host>/api/{id}`, `https://example.org/...`, `file:///etc/passwd`, `javascript:alert(1)`.",
+        "",
+        "[`https://linked.example.org`](https://other.example.org)",
+        "",
+        "```text",
+        "https://fenced.example.org",
+        "```",
+      ].join("\n")}
+      cwd="/repo"
+    />,
+  );
+  const links = screen.getAllByRole("link");
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    "https://status.example.org",
+    "http://localhost:5173/docs?tab=api#links",
+    "https://other.example.org",
+  ]);
+  expect(links[0]).toHaveAttribute("title", "https://status.example.org");
+  expect(links[0]!.querySelector("code")?.textContent).toBe("https://status.example.org");
+  expect(links[2]!.querySelector("a")).toBeNull();
+  expect(container.querySelector("pre a")).toBeNull();
+
+  fireEvent.click(links[0]!);
+  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org");
+  expect(openFile).not.toHaveBeenCalled();
+
+  const innerNode = links[1]!.querySelector("code")!.firstChild!;
+  const outerNode = container.querySelectorAll("p")[1]!.firstChild!;
+  const selectNode = (node: Node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  try {
+    selectNode(innerNode);
+    fireEvent.click(links[1]!, { detail: 1 });
+    expect(openExternalUrl).toHaveBeenCalledTimes(1);
+    fireEvent.click(links[1]!, { detail: 0 });
+    expect(openExternalUrl).toHaveBeenCalledTimes(2);
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+
+    selectNode(outerNode);
+    fireEvent.click(links[1]!, { detail: 1 });
+    expect(openExternalUrl).toHaveBeenCalledTimes(3);
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+  } finally {
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
 it.each([
   ["/E:/work/my%20notes.md#L7", "E:/work/my notes.md:7"],
   ["/E:/work/spec.md:3:5", "E:/work/spec.md:3:5"],
@@ -1174,6 +1232,17 @@ describe("inline semantic entities", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders GitHub PR and Issue URLs in inline code as entity links", () => {
+    const { container } = render(<Markdown text={"PR: `https://github.com/l0ng-ai/openidea/pull/5359`"} cwd="/repo" />);
+    const link = container.querySelector<HTMLAnchorElement>("a[data-gh-kind]");
+    expect(link).not.toBeNull();
+    expect(link!.getAttribute("href")).toBe("https://github.com/l0ng-ai/openidea/pull/5359");
+    expect(link!.dataset.ghKind).toBe("pr");
+    expect(link!.dataset.ghNumber).toBe("5359");
+    expect(link!.querySelector("svg")).not.toBeNull();
+    expect(link!.querySelector("code")?.textContent).toBe("https://github.com/l0ng-ai/openidea/pull/5359");
   });
 
   it("renders commit SHAs as clickable chips with a commit icon", () => {

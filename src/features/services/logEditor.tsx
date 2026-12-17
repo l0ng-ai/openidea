@@ -14,6 +14,7 @@ import { findExtension, findResultLines, findScope, type FindOptions } from "@/e
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { logLanguage } from "@/editor/core/cm/log";
+import { boundedAppend } from "@/editor/core/cm/logAppend";
 import { caretExtension, fontZoom, setFontZoom, softWrapActive, stepFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension, heavyExtension, lineNumbersExtension, prefsOf } from "@/editor/core/cm/setup";
 import { openideaTheme } from "@/editor/core/cm/theme";
@@ -57,14 +58,6 @@ export function openContainerLogInEditor(conn: string, container: DockerContaine
 }
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g; // eslint-disable-line no-control-regex
-
-function boundedLog(text: string): string {
-  let result = text.slice(-(1 << 20));
-  if (/^[\uDC00-\uDFFF]/.test(result)) result = result.slice(1);
-  const lines = result.split("\n");
-  if (lines.length > 5000) result = lines.slice(-5000).join("\n");
-  return result;
-}
 
 function isActionStroke(stroke: string | null, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
@@ -380,12 +373,11 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
     const append = (chunk: string) => {
       if (stopped || !viewRef.current) return;
       const v = viewRef.current;
-      const previous = receivedRef.current ? v.state.doc.toString() : "";
+      const keep = receivedRef.current;
       receivedRef.current = true;
-      const joined = previous ? `${previous}\n${chunk}` : chunk;
-      const result = boundedLog(joined);
+      const text = keep && v.state.doc.length ? `\n${chunk}` : chunk;
       const stick = stickRef.current;
-      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: result } });
+      v.dispatch({ changes: boundedAppend(v.state, text, keep) });
       if (stick && !findOpenRef.current) v.scrollDOM.scrollTop = v.scrollDOM.scrollHeight;
     };
 

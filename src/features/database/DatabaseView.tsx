@@ -6,6 +6,7 @@
  * source to open its query console.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { DbDatabases, DbTableDetails } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -67,6 +68,7 @@ import {
   useDatabase,
   type Loaded,
 } from "./store";
+import { DB_COLUMNS_DRAG } from "./columnDrop";
 import { DB_VIEW_FOCUS, databaseTree, openTableData } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
 import styles from "./Database.module.css";
@@ -118,6 +120,19 @@ const SEPARATE_FOLDERS: readonly Folder[] = [
   ...OTHERS,
 ];
 const SOURCE_DRAG = "application/x-openidea-db-sources";
+
+/** Ghost for a column drag: the dragged names only, one per line — not the full-width row. */
+function columnDragGhost(payload: string): HTMLElement {
+  const ghost = document.createElement("div");
+  ghost.className = styles.dragGhost!;
+  for (const name of JSON.parse(payload) as string[]) {
+    const line = document.createElement("div");
+    line.textContent = name;
+    ghost.appendChild(line);
+  }
+  return ghost;
+}
+
 /** IntelliJ lists data sources alphabetically, not in save order. */
 const byName = (a: { name?: string }, b: { name?: string }) => (a.name ?? "").localeCompare(b.name ?? "");
 
@@ -164,7 +179,27 @@ export function DatabaseView() {
   const t = useTx();
   const locale = useI18n((s) => s.locale);
   const sizeFormat = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
-  const st = useDatabase();
+  // Only what the tree shows: query output, results and executions change on every streamed row.
+  const st = useDatabase(
+    useShallow((s) => ({
+      sources: s.sources,
+      folders: s.folders,
+      loaded: s.loaded,
+      foldersLoaded: s.foldersLoaded,
+      connected: s.connected,
+      databases: s.databases,
+      schemas: s.schemas,
+      tables: s.tables,
+      tableSizes: s.tableSizes,
+      details: s.details,
+      objects: s.objects,
+      separateProceduresAndFunctions: s.separateProceduresAndFunctions,
+      showTableComments: s.showTableComments,
+      showTableSizes: s.showTableSizes,
+      treeExpanded: s.treeExpanded,
+      treeReveal: s.treeReveal,
+    })),
+  );
   const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
   const tree = useRef<TreeHandle>(null);
   const treeHost = useRef<HTMLDivElement>(null);
@@ -767,9 +802,12 @@ export function DatabaseView() {
           speedSearchField
           horizontalScroll
           getDragData={(nodes) => {
+            const columns = nodes.flatMap((node) => (node.kind === "column" ? [node.column.name] : []));
+            if (columns.length) return { type: DB_COLUMNS_DRAG, payload: JSON.stringify(columns) };
             const ids = nodes.flatMap((node) => (node.kind === "source" ? [node.source.id ?? ""] : [])).filter(Boolean);
             return ids.length ? { type: SOURCE_DRAG, payload: JSON.stringify(ids) } : null;
           }}
+          getDragGhost={(data) => (data.type === DB_COLUMNS_DRAG ? columnDragGhost(data.payload) : null)}
           renderNode={(n: Node, state) => {
             const i = icon(n);
             const d = detail(n);
