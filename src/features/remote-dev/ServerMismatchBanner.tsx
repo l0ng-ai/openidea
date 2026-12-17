@@ -3,7 +3,7 @@ import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
 import { commands, type IrohHostInfo, type RemoteServerMismatch, type RemoteSession } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
-import { Icon, IconButton, T } from "@/ui";
+import { Button, Icon, IconButton, T } from "@/ui";
 import styles from "./ServerMismatchBanner.module.css";
 
 /** Summary text describing why a P2P host's `openidea-server` does not match this desktop app. */
@@ -57,14 +57,13 @@ export function ServerMismatchBanner() {
       <span className={styles.message}>{serverMismatchText(session.host, session.serverMismatch)}</span>
       <div className={styles.actions}>
         {linkedSsh && (
-          <button
-            type="button"
-            className={styles.action}
+          <Button
+            size="small"
             disabled={reconnecting}
             onClick={() => void executeAction("remote.reconnectViaSsh", linkedSsh)}
           >
             <T>Reconnect via SSH</T>
-          </button>
+          </Button>
         )}
         <IconButton
           icon="close"
