@@ -2814,6 +2814,10 @@ pub(crate) fn turn_previews(
 /// A changed file larger than this is listed without line counts in the turn summary.
 const MAX_SUMMARY_BYTES: usize = 1024 * 1024;
 
+/// What one turn may spend on line counts across all its files. A turn that rewrites many
+/// medium files would otherwise diff them all; past this the rest are listed by kind only.
+const MAX_SUMMARY_TOTAL_BYTES: usize = 4 * MAX_SUMMARY_BYTES;
+
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
     cwd: &Path,
@@ -2846,6 +2850,9 @@ pub(crate) fn compare_turn(
     existed: impl Fn(&str) -> bool,
 ) -> Vec<AgentChange> {
     let mut out = Vec::new();
+    // Charged as files are diffed: a turn that rewrites hundreds of files stays bounded, and
+    // the rest are listed with their kind and no counts rather than delaying the turn's end.
+    let mut spent = 0usize;
     for rel in changed {
         let path = base.join(rel);
         // A regular file larger than the summary budget is never read: listing it from
@@ -2888,7 +2895,13 @@ pub(crate) fn compare_turn(
             ChangeKind::Modified
         };
         let (old, new) = (then_entry.as_ref(), now.as_ref());
-        let (added, removed) = line_stats(old.map(|e| e.bytes.as_slice()), new.map(|e| e.bytes.as_slice()));
+        let cost = [old, new].iter().flatten().map(|e| e.bytes.len()).sum::<usize>();
+        let (added, removed) = if spent + cost > MAX_SUMMARY_TOTAL_BYTES {
+            (0, 0)
+        } else {
+            spent += cost;
+            line_stats(old.map(|e| e.bytes.as_slice()), new.map(|e| e.bytes.as_slice()))
+        };
         out.push(AgentChange {
             rel_path: rel.clone(),
             kind,

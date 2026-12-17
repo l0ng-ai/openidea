@@ -270,6 +270,42 @@ describe("parallel model comparison", () => {
     disconnect();
   });
 
+  it("waits for provider discovery before refusing a carried comparison", async () => {
+    // The destination window consumes the launch before `agentProviders` returns. An empty list
+    // then means discovery is pending, not that the carried models are gone.
+    const batchId = "batch-carried";
+    const t1 = makeBatchTask("t1", batchId, 0, 2, "Claude Code · opus-4.6");
+    const t2 = makeBatchTask("t2", batchId, 1, 2, "Claude Code · sonnet-4.6");
+    ipcMocks.createBatch.mockResolvedValue(ok({ batchId, tasks: [t1, t2], failures: [] } satisfies AgentBatchCreated));
+    useAgents.setState({ providers: [] });
+    await act(async () => {
+      await startCarriedTask({
+        prompt: { text: "Compare the two approaches", images: [] } as never,
+        provider: "claude",
+        config: [],
+        isolation: "local",
+        base: null,
+        worktreePath: null,
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+        idle: false,
+        swarm: false,
+        compareTargets: [
+          { provider: "claude", config: { model: "opus-4.6" } },
+          { provider: "claude", config: { model: "sonnet-4.6" } },
+        ],
+        compareJudge: null,
+      } as never);
+    });
+    expect(ipcMocks.createBatch).toHaveBeenCalledTimes(1);
+    const sent = ipcMocks.createBatch.mock.calls[0]![0] as NewAgentBatch;
+    // Without the wait, an empty list made every slot resolve to no options at all: the batch
+    // was posted with an empty config per target and the backend's default model ran instead.
+    expect(sent.targets.map((t) => t.config.find((c) => c.id === "model")?.value)).toEqual(["opus-4.6", "sonnet-4.6"]);
+    expect(ipcMocks.notify).not.toHaveBeenCalled();
+  });
+
   it("refuses a carried comparison whose model this window no longer offers", async () => {
     // A launch carried from another window names a model this window's provider list does
     // not hold. The snapshot mapping used to post it anyway; it must refuse, and say why.

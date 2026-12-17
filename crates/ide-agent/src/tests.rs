@@ -8224,6 +8224,45 @@ async fn a_file_that_grows_large_during_the_turn_is_listed_without_being_read() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_spread_over_many_files_stops_counting_lines_at_the_budget() {
+    use ide_vcs::ChangeKind::Modified;
+    // Eight files of 400 KiB: each file's two sides stay under the 1 MiB a single diff may
+    // spend, so only a budget over the whole turn keeps the summary from diffing all of them.
+    const FILE: usize = 400 * 1024;
+    let repo = Checkout::new(Eol::Lf);
+    for n in 0..8 {
+        repo.write(&format!("f{n}.txt"), &format!("{}\n", "base".repeat(FILE / 4)));
+    }
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || {
+        for n in 0..8 {
+            let path = task.cwd.0.join(format!("f{n}.txt"));
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str("turn\n");
+            std::fs::write(path, text).unwrap();
+        }
+    })
+    .await;
+    let changes = turn_changed(&mgr, &task.id).await;
+    assert_eq!(changes.len(), 8, "every rewritten file is still listed");
+    for (rel, kind, _, _) in &changes {
+        assert_eq!(*kind, Modified, "{rel} stays a modification");
+    }
+    let counted = changes.iter().filter(|(_, _, added, _)| *added > 0).count();
+    assert!(counted < 8, "the budget stops the line counts partway: {changes:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
     for isolation in [Isolation::Local, Isolation::Worktree] {
         let repo = Checkout::new(Eol::Lf);
