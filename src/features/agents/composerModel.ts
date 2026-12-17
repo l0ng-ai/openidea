@@ -15,6 +15,7 @@ import type {
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
 import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
+import { goalStartPrompt } from "./goalMode";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -35,6 +36,8 @@ export interface ComposerDraft {
   imageSequence?: number;
   /** Plan mode for agents without a native one: the sent prompt asks for a plan first. */
   planMode?: boolean;
+  /** The next message starts goal mode with its text as the objective. */
+  goalMode?: boolean;
 }
 
 export const emptyDraft = (): ComposerDraft => ({
@@ -630,7 +633,11 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const text = draft.text.trim();
   return {
     ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
-    text: draft.planMode ? [PLAN_MODE_PROMPT, text].filter(Boolean).join("\n\n") : text,
+    text: draft.planMode
+      ? [PLAN_MODE_PROMPT, text].filter(Boolean).join("\n\n")
+      : draft.goalMode && text
+        ? goalStartPrompt(text)
+        : text,
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
   };

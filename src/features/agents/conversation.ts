@@ -3,11 +3,14 @@
 import type { SymbolKind } from "@/platform/ipc";
 import { ipcPath, opensOtherShare } from "@/platform/paths";
 import { PLAN_MODE_PROMPT } from "./composerModel";
+import { goalPromptDisplayText } from "./goalMode";
 
 /** Display a structured async answer as the question and answer, keeping its wire ids out of the UI. */
 export function userMessageText(text: string): string {
   const planPrefix = `${PLAN_MODE_PROMPT}\n\n`;
   if (text.startsWith(planPrefix)) text = text.slice(planPrefix.length);
+  const goalText = goalPromptDisplayText(text);
+  if (goalText !== null) text = goalText;
   const start = "<send_user_message_question_reply>";
   const end = "</send_user_message_question_reply>";
   if (!text.startsWith(start) || !text.endsWith(end)) return text;

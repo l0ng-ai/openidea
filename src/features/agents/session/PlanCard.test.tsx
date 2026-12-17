@@ -3,8 +3,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { emptyDraft, PLAN_MODE_PROMPT } from "../composerModel";
+import { goalStartPrompt } from "../goalMode";
 import { composerDraft, useAgents } from "../store";
-import { PlanCard } from "./PlanCard";
+import { MAX_AUTO_OPENED_PLANS, PlanCard, markPlanAutoOpened, resetAutoOpenedPlans } from "./PlanCard";
 
 const backend = vi.hoisted(() => ({
   prompt: vi.fn(async (_task: string, _prompt: unknown, _now: boolean) => ({ status: "ok" as const, data: null })),
@@ -74,11 +75,13 @@ const planEntries: AgentEntry[] = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetAutoOpenedPlans();
   provideEditorService({ openInput: backend.openInput } as unknown as EditorService);
   useAgents.setState({
     tasks: new Map([["t1", task()]]),
     entries: new Map([["t1", planEntries]]),
     composers: new Map([["t1", { ...emptyDraft(), planMode: true }]]),
+    goals: new Map(),
   });
 });
 
@@ -88,6 +91,7 @@ afterEach(() => {
     tasks: new Map(),
     entries: new Map(),
     composers: new Map(),
+    goals: new Map(),
   });
 });
 
@@ -116,6 +120,7 @@ describe("PlanCard", () => {
       images: [],
     });
     expect(composerDraft("t1").planMode).not.toBe(true);
+    expect(useAgents.getState().goals.get("t1")).toBeUndefined();
   });
 
   it("sends plan adjustments while keeping plan mode on", async () => {
@@ -171,7 +176,21 @@ describe("PlanCard", () => {
     await waitFor(() => expect(backend.setConfig).toHaveBeenCalledWith("t1", "mode", "acceptEdits"));
     await waitFor(() => expect(backend.prompt).toHaveBeenCalled());
     expect(backend.prompt.mock.calls[0]?.[1]).toEqual(
-      expect.objectContaining({ text: expect.stringContaining("goal mode") }),
+      expect.objectContaining({ text: goalStartPrompt("Execute the plan you just created.") }),
     );
+    const goal = useAgents.getState().goals.get("t1");
+    expect(goal).toMatchObject({
+      objective: "Execute the plan you just created.",
+      status: "active",
+      rounds: 1,
+      maxRounds: 20,
+    });
+  });
+
+  it("keeps the auto-opened plan cache bounded and ignores repeats", () => {
+    expect(markPlanAutoOpened("t1:a")).toBe(true);
+    expect(markPlanAutoOpened("t1:a")).toBe(false);
+    for (let i = 0; i <= MAX_AUTO_OPENED_PLANS; i++) markPlanAutoOpened(`t:${i}`);
+    expect(markPlanAutoOpened("t:0")).toBe(true);
   });
 });

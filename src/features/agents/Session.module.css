@@ -3380,6 +3380,76 @@
   }
 }
 
+/* Goal panel above the composer: objective, progress, and lifecycle controls. */
+.goalCard {
+  gap: var(--space-2);
+}
+.goalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.goalTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-strong);
+  font-weight: 600;
+  min-width: 0;
+}
+.goalStatus {
+  padding: 1px 6px;
+  border-radius: var(--radius-chip, 999px);
+  background: var(--bg-button);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+.goalStatusDone {
+  color: var(--success, var(--accent));
+}
+.goalMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.goalObjective {
+  margin: 0;
+  color: var(--fg-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.goalEdit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.goalInput {
+  flex: 1;
+  min-width: 0;
+  height: var(--h-control);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-input, var(--bg-elev));
+  color: var(--fg-strong);
+}
+.goalActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.goalSpacer {
+  flex: 1;
+}
+
 /* Plan card above the composer: execute the plan, enter goal mode, or adjust the plan. */
 .planCard {
   gap: var(--space-2);

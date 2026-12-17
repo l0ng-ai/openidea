@@ -125,12 +125,15 @@ import {
 } from "./composerImages";
 import { referenceHover } from "./ReferenceChip";
 import {
+  HOME,
   composerDraft,
   deleteStashedPrompt,
+  pauseGoal,
   restoreStashedPrompt,
   stashComposerDraft,
   updateComposer,
   useAgents,
+  useTaskGoal,
   type StashedPrompt,
 } from "./store";
 import { age, branchLabel } from "./model";
@@ -1764,8 +1767,24 @@ export function Composer(props: ComposerProps) {
   const planChoice = planModeChoice(props.config);
   const nativePlan = !!(planChoice && props.onConfig);
   const planActive = nativePlan ? planChoice.option.current === planChoice.value : !!draft?.planMode;
+  const taskGoal = useTaskGoal(id === HOME ? null : id);
+  const taskGoalActive = taskGoal?.status === "active";
+  const goalActive = taskGoalActive || !!draft?.goalMode;
+  const setGoalMode = (on: boolean) => {
+    if (on) {
+      if (draft?.planMode) updateComposer(id, { planMode: false });
+      updateComposer(id, { goalMode: !taskGoalActive });
+      return;
+    }
+    updateComposer(id, { goalMode: false });
+    if (taskGoalActive && id !== HOME) pauseGoal(id);
+  };
   const previousPlanModes = useRef(new Map<string, string>());
   const setPlanMode = (on: boolean) => {
+    if (on) {
+      updateComposer(id, { goalMode: false });
+      if (taskGoalActive && id !== HOME) pauseGoal(id);
+    }
     if (nativePlan && planChoice) {
       const { option, value } = planChoice;
       if (on) {
@@ -2143,6 +2162,21 @@ export function Composer(props: ComposerProps) {
               <Icon name="close" size={12} />
             </button>
           )}
+          {goalActive && (
+            <button
+              type="button"
+              className={clsx(styles.chip, styles.chipActive)}
+              title={tx("Turn off goal mode")}
+              aria-label={tx("Turn off goal mode")}
+              aria-pressed
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setGoalMode(false)}
+            >
+              <Icon name="step-active" size={14} />
+              <span className={styles.chipValue}>{tx("Goal")}</span>
+              <Icon name="close" size={12} />
+            </button>
+          )}
           <Menu
             open={addOpen}
             anchor={addAnchor}
@@ -2158,6 +2192,13 @@ export function Composer(props: ComposerProps) {
                 checked: planActive,
                 disabled: !!planChoice && !props.onConfig,
                 run: () => setPlanMode(!planActive),
+              },
+              {
+                id: "goal",
+                label: "Goal",
+                icon: "step-active",
+                checked: goalActive,
+                run: () => setGoalMode(!goalActive),
               },
               ...(!props.hideStash
                 ? [

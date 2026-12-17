@@ -5678,6 +5678,11 @@ export type AgentSettings_Deserialize = {
 	 *  or quit). User settings only.
 	 */
 	idleReleaseMinutes?: number,
+	/**
+	 *  Maximum rounds a goal-mode task may run before pausing (at most 100); 0 means unlimited.
+	 *  User settings only.
+	 */
+	goalMaxRounds?: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults?: { [key in string]: { [key in string]: string } },
 	/**
@@ -5781,6 +5786,11 @@ export type AgentSettings_Serialize = {
 	 *  or quit). User settings only.
 	 */
 	idleReleaseMinutes: number,
+	/**
+	 *  Maximum rounds a goal-mode task may run before pausing (at most 100); 0 means unlimited.
+	 *  User settings only.
+	 */
+	goalMaxRounds: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults: { [key in string]: { [key in string]: string } },
 	/**

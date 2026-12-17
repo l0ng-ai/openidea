@@ -31,11 +31,17 @@ afterEach(() => {
 });
 
 describe("plan documents", () => {
-  it("recognizes Qoder plan files and ignores other markdown", () => {
+  it("recognizes plan files across agents and ignores other markdown", () => {
     expect(isPlanFilePath("/Users/dev/.qoder/plans/plan.md")).toBe(true);
     expect(isPlanFilePath("/home/dev/.qoder-cn/plans/plan.md")).toBe(true);
     expect(isPlanFilePath("C:\\Users\\dev\\.qoder\\plans\\plan.md")).toBe(true);
+    expect(isPlanFilePath("/home/dev/.claude/plans/refactor.md")).toBe(true);
+    expect(isPlanFilePath("/home/dev/.codex/plans/fix-tests.md")).toBe(true);
+    expect(isPlanFilePath("/repo/.cursor/plans/feature.md")).toBe(true);
+    expect(isPlanFilePath("/repo/plans/release.md")).toBe(true);
+    expect(isPlanFilePath("/home/dev/.codex/plan.md")).toBe(true);
     expect(isPlanFilePath("/repo/docs/plan.md")).toBe(false);
+    expect(isPlanFilePath("/repo/README.md")).toBe(false);
   });
 
   it("finds the plan file written in the latest turn", () => {

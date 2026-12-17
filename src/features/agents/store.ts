@@ -21,6 +21,7 @@ import type {
   AgentPrompt,
   AgentProvider,
   AgentSkillMode,
+  AgentStatus,
   AgentTask,
   Isolation,
   NewAgentBatchTarget,
@@ -57,6 +58,15 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
+import {
+  DEFAULT_GOAL_MAX_ROUNDS,
+  createGoal,
+  currentTurnCompletedGoal,
+  goalContinuationPrompt,
+  goalRoundLabel,
+  parseGoalCommand,
+  type TaskGoal,
+} from "./goalMode";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
@@ -105,6 +115,7 @@ import {
   saveLastChoice,
   save,
   saveComposerDraftsImmediate,
+  saveGoals,
   saveStashes,
   savedDraft,
   scheduleSaveComposerDrafts,
@@ -1117,6 +1128,15 @@ function onEvent(e: AgentEvent) {
         if (wantsChanges(e.task.id)) void refreshChanges(e.task.id);
         void refreshProviders();
       }
+      if (prev && isBusy(prev.status) && !isBusy(e.task.status) && e.task.status !== "archived") {
+        if (e.task.status === "ready") void maybeAdvanceGoal(e.task.id, prev.status, e.task.status);
+        else if (e.task.status === "failed" || e.task.status === "limited") {
+          const goal = useAgents.getState().goals.get(e.task.id);
+          if (goal?.status === "active") {
+            setTaskGoal(e.task.id, { ...goal, status: "paused", updatedAtMs: Date.now() });
+          }
+        }
+      }
       break;
     }
     case "attention": {
@@ -1137,6 +1157,9 @@ function onEvent(e: AgentEvent) {
       queuedEdits.delete(e.id);
       const unread = new Set(s.unread);
       unread.delete(e.id);
+      const goals = new Map(s.goals);
+      goals.delete(e.id);
+      saveGoals(goals);
       // A deleted task leaves its group and the pinned area.
       const organize = pruneOrganize(s.organize, tasks.values());
       if (organize !== s.organize) saveOrganize(s.organizeRoot, organize);
@@ -1145,6 +1168,7 @@ function onEvent(e: AgentEvent) {
         composers,
         queuedEdits,
         unread,
+        goals,
         ...withoutTaskCache(s, e.id),
         organize,
         ...(s.docked === e.id ? { docked: null } : {}),
@@ -1561,7 +1585,23 @@ export function useAgentCommands(
     found.for[3] === skillOverrides &&
     found.for[4] === catalogSkills;
   const base = current ? found.list : offered;
-  if (task !== null || !skillOverrides || Object.keys(skillOverrides).length === 0) return base;
+  const goalCommand: AgentCommand = {
+    name: "goal",
+    description: tx("Work toward a goal until it is achieved"),
+    hint: "<objective> | status | clear | pause | resume",
+    source: "command",
+    choices: [
+      { name: "status", description: tx("Show the current goal") },
+      { name: "pause", description: tx("Pause the goal") },
+      { name: "resume", description: tx("Resume the goal") },
+      { name: "clear", description: tx("Delete the goal") },
+    ],
+  };
+  const withGoalCommand = (commands: readonly AgentCommand[]) => [
+    ...commands.filter((c) => c.name.toLowerCase() !== "goal"),
+    goalCommand,
+  ];
+  if (task !== null || !skillOverrides || Object.keys(skillOverrides).length === 0) return withGoalCommand(base);
   const off = new Set(
     Object.entries(skillOverrides)
       .filter(([, mode]) => mode === "off")
@@ -1583,7 +1623,7 @@ export function useAgentCommands(
       });
     }
   }
-  return extra.length > 0 ? [...filtered, ...extra] : filtered;
+  return withGoalCommand(extra.length > 0 ? [...filtered, ...extra] : filtered);
 }
 
 /** Opens the task's session; `focus: false` opens it in the editor without taking focus (a click in the task list). */
@@ -1764,11 +1804,19 @@ export async function startTask(
   const typedSwarm = canStartSwarm ? stripSwarmCommand(composer.text) : null;
   const swarm = canStartSwarm && ((draft.swarm ?? false) || typedSwarm !== null);
   const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
+  const directGoal = parseGoalCommand(sent.text);
+  const goalObjective =
+    directGoal?.kind === "objective"
+      ? directGoal.objective
+      : sent.goalMode && sent.text.trim()
+        ? sent.text.trim()
+        : null;
+  const sentDraft = goalObjective !== null ? { ...sent, text: goalObjective, goalMode: true, planMode: false } : sent;
   try {
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: promptOf(HOME, sent),
+        prompt: promptOf(HOME, sentDraft),
         provider: providerId,
         config,
         isolation,
@@ -1790,7 +1838,8 @@ export async function startTask(
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
-    if (composer.planMode) updateComposer(task.id, { planMode: true });
+    if (goalObjective !== null) setTaskGoal(task.id, createGoal(goalObjective, goalMaxRounds()));
+    if (composer.planMode && goalObjective === null) updateComposer(task.id, { planMode: true });
     clearSubmittedComposer(HOME, composer, started);
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) openTask(task.id);
@@ -2392,24 +2441,199 @@ function previewSubmittedPrompt(task: string, prompt: AgentPrompt) {
   return clear;
 }
 
+/** Goal mode state of a task; updates render the goal panel and composer chip. */
+export function useTaskGoal(task: string | null | undefined): TaskGoal | null {
+  return useAgents((s) => (task ? (s.goals.get(task) ?? null) : null));
+}
+
+export function taskGoal(task: string): TaskGoal | null {
+  return useAgents.getState().goals.get(task) ?? null;
+}
+
+function setTaskGoal(task: string, goal: TaskGoal | null) {
+  useAgents.setState((s) => {
+    const goals = new Map(s.goals);
+    if (goal) goals.set(task, goal);
+    else goals.delete(task);
+    saveGoals(goals);
+    return { goals };
+  });
+}
+
+function goalMaxRounds(): number {
+  const raw = (useProject.getState().settings?.agents as { goalMaxRounds?: unknown } | undefined)?.goalMaxRounds;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_GOAL_MAX_ROUNDS;
+  return Math.min(100, Math.max(0, Math.round(raw)));
+}
+
+function goalObjectiveForComposer(composer: ComposerDraft): string | null {
+  const command = parseGoalCommand(composer.text);
+  if (command?.kind === "objective") return command.objective;
+  if (composer.goalMode && composer.text.trim()) return composer.text.trim();
+  return null;
+}
+
+const advancingGoals = new Set<string>();
+
+async function sendGoalContinuation(task: string): Promise<void> {
+  if (advancingGoals.has(task)) return;
+  const state = useAgents.getState();
+  const current = state.goals.get(task);
+  if (!current || current.status !== "active") return;
+  const currentTask = state.tasks.get(task);
+  if (!currentTask || currentTask.status !== "ready" || currentTask.interrupted) return;
+  if (currentTurnCompletedGoal(state.entries.get(task))) {
+    setTaskGoal(task, { ...current, status: "completed", updatedAtMs: Date.now() });
+    return;
+  }
+  if (current.maxRounds > 0 && current.rounds >= current.maxRounds) {
+    setTaskGoal(task, { ...current, status: "paused", updatedAtMs: Date.now() });
+    notifications().notify({
+      key: `agent:goal:${task}`,
+      group: "tools",
+      level: "info",
+      title: tx("Goal mode paused"),
+      body: tx("Goal round limit reached. Resume the goal or raise the limit in Settings."),
+    });
+    return;
+  }
+  advancingGoals.add(task);
+  const next: TaskGoal = { ...current, rounds: current.rounds + 1, updatedAtMs: Date.now() };
+  setTaskGoal(task, next);
+  try {
+    await call(commands.agentPrompt(task, { text: goalContinuationPrompt(next), files: [], images: [] }, false));
+  } catch (error) {
+    const latest = useAgents.getState().goals.get(task);
+    if (latest?.status === "active") {
+      setTaskGoal(task, { ...latest, status: "paused", rounds: current.rounds, updatedAtMs: Date.now() });
+    }
+    notifications().notify({
+      key: `agent:goal:${task}`,
+      group: "tools",
+      level: "error",
+      title: tx("Goal mode paused"),
+      body: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    advancingGoals.delete(task);
+  }
+}
+
+async function maybeAdvanceGoal(task: string, prevStatus: AgentStatus, nextStatus: AgentStatus): Promise<void> {
+  const goal = useAgents.getState().goals.get(task);
+  if (!goal || goal.status !== "active") return;
+  if (nextStatus === "failed" || nextStatus === "limited") {
+    setTaskGoal(task, { ...goal, status: "paused", updatedAtMs: Date.now() });
+    return;
+  }
+  if (nextStatus !== "ready" || !isBusy(prevStatus)) return;
+  await Promise.resolve();
+  const fresh = useAgents.getState();
+  const latest = fresh.goals.get(task);
+  if (!latest || latest.status !== "active") return;
+  const currentTask = fresh.tasks.get(task);
+  if (!currentTask || currentTask.status !== "ready") return;
+  if (currentTask.interrupted) {
+    setTaskGoal(task, { ...latest, status: "paused", updatedAtMs: Date.now() });
+    return;
+  }
+  if (!fresh.entries.has(task)) await loadEntries(task).catch(() => undefined);
+  const currentGoal = useAgents.getState().goals.get(task);
+  if (!currentGoal || currentGoal.status !== "active") return;
+  if (currentTurnCompletedGoal(useAgents.getState().entries.get(task))) {
+    setTaskGoal(task, { ...currentGoal, status: "completed", updatedAtMs: Date.now() });
+    return;
+  }
+  await sendGoalContinuation(task);
+}
+
+export function pauseGoal(task: string): void {
+  const goal = taskGoal(task);
+  if (!goal || goal.status !== "active") return;
+  setTaskGoal(task, { ...goal, status: "paused", updatedAtMs: Date.now() });
+}
+
+export async function resumeGoal(task: string): Promise<void> {
+  const goal = taskGoal(task);
+  if (!goal || goal.status !== "paused") return;
+  const resumed: TaskGoal = {
+    ...goal,
+    status: "active",
+    rounds: goal.maxRounds > 0 && goal.rounds >= goal.maxRounds ? 0 : goal.rounds,
+    updatedAtMs: Date.now(),
+  };
+  setTaskGoal(task, resumed);
+  await sendGoalContinuation(task);
+}
+
+export function deleteGoal(task: string): void {
+  if (useAgents.getState().goals.has(task)) setTaskGoal(task, null);
+}
+
+export function updateGoalObjective(task: string, objective: string): void {
+  const goal = taskGoal(task);
+  const text = objective.trim();
+  if (!goal || !text) return;
+  setTaskGoal(task, { ...goal, objective: text, updatedAtMs: Date.now() });
+}
+
+function controlGoal(task: string, action: "pause" | "resume" | "clear" | "status"): void {
+  if (action === "pause") return pauseGoal(task);
+  if (action === "resume") {
+    void resumeGoal(task);
+    return;
+  }
+  if (action === "clear") return deleteGoal(task);
+  const goal = taskGoal(task);
+  notifications().notify({
+    key: `agent:goal:${task}`,
+    group: "tools",
+    level: "info",
+    title: tx("Goal"),
+    body: goal
+      ? `${goal.objective} · ${goalRoundLabel(goal)} · ${goal.status === "active" ? tx("In progress") : goal.status === "paused" ? tx("Paused") : tx("Completed")}`
+      : tx("No goal is set for this task."),
+  });
+}
+
 /** Sends the session composer's message: queued while the agent works, or with `now` interrupting it. */
 export async function sendMessage(task: string, now: boolean): Promise<void> {
   const composer = composerDraft(task);
   if (!canSend(composer)) return;
   const command = shellCommand(composer);
   if (command !== null) return runShell(task, composer, command);
+  const goalCommand = parseGoalCommand(composer.text);
+  if (
+    goalCommand?.kind === "action" &&
+    composer.files.length === 0 &&
+    composer.images.length === 0 &&
+    !composer.planMode
+  ) {
+    updateComposer(task, emptyDraft());
+    controlGoal(task, goalCommand.action);
+    return;
+  }
+  const goalObjective = goalObjectiveForComposer(composer);
+  const previousGoal = useAgents.getState().goals.get(task) ?? null;
+  const goalDraft =
+    goalObjective !== null ? { ...composer, text: goalObjective, goalMode: true, planMode: false } : composer;
   const started = generation;
-  const prompt = promptOf(task, composer);
+  const prompt = promptOf(task, goalDraft);
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
+  if (goalObjective !== null) setTaskGoal(task, createGoal(goalObjective, goalMaxRounds()));
   try {
     await call(commands.agentPrompt(task, prompt, now));
   } catch (error) {
+    if (goalObjective !== null) setTaskGoal(task, previousGoal);
     clearPreview?.();
     taken.restore();
     throw error;
   }
-  if (generation !== started) return taken.restore();
+  if (generation !== started) {
+    if (goalObjective !== null) setTaskGoal(task, previousGoal);
+    return taken.restore();
+  }
   taken.settle();
   submittedDrafts.set(task, { draft: composer, prompt });
 }

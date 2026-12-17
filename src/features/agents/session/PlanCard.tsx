@@ -10,10 +10,28 @@ import styles from "../Session.module.css";
 import { sendMessage, setTaskConfig, updateComposer, useAgents } from "../store";
 
 const EXECUTE_PLAN_PROMPT = "Execute the plan you just created.";
-const GOAL_PLAN_PROMPT =
-  "Execute the plan you just created in goal mode: work toward the goal continuously, keep going until it is fully achieved, and adjust the next steps based on results as you go.";
 
-const autoOpenedPlans = new Set<string>();
+export const MAX_AUTO_OPENED_PLANS = 100;
+const autoOpenedPlans = new Map<string, true>();
+
+/** Records a plan snapshot as auto-opened; bounded LRU so long-lived windows don't grow forever. */
+export function markPlanAutoOpened(key: string): boolean {
+  if (autoOpenedPlans.has(key)) {
+    autoOpenedPlans.delete(key);
+    autoOpenedPlans.set(key, true);
+    return false;
+  }
+  autoOpenedPlans.set(key, true);
+  if (autoOpenedPlans.size > MAX_AUTO_OPENED_PLANS) {
+    const oldest = autoOpenedPlans.keys().next().value;
+    if (oldest !== undefined) autoOpenedPlans.delete(oldest);
+  }
+  return true;
+}
+
+export function resetAutoOpenedPlans(): void {
+  autoOpenedPlans.clear();
+}
 
 export function PlanCard({ task, entries }: { task: AgentTask; entries: AgentEntry[] | null }) {
   const tx = useTx();
@@ -33,8 +51,7 @@ export function PlanCard({ task, entries }: { task: AgentTask; entries: AgentEnt
   useEffect(() => {
     if (!ready || !doc || dismissed === fingerprint) return;
     const key = `${task.id}:${fingerprint}`;
-    if (autoOpenedPlans.has(key)) return;
-    autoOpenedPlans.add(key);
+    if (!markPlanAutoOpened(key)) return;
     openTaskPlan(task.id, doc, { side: true, focus: false });
   }, [ready, dismissed, fingerprint, path, task.id, doc]);
 
@@ -56,17 +73,19 @@ export function PlanCard({ task, entries }: { task: AgentTask; entries: AgentEnt
         if (next) await setTaskConfig(task.id, choice.option.id, next);
       }
       updateComposer(task.id, {
-        text: goal ? GOAL_PLAN_PROMPT : EXECUTE_PLAN_PROMPT,
+        text: EXECUTE_PLAN_PROMPT,
         files: [],
         images: [],
         planMode: false,
+        goalMode: goal,
       });
       await sendMessage(task.id, false);
     } catch (e) {
       if (choice) {
         await setTaskConfig(task.id, choice.option.id, choice.value).catch(() => undefined);
+        updateComposer(task.id, { goalMode: false });
       } else {
-        updateComposer(task.id, { planMode: true });
+        updateComposer(task.id, { planMode: true, goalMode: false });
       }
       setError(String(e));
     } finally {

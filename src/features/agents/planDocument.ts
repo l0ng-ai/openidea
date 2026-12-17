@@ -5,7 +5,7 @@ import { PLAN_MODE_PROMPT } from "./composerModel";
 import { PLAN_KIND, planKey } from "./model";
 
 export interface PlanDocument {
-  /** Markdown plan file written by the agent (Qoder writes them under ~/.qoder/plans). */
+  /** Markdown plan file written by the agent (Qoder, Claude, Codex and others use agent-local plans dirs). */
   path: string | null;
   /** Markdown for plans kept in the conversation (prompt-level plan mode, plan entries). */
   markdown: string;
@@ -17,10 +17,14 @@ export interface PlanDocument {
   hasPlanItems: boolean;
 }
 
-const PLAN_PATH_RE = /(?:^|[\\/])\.qoder[^\\/]*[\\/]plans[\\/][^\\/]+\.md$/i;
+// Plans live under a `plans` directory (`.qoder/plans`, `.claude/plans`, `.codex/plans`,
+// workspace `plans/…`) or directly in an agent config dir with `plan` in the file name
+// (`.codex/plan.md`). Plain docs such as `docs/plan.md` stay ordinary files.
+const PLAN_DIR_PATH_RE = /(?:^|[\\/])plans[\\/][^\\/]+\.md$/i;
+const AGENT_PLAN_FILE_RE = /(?:^|[\\/])\.[^\\/]+[\\/][^\\/]*plan[^\\/]*\.md$/i;
 
 export function isPlanFilePath(path: string): boolean {
-  return PLAN_PATH_RE.test(path);
+  return PLAN_DIR_PATH_RE.test(path) || AGENT_PLAN_FILE_RE.test(path);
 }
 
 function pathFromTitle(title: string): string | null {

@@ -85,6 +85,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
+    &["agents", "goalMaxRounds"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
     &["database", "globalSqlDialect"],
@@ -2614,6 +2615,22 @@ mod tests {
             assert!(loaded.effective().agents.show_cost, "other valid keys stay: bad={bad}");
             assert!(!loaded.warnings().is_empty(), "invalid value warns: bad={bad}");
         }
+    }
+
+    #[test]
+    fn agent_goal_max_rounds_is_user_only_and_persists_globally() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\ngoalMaxRounds = 0\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().agents.goal_max_rounds, 20);
+        assert!(settings.set(SettingsScope::Project, "agents.goalMaxRounds", json!(0)).is_err());
+        let s = settings.set(SettingsScope::Global, "agents.goalMaxRounds", json!(50)).unwrap();
+        assert_eq!(s.agents.goal_max_rounds, 50);
+        assert_eq!(SettingsStore::load(&config, Some(&project)).effective().agents.goal_max_rounds, 50);
     }
 
     #[test]

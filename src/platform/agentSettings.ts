@@ -8,6 +8,9 @@ type ResolvedAgentSettings = Required<AgentSettings>;
 /** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
 export const DEFAULT_AGENT_IDLE_RELEASE_MINUTES = 5;
 export const AGENT_IDLE_RELEASE_LIMITS = { min: 0, max: 1440 };
+/** Settings › Agents › General: default and bounds for `agents.goalMaxRounds` (0 = unlimited). */
+export const DEFAULT_AGENT_GOAL_MAX_ROUNDS = 20;
+export const AGENT_GOAL_ROUND_LIMITS = { min: 0, max: 100 };
 
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
@@ -38,6 +41,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   resumeInterrupted: "ask",
   confirmTerminateOnClose: true,
   idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
+  goalMaxRounds: DEFAULT_AGENT_GOAL_MAX_ROUNDS,
   defaults: {},
   mcpServers: {},
   mcpRegistryUrl: "",
