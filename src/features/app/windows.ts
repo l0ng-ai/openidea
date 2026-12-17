@@ -826,7 +826,13 @@ export function installHibernationGuard(): () => void {
     reported = blocked;
     void commands.windowGroupSetHibernationBlocked(blocked).catch(() => {});
   };
-  const watched = ["databaseSessionState", "pullRequestDraft", "unsavedAutomationPrompt", "popupOpen"] as const;
+  const watched = [
+    "databaseSessionState",
+    "pullRequestDraft",
+    "unsavedAutomationPrompt",
+    "unsavedReviewDrafts",
+    "popupOpen",
+  ] as const;
   const offKeys = useContextKeys.subscribe((state, previous) => {
     if (watched.some((key) => state[key] !== previous[key])) sync();
   });

@@ -1611,9 +1611,6 @@ pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
     if app.get_webview_window(label).is_none() {
         return Err("Window is not open");
     }
-    if state.is_hibernation_blocked(label) {
-        return Err("Project has unsaved page state or an open dialog");
-    }
     let host = app.state::<AppState>();
     if host.remote_dev.get(label).is_some() {
         return Err("Cannot hibernate a remote project tab");
@@ -1637,6 +1634,9 @@ pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
     }
     if project.documents.open_documents().into_iter().any(|id| project.documents.is_dirty(id).unwrap_or(false)) {
         return Err("Project has unsaved changes");
+    }
+    if state.is_hibernation_blocked(label) {
+        return Err("Project has unsaved page state or an open dialog");
     }
     let term_key = host.terminal_key(label);
     if !host.terminals.list_key(&term_key, label).is_empty() {

@@ -85,11 +85,13 @@ export function dirtyCount(): number {
 
 /**
  * Side-effect-free: whether this window holds unsaved text or custom documents (notebooks
- * included) or an unsaved Automation prompt. Hibernation leaves such a tab awake.
+ * included), unsent inline review comments, or an unsaved Automation prompt. Hibernation leaves
+ * such a tab awake.
  */
 export function hasUnsavedChanges(): boolean {
   if (dirtyDocumentIds().size > 0) return true;
   if ((maybeEditorService()?.dirtyCustomDocumentCount?.() ?? 0) > 0) return true;
+  if (hasReviewDrafts()) return true;
   return getContext().unsavedAutomationPrompt === true;
 }
 
