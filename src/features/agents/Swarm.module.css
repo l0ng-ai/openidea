@@ -1,10 +1,12 @@
 .panel {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 
@@ -407,7 +409,7 @@
   padding: var(--space-2) var(--space-3);
   border: none;
   border-top: 1px solid var(--border);
-  background: var(--bg-app);
+  background: transparent;
   color: var(--fg-secondary);
   font: inherit;
   text-align: left;
@@ -441,7 +443,6 @@
 }
 
 .panel {
-  background: var(--bg-editor);
   container-type: inline-size;
 }
 .header,

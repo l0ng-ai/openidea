@@ -191,7 +191,8 @@
   border-radius: var(--island-radius);
 }
 
-/* Settings › Appearance › "Use project colors in main toolbar" off. */
+/* Settings › Appearance › "Use project colors in main toolbar" off.
+   Clear only the project gradient so window-scoped background images and glass stay intact (#10681). */
 :global(:root[data-project-colors="off"]) .framed {
-  background: var(--bg-frame);
+  --project-gradient: none;
 }
