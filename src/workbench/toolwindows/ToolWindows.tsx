@@ -810,6 +810,7 @@ function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; c
         )}
         {canMaximize && (
           <IconButton
+            className={styles.maximizeButton}
             icon={maximize.icon}
             title={maximize.label}
             shortcut={shortcutLabel("toolwindow.maximize")}

@@ -457,6 +457,7 @@
   display: none;
 }
 .header {
+  container: tool-header / inline-size;
   height: var(--h-toolwindow-header);
   flex: none;
   display: flex;
@@ -465,6 +466,12 @@
   padding: 0 var(--space-2);
   color: var(--fg-emphasis);
   font-size: var(--fs-chrome);
+}
+/* Keep contributed actions reachable at minimum width. Options still offers Maximize. */
+@container tool-header (max-width: 130px) {
+  .headerActions .maximizeButton {
+    display: none;
+  }
 }
 .headerTabbed {
   border-bottom: 1px solid var(--border);
