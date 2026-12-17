@@ -126,6 +126,9 @@ async function clientSettings<T extends Settings>(settings: T): Promise<T> {
   return overlayClientSettings(settings, await invokeLocal<Settings>("settings_get_global"));
 }
 
+/** Commands that answer with the project and its effective settings. */
+const PROJECT_INFO_COMMANDS = new Set(["project_current", "project_rename", "workspace_update"]);
+
 const route: InvokeRoute = (cmd, args, options) => {
   if (cmd === "open_project" || cmd === "light_edit_open") {
     return invokeLocal(cmd, args, options).then((result) => {
@@ -149,7 +152,7 @@ const route: InvokeRoute = (cmd, args, options) => {
   if (destination === "local") return null;
   return remoteInvoke(cmd, args, options).then(async (result) => {
     if (cmd === "settings_get" || cmd === "settings_get_global") return clientSettings(result as Settings);
-    if (cmd === "project_current" && result) {
+    if (PROJECT_INFO_COMMANDS.has(cmd) && result) {
       const project = result as { settings: Settings };
       return { ...project, settings: await clientSettings(project.settings) };
     }
