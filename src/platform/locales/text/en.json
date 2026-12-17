@@ -6949,6 +6949,7 @@
   "Waiting for kotlin-lsp to import the project": "Waiting for kotlin-lsp to import the project",
   "Waiting for output…": "Waiting for output…",
   "Waiting for process connection on {address}…": "Waiting for process connection on {address}…",
+  "Waiting for the agent to pick it up": "Waiting for the agent to pick it up",
   "Waiting on": "Waiting on",
   "Waiting to reconnect to Node.js on {address}": "Waiting to reconnect to Node.js on {address}",
   "Waits for {lock}, held by {owner}": "Waits for {lock}, held by {owner}",

@@ -6194,6 +6194,8 @@ export type AgentTask_Deserialize = {
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
 	queue: AgentQueued_Deserialize[],
+	/**  Messages sent into the running turn that the agent has not taken yet, oldest first. */
+	steering?: AgentQueued_Deserialize[],
 	capabilities?: AgentCapabilities_Deserialize,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs?: number | null,
@@ -6276,6 +6278,8 @@ export type AgentTask_Serialize = {
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
 	queue: AgentQueued_Serialize[],
+	/**  Messages sent into the running turn that the agent has not taken yet, oldest first. */
+	steering?: AgentQueued_Serialize[],
 	capabilities: AgentCapabilities_Serialize,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs: number | null,

@@ -1605,6 +1605,7 @@
 }
 .queuedIcon {
   flex: none;
+  display: inline-flex;
 }
 .queuedText {
   flex: 1;
