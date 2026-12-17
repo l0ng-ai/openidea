@@ -153,7 +153,8 @@ export async function copyChangesAsPatch(selection?: PatchSelection) {
     tx("Create patch"),
     async () => {
       const source = localPatchSource(origin, new Set(origin.files.map((file) => file.path)), false);
-      const patch = await call(commands.vcsCreatePatch(origin.staging ? null : currentRepoRoot(), source, null));
+      const { repo, base } = origin.staging ? { repo: null, base: null } : changesPatchTarget(origin.files);
+      const patch = await call(commands.vcsCreatePatch(repo, source, base));
       if (!patch) {
         noPatchChanges();
         return false;
@@ -257,6 +258,18 @@ function commonPatchBase(roots: readonly string[], project: string): string {
   return project;
 }
 
+const patchRoots = (files: readonly FileStatus[], roots: readonly string[]) => [
+  ...new Set(files.flatMap((f) => repoOf(f.path, roots) ?? [])),
+];
+
+/** Each file from its own repository, joined at their common directory, as Create Patch… does by default. */
+function changesPatchTarget(files: readonly FileStatus[]): { repo: string | null; base: string | null } {
+  const { root, roots } = useVcs.getState();
+  const repos = patchRoots(files, roots);
+  if (!repos.length) return { repo: currentRepoRoot(), base: null };
+  return { repo: null, base: ipcPath(commonPatchBase(repos, root ?? repos[0]!)) };
+}
+
 const PATCH_ENCODINGS = ENCODING_CHOICES.map(([value, label]) => ({ value, label, verbatim: true }));
 
 function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: () => void }) {
@@ -291,7 +304,10 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const [pending, setPending] = useState(false);
   const selectedRoots =
     origin.kind === "changes"
-      ? [...new Set(origin.files.filter((f) => selected.has(f.path)).flatMap((f) => repoOf(f.path, roots) ?? []))]
+      ? patchRoots(
+          origin.files.filter((f) => selected.has(f.path)),
+          roots,
+        )
       : [];
   const defaultBase =
     origin.kind === "shelf"
