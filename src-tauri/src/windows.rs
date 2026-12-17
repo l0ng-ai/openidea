@@ -750,6 +750,10 @@ impl WindowsState {
         self.dormant_tabs.lock().len()
     }
 
+    pub fn dormant_entries(&self) -> Vec<(String, DormantTab)> {
+        self.dormant_tabs.lock().iter().map(|(label, tab)| (label.clone(), tab.clone())).collect()
+    }
+
     pub fn find_dormant_by_path(&self, path: &Path) -> Option<String> {
         self.dormant_tabs
             .lock()
@@ -1689,7 +1693,7 @@ pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: 
 /// screen), routed by [`plan_open`]; returns the files `caller` opens itself.
 pub fn open_files_window(app: &AppHandle, caller: &str, files: Vec<PathBuf>) -> Vec<ide_core::IpcPath> {
     let files = files.into_iter().map(|f| dunce::canonicalize(&f).unwrap_or(f)).collect();
-    let (steps, here) = plan_open_files(caller, files, &window_holds(app, Some(caller)));
+    let (steps, here) = plan_open_files(caller, files, &window_holds_with_dormant(app, Some(caller)));
     run_open(app, steps);
     here.into_iter().map(Into::into).collect()
 }
@@ -1964,9 +1968,12 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
         });
     }
     let preferred = target_window(app).map(|w| w.label().to_owned());
-    if let Err(error) =
-        run_open_at(app, plan_open(resolve(existing), &window_holds(app, preferred.as_deref())), positions, false)
-    {
+    if let Err(error) = run_open_at(
+        app,
+        plan_open(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref())),
+        positions,
+        false,
+    ) {
         tracing::warn!("cannot open window: {}", error.message);
     }
 }
@@ -2038,6 +2045,21 @@ fn window_holds(app: &AppHandle, preferred: Option<&str>) -> Vec<(String, Holds)
     labels.into_iter().map(|l| (l.clone(), holds(app, &l))).collect()
 }
 
+/// Like [`window_holds`], plus dormant tabs so CLI/Finder/File routing wakes a dormant project
+/// instead of loading it into a free Welcome window or opening its files in another project.
+fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(String, Holds)> {
+    let mut out = window_holds(app, preferred);
+    if let Some(state) = app.try_state::<WindowsState>() {
+        for (label, dormant) in state.dormant_entries() {
+            if dormant.remote_host.is_none() {
+                let root = dunce::canonicalize(&dormant.path).unwrap_or(dormant.path);
+                out.push((label, Holds::Project(root)));
+            }
+        }
+    }
+    out
+}
+
 /// Opens external paths while the app is starting, before `main` exists: it takes them as its launch.
 pub fn open_paths_at_launch(app: &AppHandle, paths: Vec<PathBuf>) {
     let main = pending_holds(app.state::<WindowsState>().pending(MAIN).as_ref());
@@ -2061,15 +2083,48 @@ pub(crate) fn run_open_at(
     for step in steps {
         match step {
             OpenStep::Focus(label) => {
-                if let Some(w) = app.get_webview_window(&label) {
+                if let Some(dormant) = windows.dormant(&label) {
+                    crate::window_groups::wake_dormant_by_path(app, &dormant.path, &[], None)?;
+                } else if let Some(w) = app.get_webview_window(&label) {
                     focus(&w);
                 }
             }
-            OpenStep::Files(label, files) => match app.get_webview_window(&label) {
-                Some(w) => send_files_at(app, &w, files, positions),
-                None => windows.add_files_at(&label, files, positions),
-            },
+            OpenStep::Files(label, files) => {
+                if let Some(dormant) = windows.dormant(&label) {
+                    let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
+                    if let Some(live_label) =
+                        crate::window_groups::wake_dormant_by_path(app, &dormant.path, wake_files, None)?
+                        && !positions.is_empty()
+                    {
+                        match app.get_webview_window(&live_label) {
+                            Some(w) => send_files_at(app, &w, files, positions),
+                            None => windows.add_files_at(&live_label, files, positions),
+                        }
+                    }
+                } else {
+                    match app.get_webview_window(&label) {
+                        Some(w) => send_files_at(app, &w, files, positions),
+                        None => windows.add_files_at(&label, files, positions),
+                    }
+                }
+            }
             OpenStep::Launch(label, mut launch) => {
+                if let Some(root) = launch.project.as_deref() {
+                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let files: Vec<PathBuf> = launch.files.iter().map(|p| PathBuf::from(p.as_os_str())).collect();
+                    let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
+                    if let Some(live_label) =
+                        crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
+                    {
+                        if !positions.is_empty() && !files.is_empty() {
+                            match app.get_webview_window(&live_label) {
+                                Some(w) => send_files_at(app, &w, files, positions),
+                                None => windows.add_files_at(&live_label, files, positions),
+                            }
+                        }
+                        continue;
+                    }
+                }
                 launch.add_positions(positions);
                 windows.set_launch(&label, *launch);
                 if let Some(w) = app.get_webview_window(&label) {
@@ -2178,7 +2233,7 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(Some(launch)) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
-            let plan = plan_cli_launch(launch, &window_holds(app, preferred.as_deref()));
+            let plan = plan_cli_launch(launch, &window_holds_with_dormant(app, preferred.as_deref()));
             if let Err(error) = run_open_at(app, plan, &positions, true) {
                 report_cli_error(app, error);
             }
