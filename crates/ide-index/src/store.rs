@@ -417,6 +417,62 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Writes postcard output to a file a chunk at a time. `postcard::to_io` calls `write_all` for
+/// every varint and every `u8`/`bool`, which made small snapshots slower to write than encoding
+/// into one buffer, and turns an I/O error into `SerializeBufferFull`; the error is kept here.
+struct ChunkedFile<'a> {
+    file: std::fs::File,
+    buf: Vec<u8>,
+    error: &'a mut Option<std::io::Error>,
+}
+
+impl ChunkedFile<'_> {
+    const CHUNK: usize = 1 << 20;
+
+    fn write(&mut self, data: &[u8]) -> postcard::Result<()> {
+        std::io::Write::write_all(&mut self.file, data).map_err(|e| {
+            *self.error = Some(e);
+            postcard::Error::SerializeBufferFull
+        })
+    }
+
+    fn drain(&mut self) -> postcard::Result<()> {
+        let buf = std::mem::take(&mut self.buf);
+        self.write(&buf)?;
+        self.buf = buf;
+        self.buf.clear();
+        Ok(())
+    }
+}
+
+impl postcard::ser_flavors::Flavor for ChunkedFile<'_> {
+    type Output = ();
+
+    #[inline]
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        if self.buf.len() == self.buf.capacity() {
+            self.drain()?;
+        }
+        self.buf.push(byte);
+        Ok(())
+    }
+
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        if self.buf.len() + data.len() > self.buf.capacity() {
+            self.drain()?;
+        }
+        if data.len() > self.buf.capacity() {
+            return self.write(data);
+        }
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn finalize(mut self) -> postcard::Result<()> {
+        self.drain()
+    }
+}
+
 fn fit(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| "index snapshot exceeds the 4 GiB span limit".to_owned())
 }
@@ -570,6 +626,9 @@ impl Store {
                 dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
             }
         }
+        snap.rel_ends.reserve_exact(data.file_count as usize);
+        snap.meta.reserve_exact(data.file_count as usize);
+        snap.symbols.reserve_exact(data.symbol_count as usize);
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
             // Siblings share a directory: allocate only when it is not already known.
             let dir = e.dir().trim_end_matches('/');
@@ -675,9 +734,22 @@ impl Store {
         fit(snap.text.len())?;
         fit(snap.dirs.len())?;
         fit(snap.ignore_paths.len())?;
-        let bytes = postcard::to_allocvec(&snap).map_err(err)?;
         let tmp = self.snapshot.with_extension("snapshot.tmp");
-        std::fs::write(&tmp, &bytes).map_err(err)?;
+        // Streamed to the file, and the columns sized up front: on macOS every large buffer freed
+        // here (the encoded copy, the columns' doubling steps) stayed dirty and the footprint grew
+        // with each rebuild.
+        // About the encoded size, so a small index does not allocate a whole chunk.
+        let size = snap.rels.len() + snap.text.len() + snap.dirs.len() + 24 * snap.symbols.len() + 16 * snap.meta.len();
+        let written = std::fs::File::create(&tmp).map_err(err).and_then(|file| {
+            let mut error = None;
+            let buf = Vec::with_capacity(size.clamp(1 << 12, ChunkedFile::CHUNK));
+            let out = ChunkedFile { file, buf, error: &mut error };
+            postcard::serialize_with_flavor(&snap, out).map_err(|e| error.take().map_or_else(|| err(e), err))
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         let _ = std::fs::remove_file(&self.snapshot);
         std::fs::rename(&tmp, &self.snapshot).map_err(err)?;
         Ok(None)
@@ -821,6 +893,45 @@ mod tests {
     }
 
     #[test]
+    fn chunked_file_writes_what_postcard_encodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        // Single bytes, varints and strings longer than the buffer: it drains on push and on extend,
+        // and is bypassed.
+        let value = (vec![7u8; 20], vec![300u64; 40], "x".repeat(50), vec!["ab".to_owned(); 10], [true; 12]);
+        let mut error = None;
+        let file = std::fs::File::create(&path).unwrap();
+        postcard::serialize_with_flavor(&value, ChunkedFile { file, buf: Vec::with_capacity(8), error: &mut error })
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), postcard::to_allocvec(&value).unwrap());
+    }
+
+    #[test]
+    fn a_chunk_write_error_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        std::fs::write(&path, "").unwrap();
+        let mut error = None;
+        // Opened read-only: the first drain fails.
+        let out =
+            ChunkedFile { file: std::fs::File::open(&path).unwrap(), buf: Vec::with_capacity(8), error: &mut error };
+        assert!(postcard::serialize_with_flavor(&vec![7u8; 20], out).is_err());
+        assert!(error.is_some(), "the I/O error is kept");
+    }
+
+    #[test]
+    fn a_failed_snapshot_write_keeps_the_existing_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        let filter = PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]);
+        store.save_snapshot(&crate::data::IndexData::default(), &filter, SystemTime::now()).unwrap();
+        let before = std::fs::read(&store.snapshot).unwrap();
+        std::fs::create_dir(store.snapshot.with_extension("snapshot.tmp")).unwrap();
+        assert!(store.save_snapshot(&crate::data::IndexData::default(), &filter, SystemTime::now()).is_err());
+        assert_eq!(std::fs::read(&store.snapshot).unwrap(), before);
+    }
+
+    #[test]
     fn snapshot_roundtrips_and_is_invalidated_by_changes() {
         use crate::data::{FileEntry, IndexData, StoredSymbol};
         use ide_core::{Range, SymbolKind};
@@ -854,6 +965,9 @@ mod tests {
             .unwrap();
 
         let snapshot = store.load_snapshot().expect("snapshot");
+        let streamed = std::fs::read(&store.snapshot).unwrap();
+        assert_eq!(streamed, postcard::to_allocvec(&snapshot).unwrap(), "streaming writes the same bytes");
+        assert!(!store.snapshot.with_extension("snapshot.tmp").exists());
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot.rel(0), "src/Order.rs");
         let (entry, symbols) = snapshot.entry(0, Path::new("/p"));
