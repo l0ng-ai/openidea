@@ -1042,6 +1042,7 @@ export async function syncSbt(): Promise<void> {
 export function resetBuild() {
   generation++;
   externalChange = 0;
+  savedByIde.clear();
   clearTimeout(profileReload);
   profileReload = undefined;
   profileRoots.clear();
