@@ -1,6 +1,7 @@
 /**
- * State for the EF Core migration dialog: opens immediately with project info,
- * then loads DbContexts in the background so the dialog is never blocked.
+ * State for the EF Core migration dialog: opens instantly with project info
+ * and the last-used DbContext. DbContexts are only discovered on demand via
+ * a Refresh button, since `dotnet ef dbcontext list` requires a full build.
  */
 import { create } from "zustand";
 import { dotnet, type DotnetProject } from "@/platform/dotnet";
@@ -83,7 +84,7 @@ export function confirmEfDialog(): { request: EfDialogRequest; settings: EfSetti
 const fail = (title: string, error: unknown) =>
   notifications().notify({ level: "error", title, body: String(error).trim(), group: "tools" });
 
-/** Opens the dialog immediately, then loads DbContexts in the background. */
+/** Opens the dialog instantly with project info and last-used settings. */
 export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<void> {
   const root = useProject.getState().project?.root;
   const target = await contextTarget(arg);
@@ -133,7 +134,6 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
   const projectData = projects.find((p) => p.path === project);
   const saved = root ? loadSaved(root) : {};
 
-  // Open the dialog immediately — DbContexts load in the background.
   const request: EfDialogRequest = {
     command,
     project,
@@ -142,7 +142,7 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
     contexts: [],
     frameworks,
     configurations: projectData?.configurations ?? ["Debug", "Release"],
-    loadingContexts: true,
+    loadingContexts: false,
   };
 
   const settings: EfSettings = {
@@ -157,8 +157,20 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
   };
 
   useEfDialog.setState({ request, settings });
+}
 
-  // Load DbContexts in the background.
+/** Discovers DbContexts by building the project. Called on demand from the dialog's Refresh button. */
+export async function refreshDbContexts(): Promise<void> {
+  const { request, settings } = useEfDialog.getState();
+  if (!request || !settings) return;
+
+  const { project } = request;
+  const cwd = dirname(project);
+  const startup = settings.startup;
+  const frameworks = request.frameworks;
+
+  useEfDialog.setState({ request: { ...request, loadingContexts: true } });
+
   try {
     await dotnet(["restore", startup], cwd);
     const output = await dotnet(
@@ -172,21 +184,19 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
       cwd,
     );
     const contexts: Array<{ fullName: string; safeName: string }> = efData(output);
-    // Update the dialog if it's still open for this project.
     const current = useEfDialog.getState();
     if (current.request?.project === project) {
+      const autoSelect = !current.settings?.context && contexts[0] ? contexts[0].fullName : current.settings?.context ?? "";
       useEfDialog.setState({
         request: { ...current.request, contexts, loadingContexts: false },
-        settings: current.settings && !current.settings.context && contexts[0]
-          ? { ...current.settings, context: saved.context && contexts.some((c) => c.fullName === saved.context) ? saved.context : contexts[0].fullName }
-          : current.settings,
+        settings: current.settings ? { ...current.settings, context: autoSelect } : null,
       });
     }
-  } catch {
-    // Mark loading as done even on failure — user can proceed without DbContext selection.
+  } catch (e) {
     const current = useEfDialog.getState();
     if (current.request?.project === project) {
       useEfDialog.setState({ request: { ...current.request, loadingContexts: false } });
     }
+    fail(tx("Could not discover DbContexts"), e);
   }
 }

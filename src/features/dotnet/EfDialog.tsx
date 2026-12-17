@@ -3,10 +3,11 @@ import { type ReactNode } from "react";
 import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
-import { Checkbox, Dialog, Input, Select, T } from "@/ui";
+import { Checkbox, Dialog, IconButton, Input, Select, T } from "@/ui";
 import {
   closeEfDialog,
   confirmEfDialog,
+  refreshDbContexts,
   updateEfSettings,
   useEfDialog,
   type EfDialogRequest,
@@ -38,7 +39,9 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
   const set = (patch: Partial<EfSettings>) => updateEfSettings(patch);
   const nameError = s.migrationName ? migrationNameError(s.migrationName) : null;
   const canSubmit =
-    !building && (request.command !== "add" || (s.migrationName.trim() !== "" && nameError === null));
+    !building &&
+    !request.loadingContexts &&
+    (request.command !== "add" || (s.migrationName.trim() !== "" && nameError === null));
 
   const submit = () => {
     if (!canSubmit) return;
@@ -52,6 +55,8 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
       <div className={styles.control}>{control}</div>
     </>
   );
+
+  const hasContexts = request.contexts.length > 0;
 
   return (
     <Dialog
@@ -104,20 +109,39 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
 
         {row(
           <T>DbContext</T>,
-          request.loadingContexts ? (
-            <div className={styles.hint}><T>Loading DbContexts…</T></div>
-          ) : request.contexts.length > 1 ? (
-            <Select
-              aria-label="DbContext"
-              value={s.context}
-              options={request.contexts.map((c) => ({ value: c.fullName, label: c.safeName, verbatim: true }))}
-              onChange={(context) => set({ context })}
-            />
-          ) : request.contexts.length === 1 ? (
-            <div className={styles.hint}>{request.contexts[0]!.safeName}</div>
-          ) : (
-            <div className={styles.hint}><T>No DbContext found</T></div>
-          ),
+          <>
+            <div style={{ display: "flex", gap: "var(--space-1)", alignItems: "center" }}>
+              {hasContexts ? (
+                <Select
+                  aria-label="DbContext"
+                  value={s.context}
+                  options={[
+                    { value: "", label: tx("Default (single DbContext)") },
+                    ...request.contexts.map((c) => ({ value: c.fullName, label: c.safeName, verbatim: true })),
+                  ]}
+                  onChange={(context) => set({ context })}
+                />
+              ) : (
+                <Input
+                  mono
+                  aria-label="DbContext"
+                  value={s.context}
+                  placeholder={tx("Default (single DbContext)")}
+                  onChange={(e) => set({ context: e.target.value })}
+                />
+              )}
+              <IconButton
+                icon="refresh"
+                aria-label={tx("Discover DbContexts")}
+                title={tx("Discover DbContexts (builds the project)")}
+                disabled={request.loadingContexts}
+                onClick={() => void refreshDbContexts()}
+              />
+            </div>
+            {request.loadingContexts && (
+              <div className={styles.hint}><T>Building and looking for DbContexts</T></div>
+            )}
+          </>,
         )}
 
         {request.frameworks.length > 1 &&
