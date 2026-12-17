@@ -7688,6 +7688,7 @@ dependencies = [
  "brotli-decompressor",
  "dirs 6.0.0",
  "dunce",
+ "flate2",
  "gtk",
  "ide-agent",
  "ide-android",

@@ -263,6 +263,15 @@ impl RemoteIroh {
         self.store.set_ssh_config(host_id, ssh_config)
     }
 
+    /// Drops and closes any cached QUIC connection for `host_id` so the next stream dials fresh.
+    pub async fn evict(&self, host_id: &str) {
+        let host_lock = self.host_lock(host_id);
+        let _guard = host_lock.lock().await;
+        if let Some(conn) = self.pool.lock().await.remove(host_id) {
+            conn.close(0u32.into(), b"restarting");
+        }
+    }
+
     /// Removes a paired P2P host and closes any active QUIC connection to it atomically
     /// with respect to pool insertion, without blocking on in-flight `open_bi` calls.
     pub async fn forget(&self, host_id: &str) -> IdeResult<bool> {
