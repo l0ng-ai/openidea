@@ -126,6 +126,22 @@ interface events {
     cancel-schedule: func(id: string);
 }
 
+/// Time left in the running call (API 1.24). No capability required.
+interface call-budget {
+    record budget {
+        /// Time until the caller drops the answer, including time already spent
+        /// in the queue. None when the caller waits for the whole call.
+        answer-ms: option<u32>,
+        /// Time until interruption, including task renewals and prompt waits
+        /// so far, capped by any hard deadline imposed by the caller.
+        interrupt-ms: u32,
+    }
+
+    /// Whole milliseconds on the host's monotonic clock, clamped to 0..u32-max.
+    /// Reading the snapshot never renews a deadline.
+    remaining: func() -> budget;
+}
+
 /// Long-running work with a progress indicator. While a task is open, the
 /// call that began it may run for the background budget (60 s) instead of 5 s,
 /// and each `report` or `is-cancelled` renews that budget: work that keeps
