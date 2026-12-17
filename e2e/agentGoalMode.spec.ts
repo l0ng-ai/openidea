@@ -131,7 +131,8 @@ for (const theme of ["light", "dark"] as const) {
     // A finished turn without the completion marker continues the goal.
     await page.evaluate(
       async ({ task, startedText }) => {
-        const store = (await import("/src/features/agents/store.ts")) as typeof import("../src/features/agents/store");
+        const storePath = "/src/features/agents/store.ts";
+        const store = (await import(storePath)) as typeof import("../src/features/agents/store");
         const channel = (window as unknown as { __agentChannel: (event: unknown) => void }).__agentChannel;
         const running = { ...task, status: "running" as const };
         store.useAgents.setState((s) => ({
@@ -154,7 +155,8 @@ for (const theme of ["light", "dark"] as const) {
     // The completion marker ends the loop.
     await page.evaluate(
       async ({ task }) => {
-        const store = (await import("/src/features/agents/store.ts")) as typeof import("../src/features/agents/store");
+        const storePath = "/src/features/agents/store.ts";
+        const store = (await import(storePath)) as typeof import("../src/features/agents/store");
         const channel = (window as unknown as { __agentChannel: (event: unknown) => void }).__agentChannel;
         const running = { ...task, status: "running" as const };
         store.useAgents.setState((s) => {
@@ -189,7 +191,8 @@ test("Execute in goal mode from the plan card starts a real goal", async ({ work
     async ({ provider, task }) => {
       const storePath = "/src/features/agents/store.ts";
       const store = await import(storePath);
-      const { PLAN_MODE_PROMPT } = await import("/src/features/agents/composerModel.ts");
+      const modelPath = "/src/features/agents/composerModel.ts";
+      const { PLAN_MODE_PROMPT } = await import(modelPath);
       const entries = [
         {
           type: "user",

@@ -7715,7 +7715,6 @@
   "Turn off plan mode": "Turn off plan mode",
   "Work toward the goal, keep going, and adjust the next steps based on results.": "Work toward the goal, keep going, and adjust the next steps based on results.",
   "Turn off goal mode": "Turn off goal mode",
-  "Goal mode": "Goal mode",
   "Goal mode paused": "Goal mode paused",
   "Goal round limit reached. Resume the goal or raise the limit in Settings.": "Goal round limit reached. Resume the goal or raise the limit in Settings.",
   "Work toward a goal until it is achieved": "Work toward a goal until it is achieved",
@@ -7739,5 +7738,5 @@
   "Goal mode keeps working across rounds until the goal is achieved, then pauses at this limit. 0 means unlimited.": "Goal mode keeps working across rounds until the goal is achieved, then pauses at this limit. 0 means unlimited.",
   "Goal Mode": "Goal Mode",
   "goal mode": "goal mode",
-  "Goal mode keeps a task working toward its goal across rounds until it is achieved or the round limit is reached.": "Goal mode keeps a task working toward its goal across rounds until it is achieved or the round limit is reached."
+  "<objective> | status | clear | pause | resume": "<objective> | status | clear | pause | resume"
 }

@@ -14522,7 +14522,6 @@
   "Turn off plan mode": "关闭计划模式",
   "Work toward the goal, keep going, and adjust the next steps based on results.": "以完成目标为导向，持续执行，并根据结果调整后续步骤。",
   "Turn off goal mode": "关闭目标模式",
-  "Goal mode": "目标模式",
   "Goal mode paused": "目标模式已暂停",
   "Goal round limit reached. Resume the goal or raise the limit in Settings.": "已达到目标轮数上限。请恢复目标或在设置中提高上限。",
   "Work toward a goal until it is achieved": "持续朝着目标执行，直到目标达成",
@@ -14545,5 +14544,5 @@
   "Goal mode keeps working across rounds until the goal is achieved, then pauses at this limit. 0 means unlimited.": "目标模式会持续多轮执行直到目标达成，达到此上限后暂停。0 表示不限制。",
   "Goal Mode": "目标模式",
   "goal mode": "目标模式",
-  "Goal mode keeps a task working toward its goal across rounds until it is achieved or the round limit is reached.": "目标模式会让任务持续多轮朝着目标执行，直到目标达成或达到轮数上限。"
+  "<objective> | status | clear | pause | resume": "<目标> | status | clear | pause | resume"
 }
