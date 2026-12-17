@@ -11,29 +11,32 @@ export { submitShortcut } from "@/workbench/review/CommentEditor";
 interface Props extends Omit<CommentEditorProps, "path" | "avatar" | "mentions" | "compact"> {
   showAvatar?: boolean;
   variant?: ChatItemVariant;
-  /** Track unsent text for the hibernation guard. Set false when a store already tracks it. */
-  trackDraft?: boolean;
+  /** Saved text to compare against for the hibernation guard (defaults to initialText, or "" for new comments). */
+  draftBaseline?: string;
 }
 
 /** The repository supplies the signed-in author and its mentionable users. */
 export function CommentEditor({
   showAvatar,
   variant = "full",
-  trackDraft = true,
+  draftBaseline,
   onTextChange,
   initialText,
   ...props
 }: Props) {
   const me = useGhRepository((s) => s.connection?.currentUser ?? null);
   const users = useRepositoryList("mentionableUsers").items;
-  const [baseline] = useState(() => (initialText !== undefined ? initialText.trim() : null));
+  const [baseline] = useState(() => (draftBaseline ?? initialText ?? "").trim());
   const [tracker] = useState(createGitHubCommentDraftTracker);
-  useEffect(() => () => tracker.dispose(), [tracker]);
-  const handleTextChange = (text: string) => {
-    if (trackDraft) {
-      const dirty = baseline !== null ? text.trim() !== baseline : text.trim().length > 0;
-      tracker.setDirty(dirty);
+  useEffect(() => {
+    if (initialText !== undefined && initialText.trim() !== baseline) {
+      tracker.setDirty(true);
     }
+    return () => tracker.dispose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracker]);
+  const handleTextChange = (text: string) => {
+    tracker.setDirty(text.trim() !== baseline);
     onTextChange?.(text);
   };
   return (
