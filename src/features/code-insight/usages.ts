@@ -331,7 +331,7 @@ export async function fetchUsages(
       commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, channel),
     ).finally(() => {
       settled = true;
-      // Partial results that come later are dropped; a remote channel may keep this callback (and the cache).
+      // Partial results that come later are dropped; an older remote server's channel may keep this callback (and the cache).
       channel.onmessage = () => {};
     });
     locs = refs.locations;

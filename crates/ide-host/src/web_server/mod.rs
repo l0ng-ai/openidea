@@ -7,7 +7,7 @@
 pub mod commands;
 
 use crate::plugins::remote::{RemotePluginLanguages, SYNC_COMMAND};
-use crate::rpc::{self, ChannelSignal, ChannelSink, Dispatcher, ServerInfo};
+use crate::rpc::{self, ChannelSignal, Dispatcher, ServerInfo};
 use crate::{Host, HostConfig};
 use bytes::Bytes;
 use commands::WebShellState;
@@ -1080,28 +1080,6 @@ fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
         .unwrap()
 }
 
-fn collect_arg_channels(val: &Value, out: &mut Vec<u64>) {
-    match val {
-        Value::Object(map) => {
-            if map.len() == 1
-                && let Some(id) = map.get("$channel").and_then(Value::as_u64)
-            {
-                out.push(id);
-                return;
-            }
-            for v in map.values() {
-                collect_arg_channels(v, out);
-            }
-        }
-        Value::Array(items) => {
-            for v in items {
-                collect_arg_channels(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 async fn serve_ws_session<S>(ws: WebSocketStream<S>, state: Arc<ServerState>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -1217,8 +1195,7 @@ where
                         label
                     }
                 };
-                let mut arg_channels = Vec::new();
-                collect_arg_channels(&args, &mut arg_channels);
+                let channels = rpc::ArgChannels::nested(&args);
                 let req_id = args.get("request").and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
                 if let Some(req) = req_id {
                     active_requests.lock().insert(req);
@@ -1227,13 +1204,9 @@ where
                 let tx = out_tx.clone();
                 let active_requests = active_requests.clone();
                 tokio::spawn(async move {
-                    let opened_channels: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
                     let ch_tx = tx.clone();
-                    let opened_for_sink = opened_channels.clone();
-                    let channel_sink: ChannelSink = Arc::new(move |signal: ChannelSignal| match signal {
-                        ChannelSignal::Opened(cid) => {
-                            opened_for_sink.lock().insert(cid);
-                        }
+                    let channel_sink = channels.sink(move |signal: ChannelSignal| match signal {
+                        ChannelSignal::Opened(_) => {}
                         ChannelSignal::Data(msg) => {
                             let _ = ch_tx.send(ServerMessage::Channel { id: msg.id, data: msg.data });
                         }
@@ -1250,13 +1223,8 @@ where
                         active_requests.lock().remove(&req);
                     }
                     // Close any channel arguments the command never claimed (e.g. validation or trust error).
-                    if !arg_channels.is_empty() {
-                        let opened = opened_channels.lock();
-                        for cid in arg_channels {
-                            if !opened.contains(&cid) {
-                                let _ = tx.send(ServerMessage::ChannelEnd { id: cid });
-                            }
-                        }
+                    for cid in channels.unclaimed() {
+                        let _ = tx.send(ServerMessage::ChannelEnd { id: cid });
                     }
                     let _ = tx.send(reply);
                 });
