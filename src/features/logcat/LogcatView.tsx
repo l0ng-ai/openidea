@@ -14,6 +14,7 @@ import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
 import { compileQuery, mineUse, withMine } from "./query";
 import { MessageText } from "./MessageText";
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
+import { setConsoleSoftWrap, useWorkflowSettings } from "@/platform/workflowSettings";
 import { forgetFilters, rememberFilter } from "./history";
 import {
   IOS_PREFIX,
@@ -63,6 +64,8 @@ export function LogcatView() {
   const status = useLogcat((s) => s.status);
   const error = useLogcat((s) => s.error);
   const lines = useLogcat((s) => s.lines);
+  // Settings › Console › Use soft wraps is shared by every console; the toolbar toggle writes it.
+  const softWrap = useWorkflowSettings((s) => s.console.softWrap);
   const modules = useAndroidModules((s) => s.modules);
   /** `package:mine`: the applicationIds of the selected variants of the project's app modules. */
   const mine = useMemo(
@@ -173,6 +176,9 @@ export function LogcatView() {
     overscan: 16,
   });
 
+  // Wrapping changes every row's height; following lands on the end again below.
+  useLayoutEffect(() => virtualizer.measure(), [softWrap, virtualizer]);
+
   // Follow the tail: `totalSize` changes only after the rows below have been
   // measured, so waiting on it as well is what lands us on the real last line
   // when a burst arrives (React commits, the virtualiser measures, this runs again).
@@ -273,6 +279,13 @@ export function LogcatView() {
           pressed={follow}
           onClick={() => useLogcat.setState({ follow: !follow })}
         />
+        <IconButton
+          icon="soft-wrap"
+          title="Soft-Wrap"
+          size="small"
+          pressed={softWrap}
+          onClick={() => void setConsoleSoftWrap(!softWrap)}
+        />
         <IconButton icon="trash" title="Clear" size="small" onClick={clearLines} />
         <IconButton
           icon="refresh"
@@ -296,7 +309,7 @@ export function LogcatView() {
       ) : (
         <div
           ref={scrollRef}
-          className={styles.log}
+          className={clsx(styles.log, !softWrap && styles.noWrap)}
           role="log"
           aria-label={"Device log"}
           tabIndex={0}
