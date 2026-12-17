@@ -375,10 +375,12 @@ export function planCompleteStatement(
   }
   if (lineErrors.length) {
     // Close what this line opened (after the closers the parser asked for), before a `;`.
-    // A line ending in `{` opens a block (finished below); other brackets
-    // it leaves open (`foo(a`, `= {1, 2`) are closed.
+    // A line ending in `{` opens a block (finished below); brackets opened in front of
+    // that `{` (`if (valid {`) close right before it, other open brackets
+    // (`foo(a`, `= {1, 2`) are closed.
     const code = state.sliceDoc(line.from, codeTo);
-    const open = /[{;]$/.test(code) ? [] : unclosedBrackets(code);
+    const brace = code.endsWith("{");
+    const open = brace ? unclosedBrackets(code.slice(0, -1)) : /[{;]$/.test(code) ? [] : unclosedBrackets(code);
     const wanted = open
       .map((c) => OPENERS[c]!)
       .reverse()
@@ -386,7 +388,8 @@ export function planCompleteStatement(
     if (wanted.startsWith(closers)) closers = wanted;
     // `= {1, 2` → `= {1, 2};` (the text rules leave a line ending in `}` alone).
     if (closers.endsWith("}") && SEMICOLON_LANGS.has(language)) closers += ";";
-    if (closers) inserts.unshift({ from: codeTo, insert: closers });
+    if (closers)
+      inserts.unshift({ from: brace ? line.from + code.slice(0, -1).trimEnd().length : codeTo, insert: closers });
   }
   if (!inserts.length && errors && !lineErrors.length) {
     const code = state.sliceDoc(line.from, codeTo);

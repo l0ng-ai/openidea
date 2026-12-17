@@ -414,6 +414,21 @@ describe("planCompleteStatement", () => {
     expect(plan("    abstract void run()|\n")).toBe("    abstract void run();\n    |\n");
   });
 
+  it("closes a condition's bracket in front of a `{` the line already has", () => {
+    const s = state("    if (StringUtils.isNotBlank(validator) {|\n", java);
+    const brace = s.doc.line(1).to - 1;
+    expect(withCaret(s, planCompleteStatement(s, "java", null, errs(missing(s, brace, ")"))))).toBe(
+      "    if (StringUtils.isNotBlank(validator)) {\n        |\n",
+    );
+  });
+
+  it("closes the brackets in front of the `{` also when the missing `)` is reported past it", () => {
+    const s = state("    if (a( {|\n", java);
+    expect(withCaret(s, planCompleteStatement(s, "java", null, errs(missing(s, s.doc.line(1).to, ")"))))).toBe(
+      "    if (a()) {\n        |\n",
+    );
+  });
+
   it("starts a loop or condition header for a bare keyword", () => {
     const s = state("    for|\n", java);
     expect(withCaret(s, planCompleteStatement(s, "java", null, errs()))).toBe("    for (|) {\n    }\n");

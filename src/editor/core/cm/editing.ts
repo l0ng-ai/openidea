@@ -955,6 +955,22 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
       userEvent: "input.complete",
     };
   }
+  // A `{` the line already ends with: brackets opened in front of it close there
+  // (`if (valid {` → `if (valid) {`), the block itself stays open.
+  const braceClosers = braces && !comment && text.endsWith("{") ? missingClosers(text.slice(0, -1)) : "";
+  if (braceClosers) {
+    const at = line.from + text.slice(0, -1).trimEnd().length;
+    const first = state.changes({ from: at, insert: braceClosers });
+    const next = state.update({ changes: first, selection: { anchor: first.mapPos(line.to, 1) } }).state;
+    const rest = completeStatementSpec(next, language);
+    const second = next.changes(rest?.changes ?? []);
+    return {
+      changes: first.compose(second),
+      selection: rest?.selection ?? { anchor: first.mapPos(line.to, 1) },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
   // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`) close first.
   let closers = comment || /[{,]$/.test(text) ? "" : missingClosers(text);
   if (closers) {

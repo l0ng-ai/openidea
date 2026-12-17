@@ -960,6 +960,18 @@ describe("complete current statement", () => {
     completeStatement("java")(v);
     expect(show(v)).toBe('class A {\n  void f() {\n    String a = "1";\n    |\n    g();\n  }\n}\n');
   });
+
+  it("closes a bracket in front of a `{` the line already has", () => {
+    const v = make("    if (StringUtils.isNotBlank(validator) {|\n", java());
+    completeStatement("java")(v);
+    expect(show(v)).toBe("    if (StringUtils.isNotBlank(validator)) {\n      |\n");
+  });
+
+  it("leaves a balanced line ending in `{` alone", () => {
+    const v = make("    if (ok) {|\n", java());
+    completeStatement("java")(v);
+    expect(show(v)).toBe("    if (ok) {\n      |\n");
+  });
 });
 
 describe("fallback indentation boundaries", () => {
