@@ -214,6 +214,13 @@ impl HostPhones {
             None => DeviceStore::load(&self.devices_file).remove(id)?,
         })
     }
+
+    /// Closes the iroh P2P listener cleanly during daemon shutdown or upgrade handoff.
+    pub async fn close(&self) {
+        if let Some(listener) = self.listener.get() {
+            listener.close().await;
+        }
+    }
 }
 
 /// Lists directory entries on this host for remote desktop folder browsing over iroh

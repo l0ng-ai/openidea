@@ -12,6 +12,7 @@ import {
   provideRemoteRetryPrompt,
   stopRemoteBackend,
   switchRemoteTransport,
+  upgradeRemoteServer,
   useRemote,
 } from "@/platform/remote";
 import { lazyComponent } from "@/ui";
@@ -334,6 +335,49 @@ export function activate(): () => void {
           } catch (error) {
             maybeEditorService()?.cancelClose?.();
             throw error;
+          }
+        },
+      },
+      {
+        id: "remote.upgradeServer",
+        title: "Update Remote Server…",
+        description: "Updates openidea-server on the active P2P remote host and reconnects.",
+        category: "File",
+        icon: "refresh",
+        keywords: ["remote", "p2p", "iroh", "server", "update", "upgrade", "backend", "restart"],
+        when: "projectRemote && !remoteConnectionLost",
+        enabled: () => useRemote.getState().session?.target.kind === "iroh",
+        run: async () => {
+          const { session, reconnecting } = useRemote.getState();
+          if (!session || session.target.kind !== "iroh" || reconnecting) return;
+          if (!(await confirmLeaveProject(false))) return;
+          const ok = await confirm({
+            title: tx("Update Remote Server"),
+            message: tx`Update openidea-server on ${session.host} to match this OpenIDEA build? The remote backend will restart, ending its running terminals, runs, and agent sessions, and this window will reconnect automatically.`,
+            ok: tx("Update and Restart"),
+            icon: "warning",
+          });
+          if (!ok) {
+            maybeEditorService()?.cancelClose?.();
+            return;
+          }
+          try {
+            const result = await upgradeRemoteServer();
+            if (!result) return;
+            notifications().notify({
+              group: "remote",
+              level: "info",
+              title: tx("Remote Server Updated"),
+              body: tx`Updated openidea-server on ${session.host} to ${result.version} and reconnected.`,
+            });
+          } catch (error) {
+            maybeEditorService()?.cancelClose?.();
+            notifications().notify({
+              group: "remote",
+              level: "error",
+              title: tx("Could not update remote server"),
+              body: error instanceof Error ? error.message : String(error),
+            });
           }
         },
       },

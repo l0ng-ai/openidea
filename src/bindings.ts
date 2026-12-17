@@ -2472,6 +2472,19 @@ export const commands = {
 	remoteTrustSet: (trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted, folder })),
 	/**  This machine's trust decision for the window's remote project (see [`Connection::authorize`]). */
 	remoteTrustStatus: () => typedError<TrustStatus, IdeError>(__TAURI_INVOKE("remote_trust_status")),
+	/**
+	 *  Updates `openidea-server` on the active P2P (`iroh://`) remote host, restarts the daemon, and
+	 *  waits until the upgraded server is ready to accept a P2P reconnect.
+	 * 
+	 *  Order of strategies:
+	 *  1. Release builds without a local/dogfood override ask the host to download and verify the
+	 *     signed release binary directly (`host_upgrade_release`), falling back to QUIC upload if the
+	 *     host cannot reach GitHub/CNB.
+	 *  2. Dogfood/local builds stream the desktop's staged binary over a dedicated QUIC bi-stream
+	 *     (`host_upgrade_begin`/`chunk`/`apply`).
+	 *  3. Older servers that predate P2P self-upgrade fall back to the host's linked SSH config.
+	 */
+	remoteUpgradeServer: (onProgress: Channel<RemoteProgress>) => typedError<RemoteUpgradeResult, IdeError>(__TAURI_INVOKE("remote_upgrade_server", { onProgress })),
 	remoteUploadInto: (connection: FsConnection, paths: IpcPath[], target: string, replace: boolean, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_upload_into", { connection, paths, target, replace, request })),
 	removeRecent: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remove_recent", { path })),
 	removeRecentProject: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remove_recent_project", { path })),
@@ -18712,6 +18725,21 @@ export type RemoteTarget =
 { kind: "devContainer"; folder: string; config: string } | 
 /**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
 { kind: "iroh"; host: string };
+
+/**  How an active P2P host's `openidea-server` was updated. */
+export type RemoteUpgradeMethod = 
+/**  Downloaded and verified directly from GitHub/CNB releases on the remote host. */
+"release" | 
+/**  Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream. */
+"upload" | 
+/**  Installed and restarted in the background through the host's linked SSH configuration. */
+"ssh";
+
+export type RemoteUpgradeResult = {
+	version: string,
+	build: string,
+	method: RemoteUpgradeMethod,
+};
 
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */
