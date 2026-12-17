@@ -15061,3 +15061,73 @@ async fn lsp_only_range_format_uses_ready_server_and_does_not_wait_for_startup()
     assert_eq!(s.requested("textDocument/rangeFormatting").len(), 1);
     h.mgr.shutdown_all().await;
 }
+
+/// `dockerfile-utils` code 23 on `.` / `..` destinations is dropped before storing diagnostics
+/// so both live `publishDiagnostics` events and `Inspect Code` (`document_diagnostics`) see only
+/// genuine invalid destinations like `not_a_dir`.
+#[tokio::test(flavor = "multi_thread")]
+async fn dockerfile_utils_code_23_sanitizes_dot_destinations_for_publish_and_inspect() {
+    let h =
+        harness_configured("dockerfile", "Dockerfile", &[("dockerfile-language-server", incremental_caps())], |_| {});
+    let text = "FROM golang:1.23\nCOPY go.mod go.sum .\nCOPY go.mod go.sum not_a_dir\n";
+    let (doc, path) = h.open("Dockerfile", text);
+    h.wait_status("dockerfile-language-server", ServerStatus::Ready).await;
+    let s = h.launcher.state("dockerfile-language-server");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let msg =
+        "When using COPY with more than one source file, the destination must be a directory and end with a / or a \\";
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 1, "character": 19 }, "end": { "line": 1, "character": 20 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": msg
+                    },
+                    {
+                        "range": { "start": { "line": 2, "character": 19 }, "end": { "line": 2, "character": 28 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": msg
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *path)))
+        .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1, "expected `.` false positive to be filtered from live publishDiagnostics");
+    assert_eq!(emitted[0].range.start.line, 2);
+    assert_eq!(emitted[0].severity, Severity::Error);
+
+    let inspected = h
+        .mgr
+        .document_diagnostics(doc, None, inspect_opts(), &CancellationToken::new())
+        .await
+        .unwrap()
+        .expect("inspect result");
+    assert_eq!(inspected.len(), 1, "expected `.` false positive to be filtered from Inspect Code");
+    assert_eq!(inspected[0].range.start.line, 2);
+    assert_eq!(inspected[0].severity, Severity::Error);
+
+    h.mgr.shutdown_all().await;
+}
