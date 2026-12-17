@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { EditorInput } from "@/workbench/contributions";
 
 const mocks = vi.hoisted(() => ({
   worktree: vi.fn(),
@@ -12,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   openFile: vi.fn(),
   openTabs: vi.fn(),
   closeInput: vi.fn(),
+  activeInput: vi.fn<() => EditorInput | null>(() => null),
+  onActiveInputChange: vi.fn<(fn: (input: EditorInput | null) => void) => () => void>(() => () => {}),
   diffWindow: vi.fn(),
   openComparison: vi.fn(),
   comparePaths: vi.fn(),
@@ -58,7 +61,13 @@ vi.mock("@/workbench/contributions", async (original) => {
   const real = await original<typeof import("@/workbench/contributions")>();
   return {
     ...real,
-    maybeEditorService: () => ({ openFile: mocks.openFile, openTabs: mocks.openTabs, closeInput: mocks.closeInput }),
+    maybeEditorService: () => ({
+      openFile: mocks.openFile,
+      openTabs: mocks.openTabs,
+      closeInput: mocks.closeInput,
+      activeInput: mocks.activeInput,
+      onActiveInputChange: mocks.onActiveInputChange,
+    }),
   };
 });
 import { ContextMenuHost } from "@/ui";
@@ -141,6 +150,8 @@ describe("CompareToolWindow", () => {
     vi.clearAllMocks();
     mocks.openTabs.mockReturnValue([]);
     mocks.closeInput.mockResolvedValue(true);
+    mocks.activeInput.mockReturnValue(null);
+    mocks.onActiveInputChange.mockReturnValue(() => {});
     useProject.setState({ project: { root: "/workspace", name: "workspace" } as never });
     useVcs.setState({ available: true, root: "/workspace", roots: ["/workspace/client"], repo: "/workspace/client" });
     mocks.worktree.mockResolvedValue({
@@ -167,6 +178,51 @@ describe("CompareToolWindow", () => {
     expect(jump).toBeEnabled();
     fireEvent.click(jump);
     expect(mocks.openFile).toHaveBeenCalledWith("/workspace/client/src/app.ts", { focus: true });
+  });
+
+  it("highlights the file of the active diff tab in the tree as the tab changes", async () => {
+    render(<CompareToolWindow />);
+    const jump = screen.getByRole("button", { name: "Jump to Source" });
+    expect(jump).toBeDisabled();
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+    await waitFor(() => expect(useCompareTool.getState().files).toHaveLength(3));
+    const emitActiveInput = (input: EditorInput | null) => {
+      mocks.activeInput.mockReturnValue(input);
+      const calls = mocks.onActiveInputChange.mock.calls;
+      const listener = calls[calls.length - 1]?.[0];
+      act(() => listener?.(input));
+    };
+    const files = useCompareTool.getState().files;
+    emitActiveInput(
+      diffInput(
+        comparisonDiffData(
+          files.find((f) => f.path === "src/app.ts")!,
+          from,
+          null,
+          false,
+        ),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("app.ts").closest('[role="treeitem"]')).toHaveAttribute("aria-selected", "true"),
+    );
+    expect(jump).toBeEnabled();
+    emitActiveInput(
+      diffInput(
+        comparisonDiffData(
+          files.find((f) => f.path === "src/new.ts")!,
+          from,
+          null,
+          false,
+        ),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("new.ts").closest('[role="treeitem"]')).toHaveAttribute("aria-selected", "true"),
+    );
+    expect(screen.getByText("app.ts").closest('[role="treeitem"]')).toHaveAttribute("aria-selected", "false");
+    fireEvent.click(jump);
+    expect(mocks.openFile).toHaveBeenCalledWith("/workspace/client/src/new.ts", { focus: true });
   });
 
   it("opens a file's diff with the listed files as its chain, so F7 goes on to the next file (IDEA)", async () => {

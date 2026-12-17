@@ -16,7 +16,13 @@ import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  registerToolWindow,
+  type EditorInput,
+  type OpenEditorTab,
+} from "@/workbench/contributions";
 import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openDiff, openVcsDiff, withChain, type DiffData } from "./diffInput";
@@ -110,7 +116,7 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
   },
   close: () => set({ tabs: [], activeId: null, swapped: false, current: null, files: [] }),
   toggleSwapped: () => set((s) => ({ swapped: !s.swapped })),
-  select: (current) => set({ current }),
+  select: (current) => set((s) => (s.current === current ? s : { current })),
   refresh: () => set((s) => ({ current: null, files: [], reloads: s.reloads + 1 })),
 }));
 
@@ -278,6 +284,18 @@ export function CompareTabs() {
   );
 }
 
+/** The file of a comparison whose diff is `input`, with the comparison's current side order. */
+export function comparisonFileForInput(
+  files: readonly ComparisonFile[],
+  input: EditorInput | null | undefined,
+  from: Revision,
+  to: Revision | null,
+  swapped: boolean,
+): ComparisonFile | null {
+  if (!input || input.kind !== DIFF_KIND) return null;
+  return files.find((file) => diffInput(comparisonDiffData(file, from, to, swapped)).key === input.key) ?? null;
+}
+
 export function CompareToolWindow() {
   const tabs = useCompareTool((s) => s.tabs);
   const activeId = useCompareTool((s) => s.activeId);
@@ -293,6 +311,16 @@ export function CompareToolWindow() {
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     useCompareTool.setState({ files });
   }, []);
+  // The tree follows the active diff tab as it changes (another diff tab, F7 to the next file).
+  useEffect(() => {
+    const follow = (input: EditorInput | null) => {
+      if (!active) return;
+      const file = comparisonFileForInput(files, input, active.from, active.to, swapped);
+      if (file) select(file);
+    };
+    follow(maybeEditorService()?.activeInput?.() ?? null);
+    return maybeEditorService()?.onActiveInputChange?.(follow);
+  }, [active, files, swapped, select]);
 
   useEffect(() => {
     setContext("vcsCompareOpen", active !== null);
@@ -393,6 +421,7 @@ export function CompareToolWindow() {
           listOnly
           swapped={swapped}
           onSelect={select}
+          selected={current}
           onFiles={handleFiles}
           diffRoot={diffRoot}
           onShowDiff={showDiff}

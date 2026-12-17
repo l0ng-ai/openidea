@@ -1180,6 +1180,7 @@ export function ChangesBetweenDialog({
   onShowDiff,
   swapped = false,
   onSelect,
+  selected,
   onFiles,
   diffRoot,
   listOnly = false,
@@ -1200,6 +1201,8 @@ export function ChangesBetweenDialog({
   swapped?: boolean;
   /** Reports the selected file (the Compare tool window's Jump to Source / Swap Sides). */
   onSelect?: (file: ComparisonFile | null) => void;
+  /** The selected file, when the owner drives it (the Compare tool window follows the active diff tab). */
+  selected?: ComparisonFile | null;
   /** Reports the comparison's files in tree order (the Compare tool window's Swap Sides). */
   onFiles?: (files: readonly ComparisonFile[]) => void;
   diffRoot?: RefObject<Element | null>;
@@ -1211,10 +1214,12 @@ export function ChangesBetweenDialog({
   const [root] = useState(() => repo ?? currentRepoRoot());
   const [result, setResult] = useState<ComparisonResults | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [current, setCurrentState] = useState<ComparisonFile | null>(null);
+  const [ownCurrent, setOwnCurrent] = useState<ComparisonFile | null>(null);
+  const [ownerDriven] = useState(() => selected !== undefined);
+  const current = ownerDriven ? (selected ?? null) : ownCurrent;
   const [loads, setLoads] = useState(0);
   const setCurrent = (file: ComparisonFile | null) => {
-    setCurrentState(file);
+    if (!ownerDriven) setOwnCurrent(file);
     onSelect?.(file);
   };
   const fromRev = from.rev;
@@ -1368,6 +1373,7 @@ export function ChangesBetweenDialog({
           tree={tree}
           current={current}
           onSelect={setCurrent}
+          followCurrent={ownerDriven}
           diffFor={diffFor}
           renderFileIcon={listOnly && !to ? renderWorktreeFileIcon : undefined}
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
