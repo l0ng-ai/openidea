@@ -149,6 +149,23 @@ it.each(["files.exclude", "files.ignoredNames", "files"])("refreshes Maven disco
   }
 });
 
+it.each(["/p/build.gradle.kts", "/p/gradle/libs.versions.toml", "/p/build.sbt"])(
+  "reads the build model after saving %s without a watcher event",
+  async (path) => {
+    mocks.model.mockClear().mockResolvedValue(model);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        _emitEditorEvent({ type: "docSaved", doc: 1, path });
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(mocks.model).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each([false, true])("offers a Maven reload after a POM save (watcher event: %s)", async (watched) => {
   const path = "/p/a/pom.xml";
   const { useBanner } = useEditorBanners.getState().banners.get("buildTools.loadChanges")!;
