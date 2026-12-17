@@ -14508,5 +14508,6 @@
   "No runs yet": "暂无运行",
   "1 run": "1 次运行",
   "{runCountDisplay} runs": "{runCountDisplay} 次运行",
-  "Resize inspector": "调整检查器宽度"
+  "Resize inspector": "调整检查器宽度",
+  "Compares the selected duplicate with the first one of its group, or the group's first two": "将选中的重复片段与所在组的第一个片段比较，或比较该组的前两个片段"
 }
