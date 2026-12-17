@@ -6,7 +6,7 @@
  * tables' columns, dialect pseudo-columns) are left alone.
  */
 import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
-import { analyze, type TableRef } from "./analyze";
+import { analyze, type Analysis, type TableRef } from "./analyze";
 import { CLAUSE_WORDS, DATA_TYPES, functions, identifierKey, isReserved, nameMatcher, type SqlDriver } from "./dialect";
 import { identName, lex, type Lexed, type Token } from "./lexer";
 
@@ -17,6 +17,20 @@ export type SqlSymbol =
   | { kind: "alias"; name: string; def: Span; table?: DbCompletionTable }
   | { kind: "column"; name: string; column?: DbCompletionColumn; table?: DbCompletionTable; owner: string }
   | { kind: "schema"; name: string };
+
+type NameKind = "table" | "alias" | "column";
+
+/** Statements that call a procedure. */
+const CALLS = new Set(["EXEC", "EXECUTE", "CALL"]);
+
+/** How a resolved name is coloured; a schema keeps the plain colour. */
+const SYMBOL_NAMES: Record<SqlSymbol["kind"], NameKind | null> = {
+  table: "table",
+  cte: "table",
+  alias: "alias",
+  column: "column",
+  schema: null,
+};
 
 export interface Span {
   from: number;
@@ -191,6 +205,12 @@ export class SqlResolver {
     return l;
   }
 
+  /** Whether token `i` is SQL to read: not inline ClickHouse FORMAT data. */
+  private inspected(i: number): boolean {
+    const s = this.statementOf[i];
+    return s !== undefined && i < this.statementInspectEnd[s]!;
+  }
+
   /** The name token at `pos` (caret inside or at either edge). */
   tokenAt(pos: number): number {
     const toks = this.lexed.tokens;
@@ -208,9 +228,8 @@ export class SqlResolver {
   }
 
   /** Resolves token `i`; `null` when it is no name (keywords, function names…). */
-  resolve(i: number): Resolved | null {
-    const s = this.statementOf[i];
-    if (s === undefined || i >= this.statementInspectEnd[s]!) return null;
+  resolve(i: number, analysis?: Analysis): Resolved | null {
+    if (!this.inspected(i)) return null;
     const eq = nameMatcher(this.driver);
     const toks = this.lexed.tokens;
     const t = toks[i]!;
@@ -220,7 +239,7 @@ export class SqlResolver {
     const next = toks[i + 1];
     const name = identName(t);
     const span = { from: t.from, to: t.to };
-    const a = analyze(this.text, t.from, this.driver, this.lexedFor(i), { skipText: true });
+    const a = analysis ?? analyze(this.text, t.from, this.driver, this.lexedFor(i), { skipText: true });
     const checked = CHECKED.has(a.verb) || (this.driver === "duckdb" && a.verb === "FROM");
     const loaded = !!this.model?.tables.length;
     const ctx = a.context;
@@ -348,6 +367,46 @@ export class SqlResolver {
     return judged
       ? { ...span, symbol: null, problem: `Unable to resolve column '${name}'` }
       : { ...span, symbol: null };
+  }
+
+  /**
+   * What each name of the text is, as DataGrip colours it: a table (or CTE), an alias (of a table or
+   * of an output column) or a column; a procedure call's names are none of them. Lexical, so it needs
+   * no schema model.
+   */
+  names(): Array<Span & { kind: NameKind }> {
+    const eq = nameMatcher(this.driver);
+    const toks = this.lexed.tokens;
+    const out: Array<Span & { kind: NameKind }> = [];
+    toks.forEach((t, i) => {
+      if (!isName(t) || (t.kind === "word" && CLAUSE_WORDS.has(t.upper)) || !this.inspected(i)) return;
+      const a = analyze(this.text, t.from, this.driver, this.lexedFor(i), { skipText: true });
+      // A procedure call names a routine and passes values: neither is a table or a column.
+      if (CALLS.has(a.verb)) return;
+      const prev = toks[i - 1];
+      const next = toks[i + 1];
+      const tables = a.refs.filter((r) => r.kind !== "derived");
+      let kind: NameKind | null = null;
+      if (tables.some((r) => r.from === t.from) || a.ctes.some((c) => c.from === t.from)) kind = "table";
+      else if (a.refs.some((r) => r.aliasAt?.from === t.from)) kind = "alias";
+      else if (isP(next, ".") && next!.from === t.to && isName(toks[i + 2])) {
+        // The qualifier of `x.name`: an alias or a table (a schema keeps the plain colour).
+        const name = identName(t);
+        if (a.refs.some((r) => r.alias !== null && eq(r.alias, name))) kind = "alias";
+        else if (tables.some((r) => eq(r.name, name)) || a.ctes.some((c) => eq(c.name, name))) kind = "table";
+      } else if (
+        prev?.kind === "word" &&
+        prev.upper === "AS" &&
+        !(t.kind === "word" && (isReserved(t.text, this.driver) || this.words.has(t.upper)))
+      )
+        kind = "alias";
+      else {
+        const symbol = this.resolve(i, a)?.symbol;
+        if (symbol !== undefined) kind = symbol ? SYMBOL_NAMES[symbol.kind] : "column";
+      }
+      if (kind) out.push({ from: t.from, to: t.to, kind });
+    });
+    return out;
   }
 
   /**
