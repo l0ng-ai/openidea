@@ -210,7 +210,8 @@ test("full-width project color stays even across the toolbar and fades only down
   expect(lower).toBeGreaterThan(left);
 
   await setColors(true, false);
-  await expect(frame).toHaveCSS("background-image", "none");
+  // Only the project gradient layer is cleared; the frame keeps its other background layers.
+  await expect(frame).toHaveCSS("background-image", /^none(, none)*$/);
   await setColors(false);
   await expect(frame).toHaveCSS("background-image", /^radial-gradient\(/);
 });
