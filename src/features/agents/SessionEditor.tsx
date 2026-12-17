@@ -9,6 +9,7 @@ import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
+  type RefObject,
   Fragment,
   useCallback,
   useEffect,
@@ -80,6 +81,41 @@ function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>
   return <Stream {...props} revision={revision} />;
 }
 
+/**
+ * Discrete width breakpoints on `.session` (`data-narrow-<px>`), replacing `container-type:
+ * inline-size` on `.session` / `.conversation`. In WebKit, resizing a size container re-evaluates
+ * styles across the entire conversation subtree on every frame (even off-screen rows with
+ * `content-visibility: auto`), making splitter drags stutter in long chats.
+ */
+const SESSION_WIDTH_BREAKPOINTS = [640, 580, 560, 420] as const;
+
+function syncSessionBreakpoints(el: HTMLElement, width: number) {
+  if (width <= 0) return;
+  for (const bp of SESSION_WIDTH_BREAKPOINTS) {
+    const attr = `data-narrow-${bp}`;
+    if (width <= bp) {
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, "");
+    } else if (el.hasAttribute(attr)) {
+      el.removeAttribute(attr);
+    }
+  }
+}
+
+function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: boolean) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !active) return;
+    syncSessionBreakpoints(el, el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentBoxSize?.[0]?.inlineSize ?? el.clientWidth;
+      syncSessionBreakpoints(el, width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, active]);
+}
+
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
@@ -127,6 +163,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
+  useSessionBreakpoints(sessionRoot, shown && !!task);
   const { fontZoom, zoomStyle } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
