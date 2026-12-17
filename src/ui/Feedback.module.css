@@ -127,25 +127,33 @@
   grid-area: 1 / 1;
   position: relative;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 16px;
   height: 16px;
   margin-top: var(--space-0-5);
 }
 .toastIconBadge {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 6px;
-  height: 6px;
+  top: -3px;
+  right: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--toast-badge-ring, var(--bg-popup));
+  background: var(--toast-badge-ring, var(--bg-popup));
+  box-shadow: 0 0 0 1px var(--toast-badge-ring, var(--bg-popup));
   pointer-events: none;
 }
-.badge-error {
-  background: var(--danger);
-}
-.badge-warning {
-  background: var(--warning);
+.toastIconBadgeTriangle {
+  border-radius: 3px;
+  background: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 0 0.8px var(--toast-badge-ring, var(--bg-popup)))
+    drop-shadow(0 0 0.8px var(--toast-badge-ring, var(--bg-popup)))
+    drop-shadow(0 0 0.8px var(--toast-badge-ring, var(--bg-popup)));
 }
 .level-info {
   color: var(--info);

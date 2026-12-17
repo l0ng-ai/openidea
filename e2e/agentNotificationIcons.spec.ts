@@ -29,9 +29,7 @@ function makeTask(
   };
 }
 
-test("agent notifications show the agent icon and overlay a corner error dot on failure", async ({
-  workbench: page,
-}) => {
+test("agent notifications show the agent icon with a top-right severity badge", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 1200, height: 820 });
   await stubDesktop(page);
 
@@ -75,21 +73,26 @@ test("agent notifications show the agent icon and overlay a corner error dot on 
   await expect(inputBalloon).toBeVisible();
   await expect(finishedBalloon).toBeVisible();
 
-  // Failed agent notification carries the corner error badge without tinting the agent icon; info ones stay clean.
+  // Each agent notification renders its provider icon without level tinting and overlays the level's mini icon at top-right.
   const failedBadge = failedBalloon.locator('[data-level-badge="error"]');
-  await expect(failedBadge).toBeVisible();
-  await expect(inputBalloon.locator("[data-level-badge]")).toHaveCount(0);
-  await expect(finishedBalloon.locator("[data-level-badge]")).toHaveCount(0);
+  const inputBadge = inputBalloon.locator('[data-level-badge="info"]');
+  const finishedBadge = finishedBalloon.locator('[data-level-badge="info"]');
+  await expect(failedBadge.locator("svg")).toBeVisible();
+  await expect(inputBadge.locator("svg")).toBeVisible();
+  await expect(finishedBadge.locator("svg")).toBeVisible();
   await expect(failedBalloon.locator("svg").first()).not.toHaveClass(/level-error/);
   await expect(finishedBalloon.locator("svg").first()).not.toHaveClass(/level-info/);
 
-  const [badgeBox, titleBox] = await Promise.all([
+  const [iconBox, badgeBox, titleBox] = await Promise.all([
+    failedBalloon.locator("svg").first().boundingBox(),
     failedBadge.boundingBox(),
     failedBalloon.getByText("Migrate database schema", { exact: true }).boundingBox(),
   ]);
+  expect(badgeBox!.y).toBeLessThan(iconBox!.y + iconBox!.height / 2);
+  expect(badgeBox!.x + badgeBox!.width).toBeGreaterThan(iconBox!.x + iconBox!.width / 2);
   expect(badgeBox!.x + badgeBox!.width).toBeLessThan(titleBox!.x);
 
-  // Notifications Timeline renders the same icons and error badge in both themes.
+  // Notifications Timeline renders the same agent icons and top-right severity badges in both themes.
   await page.getByRole("button", { name: "Notifications", exact: true }).click();
   const panel = page.getByRole("region", { name: "Notifications", exact: true });
   const entries = panel.getByRole("list", { name: "Timeline" }).getByRole("listitem");
@@ -100,8 +103,8 @@ test("agent notifications show the agent icon and overlay a corner error dot on 
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const failedEntry = entries.filter({ hasText: "Migrate database schema" });
     const finishedEntry = entries.filter({ hasText: "Blob Session" });
-    await expect(failedEntry.locator('[data-level-badge="error"]')).toBeVisible();
-    await expect(finishedEntry.locator("[data-level-badge]")).toHaveCount(0);
+    await expect(failedEntry.locator('[data-level-badge="error"] svg')).toBeVisible();
+    await expect(finishedEntry.locator('[data-level-badge="info"] svg')).toBeVisible();
     await expect(failedEntry.locator("svg").first()).not.toHaveClass(/level-error/);
     await expect(finishedEntry.locator("svg").first()).not.toHaveClass(/level-info/);
   }

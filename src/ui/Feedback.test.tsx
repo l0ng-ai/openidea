@@ -19,24 +19,25 @@ describe("Toast", () => {
     expect(container.querySelectorAll("[data-level-badge]")).toHaveLength(0);
   });
 
-  it("shows a custom icon cleanly on info/success and adds a corner severity dot on warning/error", () => {
+  it("overlays the level's mini severity icon at the top-right corner when a custom icon is given", () => {
     const { container } = render(
       <>
         <Toast level="info" icon="agent-copilot" title="Copilot finished" />
-        <Toast level="success" icon="agent-claude" title="Claude succeeded" />
-        <Toast level="warning" icon="agent-gemini" title="Gemini warning" />
+        <Toast level="warning" icon="agent-claude" title="Claude warning" />
         <Toast level="error" icon="agent-codex" title="Codex failed" />
+        <Toast level="success" icon="agent-gemini" title="Gemini succeeded" />
       </>,
     );
     const toasts = container.querySelectorAll("[data-level]");
     expect(toasts).toHaveLength(4);
-    for (const toast of toasts) {
-      const svgClass = toast.querySelector("svg")?.getAttribute("class") ?? "";
-      expect(svgClass).not.toMatch(/level-(info|success|warning|error)/);
+    const expectedLevels = ["info", "warning", "error", "success"] as const;
+    for (let i = 0; i < expectedLevels.length; i++) {
+      const toast = toasts[i]!;
+      const primarySvg = toast.querySelector("svg");
+      expect(primarySvg?.getAttribute("class") ?? "").not.toMatch(/level-(info|success|warning|error)/);
+      const badge = toast.querySelector("[data-level-badge]");
+      expect(badge).toHaveAttribute("data-level-badge", expectedLevels[i]);
+      expect(badge?.querySelector("svg")).not.toBeNull();
     }
-    expect(toasts[0]!.querySelector("[data-level-badge]")).toBeNull();
-    expect(toasts[1]!.querySelector("[data-level-badge]")).toBeNull();
-    expect(toasts[2]!.querySelector("[data-level-badge]")).toHaveAttribute("data-level-badge", "warning");
-    expect(toasts[3]!.querySelector("[data-level-badge]")).toHaveAttribute("data-level-badge", "error");
   });
 });
