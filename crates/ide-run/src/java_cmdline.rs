@@ -315,11 +315,14 @@ pub fn argfile_text(args: &[String]) -> String {
     out
 }
 
-/// Classpath entries as absolute paths: relative ones against `cwd`, `dir/*` expanded to its jars.
+/// Classpath entries as absolute paths: relative ones against `cwd`, `*` and `dir/*` expanded to jars.
 pub fn classpath_entries(classpath: &str, cwd: &Path, windows: bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for e in classpath.split(if windows { ';' } else { ':' }).filter(|e| !e.is_empty()) {
-        let wildcard = e.strip_suffix("/*").or_else(|| e.strip_suffix("\\*"));
+        let wildcard = match e {
+            "*" => Some(""),
+            _ => e.strip_suffix("/*").or_else(|| e.strip_suffix("\\*")),
+        };
         let path = cwd.join(wildcard.unwrap_or(e));
         if wildcard.is_some() {
             let mut jars: Vec<PathBuf> = std::fs::read_dir(&path)
@@ -613,6 +616,9 @@ mod tests {
         for f in ["b.jar", "a.JAR", "notes.txt"] {
             std::fs::write(dir.path().join("lib").join(f), "").unwrap();
         }
+        let root_jar = dir.path().join("main app.jar");
+        std::fs::write(&root_jar, "").unwrap();
+        assert_eq!(classpath_entries("*", dir.path(), cfg!(windows)), [root_jar]);
         // An absolute entry stays as is; built from the temp dir so it is absolute on every platform.
         let abs = dir.path().join("abs").join("x.jar");
         let sep = if cfg!(windows) { ";" } else { ":" };
