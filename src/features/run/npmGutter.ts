@@ -274,6 +274,7 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     );
   }
   const label = matched?.name ?? `${pm} run ${entry.name}`;
+  const isTest = isTestScript(entry.name);
   const config = matched ?? {
     id: `context:npm:${dir || "root"}:${entry.name}`,
     name: label,
@@ -283,8 +284,9 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     cwd: dir || null,
     env: {},
     detected: true,
-    isTest: isTestScript(entry.name),
+    isTest,
     debugAdapter: "js-debug",
+    ...(isTest ? {} : { emulateTerminal: true }),
   };
   return entryMenuItems(config, !!matched);
 }

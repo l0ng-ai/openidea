@@ -402,6 +402,9 @@ fn push_scripts(
         let runner = scripts[script].as_str().and_then(script_test_runner);
         if is_test_script(script) || runner.is_some() {
             c = c.test();
+        } else {
+            // Package scripts often prompt for interactive TTY input; test scripts keep pipe output for reporting.
+            c.extras.emulate_terminal = true;
         }
         if let Some(runner) = runner {
             c.extras.test_runner = Some(runner.to_owned());

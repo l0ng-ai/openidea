@@ -394,7 +394,7 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
       const config = knownConfigs.find((c) => c.id === attached.config.id) ?? attached.config;
       const rt = newRuntime(config);
       generation = rt.generation;
-      if (attached.info.pty) rt.terminal = new TerminalOutput();
+      if (attached.info.pty) rt.terminal = createTerminalOutput(rt);
       rt.lineListeners.push((line) => noteStartedServer(sessionId, generation, line));
       runtimes.set(sessionId, rt);
       const session: RunSession = {
@@ -913,6 +913,13 @@ export function applyConsoleSettings() {
   }
 }
 
+function createTerminalOutput(rt: SessionRuntime): TerminalOutput {
+  return new TerminalOutput((text, kind) => {
+    if (kind !== "system") for (const l of rt.lineListeners) l(text);
+    else for (const l of rt.systemListeners) l(text);
+  });
+}
+
 function newRuntime(config: RunConfig): SessionRuntime {
   const tests = config.isTest ? new TestResults() : null;
   const builtIn = config.isTest ? createTestParser(config) : null;
@@ -1384,7 +1391,7 @@ async function startRunIn(
     // Debug launches read the agent's output lines, `flutter run --machine` speaks JSON: never through a terminal.
     if ((options.launch || launch.isTest || machine) && launch.emulateTerminal)
       launch = { ...launch, emulateTerminal: false };
-    if (launch.emulateTerminal) rt.terminal = new TerminalOutput();
+    if (launch.emulateTerminal) rt.terminal = createTerminalOutput(rt);
     patchSession(sessionId, { terminal: !!launch.emulateTerminal });
     let started =
       launch.params?.framework === "plugin"
@@ -1556,6 +1563,7 @@ function finishSession(sessionId: string, code: number | null) {
       flush(sessionId);
       if (rt.stdout) for (const shown of rt.stdout.end()) rt.console.append(shown);
       rt.console.flush();
+      rt.terminal?.flush();
       await rt.pluginTests?.end();
       if (runtimes.get(sessionId) !== rt) return;
       if (rt.tests && (rt.parser || rt.pluginTests)) {
@@ -1598,6 +1606,7 @@ function finishSession(sessionId: string, code: number | null) {
           );
           rt.console.append({ kind: "system", text: `\n${why}\n` });
           rt.console.flush();
+          rt.terminal?.flush();
         }
       }
       patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });
