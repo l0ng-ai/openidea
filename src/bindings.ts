@@ -8236,6 +8236,12 @@ export type Commit_Deserialize = {
 	graphBoundaryParents?: string[],
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
+	/**
+	 *  Local and remote branches whose tip reaches this commit, computed without the visible
+	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+	 *  branches share takes the colour of the branch that outranks the other.
+	 */
+	containingBranches?: string[],
 	author: string,
 	email: string,
 	committer?: string,
@@ -8267,6 +8273,12 @@ export type Commit_Serialize = {
 	graphBoundaryParents?: string[],
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
+	/**
+	 *  Local and remote branches whose tip reaches this commit, computed without the visible
+	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+	 *  branches share takes the colour of the branch that outranks the other.
+	 */
+	containingBranches?: string[],
 	author: string,
 	email: string,
 	committer: string,
