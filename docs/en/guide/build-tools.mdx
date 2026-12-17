@@ -77,6 +77,8 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 | **Thread count**                            | Passed as `-T` (for example `4` or `2C`)                                                                                                                                 |
 | **Use Maven Daemon (mvnd)**                 | Runs builds, sync and run configurations through `mvnd`; falls back to `mvn` if it is missing or the JDK is older than 17                                                |
 
+**Open settings.xml** (Find Action, or the context menu of a module's `pom.xml`) opens the user settings file set above, else `~/.m2/settings.xml`, and creates it from a template first if it doesn't exist.
+
 ## Gradle
 
 When the project has Gradle build files, a **Gradle** tool window appears on the right. On first open, OpenIDEA reads the task list with Gradle in the background.

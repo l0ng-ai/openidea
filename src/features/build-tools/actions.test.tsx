@@ -85,6 +85,7 @@ describe("build tools feature", () => {
       "maven.executeGoal",
       "maven.generateSources",
       "maven.importExternal",
+      "maven.openSettingsXml",
       "maven.reload",
       "maven.settings",
       "maven.toggleOffline",
