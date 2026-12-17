@@ -64,7 +64,7 @@ pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
 };
-pub use worktree::canonical_repo_root;
+pub use worktree::{OwnedWorktree, canonical_repo_root, ownership_of};
 
 use conversation::{Conversation, SavedSubagent, Session};
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
@@ -254,6 +254,7 @@ const SESSION_STATE: [&str; 6] = [
     "usage_update",
     "prompt_suggestions_update",
 ];
+
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -2197,6 +2198,13 @@ impl AgentManager {
     /// Who [`Self::subscribe_as`] subscribed.
     pub fn subscribers(&self) -> Vec<String> {
         self.shared.sinks.read().keys().cloned().collect()
+    }
+
+    /// Every task, without registering a sink: a read-only snapshot for cross-project views.
+    pub fn list_tasks(&self) -> Vec<AgentTask> {
+        let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
+        tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        tasks
     }
 
     pub fn has_live_work(&self) -> bool {
@@ -7271,6 +7279,12 @@ impl AgentManager {
     /// Stops sending events to UI sinks (project closing).
     pub fn detach_sinks(&self) {
         self.shared.sinks.write().clear();
+    }
+
+    /// Removes one view's sink (a shared manager serves several windows; only `subscriber`
+    /// goes, the other windows keep their events).
+    pub fn detach_sink(&self, subscriber: &str) {
+        self.shared.sinks.write().remove(subscriber);
     }
 
     /// Stops sending events to UI sinks while keeping internal host subscribers (`__`-prefixed,

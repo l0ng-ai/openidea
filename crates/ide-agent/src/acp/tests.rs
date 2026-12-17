@@ -554,11 +554,14 @@ fn a_replayed_history_clears_each_message_before_its_chunks() {
     }
     // The resume without a replay sent only its state snapshot; the replay, the history.
     assert_eq!(replay[0].1, json!({ "sessionUpdate": "state_update", "state": "idle" }));
-    assert_eq!(t.entries.len(), 4);
+    assert_eq!(t.entries.len(), 5);
     assert!(
-        matches!(&t.entries[3], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "done"),
+        matches!(&t.entries[0], AgentEntry::User { text, steered: true, .. } if text.starts_with("Use the TodoWrite tool"))
+    );
+    assert!(
+        matches!(&t.entries[4], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "done"),
         "{:?}",
-        t.entries[3]
+        t.entries[4]
     );
 }
 

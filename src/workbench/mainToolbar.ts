@@ -69,6 +69,9 @@ export function withoutLooseSeparators(entries: readonly string[], shows: (id: s
 const byPriority = (a: TitleItemContribution, b: TitleItemContribution) =>
   a.priority - b.priority || a.id.localeCompare(b.id);
 
+/** The agents menu widget, placed before the project selector when it sits on the left. */
+export const AGENTS_WIDGET = "agents.newTask";
+
 /** Widgets in their default place (built-ins included), by side. */
 function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[]; right: string[] } {
   const all = [...items];
@@ -80,7 +83,17 @@ function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[
     .filter((i) => i.align === "right")
     .sort(byPriority)
     .map((i) => i.id);
-  return { left: [PROJECT_WIDGET, ...(left.includes(VCS_WIDGET) ? [] : [VCS_WIDGET]), ...left], right };
+  // The agents menu's left default sits before the project selector (Agents › Placement).
+  const agents = left.includes(AGENTS_WIDGET) ? [AGENTS_WIDGET] : [];
+  return {
+    left: [
+      ...agents,
+      PROJECT_WIDGET,
+      ...(left.includes(VCS_WIDGET) ? [] : [VCS_WIDGET]),
+      ...left.filter((id) => id !== AGENTS_WIDGET),
+    ],
+    right,
+  };
 }
 
 export function defaultToolbar(items: Iterable<TitleItemContribution>): ToolbarLayout {
