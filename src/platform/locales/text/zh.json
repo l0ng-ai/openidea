@@ -10095,6 +10095,7 @@
   "SQL client": "SQL 客户端",
   "SQL completion": "SQL 补全",
   "SQL in these folders and files resolves against the data source: completion, inspections and navigation use its tables, and query consoles run on it unless another data source is picked in their toolbar.": "这些文件夹和文件中的 SQL 按所选数据源解析：补全、检查和导航使用它的表；查询控制台也在它上面执行，除非在控制台工具栏中另选了数据源。",
+  "SQL execution status is unknown. Check before retrying.": "SQL 执行结果未知，请核实后再重试。",
   "SQL result delivery was incomplete. The final execution status is unknown.": "未能接收完整的 SQL 结果，最终执行状态未知。",
   "SQLite Database File": "SQLite 数据库文件",
   "SQLite can rename or drop an existing column, not change its type, NOT NULL or default.": "SQLite 可以重命名或删除现有列，但不能更改其类型、NOT NULL 或默认值。",

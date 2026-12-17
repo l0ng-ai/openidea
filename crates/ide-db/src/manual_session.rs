@@ -76,14 +76,28 @@ impl ManualSession {
                 return result;
             }
             if held.is_none() {
-                let mut tx = Transaction::acquire(pool, capacity).await?;
-                tx.connection.apply_context(schema).await?;
-                tx.connection.begin_manual(pool.driver()).await?;
+                let mut tx = cancel
+                    .run_until_cancelled(Transaction::acquire(pool, capacity))
+                    .await
+                    .ok_or_else(IdeError::cancelled)??;
+                let begin = async {
+                    tx.connection.apply_context(schema).await?;
+                    tx.connection.begin_manual(pool.driver()).await
+                };
+                if let Err(error) =
+                    cancel.run_until_cancelled(begin).await.unwrap_or_else(|| Err(IdeError::cancelled()))
+                {
+                    tx.connection.discard().await;
+                    return Err(error);
+                }
                 *held = Some(tx);
             }
             let conn = &mut held.as_mut().expect("opened above").connection;
-            conn.apply_context(schema).await?;
-            let result = conn.execute_from(pool, statement, skip, max_rows, &cancel).await;
+            let result = match cancel.run_until_cancelled(conn.apply_context(schema)).await {
+                Some(Ok(())) => conn.execute_from(pool, statement, skip, max_rows, &cancel).await,
+                Some(Err(error)) => Err(error),
+                None => Err(IdeError::cancelled()),
+            };
             if cancel.is_cancelled() {
                 held.take().expect("opened above").connection.discard().await;
                 return Err(IdeError::cancelled());

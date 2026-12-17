@@ -933,8 +933,9 @@ function applyConnectDefaults(id: string) {
 }
 
 /** Runs `op`, asking for passwords / host key trust and retrying when the connection needs them. */
-export async function withConnection<T>(id: string, op: () => Promise<T>): Promise<T> {
-  const current = databaseRequest(id);
+export async function withConnection<T>(id: string, op: () => Promise<T>, active?: () => boolean): Promise<T> {
+  const currentSource = databaseRequest(id);
+  const current = () => currentSource() && (!active || active());
   for (;;) {
     try {
       // oxlint-disable-next-line no-await-in-loop -- the retry loop must finish op before updating connection state or deciding to retry
@@ -1447,7 +1448,7 @@ interface ConsoleScope {
 const consoleScopes = new Map<string, ConsoleScope>();
 const closingConsoles = new Map<string, Promise<unknown>>();
 const pendingExplains = new Map<string, RequestId>();
-const stopResultDelivery = new Map<RequestId, () => void>();
+const consoleStops = new Map<RequestId, () => void>();
 const incompleteResultDelivery = Symbol("incomplete SQL result delivery");
 const streamingResultTabs = new Set<number>();
 
@@ -1879,9 +1880,11 @@ function withConsoleConnection<T>(
   id: string,
   path: string | undefined,
   op: (console: string | null, manual: boolean | null) => Promise<T>,
+  active?: () => boolean,
 ) {
-  const current = databaseRequest(id);
-  return withConnection(id, async () => {
+  const currentSource = databaseRequest(id);
+  const current = () => currentSource() && (!active || active());
+  const prepare = async () => {
     const driver = sourceById(id)?.driver;
     if (!path || !driver || driver === "snowflake") return op(null, null);
     const key = consoleScopeKey(id, path);
@@ -1896,7 +1899,8 @@ function withConsoleConnection<T>(
     if (manual) await ensureConsoleManual(scope, current);
     if (scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     return op(path, manual);
-  });
+  };
+  return withConnection(id, prepare, active);
 }
 
 async function run(
@@ -1910,6 +1914,7 @@ async function run(
   progress?: {
     emit: (event: StatementProgress) => void;
     current: () => boolean;
+    beforeSubmit: (stopStream?: () => void) => void;
     onStatementCancelled: () => void;
     onIncompleteDelivery: () => void;
   },
@@ -1919,8 +1924,9 @@ async function run(
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
   const driver = sourceById(id)?.driver ?? "sqlite";
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
-  const outcomes = await withConsoleConnection(id, path, async (console, manual) => {
+  const submit = async (console: string | null, manual: boolean | null) => {
     const execute = async () => {
+      progress?.beforeSubmit();
       progress?.emit({ type: "started", index: 0 });
       const outcomes = await call(
         commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
@@ -1937,7 +1943,6 @@ async function run(
     let received = false;
     let runningStatement = false;
     let acknowledged = false;
-    let stopRequested = false;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let finish!: (result: Error | typeof incompleteResultDelivery | null) => void;
     const done = new Promise<Error | typeof incompleteResultDelivery | null>((resolve) => (finish = resolve));
@@ -1958,11 +1963,15 @@ async function run(
       progress.emit(event);
       if (acknowledged) waitForDelivery();
     };
-    stopResultDelivery.set(request, () => {
-      stopRequested = true;
-      if (acknowledged) finish(incompleteResultDelivery);
-    });
     try {
+      progress.beforeSubmit(() => {
+        // A late error can still invalidate the connection, but never repopulate a stopped grid.
+        channel.onmessage = (event) => {
+          if (event.type === "completed" && event.outcome.error && current()) void syncDropped(id, path);
+        };
+        if (acknowledged) progress.onIncompleteDelivery();
+        finish(incompleteResultDelivery);
+      });
       // Large channel frames can arrive after the reply. Bound only this delivery wait.
       await call(
         commands.dbExecuteStream(request, id, statements, maxRows, schema || null, cellLimit, channel, console, manual),
@@ -1984,16 +1993,15 @@ async function run(
         error.kind === "protocol" &&
         error.message === "command db_execute_stream is not available remotely"
       ) {
-        if (stopRequested) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
         return execute();
       }
       throw error;
     } finally {
       clearTimeout(timeout);
-      stopResultDelivery.delete(request);
       channel.onmessage = () => {};
     }
-  });
+  };
+  const outcomes = await withConsoleConnection(id, path, submit, progress?.current);
   if (!current()) return outcomes;
   // A failed statement can have found the session dead; the backend then dropped it.
   if (outcomes.some((o) => o.error)) void syncDropped(id, path);
@@ -2263,6 +2271,17 @@ export async function executeConsole(
   let finished = false;
   let selectOutput = false;
   let schemaChanged = false;
+  let submitted = false;
+  let stopped = false;
+  let stopStream: (() => void) | undefined;
+  let interrupt!: () => void;
+  const interrupted = new Promise<null>((resolve) => (interrupt = () => resolve(null)));
+  const beforeSubmit = (detach?: () => void) => {
+    // A late connection, credential retry or legacy dispatcher must not start stopped SQL.
+    if (stopped || !ownsRun()) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
+    submitted = true;
+    stopStream = detach;
+  };
   let statementCancelled = false;
   let deliveryIncomplete = false;
   const inline = inEditorResults();
@@ -2273,6 +2292,13 @@ export async function executeConsole(
     if (pendingExplains.get(path) === earlierExplain) pendingExplains.delete(path);
     const prev = useDatabase.getState().running[path];
     if (prev) cancelExecution(prev);
+    consoleStops.set(request, () => {
+      if (stopped) return;
+      stopped = true;
+      stopStream?.();
+      interrupt();
+      if (submitted) void commands.cancelRequest(request).catch(() => {});
+    });
     const execution = { startedAt: Date.now(), statements: statements.length, active: null };
     useDatabase.setState((s) => ({
       running: { ...s.running, [path]: request },
@@ -2281,7 +2307,12 @@ export async function executeConsole(
     onStart?.(statements);
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
-    const schema = consoleSchema(path) || (await loadCompletion(id))?.defaultSchema || "";
+    // MySQL already tracks the default database on the physical connection.
+    let schema = consoleSchema(path);
+    if (!schema && sourceById(id)?.driver !== "mysql") {
+      schema = (await Promise.race([loadCompletion(id), interrupted]))?.defaultSchema || "";
+    }
+    if (stopped) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     if (!ownsRun() || (wasOpen && !editor?.openPaths?.()?.includes(path))) return [];
     let logConnected = !useDatabase.getState().connected.has(id);
     let runNumber: number | undefined;
@@ -2328,29 +2359,46 @@ export async function executeConsole(
       });
       if (completed.length) logConnected = false;
     };
+    const received: DbStatementOutcome[] = [];
     const emit = (event: StatementProgress) => {
-      if (!ownsRun()) return;
+      if (stopped || !ownsRun()) return;
+      if (event.type === "completed") received.push(event.outcome);
       queued.push(event);
       if (statements.length === 1) publish();
       else frame ??= requestAnimationFrame(publish);
     };
     let outcomes: DbStatementOutcome[];
     try {
-      outcomes = await run(id, statements, request, pageSize, 0, schema, path, {
-        emit,
-        current: ownsRun,
-        onStatementCancelled: () => {
-          statementCancelled = true;
-        },
-        onIncompleteDelivery: () => {
-          deliveryIncomplete = true;
-        },
-      });
+      const completed = await Promise.race([
+        interrupted,
+        run(id, statements, request, pageSize, 0, schema, path, {
+          emit,
+          beforeSubmit,
+          current: () => !stopped && ownsRun(),
+          onStatementCancelled: () => {
+            statementCancelled = true;
+          },
+          onIncompleteDelivery: () => {
+            deliveryIncomplete = true;
+          },
+        }),
+      ]);
+      outcomes = completed ?? received;
     } finally {
       if (frame !== undefined) cancelAnimationFrame(frame);
       publish();
     }
     if (!ownsRun()) return [];
+    if (stopped && !deliveryIncomplete) {
+      log("info", "Cancelled", undefined, path);
+      // Stopping the client does not establish whether a write reached the server.
+      const driver = sourceById(id)?.driver ?? "sqlite";
+      if (submitted && statements.some((st) => !isReadOnlyQuery(st.text, driver))) {
+        log("info", tx("SQL execution status is unknown. Check before retrying."), undefined, path);
+        if (consoleUsesManualCommit(useDatabase.getState(), id, path)) setPending(id, true, path);
+      }
+      return outcomes;
+    }
     if (deliveryIncomplete) {
       const summary = tx("SQL result delivery was incomplete. The final execution status is unknown.");
       log("info", summary, undefined, path);
@@ -2376,6 +2424,7 @@ export async function executeConsole(
     }
     return [];
   } finally {
+    consoleStops.delete(request);
     if (preparingConsoles.get(path) === request) preparingConsoles.delete(path);
     const refreshMetadata = schemaChanged && ownsRun();
     for (const id of resultIds) streamingResultTabs.delete(id);
@@ -2872,8 +2921,7 @@ export function cancelConsole(path: string) {
 }
 
 function cancelExecution(request: RequestId) {
-  stopResultDelivery.get(request)?.();
-  void commands.cancelRequest(request);
+  consoleStops.get(request)?.();
 }
 
 export function resultsFor(s: Pick<DatabaseState, "results">, path?: string) {

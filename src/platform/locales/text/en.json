@@ -5319,6 +5319,7 @@
   "SQL aliases": "SQL aliases",
   "SQL client": "SQL client",
   "SQL in these folders and files resolves against the data source: completion, inspections and navigation use its tables, and query consoles run on it unless another data source is picked in their toolbar.": "SQL in these folders and files resolves against the data source: completion, inspections and navigation use its tables, and query consoles run on it unless another data source is picked in their toolbar.",
+  "SQL execution status is unknown. Check before retrying.": "SQL execution status is unknown. Check before retrying.",
   "SQL result delivery was incomplete. The final execution status is unknown.": "SQL result delivery was incomplete. The final execution status is unknown.",
   "SQLite cannot drop the index of a primary key or unique constraint.": "SQLite cannot drop the index of a primary key or unique constraint.",
   "SSH Configurations": "SSH Configurations",
