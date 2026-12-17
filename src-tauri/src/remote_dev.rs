@@ -1331,15 +1331,19 @@ pub async fn remote_connect(
     })
 }
 
-/// Sends the desktop's plugin languages, with the programs granted to them, to
-/// the window's server: `Workspace` contributions take effect where the project
-/// is. A server without the command answers an error, which is logged.
+/// Sends the desktop's plugin languages and `languageServers` entries, with
+/// the programs granted to them, to the window's server: `Workspace`
+/// contributions take effect where the project is. A server without the
+/// command answers an error, which is logged.
 pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &Connection, _window: &str) {
     use ide_host::plugins::remote::{SYNC_COMMAND, SyncReport};
     let call = Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_COMMAND.into(),
-        args: serde_json::json!({ "languages": plugins.remote_languages_for(Some(&c.project_key())) }),
+        args: serde_json::json!({
+            "languages": plugins.remote_languages_for(Some(&c.project_key())),
+            "servers": plugins.remote_servers_for(Some(&c.project_key())),
+        }),
     };
     match c.peer.request::<_, SyncReport>("invoke", call, None).await {
         Ok(report) => {

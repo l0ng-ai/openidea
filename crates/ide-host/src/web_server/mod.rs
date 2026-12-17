@@ -296,7 +296,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     dispatcher.add(SYNC_COMMAND, crate::catalogue::TrustClass::Trusted, move |c| {
         let remote = plugin_languages.clone();
         async move {
-            let report = remote.sync(c.arg("languages")?);
+            let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
             Ok(report)
         }

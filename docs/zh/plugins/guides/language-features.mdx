@@ -6,7 +6,8 @@ description: "为任意语言添加补全、悬停、导航、嵌入提示、语
 插件可以在三个层次上扩展编辑器：
 
 1. **声明式地添加语言。** `[[contributes.languages]]` 提供文件识别、注释、缩进、语言服务器和调试器，
-   不需要写代码。`[[contributes.snippets]]` 提供实时模板。
+   不需要写代码。`[[contributes.languageServers]]` 为插件未定义的语言提供语言服务器。
+   `[[contributes.snippets]]` 提供实时模板。
 2. **为 IDE 没有语法的语言提供语法。** 可选的 `syntax-provider` 导出返回高亮、结构和折叠。
 3. **编辑器提供者（provider）**，适用于任何语言，内置语言也可以：补全、悬停、跳转到定义、行号槽标记、
    语义 token、嵌入提示、格式化、代码透镜等。在 `[[contributes.providers]]` 下声明。
@@ -336,6 +337,26 @@ install-hint = "npm install -g @nomicfoundation/solidity-language-server"
 - 在远程项目中，语言定义会发送到服务器，由服务器在那边启动语言服务器。
 
 `openidea-plugin new my-lang --template language` 可以创建一个纯数据的语言插件。
+
+## 贡献一个语言服务器（API 1.24）
+
+不定义语言的插件也可以为现有语言提供服务器：一条 `[[language-servers]]`（与语言定义中的写法相同）
+加上 `languages`，即它服务的语言 id（1–64 个）：
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"
+args = ["--stdio"]
+root-markers = [".github"]
+languages = ["yaml"]
+```
+
+- 服务器追加在每个所列语言自带的服务器之后；语言定义中同名的服务器优先，插件不能替换内置服务器。
+- `command` 派生一个可选的 `process:<program>` 权限；授权前语言正常运行，只是没有这个服务器。
+- 禁用插件会移除它的服务器；**设置 › 语言服务器** 可以像其他服务器一样按名称禁用；
+  远程项目会在服务器主机上固定已授权的文件。
+- 一个插件只能贡献同名服务器一次；语言 id 会转为小写并去重。
 
 ## 代码片段
 

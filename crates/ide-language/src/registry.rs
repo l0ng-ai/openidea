@@ -369,6 +369,27 @@ impl LanguageRegistry {
                 cfg.filenames.retain(|n| !base_names.contains(n.as_str()));
                 languages.push(cfg);
             }
+            // `languageServers` entries append after the definition's own servers,
+            // which win on name clashes; they go through the same settings and
+            // enabled-toggle path (`ide_sdk::apply::language_servers`).
+            let contributed =
+                plugins.effective_servers_for(|id| self.plugin_filter.as_ref().is_none_or(|enabled| enabled(id)));
+            if !contributed.is_empty() {
+                let mut by_language: std::collections::HashMap<String, Vec<crate::LanguageServerConfig>> =
+                    std::collections::HashMap::new();
+                for (server, ids) in contributed {
+                    for id in ids {
+                        by_language.entry(id).or_default().push(server.clone());
+                    }
+                }
+                for cfg in &mut languages {
+                    if let Some(servers) = by_language.get(&cfg.id.to_string()) {
+                        let own: std::collections::HashSet<String> =
+                            cfg.language_servers.iter().map(|s| s.name.clone()).collect();
+                        cfg.language_servers.extend(servers.iter().filter(|s| !own.contains(&s.name)).cloned());
+                    }
+                }
+            }
         }
         let tables = Tables::build(&languages, file_types);
         State { languages, tables, plugins_revision }
