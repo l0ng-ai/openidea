@@ -22,8 +22,13 @@
 //! WSLg's Wayland compositor has no usable GPU path for WebKitGTK (Mesa reports an
 //! incompatible driver and the window stays blank); its X server works, so WSL uses X11
 //! unless `GDK_BACKEND` is set.
+//!
+//! In VMware guests using the VMware SVGA II adapter (`vmwgfx`), WebKitGTK's DMA-BUF
+//! renderer and accelerated compositing can leave the window blank on startup. Turning
+//! both off falls back to software rendering unless the user already chose a setting.
 
 const DISABLE_DMABUF: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+const DISABLE_COMPOSITING: &str = "WEBKIT_DISABLE_COMPOSITING_MODE";
 const DISABLE_EXPLICIT_SYNC: &str = "__NV_DISABLE_EXPLICIT_SYNC";
 const IM_MODULE: &str = "GTK_IM_MODULE";
 
@@ -55,6 +60,13 @@ pub fn configure() {
     if disable_dmabuf_on_x11(|k| std::env::var(k).ok(), nvidia) {
         tracing::info!("X11 with the NVIDIA driver: {DISABLE_DMABUF}=1");
         unsafe { std::env::set_var(DISABLE_DMABUF, "1") };
+    }
+    if disable_hardware_rendering_on_vmware(|k| std::env::var(k).ok(), has_vmware_gpu) {
+        tracing::info!("VMware SVGA II (vmwgfx): {DISABLE_DMABUF}=1 {DISABLE_COMPOSITING}=1");
+        unsafe {
+            std::env::set_var(DISABLE_DMABUF, "1");
+            std::env::set_var(DISABLE_COMPOSITING, "1");
+        }
     }
     if use_ibus_module(|k| std::env::var(k).ok(), gtk_ibus_module_installed) {
         tracing::info!("Wayland with IBus: {IM_MODULE}=ibus");
@@ -141,6 +153,43 @@ fn disable_dmabuf_on_x11(var: impl Fn(&str) -> Option<String>, nvidia: bool) -> 
         return false;
     }
     var("DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// A session on VMware's SVGA II (`vmwgfx`) virtual GPU, unless the user already chose a
+/// WebKit rendering setting.
+fn disable_hardware_rendering_on_vmware(
+    var: impl Fn(&str) -> Option<String>,
+    vmware_gpu: impl FnOnce() -> bool,
+) -> bool {
+    if var(DISABLE_DMABUF).is_some() || var(DISABLE_COMPOSITING).is_some() {
+        return false;
+    }
+    vmware_gpu()
+}
+
+/// True when a DRM card is bound to VMware's SVGA II (`vmwgfx`) kernel driver.
+#[cfg(target_os = "linux")]
+fn has_vmware_gpu() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_str().is_some_and(is_drm_card_entry)
+            && std::fs::read_link(entry.path().join("device/driver"))
+                .ok()
+                .is_some_and(|target| is_vmwgfx_driver_path(&target))
+    })
+}
+
+/// A DRM card directory name under `/sys/class/drm` (e.g. `card0`), excluding connectors
+/// like `card0-Virtual-1` and render nodes like `renderD128`.
+fn is_drm_card_entry(name: &str) -> bool {
+    name.strip_prefix("card").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a `/sys/class/drm/card*/device/driver` symlink target resolves to `vmwgfx`.
+fn is_vmwgfx_driver_path(target: &std::path::Path) -> bool {
+    target.file_name().and_then(|n| n.to_str()) == Some("vmwgfx")
 }
 
 /// GDK will open a Wayland display (it tries the backends of `GDK_BACKEND` in order).
@@ -236,5 +285,42 @@ mod tests {
     fn keeps_the_users_input_method_module() {
         let vars = [("WAYLAND_DISPLAY", "wayland-0"), ("XMODIFIERS", "@im=ibus"), (IM_MODULE, "wayland")];
         assert!(!decide_im(&vars, true));
+    }
+
+    #[test]
+    fn disables_hardware_rendering_on_vmware_unless_user_overrides() {
+        assert!(disable_hardware_rendering_on_vmware(env(&[("DISPLAY", ":0")]), || true));
+        assert!(disable_hardware_rendering_on_vmware(env(&[("WAYLAND_DISPLAY", "wayland-0")]), || true));
+        assert!(!disable_hardware_rendering_on_vmware(env(&[("DISPLAY", ":0")]), || false));
+        assert!(
+            !disable_hardware_rendering_on_vmware(env(&[("DISPLAY", ":0"), (DISABLE_DMABUF, "0")]), || true),
+            "keeps user's DMABUF setting"
+        );
+        assert!(
+            !disable_hardware_rendering_on_vmware(env(&[("DISPLAY", ":0"), (DISABLE_COMPOSITING, "0")]), || true),
+            "keeps user's compositing setting"
+        );
+        assert!(!disable_hardware_rendering_on_vmware(
+            env(&[(DISABLE_DMABUF, "1"), (DISABLE_COMPOSITING, "1")]),
+            || panic!("should not probe GPU when user already set a workaround"),
+        ));
+    }
+
+    #[test]
+    fn detects_vmwgfx_drm_card_and_driver_path() {
+        use std::path::Path;
+
+        assert!(is_drm_card_entry("card0"));
+        assert!(is_drm_card_entry("card12"));
+        assert!(!is_drm_card_entry("card"));
+        assert!(!is_drm_card_entry("card0-Virtual-1"));
+        assert!(!is_drm_card_entry("renderD128"));
+        assert!(!is_drm_card_entry("version"));
+
+        assert!(is_vmwgfx_driver_path(Path::new("../../../bus/pci/drivers/vmwgfx")));
+        assert!(is_vmwgfx_driver_path(Path::new("/sys/bus/pci/drivers/vmwgfx")));
+        assert!(!is_vmwgfx_driver_path(Path::new("../../../bus/pci/drivers/i915")));
+        assert!(!is_vmwgfx_driver_path(Path::new("../../../bus/pci/drivers/nvidia")));
+        assert!(!is_vmwgfx_driver_path(Path::new("../../../bus/pci/drivers/vmwgfx_extra")));
     }
 }
