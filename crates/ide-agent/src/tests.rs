@@ -7432,6 +7432,232 @@ async fn checkpoint_copy_budget_keeps_tracked_edits_then_smallest_untracked_file
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn turn_checkpoint_runs_concurrently_with_session_startup_but_completes_before_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    mgr.set_working_copy_hook(Arc::new(move |_| {
+        if let Some(tx) = entered_tx.lock().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = release_rx.lock().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(None)
+    }));
+
+    // Creating a non-idle local task must not block on the VCS checkpoint scan.
+    let task = tokio::time::timeout(
+        Duration::from_secs(2),
+        mgr.create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("create() must return without blocking on the VCS scan")
+    .unwrap();
+
+    // Wait until the checkpoint scan has started.
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("checkpoint scan must start during Turn 0");
+
+    // Session initialization must proceed concurrently while the checkpoint scan is still blocked,
+    // yet `session/prompt` must wait until the checkpoint finishes.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let calls = agent.calls.lock().clone();
+        if calls.iter().any(|c| c == "session/new") {
+            assert!(
+                !calls.iter().any(|c| c == "session/prompt"),
+                "prompt arrived before checkpoint finished: {calls:?}"
+            );
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "session/new did not start concurrently with checkpoint");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    assert!(agent.calls.lock().iter().any(|c| c == "session/prompt"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_turn_hard_links_baseline_copies_without_duplicating_disk_blocks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("tracked.txt", "base\n");
+    repo.commit("init");
+    repo.write("tracked.txt", "user edit\n");
+    repo.write("untracked.txt", "user new\n");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("Hello"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+
+    let store = repo.dir.join("store");
+    let before_dir = store.join(format!("{}.before", task.id));
+    let turn_dir = store.join(format!("{}.turn", task.id));
+    assert!(worktree::saved_copy(&before_dir, "tracked.txt").is_some());
+    assert!(worktree::saved_copy(&before_dir, "untracked.txt").is_some());
+    let before_inos: BTreeSet<u64> =
+        std::fs::read_dir(&before_dir).unwrap().map(|e| e.unwrap().metadata().unwrap().ino()).collect();
+    let turn_meta: Vec<_> = std::fs::read_dir(&turn_dir).unwrap().map(|e| e.unwrap().metadata().unwrap()).collect();
+    assert!(before_inos.len() >= 2);
+    assert_eq!(turn_meta.len(), before_inos.len());
+    for meta in turn_meta {
+        assert!(before_inos.contains(&meta.ino()), "turn copy should share inode with baseline copy");
+        assert_eq!(meta.nlink(), 2);
+    }
+
+    // Both SinceStart and LastTurn rollbacks still restore the user's pre-task edits.
+    one_turn(&mgr, &task.id, None, || repo.write("tracked.txt", "agent edit\n")).await;
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("tracked.txt"), "user edit\n");
+    assert_eq!(repo.read("untracked.txt"), "user new\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_tasks_skip_file_checkpoints() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    repo.write("a.txt", "dirty\n");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let store = repo.dir.join("store");
+    assert!(!store.join(format!("{}.before", task.id)).exists());
+    assert!(!store.join(format!("{}.turn", task.id)).exists());
+    assert!(mgr.task(&task.id).unwrap().state.lock().history.turns.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_create_batch_shares_one_initial_workspace_scan_across_attempts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let mgr = manager(&dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+
+    let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scans_hook = scans.clone();
+    mgr.set_working_copy_hook(Arc::new(move |_| {
+        scans_hook.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }));
+
+    let batch = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("again"),
+            isolation: Isolation::Local,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+            ],
+            idle: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(batch.tasks.len(), 3);
+    for task in &batch.tasks {
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let handle = mgr.task(&task.id).unwrap();
+        let state = handle.state.lock();
+        assert!(!state.baseline_pending);
+        assert_eq!(state.history.turns.len(), 1);
+    }
+    // 1 shared initial baseline+Turn-0 scan across all 3 attempts + 3 post-turn `record_turn_changes`
+    // scans (vs 1 + 3 + 3 = 7 without sharing and Turn-0 reuse).
+    assert_eq!(scans.load(Ordering::SeqCst), 4, "all local attempts must share one initial scan");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_next_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scans_hook = scans.clone();
+    mgr.set_working_copy_hook(Arc::new(move |_| {
+        scans_hook.fetch_add(1, Ordering::SeqCst);
+        if let Some(tx) = entered_tx.lock().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = release_rx.lock().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(None)
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("initial checkpoint entered");
+
+    mgr.cancel(&task.id, None).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    assert!(mgr.task(&task.id).unwrap().state.lock().baseline_pending);
+    assert!(!dir.join("store").join(format!("{}.before", task.id)).exists());
+
+    // Next turn still runs initial baseline capture cleanly.
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&task.id).unwrap().state.lock().baseline_pending);
+    assert!(scans.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reopening_prunes_inactive_checkpoints_and_preserves_fork_baselines() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("a.txt", "base\n");
