@@ -234,6 +234,24 @@ function revealPreviewAttr(attrId: string, ids: Set<string>, reveal: (id: string
 
 type Seg = [string, string?];
 
+/**
+ * Text of one preview segment. Samples sometimes keep spaces inside a coloured segment
+ * ("import ", '    """', blame suffixes); the inner span lets the hover outline hug the
+ * token itself rather than the whitespace around it.
+ */
+function SegmentText({ text }: { text: string }) {
+  const core = text.trim();
+  if (!core) return <>{text}</>;
+  const start = text.indexOf(core);
+  return (
+    <>
+      {text.slice(0, start)}
+      <span className={styles.tokenCore}>{core}</span>
+      {text.slice(start + core.length)}
+    </>
+  );
+}
+
 interface CodeSample {
   code: Seg[][];
   /** Line shown with the caret-row background. */
@@ -1756,7 +1774,7 @@ function GitPreview({
   const click = (attrId: string) => revealPreviewAttr(attrId, ids, reveal);
   const blameSeg = (text: string, attrId: string, key: string) => (
     <span key={key} style={tokenStyle(A(attrId))} className={styles.clickable} onClick={() => click(attrId)}>
-      {text}
+      <SegmentText text={text} />
     </span>
   );
   return (
@@ -1780,7 +1798,7 @@ function GitPreview({
                     className={attrId ? styles.clickable : undefined}
                     onClick={attrId ? () => click(attrId) : undefined}
                   >
-                    {text}
+                    {attrId ? <SegmentText text={text} /> : text}
                   </span>
                 ))}
                 {line.blame && (
@@ -1815,7 +1833,7 @@ function GitPreview({
                     style={tokenStyle(A(root.branchAttr))}
                     onClick={() => click(root.branchAttr)}
                   >
-                    {root.branch}
+                    <SegmentText text={root.branch} />
                   </span>
                 </span>
               </span>
@@ -2275,7 +2293,7 @@ export function ColorSchemePage({
                                 : undefined
                             }
                           >
-                            {text}
+                            {attr ? <SegmentText text={text} /> : text}
                           </span>
                         );
                       })}
