@@ -208,6 +208,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
 
 /* Query result and variables: JSON in the editor's syntax colours. */

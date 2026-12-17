@@ -3062,6 +3062,154 @@ describe("meters in the task header", () => {
     }
   });
 
+  it("toggles discrete narrow-width attributes on the session root when resized across breakpoints", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    class FakeResizeObserver {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+      const observer = observers.find((o) => o.targets.has(root))!;
+      expect(observer).toBeDefined();
+      const resizeTo = (width: number) =>
+        act(() =>
+          observer.callback(
+            [
+              {
+                target: root,
+                contentBoxSize: [{ inlineSize: width, blockSize: 600 }],
+              } as unknown as ResizeObserverEntry,
+            ],
+            {} as ResizeObserver,
+          ),
+        );
+
+      resizeTo(900);
+      expect(root).not.toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-580");
+      expect(root).not.toHaveAttribute("data-narrow-560");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+
+      resizeTo(600);
+      expect(root).toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-580");
+
+      resizeTo(500);
+      expect(root).toHaveAttribute("data-narrow-640");
+      expect(root).toHaveAttribute("data-narrow-580");
+      expect(root).toHaveAttribute("data-narrow-560");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+
+      resizeTo(400);
+      expect(root).toHaveAttribute("data-narrow-420");
+
+      resizeTo(700);
+      expect(root).not.toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps off-screen rows measured when the stream resizes without changing row width", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    class FakeResizeObserver {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const stream = container.querySelector<HTMLElement>(`.${styles.stream}`)!;
+      const row = container.querySelector<HTMLElement>(`.${styles.conversationRow}`)!;
+      let streamWidth = 1100;
+      let rowWidth = 900;
+      Object.defineProperty(stream, "clientWidth", { configurable: true, get: () => streamWidth });
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => ({
+        width: rowWidth,
+        height: 80,
+        top: 0,
+        bottom: 80,
+        left: 0,
+        right: rowWidth,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      }));
+
+      // Re-run ResizeObserver so `measured` records the capped 900px row width.
+      const streamObservers = observers.filter((o) => o.targets.has(stream));
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        act(flushFrames);
+        expect(row).toHaveAttribute("data-measured");
+
+        // Resizing the outer stream while rows remain capped at 900px must not unmark them.
+        streamWidth = 1020;
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        expect(row).toHaveAttribute("data-measured");
+
+        // Once the row itself narrows, off-screen rows are unmarked to re-measure their wrapped heights.
+        streamWidth = 760;
+        rowWidth = 700;
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        expect(row).not.toHaveAttribute("data-measured");
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      raf.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("always renders conversation rows near the view, whatever WebKit decides about off-screen rows", async () => {
     const observers: { callback: IntersectionObserverCallback; targets: Set<Element> }[] = [];
     class FakeIntersectionObserver {

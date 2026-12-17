@@ -1,13 +1,15 @@
 /* Agent Automations editor tab, creation dialog, and status widgets (Islands style). */
 
 .editor {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   container-type: inline-size;
-  background: var(--bg-editor);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }

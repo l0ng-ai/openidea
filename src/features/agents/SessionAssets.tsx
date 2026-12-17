@@ -10,7 +10,7 @@ import { openWithSystemApp } from "@/platform/fileManager";
 import { tx, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { editorService, notifications } from "@/workbench/contributions";
+import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
 import { mentionOf, type FileRef } from "./composerModel";
 import { useAgentsHomeDir } from "./home";
@@ -36,11 +36,13 @@ import {
   resetGithubMetaCacheForTests,
   snapshotResolvedMeta,
 } from "./ghMeta";
-import { composerDraft, updateComposer } from "./store";
+import { composerDraft, updateComposer, useAgents } from "./store";
 import styles from "./SessionAssets.module.css";
 
 const MAX_REMOTE_FETCHES = 10;
 const NO_BRANCH_PRS: readonly PullRequestSummary[] = [];
+/** Minimum interval between asset rescans while text/tool output streams in place. */
+const STREAM_ASSET_SCAN_MS = 1000;
 
 type CategoryId = "prs" | "resources";
 
@@ -99,6 +101,17 @@ export interface SessionAssetsProps {
   onFocusComposer?: () => void;
   /** Popup placement when rendered inside the session header (default) vs above the composer. */
   placement?: "bottom-end" | "top-start";
+}
+
+/** Subscribes to in-place entry revisions only for this popover while its tab is shown. */
+export function LiveSessionAssets(props: SessionAssetsProps) {
+  const shown = usePaneShown();
+  const held = useRef<number | null>(null);
+  const liveRevision = useAgents((s) => {
+    if (shown || held.current === null) held.current = s.entryRevisions.get(props.task.id) ?? 0;
+    return held.current;
+  });
+  return <SessionAssets {...props} entriesRevision={props.entriesRevision ?? liveRevision} />;
 }
 
 export function SessionAssets({
@@ -180,6 +193,19 @@ export function SessionAssets({
   const home = useAgentsHomeDir();
   const effectiveBranchPrs = isFeatureBranch(activeBranch) ? branchPrs : NO_BRANCH_PRS;
 
+  const [settledRevision, setSettledRevision] = useState(entriesRevision);
+  const latestRevision = useRef(entriesRevision);
+  useEffect(() => {
+    latestRevision.current = entriesRevision;
+  }, [entriesRevision]);
+  const pendingScan = busy && entriesRevision !== settledRevision;
+  useEffect(() => {
+    if (!pendingScan) return;
+    const timer = window.setTimeout(() => setSettledRevision(latestRevision.current), STREAM_ASSET_SCAN_MS);
+    return () => window.clearTimeout(timer);
+  }, [pendingScan]);
+  const effectiveRevision = busy ? settledRevision : entriesRevision;
+
   const assets = useMemo(
     () =>
       extractSessionAssets({
@@ -191,8 +217,8 @@ export function SessionAssets({
         remoteMeta,
         dismissed,
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `entriesRevision` marks in-place streamed appends
-    [task, entries, entriesRevision, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `effectiveRevision` marks settled in-place appends
+    [task, entries, effectiveRevision, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
   );
 
   // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
