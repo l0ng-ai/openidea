@@ -167,6 +167,14 @@ describe("SQL in C# strings", () => {
     expect(await completionAt(v.state, doc.indexOf("QuerySingleAsync") + 4)).toBeNull();
   });
 
+  it("keeps C#'s own completion out of the SQL only", () => {
+    const v = open(DOC);
+    type At = (state: EditorState, pos: number) => boolean;
+    const inSql = (pos: number) => v.state.languageDataAt<At>("openideaEmbeddedAt", pos).some((at) => at(v.state, pos));
+    expect(inSql(DOC.indexOf("users") + 2)).toBe(true);
+    expect(inSql(DOC.indexOf("QuerySingleAsync") + 4)).toBe(false);
+  });
+
   it("reads the sources and the schema first when the C# file is the first thing opened", async () => {
     const model = useDatabase.getState().completion.pg!;
     useDatabase.setState({ loaded: false, completion: {} });

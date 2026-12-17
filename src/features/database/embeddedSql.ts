@@ -367,7 +367,10 @@ export function embeddedSqlExtension<T extends EmbeddedSql>(
   return [
     theme,
     sqlColours(path, sqlOf, fallback, injected),
-    EditorState.languageData.of(() => [{ openideaCompletion: embeddedCompletionSource(path, text) }]),
+    // In the SQL the file's own server and keywords stay out of the lookup.
+    EditorState.languageData.of(() => [
+      { openideaCompletion: embeddedCompletionSource(path, text), openideaEmbeddedAt: text.at },
+    ]),
     sqlSupport(path, text),
   ];
 }
