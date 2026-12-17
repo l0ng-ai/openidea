@@ -4,12 +4,10 @@ import { tx, useTx } from "@/platform/i18n";
 import { invokeRuntime } from "@/platform/tauriCore";
 import { Button, Icon, Input, RadioGroup, Spinner } from "@/ui";
 import { cancelPhoneConnect, phoneError, type PhoneSession } from "./route";
-import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
 import gate from "./PhoneGate.module.css";
 import styles from "./SshSetup.module.css";
 
 interface Props {
-  server: boolean;
   onConnected: (session: PhoneSession) => void;
   onCancel: () => void;
   onPair: () => void;
@@ -24,7 +22,6 @@ interface KeyInfo {
 interface Probe {
   fingerprint: string;
   saved: string | null;
-  desktop: string | null;
 }
 
 function explanation(kind: string) {
@@ -39,20 +36,10 @@ function explanation(kind: string) {
       return tx("SSH sign-in failed. Authorize the selected public key for this user, or use P2P.");
     case "sshBackend":
       return tx("Add a compatible openidea-server to the SSH account’s PATH on Linux or macOS, or use P2P.");
-    case "sshDesktop":
-      return tx(
-        "Keep OpenIDEA running on macOS or Linux. SSH must allow Unix socket forwarding for this account. Otherwise use P2P.",
-      );
-    case "sshTicket":
-      return tx("Get a new code from Tools › Pair Mobile Device… on the running desktop.");
-    case "sshDesktopMismatch":
-      return tx("The connected host doesn’t match the pairing code.");
     case "sshNotRunning":
       return tx("The server is stopped. Start the installed OpenIDEA server for this user?");
     case "io":
       return tx("Cannot read or save SSH connections on this phone.");
-    case "camera":
-      return tx("OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.");
     default:
       return tx("Could not finish SSH setup. Check the connection or use P2P.");
   }
@@ -92,9 +79,9 @@ function PublicKey({ value }: { value: string }) {
   );
 }
 
-type Task = "probe" | "connect" | "scan";
+type Task = "probe" | "connect";
 
-export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
+export function SshSetup({ onCancel, onConnected, onPair }: Props) {
   const t = useTx();
   const [host, setHost] = useState("");
   const [port, setPort] = useState("22");
@@ -104,7 +91,6 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
   const keyToggle = useRef<HTMLButtonElement>(null);
   const [info, setInfo] = useState<KeyInfo>();
   const [retry, setRetry] = useState(0);
-  const [code, setCode] = useState("");
   const [pin, setPin] = useState<Probe>();
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState<Task>();
@@ -112,9 +98,9 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
   const feedback = useRef<HTMLDivElement>(null);
   const current = useRef<{ task: Task } | null>(null);
   const changed = problem === "sshHostKeyChanged" || (!!pin?.saved && pin.saved !== pin.fingerprint);
-  const stopped = server && problem === "sshNotRunning";
+  const stopped = problem === "sshNotRunning";
   const validPort = /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535;
-  const ready = !!(host.trim() && validPort && user.trim() && info && (server || code.trim()));
+  const ready = !!(host.trim() && validPort && user.trim() && info);
 
   useEffect(() => {
     let live = true;
@@ -132,10 +118,11 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
   }, [key, retry]);
 
   const stop = useCallback(() => {
-    const task = current.current?.task;
+    if (!current.current) return;
     current.current = null;
-    if (task === "scan") cancelScan();
-    else if (task) void cancelPhoneConnect().catch(() => {});
+    void cancelPhoneConnect().catch((error: unknown) =>
+      console.warn("Cannot cancel SSH connection", phoneError(error)),
+    );
   }, []);
   useEffect(() => stop, [stop]);
   useEffect(() => {
@@ -155,24 +142,20 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
   }
 
   async function run(task: Task, start = false) {
-    if (current.current || changed || (task !== "scan" && (!ready || start !== stopped))) return;
+    if (current.current || changed || !ready || start !== stopped) return;
     const operation = { task };
     current.current = operation;
     setBusy(task);
     setChoosing(false);
     setProblem("");
     const address = { host: host.trim(), port: Number(port), user: user.trim() };
-    const ticket = server ? null : code.trim();
     try {
-      if (task === "scan") {
-        const value = await scanPairingCode();
-        if (current.current === operation && value) setCode(value.trim());
-      } else if (task === "probe") {
-        const result = await invokeRuntime<Probe>("phone_ssh_probe", { address, ticket });
+      if (task === "probe") {
+        const result = await invokeRuntime<Probe>("phone_ssh_probe", { address });
         if (current.current === operation) setPin(result);
       } else if (pin) {
         const session = await invokeRuntime<PhoneSession>("phone_ssh_pair", {
-          request: { address, key, fingerprint: pin.fingerprint, server, start, ticket },
+          request: { address, key, fingerprint: pin.fingerprint, start },
         });
         if (current.current !== operation) return;
         current.current = null;
@@ -185,12 +168,9 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
       if (kind === "sshHostKeyChanged") {
         // The key can change between the fingerprint check and the second, pinned handshake.
         const [saved, fingerprint] = phoneError(error).match(/SHA256:[A-Za-z0-9+/]{43}/g) ?? [];
-        if (saved && fingerprint) setPin({ saved, fingerprint, desktop: null });
-      } else if (kind === "sshTicket" || kind === "sshDesktopMismatch") {
-        setPin(undefined);
-        setCode("");
+        if (saved && fingerprint) setPin({ saved, fingerprint });
       }
-      setProblem(error instanceof CameraDenied ? "camera" : kind);
+      setProblem(kind);
     } finally {
       if (current.current === operation) {
         current.current = null;
@@ -199,20 +179,10 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
     }
   }
 
-  if (busy === "scan") {
-    return (
-      <div className={clsx(gate.scanner, styles.scanner)}>
-        <div className={gate.viewfinder} />
-        <p className={gate.scannerHint}>{t("Point the camera at the QR code on your computer.")}</p>
-        <Button onClick={cancelScan}>Cancel</Button>
-      </div>
-    );
-  }
-
   const keyName = key === "phone" ? t("This phone") : t("Work key");
   const locked = !!busy || changed;
   const keyUnavailable = problem === "sshKeyUnavailable";
-  const submit = !pin ? t("Verify Host Key") : server ? t("Trust and Connect") : t("Trust and Join");
+  const submit = pin ? t("Trust and Connect") : t("Verify Host Key");
   function field(value: string, set: (next: string) => void) {
     return {
       value,
@@ -260,6 +230,7 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
     >
       {!keyUnavailable && (
         <>
+          <p>{t("SSH connects to openidea-server, not the desktop session.")}</p>
           <div className={styles.address}>
             <label className={gate.step}>
               {t("Host")}
@@ -308,18 +279,6 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
             )}
             {info ? <PublicKey key={info.publicKey} value={info.publicKey} /> : <Spinner label={t("Loading…")} />}
           </div>
-          {!server && !pin && (
-            <div className={gate.step}>
-              <p>{t("On your computer, open OpenIDEA and choose Tools › Pair Mobile Device…")}</p>
-              <label className={gate.step}>
-                {t("Pairing code")}
-                <Input {...field(code, setCode)} type="password" placeholder="Paste a one-time code" />
-              </label>
-              <Button icon="mobile" disabled={locked} onClick={() => void run("scan")}>
-                Scan QR Code
-              </Button>
-            </div>
-          )}
         </>
       )}
       {(pin || problem) && (
@@ -350,11 +309,7 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
               {pin && (
                 <>
                   <strong>{t("Verify Host Key")}</strong>
-                  <p>
-                    {pin.desktop
-                      ? t`Compare this fingerprint with the one shown on ${pin.desktop}.`
-                      : t("Compare this fingerprint with the one shown on the server.")}
-                  </p>
+                  <p>{t("Compare this fingerprint with the one shown on the server.")}</p>
                   <code className={styles.fingerprint}>{pin.fingerprint}</code>
                 </>
               )}
@@ -368,19 +323,9 @@ export function SshSetup({ server, onCancel, onConnected, onPair }: Props) {
           )}
         </div>
       )}
-      {!changed &&
-        !problem &&
-        (server ? (
-          <p>{t("OpenIDEA will ask before starting a server. Nothing is installed automatically.")}</p>
-        ) : (
-          <div className={gate.tip}>
-            <Icon name="info" size={17} />
-            <div>
-              <strong>{t("Join the running session only")}</strong>
-              <p>{t("OpenIDEA must allow this phone. SSH access alone won’t open a desktop session.")}</p>
-            </div>
-          </div>
-        ))}
+      {!changed && !problem && (
+        <p>{t("OpenIDEA will ask before starting a server. Nothing is installed automatically.")}</p>
+      )}
       {problem && !changed && (
         <Button variant="ghost" className={styles.link} icon="p2p" onClick={onPair}>
           Use P2P

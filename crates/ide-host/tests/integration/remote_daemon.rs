@@ -162,7 +162,9 @@ async fn mobile_ssh_starts_only_with_consent_and_cannot_take_over_a_desktop() {
         let old = tokio::net::UnixListener::bind(&main).unwrap();
         request(ssh::START, ssh::INCOMPATIBLE).await;
         let (mut existing, _) = old.accept().await.unwrap();
-        assert_eq!(existing.read(&mut [0; 16]).await.unwrap(), 0);
+        let mut hello = Vec::new();
+        existing.read_to_end(&mut hello).await.unwrap();
+        assert!(!hello.is_empty() && hello.len() < test_build().len(), "must probe without sending a build ID");
         drop(old);
         std::fs::remove_file(&main).unwrap();
 
@@ -180,6 +182,7 @@ async fn mobile_ssh_starts_only_with_consent_and_cannot_take_over_a_desktop() {
         let instance: Value = phone.request("invoke", call("host_instance"), None).await.unwrap();
         assert_eq!(instance, invoke(&desktop, "host_instance", json!({})).await.unwrap());
         assert!(phone.request::<_, Value>("invoke", call("pair_start"), None).await.is_err());
+        assert!(phone.request::<_, Value>("invoke", call("mobile_host_allow"), None).await.is_err());
         let _: Value = phone.request("invoke", call("host_list_dir"), None).await.unwrap();
         phone.request::<_, ()>("shutdown", Value::Null, None).await.unwrap();
         assert_eq!(instance, invoke(&desktop, "host_instance", json!({})).await.unwrap());

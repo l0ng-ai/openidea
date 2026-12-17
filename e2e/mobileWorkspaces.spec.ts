@@ -38,9 +38,9 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
     const host = (id: number) => ({
       id: `peer-${id}`,
       name: names[id - 1],
-      transport: id % 2 === 0 ? "ssh" : "iroh",
+      transport: id === 4 ? "ssh" : "iroh",
       connection: connected.has(id) ? id : null,
-      link: id % 2 !== 0 && connected.has(id) ? { peer: names[id - 1], relayed: id === 3, rttMs: 12 } : null,
+      link: id !== 4 && connected.has(id) ? { peer: names[id - 1], relayed: id === 3, rttMs: 12 } : null,
     });
     const saved = new Set(mode === "new" ? [] : mode === "empty" ? [3] : [1, 2, 3, 4]);
     const connect = (id: number) => {
@@ -70,27 +70,25 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
     h.phone_connect = ({ desktop }) => connect(Number(String(desktop).slice(5)));
     h.phone_pair_preview = ({ code }) => {
       if (code === "bad") throw { kind: "invalidInput" };
-      return host(3);
+      return host(code === "desktop" ? 2 : 3);
     };
     h.phone_pair = ({ code }) => {
       if (code === "expired") throw { kind: "permissionDenied" };
-      saved.add(3);
-      return connect(3);
+      const id = code === "desktop" ? 2 : 3;
+      saved.add(id);
+      return connect(id);
     };
     h.phone_ssh_info = () => ({ publicKey: "test public key", algorithm: "Ed25519" });
-    h.phone_ssh_probe = ({ address, ticket }) => {
+    h.phone_ssh_probe = ({ address }) => {
       const { host } = address as { host: string };
       return {
         fingerprint: "SHA256:example-received",
         saved: host === "changed.example.com" ? "SHA256:example-saved" : null,
-        desktop: ticket ? names[1] : null,
       };
     };
-    h.phone_ssh_pair = ({ request }) => {
-      const { server } = request as { server: boolean };
-      const n = server ? 4 : 2;
-      saved.add(n);
-      return connect(n);
+    h.phone_ssh_pair = () => {
+      saved.add(4);
+      return connect(4);
     };
     h.phone_forget = ({ desktop }) => {
       const id = Number(String(desktop).slice(5));
@@ -124,6 +122,8 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
                   "/work/storefront",
                   "ssh://lab/work/render-worker",
                   "iroh://orbit/work/release-kit",
+                  "wsl://Ubuntu/work/site",
+                  "devcontainer://%2Fwork%2Fdevbox/workspaces/app",
                 ]
               : id === 3
                 ? ["/work/checkout-api", "/work/release-kit"]
@@ -239,6 +239,11 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
     await expect(page.getByText("Where is your work?")).toBeVisible();
     await photo(page, info, `01-add-${scheme}`);
+    await button(page, /Join a Desktop/).tap();
+    await expect(page.getByRole("tab", { name: "SSH" })).toHaveCount(0);
+    await expect(button(page, "Scan QR Code")).toBeVisible();
+    await photo(page, info, `01-desktop-${scheme}`);
+    await button(page, "Back").tap();
     await button(page, /Remote Server/).tap();
     await expect(page.getByText("openidea-server --serve")).toBeVisible();
     await photo(page, info, `02-server-${scheme}`);
@@ -270,7 +275,7 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("a changed host key blocks SSH; joining a desktop requires a separate pairing code", async ({ page }, info) => {
+test("a changed SSH host key blocks the server; a desktop pairs only over P2P", async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await boot(page, "new");
   await button(page, /Remote Server/).tap();
@@ -284,18 +289,46 @@ test("a changed host key blocks SSH; joining a desktop requires a separate pairi
   await photo(page, info, "04-changed-key");
   await button(page, "Close").tap();
   await button(page, /Join a Desktop/).tap();
+  await expect(page.getByRole("tab", { name: "SSH" })).toHaveCount(0);
+  await page.getByLabel("Pairing code", { exact: true }).fill("desktop");
+  await button(page, "Review").tap();
+  await expect(page.getByText("Home PC", { exact: true })).toBeVisible();
+  await expect(page.getByText("P2P", { exact: true })).toBeVisible();
+  await button(page, "Pair").tap();
+  await expect(page.getByText("No recent projects on Home PC")).toBeVisible();
+  expect(await ipcCalls(page, "phone_pair")).toEqual([{ code: "desktop" }]);
+  expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([]);
+});
+
+test("direct SSH opens a server folder without pairing with a desktop", async ({ page }, info) => {
+  await boot(page, "new");
+  await button(page, /Remote Server/).tap();
   await page.getByRole("tab", { name: "SSH" }).tap();
-  await page.getByLabel("Host", { exact: true }).fill("studio.example.com");
+  await expect(page.getByLabel("Pairing code", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Host", { exact: true }).fill("lab.example.com");
   await page.getByLabel("User", { exact: true }).fill("dev");
-  await expect(button(page, "Verify Host Key")).toBeDisabled();
-  await page.getByLabel("Pairing code", { exact: true }).fill("desktop-ticket");
   await button(page, "Verify Host Key").tap();
   await expect(page.getByText(/Compare this fingerprint/)).toBeVisible();
-  await photo(page, info, "05-desktop-ssh");
-  await button(page, "Trust and Join").tap();
-  await expect(page.getByText("No recent projects on Home PC")).toBeVisible();
-  expect(await ipcCalls(page, "phone_ssh_pair")).toMatchObject([
-    { request: { server: false, start: false, ticket: "desktop-ticket", fingerprint: "SHA256:example-received" } },
+  await photo(page, info, "05-server-ssh");
+  await button(page, "Trust and Connect").tap();
+  await expect(page.getByText("No recent projects on Lab VM")).toBeVisible();
+  expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([
+    {
+      request: {
+        address: { host: "lab.example.com", port: 22, user: "dev" },
+        key: "phone",
+        start: false,
+        fingerprint: "SHA256:example-received",
+      },
+    },
+  ]);
+  await button(page, "Open Folder").tap();
+  await button(page, "checkout-api").tap();
+  await button(page, "Open Folder").tap();
+  await expect(widget(page, /checkout-api.*Lab VM.*SSH/)).toBeVisible();
+  expect(await ipcCalls(page, "phone_pair")).toHaveLength(0);
+  expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
+    { connection: 4, args: JSON.stringify({ path: "/work/checkout-api" }) },
   ]);
 });
 
@@ -366,7 +399,11 @@ test("choose a desktop as the intermediary and keep the second hop explicit", as
   await boot(page);
   await button(page, "Add Connection").tap();
   await button(page, /Through a Desktop/).tap();
+  await expect(button(page, /Orbit VM|Lab VM/)).toHaveCount(0);
   await button(page, /Studio Mac/).tap();
+  await expect(button(page, /Orbit VM.*P2P/)).toBeVisible();
+  await expect(button(page, /Ubuntu.*WSL/)).toBeVisible();
+  await expect(button(page, /devbox.*Dev Container/)).toBeVisible();
   await button(page, /Lab VM/).tap();
   await expect(page.getByText("Connection path")).toBeVisible();
   await expect(page.getByText(/Studio Mac must stay online/)).toBeVisible();
@@ -380,6 +417,24 @@ test("choose a desktop as the intermediary and keep the second hop explicit", as
     { connection: 1, args: JSON.stringify({ path: "ssh://lab/work/render-worker", keepOpen: true }) },
   ]);
   expect(await ipcCalls(page, "phone_ssh_pair")).toHaveLength(0);
+});
+
+test("desktop-local targets stay on the paired desktop without a direct grant", async ({ page }) => {
+  await boot(page);
+  await button(page, "Add Connection").tap();
+  await button(page, /Through a Desktop/).tap();
+  await button(page, /Studio Mac/).tap();
+  await button(page, /Ubuntu.*WSL/).tap();
+  await button(page, "Show Projects").tap();
+  await button(page, /Actions for site on Ubuntu via Studio Mac/).tap();
+  await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Connect without/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await button(page, /Open site on Ubuntu via Studio Mac/).tap();
+  await expect(widget(page, /site.*Ubuntu.*WSL.*via Studio Mac/)).toBeVisible();
+  expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
+    { connection: 1, args: JSON.stringify({ path: "wsl://Ubuntu/work/site", keepOpen: true }) },
+  ]);
 });
 
 test("keeps the home tabs within reach and filters a long list by the named destination", async ({ page }, info) => {

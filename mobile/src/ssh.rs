@@ -1,24 +1,16 @@
-//! SSH is a transport for the existing mobile RPC client, not an interactive shell.
-//! A server uses a versioned, phone-only stdio bridge. A desktop uses OpenSSH stream-local
-//! forwarding to the running app advertised in its one-time pairing ticket.
-//!
-//! To exercise: choose SSH under Add Connection, authorize the selected public key on the
-//! SSH account and compare the host's SHA256 fingerprint. For a desktop, keep the app open,
-//! use Tools › Pair Mobile Device… and scan its code. For a Unix server, put openidea-server
-//! on the account's PATH and run `openidea-server --serve`, or confirm Start Server and Connect.
+//! Direct SSH to an installed `openidea-server`. Only iroh pairing can join a desktop session.
 
-use super::{Failure, Phone, PhoneSession, Reply, failure};
+use super::{Destination, Failure, Phone, PhoneSession, Reply, connect, failure};
 use ide_pair::ssh as wire;
 use russh::client;
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate, ssh_key::Fingerprint};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Shutdown};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod key;
 #[cfg(test)]
@@ -88,26 +80,6 @@ impl Address {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Desktop {
-    name: String,
-    id: iroh::PublicKey,
-    socket: String,
-}
-
-fn desktop_ticket(raw: &str) -> Reply<(Desktop, String)> {
-    if raw.len() > 8192 {
-        return Err(new_code());
-    }
-    let ticket = ide_pair::Ticket::decode(raw.trim()).map_err(|_| new_code())?;
-    let id = ticket.addr.id;
-    if ticket.desktop.trim().is_empty() || ticket.desktop.len() > 256 || ticket.desktop.chars().any(char::is_control) {
-        return Err(new_code());
-    }
-    let socket = ticket.ssh_socket.filter(|s| wire::is_desktop_socket(id, s)).ok_or_else(desktop_unavailable)?;
-    Ok((Desktop { name: ticket.desktop, id, socket }, ticket.code))
-}
-
 /// Only routing metadata and the host's public pin are persisted, never a ticket or a key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Profile {
@@ -115,7 +87,6 @@ pub(super) struct Profile {
     address: Address,
     key: KeyId,
     fingerprint: String,
-    desktop: Option<Desktop>,
 }
 
 impl Profile {
@@ -124,16 +95,9 @@ impl Profile {
     }
 
     pub(super) fn name(&self) -> String {
-        if let Some(desktop) = &self.desktop {
-            return desktop.name.clone();
-        }
         let Address { user, host, port } = &self.address;
         let host = if host.contains(':') { format!("[{host}]") } else { host.clone() };
         if *port == 22 { format!("{user}@{host}") } else { format!("{user}@{host}:{port}") }
-    }
-
-    pub(super) fn server(&self) -> bool {
-        self.desktop.is_none()
     }
 
     fn check_pin(&self, saved: &[Profile]) -> Reply<()> {
@@ -163,17 +127,29 @@ fn read_profiles(path: &Path) -> Reply<Vec<Profile>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(storage_error()),
     };
-    // A corrupt pin file is not equivalent to an empty one.
-    let saved: Vec<Profile> = serde_json::from_slice(&bytes).map_err(|_| storage_error())?;
-    for profile in &saved {
+    // Older builds also saved SSH tunnels into the desktop app. Never reinterpret one
+    // as permission to run a server, even when its SSH address matches a direct route.
+    #[derive(Deserialize)]
+    struct Saved {
+        #[serde(flatten)]
+        profile: Profile,
+        desktop: Option<serde::de::IgnoredAny>,
+    }
+    let saved: Vec<Saved> = serde_json::from_slice(&bytes).map_err(|_| storage_error())?;
+    let mut servers = Vec::new();
+    for Saved { profile, desktop } in saved {
+        if desktop.is_some() {
+            continue;
+        }
         if !profile.id.starts_with("ssh:")
             || profile.address.clone().normalized()? != profile.address
             || !matches!(profile.fingerprint.parse::<Fingerprint>(), Ok(Fingerprint::Sha256(_)))
         {
             return Err(storage_error());
         }
+        servers.push(profile);
     }
-    Ok(saved)
+    Ok(servers)
 }
 
 pub(super) fn profiles(app: &AppHandle) -> Reply<Vec<Profile>> {
@@ -213,19 +189,8 @@ fn unreachable() -> Failure {
     failure("sshUnreachable", "Cannot reach SSH. Check the host, port and network, or use P2P.")
 }
 
-fn backend() -> Failure {
+pub(super) fn backend() -> Failure {
     failure("sshBackend", "Add a compatible openidea-server to the SSH account’s PATH on Linux or macOS, or use P2P.")
-}
-
-fn desktop_unavailable() -> Failure {
-    failure(
-        "sshDesktop",
-        "Keep OpenIDEA running on macOS or Linux. SSH must allow Unix socket forwarding for this account. Otherwise use P2P.",
-    )
-}
-
-fn new_code() -> Failure {
-    failure("sshTicket", "Get a new code from Tools › Pair Mobile Device… on the running desktop.")
 }
 
 struct Verify {
@@ -314,15 +279,9 @@ async fn authenticate(profile: &Profile, mut key: key::DeviceKey) -> Reply<Link>
 }
 
 pub(super) struct Opened {
-    pub(super) reader: Pin<Box<dyn AsyncRead + Send>>,
-    pub(super) writer: Pin<Box<dyn AsyncWrite + Send>>,
+    pub(super) stream: russh::ChannelStream<client::Msg>,
     pub(super) scope: String,
     pub(super) link: Link,
-}
-
-fn opened(link: Link, stream: impl AsyncRead + AsyncWrite + Send + 'static, scope: String) -> Opened {
-    let (reader, writer) = tokio::io::split(stream);
-    Opened { reader: Box::pin(reader), writer: Box::pin(writer), scope, link }
 }
 
 async fn server_stream(link: Link, start: bool) -> Reply<Opened> {
@@ -351,37 +310,14 @@ async fn server_stream(link: Link, start: bool) -> Reply<Opened> {
     }
     let mut nonce = [0; 16];
     stream.read_exact(&mut nonce).await.map_err(|_| backend())?;
-    Ok(opened(link, stream, wire::scope(nonce)))
+    Ok(Opened { link, stream, scope: wire::scope(nonce) })
 }
 
-pub(super) async fn open(app: &AppHandle, profile: &Profile, start: bool, ticket: Option<&str>) -> Reply<Opened> {
+pub(super) async fn open(app: &AppHandle, profile: &Profile, start: bool) -> Reply<Opened> {
     profile.check_pin(&profiles(app)?)?;
     let key = key::load(app, profile.key).await?;
     let link = tokio::time::timeout(HANDSHAKE, authenticate(profile, key)).await.map_err(|_| unreachable())??;
-    let Some(desktop) = &profile.desktop else { return server_stream(link, start).await };
-    if start || !wire::is_desktop_socket(desktop.id, &desktop.socket) {
-        return Err(desktop_unavailable());
-    }
-    let phone = app.state::<Phone>();
-    let endpoint = phone.endpoint().await?;
-    desktop_stream(link, desktop, endpoint.secret_key(), ticket).await
-}
-
-async fn desktop_stream(link: Link, desktop: &Desktop, phone: &iroh::SecretKey, ticket: Option<&str>) -> Reply<Opened> {
-    let channel =
-        link.session.channel_open_direct_streamlocal(&desktop.socket).await.map_err(|_| desktop_unavailable())?;
-    let mut stream = channel.into_stream();
-    let name = super::device_name();
-    let join = wire::join(&mut stream, desktop.id, phone, &name, ticket);
-    let scope =
-        tokio::time::timeout(HANDSHAKE, join).await.map_err(|_| desktop_unavailable())?.map_err(|e| match e {
-            ide_pair::PairError::Refused(_) => new_code(),
-            ide_pair::PairError::Connect(_) => {
-                failure("sshDesktopMismatch", "The connected host doesn’t match the pairing code.")
-            }
-            _ => desktop_unavailable(),
-        })?;
-    Ok(opened(link, stream, scope))
+    server_stream(link, start).await
 }
 
 #[derive(Serialize)]
@@ -406,63 +342,39 @@ pub(super) async fn phone_ssh_info(app: AppHandle, key: Option<KeyId>) -> Reply<
 pub(super) struct Probe {
     fingerprint: String,
     saved: Option<String>,
-    desktop: Option<String>,
 }
 
 #[tauri::command]
-pub(super) async fn phone_ssh_probe(
-    app: AppHandle,
-    phone: State<'_, Phone>,
-    address: Address,
-    ticket: Option<String>,
-) -> Reply<Probe> {
+pub(super) async fn phone_ssh_probe(app: AppHandle, phone: State<'_, Phone>, address: Address) -> Reply<Probe> {
     if !cfg!(mobile) {
         return Err(failure("sshKeyUnavailable", "SSH requires iOS Keychain or Android Keystore. Use P2P instead."));
     }
     let address = address.normalized()?;
-    let desktop = ticket.as_deref().map(desktop_ticket).transpose()?.map(|(d, _)| d.name);
     let saved = profiles(&app)?.into_iter().find(|p| p.address.same_host(&address)).map(|p| p.fingerprint);
     let mut cancel = phone.cancel_connect.subscribe();
     tokio::select! {
         _ = cancel.changed() => Err(failure("cancelled", "connection cancelled")),
-        result = probe(&address) => Ok(Probe { fingerprint: result?, saved, desktop }),
+        result = probe(&address) => Ok(Probe { fingerprint: result?, saved }),
     }
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Request {
     address: Address,
     key: KeyId,
     fingerprint: String,
-    server: bool,
     start: bool,
-    ticket: Option<String>,
 }
 
 impl Request {
-    fn prepare(self, saved: &[Profile]) -> Reply<(Profile, Option<String>)> {
-        let (desktop, code) = if self.server {
-            if self.ticket.is_some() {
-                return Err(new_code());
-            }
-            (None, None)
-        } else {
-            if self.start {
-                return Err(desktop_unavailable());
-            }
-            let (desktop, code) = desktop_ticket(self.ticket.as_deref().ok_or_else(new_code)?)?;
-            (Some(desktop), Some(code))
-        };
+    fn prepare(self, saved: &[Profile]) -> Reply<Profile> {
         let address = self.address.normalized()?;
-        let existing = saved.iter().find(|p| {
-            p.address == address
-                && p.key == self.key
-                && p.desktop.as_ref().map(|d| d.id) == desktop.as_ref().map(|d| d.id)
-        });
+        let existing = saved.iter().find(|p| p.address == address && p.key == self.key);
         let id = existing.map(Profile::id).unwrap_or_else(|| format!("ssh:{}", uuid::Uuid::new_v4()));
-        let profile = Profile { id, address, key: self.key, fingerprint: self.fingerprint, desktop };
+        let profile = Profile { id, address, key: self.key, fingerprint: self.fingerprint };
         profile.check_pin(saved)?;
-        Ok((profile, code))
+        Ok(profile)
     }
 }
 
@@ -470,12 +382,11 @@ impl Request {
 pub(super) async fn phone_ssh_pair(app: AppHandle, phone: State<'_, Phone>, request: Request) -> Reply<PhoneSession> {
     let path = file(&app)?;
     let start = request.start;
-    let (profile, code) = request.prepare(&read_profiles(&path)?)?;
-    // A cached connection did not redeem this ticket; don't overwrite its verified metadata.
+    let profile = request.prepare(&read_profiles(&path)?)?;
     if let Some(session) = phone.connected(&profile.id) {
         return Ok(session);
     }
-    let session = super::connect_ssh(&app, &phone, &profile, start, code.as_deref()).await?;
+    let session = connect(&app, &phone, Destination::Ssh(&profile, start)).await?;
     let id = profile.id();
     if let Err(e) = update(&path, &id, Some(profile)) {
         phone.drop_route(&id);

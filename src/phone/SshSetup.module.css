@@ -78,6 +78,3 @@
 .actions {
   margin-top: auto;
 }
-:global(html[data-phone-scanning]) div:has(> .scanner) {
-  background: transparent;
-}

@@ -42,13 +42,27 @@ import {
   phoneForget,
   phoneStatus,
   routeToDesktop,
+  serverStopped,
   type PhoneSession,
   type PhoneStatus,
 } from "./route";
 import { usePhoneRecovery } from "./session";
 import { detachView, isWindow, PhoneWindows, sameRoute, type PhoneWindow } from "./windows";
-import { useActiveWorkspace, type PhoneHost, type TaskTarget, type Workspace } from "@/platform/phoneWorkspace";
-import { badgeLocation, WorkspaceHome, workspaceLabel, WorkspacePicker } from "./WorkspaceViews";
+import {
+  isPairedDesktop,
+  useActiveWorkspace,
+  type PhoneHost,
+  type TaskTarget,
+  type Workspace,
+} from "@/platform/phoneWorkspace";
+import {
+  badgeLocation,
+  transportName,
+  transportOf,
+  WorkspaceHome,
+  workspaceLabel,
+  WorkspacePicker,
+} from "./WorkspaceViews";
 import styles from "./PhoneGate.module.css";
 
 type HostScreen = {
@@ -153,15 +167,36 @@ export function PhoneGate({
     }
   };
   const hostFor = (id: string) => history.current.hosts.find((host) => host.id === id);
+  async function connectSaved(hostId: string, id: number) {
+    try {
+      return await phoneConnect(hostId);
+    } catch (error) {
+      const host = hostFor(hostId);
+      if (id !== attempt.current || !host?.host || host.transport !== "ssh" || !serverStopped(error)) throw error;
+      const start = await confirm({
+        title: host.name,
+        message: tx("The server is stopped. Start the installed OpenIDEA server for this user?"),
+        ok: tx("Start Server and Connect"),
+      });
+      if (id !== attempt.current) return;
+      if (!start) {
+        setOperation(undefined);
+        return;
+      }
+      return phoneConnect(hostId, true);
+    }
+  }
   const selectHost = async (host: PhoneHost, kind: HostScreen["kind"] = "projects", connected?: PhoneSession) => {
     const id = ++attempt.current;
     const request = { message: tx`Connecting to ${host.name}…`, host, retry: () => void selectHost(host, kind) };
     setOperation(request);
     try {
       if (!navigator.onLine) throw new Error(tx("Server disconnected"));
-      const session = connected ?? (await phoneConnect(host.id));
-      if (id !== attempt.current) return;
+      const session = connected ?? (await connectSaved(host.id, id));
+      if (!session || id !== attempt.current) return;
       if (session.id !== host.id) throw new Error(tx("The host identity changed."));
+      if (kind === "via" && !isPairedDesktop(session))
+        throw new Error(tx("Pair a desktop over P2P to open its remote projects."));
       await syncStatus();
       if (id !== attempt.current) return;
       const target = hostFor(session.id);
@@ -191,7 +226,7 @@ export function PhoneGate({
     try {
       const via = await phoneConnect(w.hostId);
       if (id !== attempt.current) return;
-      if (via.id !== w.hostId || !via.commands.includes("mobile_host_allow"))
+      if (via.id !== w.hostId || !isPairedDesktop(via) || !via.commands.includes("mobile_host_allow"))
         throw new Error(tx("Update the desktop to authorize a direct connection."));
       const key = await allowHost(via, w.path, w.hostName);
       if (id !== attempt.current) return;
@@ -238,8 +273,8 @@ export function PhoneGate({
       const session =
         screen.kind === "projects" && !screen.offline && screen.session.id === w.hostId
           ? screen.session
-          : await phoneConnect(w.hostId);
-      if (id !== attempt.current) return false;
+          : await connectSaved(w.hostId, id);
+      if (!session || id !== attempt.current) return false;
       if (session.id !== w.hostId || !hostFor(w.hostId)) throw new Error(tx("The host identity changed."));
       staging.current = { id, connection: session.connection };
       candidate = await windows.stage(history.current, session, w);
@@ -511,7 +546,12 @@ export function PhoneGate({
     } catch (e) {
       report(e);
     }
-    const { hosts } = update(withHosts(initial, status));
+    const { hosts, entries } = update(withHosts(initial, status));
+    if (entries.length < initial.entries.length) {
+      // A retired route may share an Inbox with a still-supported route to the same project.
+      const retained = new Set(entries.map((entry) => entry.key));
+      for (const entry of initial.entries) if (!retained.has(entry.key)) forgetInboxWorkspace(entry.key);
+    }
     forgetPhoneProject();
     setScreen(hosts.length ? { kind: "home" } : { kind: "add" });
   });
@@ -730,10 +770,14 @@ export function PhoneGate({
   const relayed = catalog.hosts.find((h) => h.id === current?.hostId)?.relayed;
   const widget = useMemo(() => {
     if (!current) return null;
-    const p2p = current.via || relayed === undefined ? "P2P" : relayed ? t("P2P (Relay)") : t("P2P (Direct)");
-    const detail = `${current.hostName} · ${current.transport === "ssh" ? "SSH" : p2p}${
-      current.via ? t` via ${current.via}` : ""
-    }`;
+    const kind = transportOf(current);
+    const transport =
+      kind === "iroh" && !current.via && relayed !== undefined
+        ? relayed
+          ? t("P2P (Relay)")
+          : t("P2P (Direct)")
+        : transportName(kind);
+    const detail = `${current.hostName} · ${transport}${current.via ? t` via ${current.via}` : ""}`;
     return (
       <button
         className={styles.widget}

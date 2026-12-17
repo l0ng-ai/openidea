@@ -3,7 +3,15 @@ import { commandSession, hostSupports } from "@/platform/hostCommands";
 import type { InvokeRoute } from "@/platform/tauriCore";
 import * as systemFonts from "@/platform/systemFonts";
 import { bundledFonts, useSystemFontStore } from "@/platform/systemFonts";
-import { closeOnDesktop, phoneDisconnect, phoneServes, releaseChannels, routeToDesktop } from "./route";
+import {
+  allowHost,
+  closeOnDesktop,
+  phoneDisconnect,
+  phoneServes,
+  releaseChannels,
+  reopenOnPhone,
+  routeToDesktop,
+} from "./route";
 
 const backend = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -45,6 +53,28 @@ function connect(retained = true) {
 beforeEach(() => {
   vi.resetAllMocks();
   backend.invoke.mockResolvedValue("[]");
+});
+
+it.each(["ssh", "iroh"] as const)("prevents a direct %s server from acting as a desktop relay", async (transport) => {
+  const session = {
+    transport,
+    host: true,
+    id: "server",
+    desktop: "Server",
+    connection: 1,
+    os: "linux",
+    home: "/",
+    commands: ["open_project", "mobile_host_allow"],
+  };
+  await expect(reopenOnPhone(session, "ssh://box/work/app")).rejects.toThrow(/Pair a desktop/);
+  await expect(allowHost(session, "iroh://box/work/app", "Box")).rejects.toThrow(/Pair a desktop/);
+  expect(backend.invoke).not.toHaveBeenCalled();
+  await reopenOnPhone(session, "/work/app");
+  expect(backend.invoke).toHaveBeenCalledExactlyOnceWith(
+    "remote_invoke",
+    expect.objectContaining({ cmd: "open_project", args: JSON.stringify({ path: "/work/app" }) }),
+    undefined,
+  );
 });
 
 it.each(["agent_subscribe", "agent_subscribe_mobile"])(

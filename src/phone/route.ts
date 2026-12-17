@@ -1,14 +1,13 @@
 /**
- * On the phone every command runs on the paired desktop: the phone's own backend only
- * pairs and forwards (`mobile/src/lib.rs`). Routing happens below the generated
- * bindings, so features call `commands.*` as usual.
+ * A phone routes commands to a paired desktop or directly to a server. Routing happens
+ * below the generated bindings, so features call `commands.*` as usual.
  */
 import { Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { invokeRuntime, setInvokeRoute, setMachineRoute, type InvokeRoute } from "@/platform/tauriCore";
 import type { ChannelFrame, ProjectInfo } from "@/platform/ipc";
-import type { PhoneHost } from "@/platform/phoneWorkspace";
+import { isPairedDesktop, type PhoneHost } from "@/platform/phoneWorkspace";
 import { resetPairedProject, usePairedHost } from "@/platform/hostCommands";
-import { encodeArgs } from "@/platform/remote";
+import { encodeArgs, parseRemoteLocation } from "@/platform/remote";
 import { setRemoteUserFonts, uiIconFaces } from "@/platform/fonts";
 import { loadSystemFonts, resetSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { tx } from "@/platform/i18n";
@@ -47,6 +46,10 @@ export interface PhoneStatus {
 
 export function phoneError(error: unknown): string {
   return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+}
+
+export function serverStopped(error: unknown) {
+  return !!error && typeof error === "object" && "kind" in error && error.kind === "sshNotRunning";
 }
 
 /** The phone backend's own commands and Tauri's (`plugin:…`) run on the phone. */
@@ -102,6 +105,12 @@ export async function invokeOn<T>(
   observer = false,
   options?: InvokeOptions,
 ): Promise<T> {
+  if (!isPairedDesktop(session)) {
+    const path = cmd === "open_project" && args && "path" in args ? args.path : undefined;
+    if (cmd === "mobile_host_allow" || (typeof path === "string" && parseRemoteLocation(path))) {
+      throw new Error(tx("Pair a desktop over P2P to open its remote projects."));
+    }
+  }
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => {
@@ -214,7 +223,8 @@ export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
 export const previewPairing = (code: string) =>
   invokeRuntime<{ name: string; id: string }>("phone_pair_preview", { code });
 export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
-export const phoneConnect = (desktop: string) => invokeRuntime<PhoneSession>("phone_connect", { desktop });
+export const phoneConnect = (desktop: string, start = false) =>
+  invokeRuntime<PhoneSession>("phone_connect", { desktop, start });
 export const cancelPhoneConnect = () => invokeRuntime<null>("phone_cancel_connect");
 export const phoneForget = (desktop: string, revoke: boolean) =>
   invokeRuntime<boolean>("phone_forget", { desktop, revoke });

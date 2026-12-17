@@ -1,17 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CameraDenied, scanPairingCode } from "./scan";
 import { SshSetup } from "./SshSetup";
 
 const invoke = vi.hoisted(() => vi.fn<(cmd: string, args?: unknown) => Promise<unknown>>());
 vi.mock("@/platform/tauriCore", async (original) => ({
   ...(await original<typeof import("@/platform/tauriCore")>()),
   invokeRuntime: invoke,
-}));
-vi.mock("./scan", async (original) => ({
-  ...(await original<typeof import("./scan")>()),
-  scanPairingCode: vi.fn(),
 }));
 
 const fingerprint = `SHA256:${"A".repeat(43)}`;
@@ -25,7 +20,7 @@ const fill = (name: string, value: string) => fireEvent.change(screen.getByLabel
 beforeEach(() => {
   invoke.mockReset().mockImplementation(async (cmd) => {
     if (cmd === "phone_ssh_info") return { publicKey, algorithm: "Ed25519" };
-    if (cmd === "phone_ssh_probe") return { fingerprint, saved: null, desktop: null };
+    if (cmd === "phone_ssh_probe") return { fingerprint, saved: null };
     if (cmd === "phone_ssh_pair") return session;
     if (cmd === "phone_cancel_connect") return null;
     throw new Error(cmd);
@@ -37,8 +32,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function mount(server = true) {
-  const props = { server, onConnected: vi.fn(), onCancel: vi.fn(), onPair: vi.fn() };
+function mount() {
+  const props = { onConnected: vi.fn(), onCancel: vi.fn(), onPair: vi.fn() };
   const view = render(<SshSetup {...props} />);
   return { ...props, unmount: view.unmount };
 }
@@ -57,7 +52,7 @@ it("requires a new fingerprint check after editing and only starts a daemon on e
   fill("Port", "22");
   fireEvent.click(button("Verify Host Key"));
   await screen.findByText(fingerprint);
-  expect(invoke).toHaveBeenLastCalledWith("phone_ssh_probe", { address, ticket: null });
+  expect(invoke).toHaveBeenLastCalledWith("phone_ssh_probe", { address });
   fill("Host", "other.example.net");
   expect(screen.queryByText(fingerprint)).toBeNull();
   expect(screen.queryByRole("button", { name: "Trust and Connect" })).toBeNull();
@@ -68,8 +63,6 @@ it("requires a new fingerprint check after editing and only starts a daemon on e
   await screen.findByText("Start Server and Connect");
   const request = {
     address: { ...address, host: "other.example.net" },
-    server: true,
-    ticket: null,
     key: "phone",
     fingerprint,
   };
@@ -103,26 +96,21 @@ it.each(["probe", "handshake"])("blocks a changed key detected during the %s", a
   expect(onCancel).toHaveBeenCalledOnce();
 });
 
-it("shares only the public key, keeps paste after camera denial and binds the desktop to its ticket", async () => {
+it("shares only the public key and connects without a desktop ticket", async () => {
   const user = userEvent.setup();
   const copy = vi.spyOn(navigator.clipboard, "writeText");
-  const { onConnected } = mount(false);
+  const { onConnected } = mount();
   await populate();
-  expect(button("Verify Host Key")).toBeDisabled();
-  vi.mocked(scanPairingCode).mockRejectedValueOnce(new CameraDenied());
-  fireEvent.click(button("Scan QR Code"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("camera");
-  const ticket = "openidea-pair:test";
-  fill("Pairing code", ticket);
+  expect(screen.queryByLabelText("Pairing code")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Scan QR Code" })).toBeNull();
   await user.click(button("Share Public Key"));
   await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith(publicKey));
-  invoke.mockResolvedValueOnce({ fingerprint, desktop: "Desktop" });
   await user.click(button("Verify Host Key"));
-  expect(await screen.findByText(/shown on Desktop/)).toBeVisible();
-  await user.click(button("Trust and Join"));
+  expect(await screen.findByText(/shown on the server/)).toBeVisible();
+  await user.click(button("Trust and Connect"));
   await waitFor(() => expect(onConnected).toHaveBeenCalledExactlyOnceWith(session));
   expect(invoke).toHaveBeenLastCalledWith("phone_ssh_pair", {
-    request: { address, key: "phone", fingerprint, server: false, ticket, start: false },
+    request: { address, key: "phone", fingerprint, start: false },
   });
 });
 

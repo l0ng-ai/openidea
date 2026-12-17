@@ -14,6 +14,11 @@ export interface PhoneHost {
   rttMs?: number;
 }
 
+/** Only the desktop app owns the remote project router. SSH always reaches a standalone server. */
+export function isPairedDesktop(peer: Pick<PhoneHost, "host" | "transport">) {
+  return !peer.host && peer.transport === "iroh";
+}
+
 /** A location belongs to a specific first hop, even for a desktop's remote projects. */
 export interface Workspace extends RecentProject {
   key: string;

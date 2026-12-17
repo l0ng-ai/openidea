@@ -2,9 +2,9 @@ import { useState } from "react";
 import { tx, useTx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
 import { Button, IconButton, SearchField, T } from "@/ui";
-import { PageBar, TransportTag } from "./connections";
-import { projectLabels, ProjectRow } from "./WorkspaceViews";
-import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
+import { PageBar } from "./connections";
+import { projectLabels, ProjectRow, Transport } from "./WorkspaceViews";
+import { isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 import type { PhoneSession } from "./route";
 import styles from "./PhoneGate.module.css";
 
@@ -46,7 +46,7 @@ export function HostProjects({
   const names = projectLabels(projects);
   const rows = projects.filter((w) => names.matches(w, query));
   const folders = !via && session.commands.includes("host_list_dir");
-  const allow = session.commands.includes("mobile_host_allow");
+  const allow = isPairedDesktop(session) && session.commands.includes("mobile_host_allow");
   const transport = host.transport === "ssh" ? "SSH" : "P2P";
   const path = host.relayed === undefined ? transport : host.relayed ? t("P2P (Relay)") : t("P2P (Direct)");
   const detail = via ? t`${via} via ${host.name}` : `${host.name} · ${path}`;
@@ -126,7 +126,7 @@ export function HostProjects({
           )}
         </div>
         <div className={styles.hostFooter}>
-          <TransportTag transport={host.transport} />
+          <Transport kind={host.transport} />
           {host.rttMs != null && !offline && (
             <span className={styles.latency}>{t`RTT ${host.rttMs === 0 ? "<1" : host.rttMs} ms`}</span>
           )}

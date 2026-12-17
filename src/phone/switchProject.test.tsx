@@ -15,6 +15,7 @@ import {
   routeEntry,
   saveCatalog,
   visibleProjects,
+  withHosts,
 } from "./catalog";
 import { lastPhoneProject } from "./project";
 import { invokeOn, phoneConnect, phoneStatus, reopenOnPhone, type PhoneSession } from "./route";
@@ -214,4 +215,27 @@ it("groups only verified alternate routes, including after reopening a folder an
   const moved = rememberOpen(saved, routeEntry(saved, via, "different"));
   expect(visibleProjects(moved)).toHaveLength(2);
   expect(visibleProjects(moved).find((w) => w.hostId === orbit.id)?.key).toBe(direct.key);
+});
+
+it("drops retired desktop SSH routes and never resumes a relay from a direct server", () => {
+  const retired = { ...studio, id: "ssh:old", transport: "ssh" as const };
+  const direct = { ...orbit, id: "ssh:server", transport: "ssh" as const };
+  const remote = `ssh://build${path}`;
+  const cached = [
+    projectAt(retired, path),
+    projectAt(retired, remote),
+    projectAt(direct, remote),
+    projectAt(orbit, `iroh://build${path}`),
+    projectAt(studio, remote),
+    projectAt(direct, path),
+  ];
+  const catalog = withHosts(
+    { ...emptyCatalog(), entries: cached },
+    { desktops: [retired, studio], hosts: [orbit, direct], connected: false },
+  );
+  expect(catalog.hosts.map((h) => h.id)).toEqual([studio.id, orbit.id, direct.id]);
+  expect(catalog.entries.map((entry) => [entry.hostId, entry.path])).toEqual([
+    [studio.id, remote],
+    [direct.id, path],
+  ]);
 });

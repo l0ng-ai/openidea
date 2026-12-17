@@ -1,5 +1,4 @@
-//! Pairing phones with the desktop over iroh, or via an explicitly authorized SSH tunnel
-//! to a running desktop's private socket ([`ssh`]).
+//! Pairing phones with a desktop or standalone server over iroh.
 //!
 //! The desktop runs an iroh [`Endpoint`] under a persistent key, so its endpoint id
 //! stays the same across restarts. Pairing shows a [`Ticket`] (a QR code): the
@@ -80,9 +79,6 @@ pub struct Ticket {
     pub desktop: String,
     pub addr: EndpointAddr,
     pub code: String,
-    /// Only running Unix desktops advertise a private SSH stream-local socket.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssh_socket: Option<String>,
 }
 
 impl Ticket {
@@ -451,9 +447,6 @@ struct Shared {
     paired: Mutex<HashMap<u64, (Instant, Device)>>,
     /// Connected phones by device id.
     online: Mutex<HashMap<String, Connection>>,
-    /// SSH routes have independent window scopes. Testing another route must not take over a live one.
-    #[cfg(unix)]
-    ssh: Mutex<HashMap<String, Vec<Arc<std::os::unix::net::UnixStream>>>>,
     handler: SessionHandler,
     on_change: Arc<dyn Fn() + Send + Sync>,
 }
@@ -470,13 +463,6 @@ impl Shared {
         })?;
         Some(pending.swap_remove(index).id)
     }
-
-    fn record_pairing(&self, request: u64, device: &Device) {
-        // Each dialog polls independently, including after another phone has paired.
-        let mut paired = self.paired.lock();
-        paired.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
-        paired.insert(request, (Instant::now(), device.clone()));
-    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -491,7 +477,6 @@ fn now_secs() -> u64 {
 pub struct Listener {
     endpoint: Endpoint,
     shared: Arc<Shared>,
-    ssh_socket: Option<String>,
 }
 
 impl Listener {
@@ -511,8 +496,6 @@ impl Listener {
             pending: Mutex::default(),
             paired: Mutex::default(),
             online: Mutex::new(HashMap::new()),
-            #[cfg(unix)]
-            ssh: Mutex::default(),
             handler,
             on_change,
         });
@@ -529,7 +512,7 @@ impl Listener {
                 });
             }
         });
-        Self { endpoint, shared, ssh_socket: None }
+        Self { endpoint, shared }
     }
 
     /// A ticket valid for `ttl`, reusing the current one until it expires.
@@ -580,7 +563,6 @@ impl Listener {
             desktop: self.shared.desktop.clone(),
             addr: self.endpoint.addr(),
             code: URL_SAFE_NO_PAD.encode(code),
-            ssh_socket: self.ssh_socket.clone(),
         };
         (ticket, expires.saturating_duration_since(Instant::now()), id)
     }
@@ -593,16 +575,12 @@ impl Listener {
     /// The paired devices, each with whether it is connected now.
     pub fn devices(&self) -> Vec<(Device, bool)> {
         let online = self.shared.online.lock();
-        #[cfg(unix)]
-        let ssh = self.shared.ssh.lock();
         self.shared
             .store
             .list()
             .into_iter()
             .map(|d| {
                 let connected = online.contains_key(&d.id);
-                #[cfg(unix)]
-                let connected = connected || ssh.contains_key(&d.id);
                 (d, connected)
             })
             .collect()
@@ -624,18 +602,7 @@ impl Listener {
 
     /// Forgets a device and drops its connection.
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
-        #[cfg(unix)]
-        let mut ssh = self.shared.ssh.lock();
         let removed = self.shared.store.remove(id);
-        #[cfg(unix)]
-        {
-            if let Some(streams) = ssh.remove(id) {
-                for stream in streams {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                }
-            }
-            drop(ssh);
-        }
         if let Some(connection) = self.shared.online.lock().remove(id) {
             connection.close(0u32.into(), b"unpaired");
         }
@@ -656,10 +623,6 @@ impl Listener {
 
     pub async fn close(&self) {
         self.endpoint.close().await;
-        #[cfg(unix)]
-        for stream in self.shared.ssh.lock().drain().flat_map(|(_, streams)| streams) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }
     }
 }
 
@@ -698,7 +661,10 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
         return;
     }
     if let Some(request) = receipt {
-        shared.record_pairing(request, &device);
+        // Each dialog polls independently, including after another phone has paired.
+        let mut paired = shared.paired.lock();
+        paired.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+        paired.insert(request, (Instant::now(), device.clone()));
     }
     // One connection per device: a reconnect replaces the one it left behind.
     if let Some(old) = shared.online.lock().insert(id.clone(), connection.clone()) {

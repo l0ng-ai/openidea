@@ -1,4 +1,4 @@
-//! Phones paired with this desktop over iroh or SSH (`ide_pair`).
+//! Phones paired with this desktop over iroh (`ide_pair`).
 //!
 //! A connected phone is a remote development client of this desktop's backend: its
 //! windows (`mobile-<device>-…`) open projects on the shared [`ide_host::Host`], their
@@ -29,7 +29,7 @@ use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{self, BoxFuture, Call, Dispatcher};
 use ide_jsonrpc::Peer;
 use ide_language::LanguageInfo;
-use ide_pair::{Device, DeviceStore, Listener, SessionHandler, scope_for, scope_of};
+use ide_pair::{DeviceStore, Listener, Session, SessionHandler, scope_for, scope_of};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
@@ -121,31 +121,13 @@ impl Mobile {
                     .map_err(|e| IdeError::internal(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let serving = app.clone();
-                let handler: SessionHandler = Arc::new(move |session| {
-                    let scope = scope_for(&session.device.id);
-                    Box::pin(serve(serving.clone(), session.device, scope, session.recv, session.send))
-                });
+                let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
                 let notifying = app.clone();
                 let on_change = Arc::new(move || {
                     notifying.state::<AppState>().sink.emit(IdeEvent::MobileDevicesChanged);
                 });
                 tracing::info!(id = %endpoint.id(), "accepting paired phones");
-                let listener = Listener::start(endpoint, store, desktop_name(), handler, on_change);
-                #[cfg(unix)]
-                let listener = {
-                    let mut listener = listener;
-                    let serving = app.clone();
-                    if let Some(dir) = self.key_file.parent()
-                        && let Err(e) = listener.listen_ssh(dir, move |device, scope, stream| {
-                            let (reader, writer) = stream.into_split();
-                            serve(serving.clone(), device, scope, reader, writer)
-                        })
-                    {
-                        tracing::warn!("mobile SSH unavailable: {e}");
-                    }
-                    listener
-                };
-                Ok(listener)
+                Ok(Listener::start(endpoint, store, desktop_name(), handler, on_change))
             })
             .await
     }
@@ -169,17 +151,12 @@ fn desktop_name() -> String {
 }
 
 /// Serves one connected phone until it disconnects, then detaches its live views.
-async fn serve(
-    app: AppHandle,
-    device: Device,
-    scope: String,
-    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
-    writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
-) {
+async fn serve(app: AppHandle, session: Session) {
     let state = app.state::<AppState>();
+    let scope = scope_for(&session.device.id);
     let peer = Arc::new(OnceLock::new());
     state.mobile.peers.lock().insert(scope.clone(), peer.clone());
-    state.mobile.devices.lock().insert(scope.clone(), (device.id, device.name.clone()));
+    state.mobile.devices.lock().insert(scope.clone(), (session.device.id.clone(), session.device.name.clone()));
     let mut dispatcher = Dispatcher::standard();
     let allowing = app.clone();
     dispatcher.add(HOST_ALLOW_COMMAND, TrustClass::Always, move |c| {
@@ -255,9 +232,10 @@ async fn serve(
     let routing = app.clone();
     let routed: Arc<HashSet<&'static str>> = Arc::new(crate::commands::routed().into_iter().collect());
     dispatcher.intercept(Arc::new(move |call, cmd| route(&routing, &routed, call, cmd)));
-    tracing::info!(device = %device.name, "phone connected");
-    rpc::serve_scoped(state.host.clone(), dispatcher, peer.clone(), reader, writer, Some(scope.clone())).await;
-    tracing::info!(device = %device.name, "phone disconnected");
+    tracing::info!(device = %session.device.name, "phone connected");
+    rpc::serve_scoped(state.host.clone(), dispatcher, peer.clone(), session.recv, session.send, Some(scope.clone()))
+        .await;
+    tracing::info!(device = %session.device.name, "phone disconnected");
     {
         let mut peers = state.mobile.peers.lock();
         if peers.get(&scope).is_none_or(|p| !Arc::ptr_eq(p, &peer)) {

@@ -1,6 +1,13 @@
 import { useProject } from "@/platform/project";
 import { lastPhoneProject } from "./project";
-import { phoneConnect, phoneDisconnect, reopenOnPhone, routeToDesktop, type PhoneSession } from "./route";
+import {
+  phoneConnect,
+  phoneDisconnect,
+  reopenOnPhone,
+  routeToDesktop,
+  serverStopped,
+  type PhoneSession,
+} from "./route";
 import { phoneParticipants, usePhoneRecovery } from "./session";
 
 /** Own one outage. A new route may serve ordinary commands only once its project matches. */
@@ -46,16 +53,16 @@ export function recoverPhone(
     stop();
     leave();
   }
-  function show(phase: "silent" | "connecting" | "slow" | "failed") {
-    usePhoneRecovery.setState({ current: { phase, leave: switchProject, retry: start } });
+  function show(phase: "silent" | "connecting" | "slow" | "failed" | "stopped") {
+    usePhoneRecovery.setState({ current: { phase, leave: switchProject, retry: () => start(phase === "stopped") } });
   }
-  function fail() {
+  function fail(phase: "failed" | "stopped" = "failed") {
     failed = true;
     clearTimers();
     pause();
-    show("failed");
+    show(phase);
   }
-  function start() {
+  function start(startServer = false) {
     if (stopped || attempt) return;
     takenOver = false;
     show(failed ? "connecting" : "silent");
@@ -67,10 +74,17 @@ export function recoverPhone(
       window.setTimeout(() => show("slow"), 15000),
       window.setTimeout(fail, 30000),
     ];
-    void tryConnect();
+    void tryConnect(startServer);
   }
   function wake() {
-    if (takenOver || document.hidden || !navigator.onLine || stopped) return;
+    if (
+      takenOver ||
+      document.hidden ||
+      !navigator.onLine ||
+      stopped ||
+      usePhoneRecovery.getState().current?.phase === "stopped"
+    )
+      return;
     if (failed) start();
     else void tryConnect();
   }
@@ -79,16 +93,17 @@ export function recoverPhone(
     timer = window.setTimeout(tryConnect, delay);
     delay = Math.min(5000, delay * 2);
   }
-  async function tryConnect() {
+  async function tryConnect(startServer = false) {
     if (attempt || failed || stopped || document.hidden || !navigator.onLine) return;
     window.clearTimeout(timer);
     attempt = new AbortController();
     const { signal } = attempt;
     try {
-      const session = { ...(await phoneConnect(previous.id)), view: previous.view };
+      const session = { ...(await phoneConnect(previous.id, startServer)), view: previous.view };
       if (signal.aborted) return;
       reconnecting = session;
-      if (session.id !== previous.id || session.host !== previous.host) return fail();
+      if (session.id !== previous.id || session.host !== previous.host || session.transport !== previous.transport)
+        return fail();
       const info = await reopenOnPhone(session, path);
       if (signal.aborted) return;
       if (info.root !== project.root || info.trusted !== project.trusted || path !== lastPhoneProject()) return fail();
@@ -98,8 +113,9 @@ export function recoverPhone(
       attempt = undefined;
       stop();
       restored(session);
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      if (previous.host && previous.transport === "ssh" && serverStopped(error)) return fail("stopped");
       pause();
       schedule();
     }

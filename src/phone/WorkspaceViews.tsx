@@ -121,11 +121,11 @@ function connection(host: PhoneHost, online: boolean, showLatency = false) {
   return [route, tx`${ms} ms`].join(" · ");
 }
 
-function transportOf(w: Workspace) {
+export function transportOf(w: Workspace) {
   return parseRemoteLocation(w.path)?.target.kind ?? w.transport;
 }
 
-function transportName(kind: RemoteTarget["kind"]) {
+export function transportName(kind: RemoteTarget["kind"]) {
   if (kind === "devContainer") return tx("Dev Container");
   return kind === "iroh" ? "P2P" : kind.toUpperCase();
 }
@@ -179,7 +179,7 @@ function directCandidate(w: Workspace) {
   return !!w.via && (kind === "ssh" || kind === "iroh");
 }
 
-function Transport({ kind }: { kind: RemoteTarget["kind"] }) {
+export function Transport({ kind }: { kind: RemoteTarget["kind"] }) {
   return <RemoteKindTag kind={kind} label={transportName(kind)} />;
 }
 

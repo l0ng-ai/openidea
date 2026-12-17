@@ -8,6 +8,7 @@
 //!   — and its index, language servers, terminals, runs and agent sessions — keeps running.
 //!   Earlier versions ran a daemon per project: one still serving `<project_path>` is retired
 //!   first, as another build's daemon is.
+//! * `--mobile-stdio` attaches to the same socket as a phone, without negotiating a build change.
 //! * `openidea-server --daemon <socket_path> <build>` is the process `--attach` starts.
 
 use crate::Host;
@@ -42,6 +43,9 @@ pub type BuildId = [u8; 16];
 const ATTACHED: u8 = b'A';
 const RETIRING: u8 = b'R';
 const BUSY: u8 = b'B';
+// Build IDs are 16 ASCII hex digits. An older daemon waits for the remaining bytes and
+// times out without ever seeing a mismatched build that could make it retire.
+const PHONE_ATTACH: u8 = b'M';
 
 pub struct DaemonPaths {
     pub key: String,
@@ -167,15 +171,15 @@ pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, S
     connect_or_spawn(&exe, &paths, &build_str, replace)
 }
 
-/// A phone must never negotiate an upgrade (even an idle daemon of an older build would
-/// retire). Use a separate, phone-only socket and never send a build ID to the main socket.
+/// A phone can start a stopped daemon with consent, but cannot replace an existing one.
 pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<UnixStream>, String> {
     let paths = host_paths(base).map_err(|e| e.to_string())?;
     let _lock = lock(&paths)?;
     let mobile = || {
-        let Some(mut stream) = connect_socket(&paths.socket.with_extension("m"))? else { return Ok(None) };
+        let Some(mut stream) = connect_socket(&paths.socket)? else { return Ok(None) };
         let mut version = [0; 4];
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+        stream.write_all(&[PHONE_ATTACH]).map_err(|e| e.to_string())?;
         stream.read_exact(&mut version).map_err(|e| e.to_string())?;
         if u32::from_be_bytes(version) != rpc::PROTOCOL_VERSION {
             return Err("incompatible mobile backend".to_owned());
@@ -185,9 +189,6 @@ pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<UnixStream
     };
     if let Some(stream) = mobile()? {
         return Ok(Some(stream));
-    }
-    if connect_socket(&paths.socket)?.is_some() {
-        return Err("the running backend does not support mobile SSH".to_owned());
     }
     if !start {
         return Ok(None);
@@ -551,16 +552,6 @@ pub async fn serve(
         }
     };
 
-    // Owning the primary socket excludes another daemon. A crash can leave its sibling behind.
-    let mobile_path = socket_path.with_extension("m");
-    let bind_mobile = || -> io::Result<_> {
-        remove_stale_socket(&mobile_path)?;
-        let listener = tokio::net::UnixListener::bind(&mobile_path)?;
-        std::fs::set_permissions(&mobile_path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(listener)
-    };
-    let mut mobile = bind_mobile().map_err(|e| tracing::warn!("mobile SSH unavailable: {e}")).ok();
-
     enum Hello {
         Desktop(BuildId),
         Phone(String),
@@ -591,27 +582,17 @@ pub async fn serve(
                 handshakes.spawn(async move {
                     let ready = async {
                         let mut requested_build = [0; 16];
-                        stream.read_exact(&mut requested_build).await.ok()?;
+                        requested_build[0] = stream.read_u8().await.ok()?;
+                        if requested_build[0] == PHONE_ATTACH {
+                            let nonce = *uuid::Uuid::new_v4().as_bytes();
+                            stream.write_u32(rpc::PROTOCOL_VERSION).await.ok()?;
+                            stream.write_u8(ide_pair::ssh::READY).await.ok()?;
+                            stream.write_all(&nonce).await.ok()?;
+                            return Some((stream, Hello::Phone(ide_pair::ssh::scope(nonce))));
+                        }
+                        stream.read_exact(&mut requested_build[1..]).await.ok()?;
                         stream.writable().await.ok()?;
                         Some((stream, Hello::Desktop(requested_build)))
-                    };
-                    tokio::time::timeout(HANDSHAKE_TIMEOUT, ready).await.ok().flatten()
-                });
-            }
-            accepted = async { mobile.as_ref()?.accept().await.ok() }, if mobile.is_some() => {
-                let Some((mut stream, _)) = accepted else {
-                    tracing::warn!("mobile SSH socket stopped accepting connections");
-                    mobile = None;
-                    let _ = std::fs::remove_file(&mobile_path);
-                    continue;
-                };
-                handshakes.spawn(async move {
-                    let nonce = *uuid::Uuid::new_v4().as_bytes();
-                    let ready = async {
-                        stream.write_u32(rpc::PROTOCOL_VERSION).await.ok()?;
-                        stream.write_u8(ide_pair::ssh::READY).await.ok()?;
-                        stream.write_all(&nonce).await.ok()?;
-                        Some((stream, Hello::Phone(ide_pair::ssh::scope(nonce))))
                     };
                     tokio::time::timeout(HANDSHAKE_TIMEOUT, ready).await.ok().flatten()
                 });
@@ -673,9 +654,6 @@ pub async fn serve(
         let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, peer.flush()).await;
     }
     cleanup.await;
-    if mobile.is_some() {
-        let _ = std::fs::remove_file(mobile_path);
-    }
     if let Err(e) = std::fs::remove_file(socket_path) {
         tracing::warn!("cannot remove remote backend socket {}: {e}", socket_path.display());
     }

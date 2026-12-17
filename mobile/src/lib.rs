@@ -1,4 +1,4 @@
-//! OpenIDEA on a phone: the workbench UI as a client of a paired desktop's backend.
+//! OpenIDEA on a phone: join a desktop over iroh or a server directly over iroh or SSH.
 //!
 //! The phone runs no language servers, terminals or agents itself. Each explicitly opened
 //! workspace gets a separate window on its backend. Opening a new one must not replace the
@@ -79,7 +79,7 @@ struct PhoneStatus {
     connected: bool,
 }
 
-/// A connection to the desktop, as the frontend sees it.
+/// A connection to a desktop or server, as the frontend sees it.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PhoneSession {
@@ -437,7 +437,7 @@ async fn dial(
 
 enum Destination<'a> {
     Iroh(&'a PairedDesktop, Option<&'a str>, bool),
-    Ssh(&'a ssh::Profile, bool, Option<&'a str>),
+    Ssh(&'a ssh::Profile, bool),
 }
 
 impl Destination<'_> {
@@ -459,16 +459,6 @@ async fn connect(app: &AppHandle, phone: &Phone, destination: Destination<'_>) -
             result.map_err(|_| failure("unavailable", "connection timed out"))?
         }
     }
-}
-
-async fn connect_ssh(
-    app: &AppHandle,
-    phone: &Phone,
-    profile: &ssh::Profile,
-    start: bool,
-    ticket: Option<&str>,
-) -> Reply<PhoneSession> {
-    connect(app, phone, Destination::Ssh(profile, start, ticket)).await
 }
 
 /// Until the handshake is complete a cancelled attempt owns its transport, not the pool.
@@ -516,16 +506,10 @@ async fn establish(
             let name = if host { saved.name.clone() } else { welcome.desktop };
             (Peer::connect(recv, send, handler(&scope)), Link::Iroh(link), scope, name, host, Some(addr))
         }
-        Destination::Ssh(profile, start, ticket) => {
-            let ssh::Opened { reader, writer, scope, link } = ssh::open(app, profile, start, ticket).await?;
-            (
-                Peer::connect(reader, writer, handler(&scope)),
-                Link::Ssh(link),
-                scope,
-                profile.name(),
-                profile.server(),
-                None,
-            )
+        Destination::Ssh(profile, start) => {
+            let ssh::Opened { stream, scope, link } = ssh::open(app, profile, start).await?;
+            let (reader, writer) = tokio::io::split(stream);
+            (Peer::connect(reader, writer, handler(&scope)), Link::Ssh(link), scope, profile.name(), true, None)
         }
     };
     let mut opening = Opening { peer: peer.clone(), link: Some(link) };
@@ -547,7 +531,8 @@ async fn establish(
     }
     // The ticket's display name is not an authority. A standalone daemon advertises its
     // own instance id; an interactive desktop implements the mobile host grant instead.
-    let host = server || supports("host_instance") && !supports("mobile_host_allow");
+    let daemon = supports("host_instance") && !supports("mobile_host_allow");
+    let host = server || daemon;
     let transport = if let Some(addr) = addr {
         if host {
             name = phone.remember_paired_host(PairedDesktop { name, addr })?;
@@ -556,8 +541,8 @@ async fn establish(
         }
         Transport::Iroh
     } else {
-        if server == supports("mobile_host_allow") {
-            return Err(failure("permissionDenied", "the SSH destination is not the selected OpenIDEA session type"));
+        if !daemon {
+            return Err(ssh::backend());
         }
         Transport::Ssh
     };
@@ -612,11 +597,9 @@ fn phone_status(app: AppHandle, phone: State<'_, Phone>) -> Reply<PhoneStatus> {
     };
     let paired = |d: PairedDesktop| entry(d.id(), d.name, Transport::Iroh);
     let mut hosts: Vec<_> = phone.hosts().into_iter().map(paired).collect();
-    let mut desktops: Vec<_> =
-        phone.desktops().into_iter().map(paired).filter(|d| !hosts.iter().any(|h| h.id == d.id)).collect();
+    let desktops = phone.desktops().into_iter().map(paired).filter(|d| !hosts.iter().any(|h| h.id == d.id)).collect();
     for profile in ssh::profiles(&app)? {
-        let list = if profile.server() { &mut hosts } else { &mut desktops };
-        list.push(entry(profile.id(), profile.name(), Transport::Ssh));
+        hosts.push(entry(profile.id(), profile.name(), Transport::Ssh));
     }
     Ok(PhoneStatus { desktops, hosts, connected: !routes.is_empty() })
 }
@@ -655,7 +638,12 @@ async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String) -> Re
 
 /// Connects to a saved route by id, never by a desktop's SSH configuration name.
 #[tauri::command]
-async fn phone_connect(app: AppHandle, phone: State<'_, Phone>, desktop: String) -> Reply<PhoneSession> {
+async fn phone_connect(
+    app: AppHandle,
+    phone: State<'_, Phone>,
+    desktop: String,
+    start: Option<bool>,
+) -> Reply<PhoneSession> {
     if let Some(session) = phone.connected(&desktop) {
         return Ok(session);
     }
@@ -669,7 +657,7 @@ async fn phone_connect(app: AppHandle, phone: State<'_, Phone>, desktop: String)
         .into_iter()
         .find(|p| p.id() == desktop)
         .ok_or_else(|| failure("notFound", "this device is not saved on this phone"))?;
-    connect_ssh(&app, &phone, &profile, false, None).await
+    connect(&app, &phone, Destination::Ssh(&profile, start == Some(true))).await
 }
 
 /// Saves a host the desktop let this phone reach directly (`mobile_host_allow`'s answer).

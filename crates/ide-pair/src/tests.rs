@@ -89,13 +89,8 @@ async fn echo(send: &mut SendStream, recv: &mut RecvStream) -> Vec<u8> {
 #[test]
 fn a_ticket_round_trips_through_its_text() {
     let key = SecretKey::generate();
-    let ticket = Ticket {
-        v: 1,
-        desktop: "Workstation".into(),
-        addr: EndpointAddr::new(key.public()),
-        code: "abc".into(),
-        ssh_socket: None,
-    };
+    let ticket =
+        Ticket { v: 1, desktop: "Workstation".into(), addr: EndpointAddr::new(key.public()), code: "abc".into() };
     let text = ticket.encode();
     assert!(text.starts_with(TICKET_PREFIX));
     assert_eq!(Ticket::decode(&text).unwrap(), ticket);
@@ -103,74 +98,16 @@ fn a_ticket_round_trips_through_its_text() {
     assert!(matches!(Ticket::decode("openidea-pair:!!"), Err(PairError::Ticket)));
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn ssh_joins_only_the_issuing_desktop_with_a_mobile_proof_and_obeys_revocation() {
-    use tokio::net::UnixStream;
-
-    // Keep the absolute path below macOS's Unix socket limit.
-    let dir = tempfile::tempdir_in("../..").unwrap();
-    let mobile = dir.path().canonicalize().unwrap().join("mobile");
-    std::fs::create_dir(&mobile).unwrap();
-    let mut listener = Listener::start(
-        bind_local(true).await,
-        DeviceStore::load(dir.path().join("devices.json")),
-        "Desktop".into(),
-        Arc::new(|_| Box::pin(async {})),
-        Arc::new(|| {}),
-    );
-    listener
-        .listen_ssh(&mobile, |device, scope, mut stream| async move {
-            assert_eq!(device.role, PeerRole::Mobile);
-            stream.write_all(scope.as_bytes()).await.unwrap();
-            while let Ok(byte) = stream.read_u8().await {
-                if stream.write_u8(byte).await.is_err() {
-                    break;
-                }
-            }
-        })
-        .unwrap();
-    let (ticket, _, request) = listener.tracked_ticket(Duration::from_secs(60)).await;
-    let ticket = Ticket::decode(&ticket.encode()).unwrap();
-    let path = ticket.ssh_socket.as_ref().unwrap();
-    let id = ticket.addr.id;
-    assert!(ssh::is_desktop_socket(id, path));
-    assert!(!ssh::is_desktop_socket(id, "/other.sock"));
-    let phone = SecretKey::generate();
-    let other = SecretKey::generate();
-    let connect = async |key: &SecretKey, desktop, code: Option<&str>| {
-        let mut stream = UnixStream::connect(path).await.unwrap();
-        let scope = ssh::join(&mut stream, desktop, key, "Phone", code).await?;
-        let mut received = vec![0; scope.len()];
-        stream.read_exact(&mut received).await?;
-        assert_eq!(received, scope.as_bytes());
-        assert_eq!(scope_of(&scope), Some(scope.as_str()));
-        assert_ne!(scope, scope_for(&key.public().to_string()));
-        Ok::<_, PairError>(stream)
-    };
-    assert!(connect(&phone, id, None).await.is_err());
-    assert!(connect(&phone, other.public(), Some(&ticket.code)).await.is_err());
-    assert!(listener.devices().is_empty());
-    let mut first = connect(&phone, id, Some(&ticket.code)).await.unwrap();
-    assert_eq!(listener.paired_device(request).unwrap().id, phone.public().to_string());
-    assert!(listener.devices()[0].1);
-    assert!(connect(&other, id, Some(&ticket.code)).await.is_err());
-    assert!(connect(&other, id, None).await.is_err());
-    listener
-        .allow(Device { id: other.public().to_string(), name: "Other".into(), paired_at: 0, role: PeerRole::Desktop })
-        .unwrap();
-    assert!(connect(&other, id, None).await.is_err());
-    let mut next = connect(&phone, id, None).await.unwrap();
-    first.write_u8(42).await.unwrap();
-    assert_eq!(first.read_u8().await.unwrap(), 42, "checking another route did not take over the first");
-    let closed = async |stream: &mut UnixStream| {
-        assert!(tokio::time::timeout(Duration::from_secs(2), stream.read_u8()).await.unwrap().is_err());
-    };
-    listener.remove(&phone.public().to_string()).unwrap();
-    closed(&mut first).await;
-    closed(&mut next).await;
-    assert!(connect(&phone, id, None).await.is_err());
-    listener.close().await;
+#[test]
+fn older_pairing_codes_keep_the_iroh_endpoint_but_not_the_desktop_socket() {
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let old = serde_json::json!({
+        "v": 1, "desktop": "Workstation", "addr": addr, "code": "abc", "ssh_socket": "/old/mobile.sock",
+    });
+    let code = format!("{TICKET_PREFIX}{}", URL_SAFE_NO_PAD.encode(old.to_string()));
+    let ticket = Ticket::decode(&code).unwrap();
+    assert_eq!(ticket.addr, addr);
+    assert!(serde_json::to_value(ticket).unwrap().get("ssh_socket").is_none());
 }
 
 #[test]

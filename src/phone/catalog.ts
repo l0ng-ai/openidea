@@ -5,7 +5,7 @@ import { parseRemoteLocation, targetName } from "@/platform/remote";
 import type { OpenProject, ProjectInfo, RecentProject } from "@/platform/ipc";
 import type { MobilePage } from "@/workbench/mobile/store";
 import { invokeOn, type PhoneSession, type PhoneStatus } from "./route";
-import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
+import { isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 
 const storageKey = "openidea.phone.workspaces.v1";
 
@@ -86,7 +86,8 @@ export function saveCatalog({ entries, names }: Catalog) {
 }
 
 export function withHosts(catalog: Catalog, status: PhoneStatus): Catalog {
-  const hosts = [status.desktops, status.hosts].flatMap((list, index) =>
+  const desktops = status.desktops.filter((entry) => entry.transport === "iroh");
+  const hosts = [desktops, status.hosts].flatMap((list, index) =>
     list.map((entry) => {
       const known = catalog.hosts.find((h) => h.id === entry.id);
       const synced = known?.synced ?? catalog.entries.find((e) => e.hostId === entry.id)?.synced;
@@ -105,15 +106,14 @@ export function withHosts(catalog: Catalog, status: PhoneStatus): Catalog {
   );
   const entries = catalog.entries.flatMap((entry) => {
     const host = hosts.find((h) => h.id === entry.hostId);
-    return host
-      ? [
-          {
-            ...entry,
-            ...(entry.via ? { via: host.name } : { hostName: host.name }),
-            open: !!host.connected && entry.open,
-          },
-        ]
-      : [];
+    if (!host || (!isPairedDesktop(host) && (entry.via || parseRemoteLocation(entry.path)))) return [];
+    return [
+      {
+        ...entry,
+        ...(entry.via ? { via: host.name } : { hostName: host.name }),
+        open: !!host.connected && entry.open,
+      },
+    ];
   });
   return { ...catalog, hosts, entries };
 }
@@ -157,7 +157,12 @@ export function projectAt(host: PhoneHost, path: string, project?: RecentProject
     path,
     displayPath,
     name: project?.name || basename(path) || path,
-    hostName: remote ? displayName(label?.trim() || id || "", path) : host.name,
+    hostName:
+      target?.kind === "devContainer"
+        ? basename(target.folder)
+        : remote
+          ? displayName(label?.trim() || id || "", path)
+          : host.name,
     via: remote ? host.name : undefined,
     transport: target?.kind === "ssh" || target?.kind === "iroh" ? target.kind : host.transport,
     pinned: false,
@@ -170,12 +175,17 @@ export function projectAt(host: PhoneHost, path: string, project?: RecentProject
 }
 
 export async function listProjects(host: PhoneHost, session: PhoneSession) {
+  const desktop = isPairedDesktop(session);
   const [recent, windows, names] = await Promise.all([
     invokeOn<RecentProject[]>(session, "recent_projects"),
-    session.commands.includes("window_open_projects") ? invokeOn<OpenProject[]>(session, "window_open_projects") : [],
-    session.commands.includes("mobile_host_names") ? invokeOn<HostNames>(session, "mobile_host_names") : undefined,
+    desktop && session.commands.includes("window_open_projects")
+      ? invokeOn<OpenProject[]>(session, "window_open_projects")
+      : [],
+    desktop && session.commands.includes("mobile_host_names")
+      ? invokeOn<HostNames>(session, "mobile_host_names")
+      : undefined,
   ]);
-  const groups = groupProjects(recent, windows);
+  const groups = groupProjects(desktop ? recent : recent.filter((p) => !parseRemoteLocation(p.path)), windows);
   const source = { ...host, home: session.home };
   return [...groups.open, ...groups.recent].map((p, i) => ({
     ...projectAt(source, p.path, p, names),

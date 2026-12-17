@@ -7,15 +7,19 @@ OpenIDEA Mobile is a client for your machines. Files, terminals and agents run t
 
 ## Choose where the work runs
 
-In **Add Connection**, choose the destination before the connection method.
+In **Add Connection**, choose where your project runs. Only **Remote Server** offers SSH.
 
-| Destination           | When to use it                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Join a Desktop**    | Continue in a running OpenIDEA session. Keep the desktop app open.                                                                   |
-| **Remote Server**     | Go straight to `openidea-server` on a VM or devbox. No desktop is needed.                                                            |
-| **Through a Desktop** | Choose a paired computer, one of its SSH or P2P remotes, then **Show Projects**. The computer must stay online. Its keys stay there. |
+| Destination           | Connection               | When to use it                                                                    |
+| --------------------- | ------------------------ | --------------------------------------------------------------------------------- |
+| **Join a Desktop**    | P2P                      | Share the running desktop's local projects, unsaved edits, terminals and agents.  |
+| **Remote Server**     | P2P                      | Connect to a running `openidea-server` without a desktop or an SSH key.           |
+| **Remote Server**     | SSH                      | Connect directly to the same server, even if you need to start it after a reboot. |
+| **Through a Desktop** | P2P to desktop, then SSH | Use the computer's SSH connection without copying its keys.                       |
+| **Through a Desktop** | P2P to desktop, then P2P | Share a project on the computer's P2P remote.                                     |
 
-For the third option, first open the remote project on the computer. To connect independently later, choose **Connect without** that computer in the project's actions. This asks the desktop to authorize the phone for a separate P2P connection to the server. It doesn't copy SSH credentials.
+For **Through a Desktop**, open the project on the computer first and keep OpenIDEA running. Choose the P2P-paired computer, choose a remote and tap **Show Projects**. This also works for the computer's WSL and Dev Container projects, which require the desktop.
+
+For an SSH or P2P remote, choose **Connect without** that computer in the project's actions to request a separate direct P2P connection. Once authorized, the desktop can be off. No SSH credentials are copied.
 
 ## Pair over P2P (iroh)
 
@@ -28,9 +32,11 @@ Scan the QR code or paste the one-time code into **Pairing code**. Review the de
 
 ## Connect over SSH
 
-1. Choose **SSH**, enter the host, port and user, and choose a phone key. Use **Share Public Key** to authorize its public key for the intended SSH account. The private key stays on the device, in iOS Keychain or Android Keystore. Scanning an OpenIDEA code doesn't authorize an SSH login.
-2. For a **desktop**, also scan or paste the running app's pairing code. This requires a compatible macOS or Linux desktop and SSH Unix socket forwarding. Shell access alone doesn't authorize joining the app. For a **server**, the SSH account needs a compatible `openidea-server` on its `PATH` on Linux or macOS. Nothing is installed automatically.
-3. Tap **Verify Host Key**. Compare the SHA256 fingerprint with the host owner or a trusted console. Only if it matches, tap **Trust and Join** or **Trust and Connect**. A changed fingerprint stops the connection. Verify the change independently before replacing the saved connection.
+Even on a computer running OpenIDEA, SSH opens the separate server. It can't join the desktop session, mirror its unsaved edits or use it to reach another host. If you previously joined a desktop over SSH, pair it again over P2P. The phone doesn't support SSH jump hosts.
+
+1. Make sure the SSH account has a compatible `openidea-server` on its `PATH` on Linux or macOS. Nothing is installed automatically.
+2. Choose **Remote Server › SSH**, enter the host, port and user, and choose a phone key. Use **Share Public Key** to authorize its public key for the intended SSH account. The private key stays on the device, in iOS Keychain or Android Keystore. Scanning an OpenIDEA code doesn't authorize an SSH login.
+3. Tap **Verify Host Key**. Compare the SHA256 fingerprint with the host owner or a trusted console. Only if it matches, tap **Trust and Connect**. A changed fingerprint stops the connection. Verify the change independently before replacing the saved connection.
 
 If a compatible server is stopped, **Start Server and Connect** starts it for this user only after confirmation. This doesn't install a startup service. If SSH isn't available, use **P2P** instead.
 

@@ -9,7 +9,6 @@ struct Sshd {
     offered: Arc<AtomicUsize>,
     requests: Arc<parking_lot::Mutex<Vec<u8>>>,
     version: u32,
-    socket: Option<String>,
 }
 
 impl server::Server for Sshd {
@@ -49,7 +48,6 @@ impl server::Handler for Client {
     }
 
     async fn exec_request(&mut self, id: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
-        assert!(self.server.socket.is_none(), "joining a desktop must not execute the server");
         assert_eq!(data, b"openidea-server --mobile-stdio");
         session.channel_success(id)?;
         let mut stream = self.channel.take().unwrap().into_stream();
@@ -69,26 +67,9 @@ impl server::Handler for Client {
         });
         Ok(())
     }
-
-    #[cfg(unix)]
-    async fn channel_open_direct_streamlocal(
-        &mut self,
-        channel: Channel<Msg>,
-        path: &str,
-        reply: ChannelOpenHandle,
-        _: &mut Session,
-    ) -> Result<(), Self::Error> {
-        assert_eq!(self.server.socket.as_deref(), Some(path));
-        let mut app = tokio::net::UnixStream::connect(path).await?;
-        reply.accept().await;
-        tokio::spawn(async move {
-            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut app).await;
-        });
-        Ok(())
-    }
 }
 
-async fn loopback(allowed: &PublicKey, version: u32, socket: Option<String>) -> (Sshd, Profile) {
+async fn loopback(allowed: &PublicKey, version: u32) -> (Sshd, Profile) {
     let host = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&iroh::SecretKey::generate().to_bytes());
     let config = Arc::new(server::Config {
         keys: vec![host.into()],
@@ -102,9 +83,8 @@ async fn loopback(allowed: &PublicKey, version: u32, socket: Option<String>) -> 
         address: Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), user: "dev".into() },
         key: KeyId::Phone,
         fingerprint: config.keys[0].public_key().fingerprint(HashAlg::Sha256).to_string(),
-        desktop: None,
     };
-    let sshd = Sshd { allowed: allowed.clone(), offered: Arc::default(), requests: Arc::default(), version, socket };
+    let sshd = Sshd { allowed: allowed.clone(), offered: Arc::default(), requests: Arc::default(), version };
     let mut running = sshd.clone();
     tokio::spawn(async move { running.run_on_socket(config, &listener).await.unwrap() });
     (sshd, profile)
@@ -114,7 +94,7 @@ async fn loopback(allowed: &PublicKey, version: u32, socket: Option<String>) -> 
 async fn probe_and_changed_pin_never_offer_a_key_and_daemon_start_is_explicit() {
     let phone = iroh::SecretKey::generate();
     let signer = || key::ed25519(phone.clone());
-    let (server, mut profile) = loopback(&signer().public, RPC_VERSION, None).await;
+    let (server, mut profile) = loopback(&signer().public, RPC_VERSION).await;
     let received = probe(&profile.address).await.unwrap();
     assert_eq!(profile.fingerprint, received);
     profile.fingerprint = Fingerprint::Sha256([0; 32]).to_string();
@@ -132,71 +112,49 @@ async fn probe_and_changed_pin_never_offer_a_key_and_daemon_start_is_explicit() 
     let mut opened = server_stream(link, true).await.unwrap();
     assert_eq!(*server.requests.lock(), [wire::ATTACH, wire::START]);
     assert_eq!(opened.scope, wire::scope([3; 16]));
-    opened.writer.write_all(b"ping").await.unwrap();
+    opened.stream.write_all(b"ping").await.unwrap();
     let mut reply = [0; 4];
-    opened.reader.read_exact(&mut reply).await.unwrap();
+    opened.stream.read_exact(&mut reply).await.unwrap();
     assert_eq!(&reply, b"ping");
     opened.link.close();
-    assert!(tokio::time::timeout(Duration::from_secs(2), opened.reader.read_u8()).await.unwrap().is_err());
+    assert!(tokio::time::timeout(Duration::from_secs(2), opened.stream.read_u8()).await.unwrap().is_err());
 }
 
 #[tokio::test]
 async fn p256_signer_authenticates_but_incompatible_server_cannot_be_started() {
     let key = key::test_p256();
-    let (server, profile) = loopback(&key.public, RPC_VERSION + 1, None).await;
+    let (server, profile) = loopback(&key.public, RPC_VERSION + 1).await;
     let link = authenticate(&profile, key).await.unwrap();
     assert_eq!(server_stream(link, true).await.err().unwrap().kind, "sshBackend");
     assert!(server.requests.lock().is_empty());
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_desktop_ssh_route_never_executes_a_server_or_persists_its_ticket() {
-    let dir = tempfile::tempdir_in("..").unwrap();
-    let mobile = dir.path().canonicalize().unwrap().join("mobile");
-    std::fs::create_dir(&mobile).unwrap();
-    let mut listener = ide_pair::Listener::start(
-        ide_pair::bind_local(true).await,
-        ide_pair::DeviceStore::load(dir.path().join("devices.json")),
-        "Desktop".into(),
-        Arc::new(|_| Box::pin(async {})),
-        Arc::new(|| {}),
-    );
-    listener
-        .listen_ssh(&mobile, |_, _, mut stream| async move {
-            let _ = stream.read_u8().await;
-        })
-        .unwrap();
-    let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
-    let identity = iroh::SecretKey::generate();
-    let key = key::test_p256();
-    let (server, remote) = loopback(&key.public, RPC_VERSION, ticket.ssh_socket.clone()).await;
-    let request = |start| Request {
-        address: remote.address.clone(),
-        key: KeyId::Phone,
-        fingerprint: remote.fingerprint.clone(),
-        server: false,
-        start,
-        ticket: Some(ticket.encode()),
-    };
-    assert!(request(true).prepare(&[]).is_err());
-    let (profile, code) = request(false).prepare(&[]).unwrap();
-    let link = authenticate(&profile, key).await.unwrap();
-    let opened = desktop_stream(link, profile.desktop.as_ref().unwrap(), &identity, code.as_deref()).await.unwrap();
-    assert!(server.requests.lock().is_empty());
-    assert_eq!(listener.devices()[0].0.id, identity.public().to_string());
-    assert_eq!(ide_pair::scope_of(&opened.scope), Some(opened.scope.as_str()));
+#[test]
+fn retired_desktop_routes_never_become_server_logins_and_direct_pins_survive() {
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("profiles.json");
-    let id = profile.id();
-    update(&path, &id, Some(profile)).unwrap();
-    assert!(!std::fs::read_to_string(&path).unwrap().contains(&ticket.code));
+    let address = Address { host: "studio".into(), port: 22, user: "dev".into() };
+    let fingerprint = Fingerprint::Sha256([1; 32]).to_string();
+    let request = serde_json::json!({
+        "address": address, "key": "phone", "fingerprint": fingerprint, "start": false,
+        "server": false, "ticket": "old desktop ticket",
+    });
+    assert!(serde_json::from_value::<Request>(request).is_err());
+    let profiles = serde_json::json!([
+        {"id": "ssh:old", "address": address, "key": "phone", "fingerprint": fingerprint,
+         "desktop": {"name": "Studio", "id": iroh::SecretKey::generate().public(), "socket": "/old/mobile.sock"}},
+        {"id": "ssh:direct", "address": address, "key": "phone", "fingerprint": fingerprint, "desktop": null},
+    ]);
+    std::fs::write(&path, profiles.to_string()).unwrap();
     let saved = read_profiles(&path).unwrap();
-    assert_eq!(saved[0].name(), "Desktop");
-    let mut other = remote;
+    assert_eq!(saved.len(), 1);
+    let profile = Request { address, key: KeyId::Phone, fingerprint, start: false }.prepare(&saved).unwrap();
+    assert_eq!(profile.id(), "ssh:direct");
+    update(&path, "ssh:direct", Some(profile)).unwrap();
+    let mut other = read_profiles(&path).unwrap().pop().unwrap();
     other.address.user = "other".into();
     other.fingerprint = Fingerprint::Sha256([0; 32]).to_string();
     assert_eq!(other.check_pin(&saved).unwrap_err().kind, "sshHostKeyChanged");
-    update(&path, &id, None).unwrap();
+    update(&path, "ssh:direct", None).unwrap();
     assert!(read_profiles(&path).unwrap().is_empty());
-    listener.close().await;
 }

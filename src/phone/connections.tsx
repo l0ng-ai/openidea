@@ -3,14 +3,13 @@ import clsx from "clsx";
 import { Button, Icon, IconButton, Input, Spinner, Tabs, T, type IconName } from "@/ui";
 import { tx, useTx } from "@/platform/i18n";
 import { basename, dirname } from "@/platform/project";
-import { parseRemoteLocation, targetName } from "@/platform/remote";
+import { parseRemoteLocation } from "@/platform/remote";
 import type { RemoteEntry } from "@/platform/ipc";
-import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
 import { SshSetup } from "./SshSetup";
 import { cancelPhoneConnect, invokeOn, phoneError, phonePair, previewPairing, type PhoneSession } from "./route";
-import { projectLabels } from "./WorkspaceViews";
-import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
+import { hostLabels, projectLabels, Transport, transportName, transportOf } from "./WorkspaceViews";
+import { isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 import styles from "./PhoneGate.module.css";
 
 export function PhoneBrand({ loading = false }: { loading?: boolean }) {
@@ -127,7 +126,7 @@ function PairHelp({ server }: { server: boolean }) {
           <T>Connect without a desktop</T>
         </h2>
         <p>
-          <T>Run these commands on the server. You don’t need a laptop or a VPN.</T>
+          <T>Use a code from the remote host menu in OpenIDEA, or run these commands on the server.</T>
         </p>
       </div>
       <div className={styles.step}>
@@ -166,7 +165,7 @@ function PairHelp({ server }: { server: boolean }) {
         </p>
       </div>
       <Tip>
-        <T>Keep OpenIDEA running. This phone connects to the desktop session, not a separate server.</T>
+        <T>Keep OpenIDEA running. P2P shares the desktop’s open projects and unsaved edits.</T>
       </Tip>
     </>
   );
@@ -193,9 +192,9 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
   useEffect(() => {
     if (error) feedback.current?.focus();
   }, [error]);
-  const desktop = destination === "desktop";
   const server = destination === "server";
-  const paired = hosts.filter((h) => !h.host);
+  const paired = hosts.filter(isPairedDesktop);
+  const labels = hostLabels(paired);
   const choose = (next?: Destination) => {
     attempt.current++;
     setDestination(next);
@@ -318,7 +317,7 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
             <T>Add Connection</T>
           </h1>
         )}
-        {(desktop || server) && !busy && !preview && (
+        {server && !busy && !preview && (
           <Tabs
             className={styles.tabs}
             aria-label={t("Connection method")}
@@ -334,28 +333,22 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
             }}
           />
         )}
-        {ssh ? (
-          <SshSetup server={server} onConnected={onConnected} onCancel={back} onPair={() => setSsh(false)} />
+        {server && ssh ? (
+          <SshSetup onConnected={onConnected} onCancel={back} onPair={() => setSsh(false)} />
         ) : destination === "via" ? (
           <div className={styles.form}>
             <h2>
               <T>Paired computer</T>
             </h2>
             <p>
-              <T>Choose a computer, then one of its remote projects. The computer must stay online.</T>
+              <T>Choose a computer paired over P2P. Keep OpenIDEA running on it.</T>
             </p>
             {paired.map((h) => (
-              <Choice
-                key={h.id}
-                icon={h.transport === "ssh" ? "remote" : "p2p"}
-                title={h.name}
-                detail={[h.transport === "ssh" ? "SSH" : "P2P", h.id.slice(-8)].join(" · ")}
-                onClick={() => onThrough(h)}
-              />
+              <Choice key={h.id} icon="p2p" title={labels.get(h.id)!} detail="P2P" onClick={() => onThrough(h)} />
             ))}
             {!paired.length && (
               <Tip>
-                <T>Pair a desktop first. Its SSH keys stay on that computer.</T>
+                <T>Pair a desktop over P2P to open its remote projects.</T>
               </Tip>
             )}
             <Button onClick={() => choose("desktop")} icon="plus">
@@ -379,7 +372,7 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                   <div className={styles.identity}>
                     <Icon name="p2p" size={20} />
                     <strong>{preview.name}</strong>
-                    <RemoteKindTag label="P2P" kind="iroh" />
+                    <Transport kind="iroh" />
                   </div>
                   <code className={styles.endpoint}>{preview.id}</code>
                   <p>
@@ -408,25 +401,22 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                   <Choice
                     icon="toolwindow-project"
                     title={t("Join a Desktop")}
-                    detail={t("Continue in a running OpenIDEA session.")}
+                    detail={t("Share the desktop session over P2P.")}
                     onClick={() => choose("desktop")}
                   />
                   <Choice
                     icon="remote"
                     title={t("Remote Server")}
-                    detail={t("Connect directly to a VM or devbox.")}
+                    detail={t("Use P2P or SSH without a desktop.")}
                     onClick={() => choose("server")}
                   />
                   <Choice
                     icon="p2p"
                     title={t("Through a Desktop")}
-                    detail={t("Open a remote project through a paired computer.")}
+                    detail={t("Open remote projects via a computer paired over P2P.")}
                     onClick={() => choose("via")}
                   />
                 </div>
-                <p>
-                  <T>Choose P2P or SSH after you select a destination.</T>
-                </p>
               </>
             )}
             <div className={styles.codeEntry}>
@@ -612,8 +602,8 @@ export function ThroughDesktop({
   const remotes = new Map<string, { workspace: Workspace; paths: string[] }>();
   for (const w of projects) {
     const target = parseRemoteLocation(w.path)?.target;
-    if (target?.kind !== "iroh" && target?.kind !== "ssh") continue;
-    const id = JSON.stringify([target.kind, targetName(target)]);
+    if (!target) continue;
+    const id = JSON.stringify(target);
     const group = remotes.get(id);
     if (group) group.paths.push(w.path);
     else remotes.set(id, { workspace: w, paths: [w.path] });
@@ -629,7 +619,7 @@ export function ThroughDesktop({
           <h2>{t`Remotes on ${host.name}`}</h2>
           {!remotes.size && (
             <p>
-              <T>Open an SSH or P2P project on this computer first.</T>
+              <T>Open an SSH, P2P, WSL or Dev Container project on this computer first.</T>
             </p>
           )}
           <div>
@@ -639,9 +629,9 @@ export function ThroughDesktop({
                 title={names.route(workspace).name}
                 selected={key === id}
                 onClick={() => setId(key)}
-                icon={workspace.transport === "iroh" ? "p2p" : "remote"}
+                icon={transportOf(workspace) === "iroh" ? "p2p" : "remote"}
                 detail={[
-                  workspace.transport === "ssh" ? "SSH" : "P2P",
+                  transportName(transportOf(workspace)),
                   paths.length === 1 ? workspace.displayPath : t`${paths.length} projects`,
                 ].join(" · ")}
               />
@@ -660,12 +650,12 @@ export function ThroughDesktop({
                 <span>
                   <Icon name="chevron-right" />
                   {host.name}
-                  <TransportTag transport={host.transport} />
+                  <Transport kind={host.transport} />
                 </span>
                 <span>
                   <Icon name="chevron-right" />
                   {names.route(selected).name}
-                  <TransportTag transport={selected.transport} />
+                  <Transport kind={transportOf(selected)} />
                 </span>
               </div>
             </div>
@@ -683,8 +673,4 @@ export function ThroughDesktop({
       </div>
     </>
   );
-}
-
-export function TransportTag({ transport }: { transport: PhoneHost["transport"] }) {
-  return <RemoteKindTag kind={transport} label={transport === "ssh" ? "SSH" : "P2P"} />;
 }
