@@ -354,6 +354,10 @@ fn restrict_repository_programs(cmd: &mut Command) {
 /// writes HEAD's subject into its own message in that encoding.
 pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
 
+/// Paths relative to the repository root whatever the user's `diff.relative` is. `--no-relative`
+/// says the same but needs Git 2.28; an older Git rejects it and prints `git diff`'s usage.
+pub(crate) const NO_RELATIVE_DIFF: [&str; 2] = ["-c", "diff.relative=false"];
+
 /// Adds git arguments. On Windows an MSYS2 or Cygwin `git.exe` (`msys64\usr\bin\git.exe`) expands
 /// unquoted wildcards, braces and quotes itself, turning `main^{commit}` into `main^commit`,
 /// `*.rs` into file names and `don't` into `dont`, so those arguments are always quoted; any

@@ -255,7 +255,11 @@ impl Repo {
         let (author, author_date) = self.apply_author(kind, &commit, cancel);
         let index = cli::run_bounded(
             self.root(),
-            &["diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", &base, "--"],
+            &[
+                &cli::NO_RELATIVE_DIFF[..],
+                &["diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", &base, "--"],
+            ]
+            .concat(),
             cancel,
             4 << 20,
         )
@@ -312,18 +316,21 @@ impl Repo {
         let raw = cli::run_bounded_env(
             self.root(),
             &[
-                "diff",
-                "--cached",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-relative",
-                "--ignore-submodules=none",
-                &head,
-                "--",
-            ],
+                &cli::NO_RELATIVE_DIFF[..],
+                &[
+                    "diff",
+                    "--cached",
+                    "--raw",
+                    "-z",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--ignore-submodules=none",
+                    &head,
+                    "--",
+                ],
+            ]
+            .concat(),
             cancel,
             16 << 20,
             env,
