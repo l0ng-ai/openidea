@@ -5636,6 +5636,12 @@ export type AgentSettings_Deserialize = {
 	 *  User settings only.
 	 */
 	confirmTerminateOnClose?: boolean,
+	/**
+	 *  Minutes an idle resumable agent stays alive after its turn before being stopped (at most
+	 *  1440); 0 disables automatic idle release (the agent still stops on archive, window close,
+	 *  or quit). User settings only.
+	 */
+	idleReleaseMinutes?: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults?: { [key in string]: { [key in string]: string } },
 	/**
@@ -5733,6 +5739,12 @@ export type AgentSettings_Serialize = {
 	 *  User settings only.
 	 */
 	confirmTerminateOnClose: boolean,
+	/**
+	 *  Minutes an idle resumable agent stays alive after its turn before being stopped (at most
+	 *  1440); 0 disables automatic idle release (the agent still stops on archive, window close,
+	 *  or quit). User settings only.
+	 */
+	idleReleaseMinutes: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults: { [key in string]: { [key in string]: string } },
 	/**
