@@ -2,8 +2,8 @@
  * The SQL of a C# file, as Rider injects it: every string literal (regular, verbatim `@"…"`,
  * interpolated `$"…"` and raw `"""…"""`) whose text has the structure of an SQL statement
  * (`SELECT … FROM`, `INSERT INTO`, `UPDATE t SET`, `WITH x AS (`…; a leading word alone is prose),
- * or that a `// language=sql` comment marks. Literals joined by `+` are one statement. Everything
- * else is blanked out with spaces (line breaks kept), so offsets are the file's own; an
+ * or that a `// language=sql` (Roslyn: `// lang=sql`) comment marks. Literals joined by `+` are one
+ * statement. Everything else is blanked out with spaces (line breaks kept), so offsets are the file's own; an
  * interpolation hole reads as `?`, an escape sequence as the character it stands for (a control
  * character as a space), and the last literal's closing quote as the `;` ending the statement.
  */
@@ -43,8 +43,8 @@ const SQL_TEXT = new RegExp(`${LEAD}(?:${STATEMENTS.join("|")})`, "i");
  * (`GenericSQL`, `SQLServer`, `Oracle`), its dialect left to the file's data source.
  */
 const SQL_IDS = "sql|genericsql|postgresql|mysql|mariadb|sqlite|tsql|sqlserver|plsql|oracle";
-/** Rider's injection comment, a line or a block one: `// language=sql`. */
-const LANGUAGE_SQL = new RegExp(`^(?://|/\\*)\\s*language\\s*=\\s*(?:${SQL_IDS})(?![\\w.+#-])`, "i");
+/** An injection comment, a line or a block one: Rider's `// language=sql`, or Roslyn's `// lang=sql`. */
+const LANGUAGE_SQL = new RegExp(`^(?://|/\\*)\\s*lang(?:uage)?\\s*=\\s*(?:${SQL_IDS})(?![\\w.+#-])`, "i");
 /**
  * A statement word somewhere followed by its partner (or an injection comment): without one, no
  * literal of the file is SQL, and it is read once with no copy of the text. Looser than `SQL_TEXT`
@@ -62,7 +62,7 @@ const MAY_HAVE_SQL = new RegExp(
     "truncate\\b[^;]*?table\\b",
     "exec(?:ute)?\\b",
     "declare\\s+@",
-    `language\\s*=\\s*(?:${SQL_IDS})(?![\\w.+#-])`,
+    `lang(?:uage)?\\s*=\\s*(?:${SQL_IDS})(?![\\w.+#-])`,
   ].join("|"),
   "i",
 );

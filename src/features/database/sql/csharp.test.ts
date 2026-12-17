@@ -121,6 +121,10 @@ describe("SQL in C# strings", () => {
     for (const id of ["PostgreSQL", "TSQL", "GenericSQL", "SQLServer", "Oracle"])
       expect(csharpSql(`// language=${id}\nRun("Users");`)?.text.trim()).toBe("Users;");
     for (const id of ["JSON", "sqlx", "sql.json"]) expect(csharpSql(`// language=${id}\nRun("Users");`)).toBeNull();
+    // Roslyn's own spelling of the comment, as in `// lang=regex`.
+    expect(csharpSql('// lang=sql\nRun("Users");')?.text.trim()).toBe("Users;");
+    expect(csharpSql('Run(/*lang=TSQL*/ "Users");')?.text.trim()).toBe("Users;");
+    expect(csharpSql('// language=json\n// lang=json\nRun("Users");')).toBeNull();
   });
 
   it("reads literals joined by `+` as one statement, ended after the last one", () => {
