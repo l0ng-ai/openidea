@@ -273,6 +273,7 @@ async function attachRemote(
       os: r.os,
       commands: r.commands,
       idlePolicy: r.idlePolicy,
+      serverMismatch: r.serverMismatch,
     });
     if (takeLegacyRemoteTrust(r.target, path, r.host)) {
       const status = await call(commands.projectTrustStatus(r.root));

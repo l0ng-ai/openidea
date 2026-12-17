@@ -6,6 +6,7 @@ import { localGlobalSettings, useRemote } from "@/platform/remote";
 import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
 import { BarButton, Icon, showContextMenu, Spinner, type MenuItem } from "@/ui";
 import { canMonitorRemoteHost } from "./resources";
+import { serverMismatchText } from "./ServerMismatchBanner";
 import styles from "./RemoteDev.module.css";
 
 const BADGE: Record<RemoteSession["target"]["kind"], string> = {
@@ -107,6 +108,15 @@ export function RemoteStatus() {
           : null;
         if (linkedSsh) {
           const sshName = linkedSsh.name.trim() || sshLabel(linkedSsh);
+          if (session.serverMismatch) {
+            transportItems.push({
+              kind: "action",
+              action: "remote.reconnectViaSsh",
+              arg: linkedSsh.id,
+              label: tx`Reconnect via SSH to Update Server (${sshName})`,
+              disabled: reconnecting,
+            });
+          }
           transportItems.push({
             kind: "action",
             action: "remote.switchToSsh",
@@ -188,16 +198,19 @@ export function RemoteStatus() {
           ? tx`Project runs on ${label} (Public iroh relay, ${activeIrohLink.rttMs} ms — bandwidth may be throttled; click to switch to SSH)`
           : tx`Project runs on ${label} (Public iroh relay — bandwidth may be throttled; click to switch to SSH)`
     : tx`Project runs on ${label}`;
+  const mismatch = session.target.kind === "iroh" ? session.serverMismatch : null;
+  const tooltip = mismatch ? `${linkTooltip}\n${serverMismatchText(session.host, mismatch)}` : linkTooltip;
+  const warn = relayed || Boolean(mismatch);
   return (
     <BarButton
       data-no-tooltip=""
-      tooltip={linkTooltip}
+      tooltip={tooltip}
       aria-label={label}
       disabled={reconnecting}
       onClick={openRemoteMenu}
       onContextMenu={openRemoteMenu}
     >
-      <span className={relayed ? styles.relayed : styles.statusContent}>
+      <span className={warn ? styles.relayed : styles.statusContent}>
         {reconnecting ? (
           <Spinner size={10} />
         ) : (

@@ -105,6 +105,8 @@ pub struct Connection {
     pub os: String,
     /// The version the server reports; another version than this app's lacks newer commands.
     pub server_version: String,
+    /// Present when a P2P server's version or binary build differs from this desktop build.
+    pub server_mismatch: Option<RemoteServerMismatch>,
     pub commands: Vec<String>,
     /// Streaming arguments by connection-wide id: where their values go (each webview numbers
     /// its own channels, a settings window shares this connection with its parent, and paired
@@ -234,6 +236,7 @@ impl Connection {
             commands: self.commands.clone(),
             idle_policy: self.idle_policy,
             taken_over: self.taken_over.load(Ordering::Acquire),
+            server_mismatch: self.server_mismatch.clone(),
         }
     }
 
@@ -295,9 +298,9 @@ impl Connection {
     /// Runs `cmd` on the server in `window`, one of the project's windows there.
     pub(crate) async fn invoke(&self, window: &str, cmd: String, args: Value) -> IdeResult<Value> {
         let call = Invoke { window: window.to_owned(), cmd, args };
-        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30))
-            .await
-            .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
+        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30)).await.map_err(|e| {
+            lost_connection_error(older_server_error(e, &self.target, &self.server_version, &self.host), self)
+        })
     }
 }
 
@@ -569,6 +572,17 @@ pub struct ChannelFrame {
     pub data: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteServerMismatch {
+    pub server_version: String,
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteProject {
@@ -580,6 +594,8 @@ pub struct RemoteProject {
     pub os: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_policy: Option<RemoteIdlePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_mismatch: Option<RemoteServerMismatch>,
     /// Commands routed to the server (the rest run locally).
     pub commands: Vec<String>,
     pub project: ide_host::ops::project::ProjectInfo,
@@ -1198,6 +1214,16 @@ pub async fn remote_connect(
     if !server_path(&root) {
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
+    let server_mismatch = if matches!(target, RemoteTarget::Iroh { .. }) {
+        let local_data = state.local_data_dir.clone();
+        let info_for_check = info.clone();
+        tokio::task::spawn_blocking(move || detect_iroh_server_mismatch(&local_data, &info_for_check))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let connection = Arc::new(Connection {
         peer,
         stopping: AtomicBool::new(false),
@@ -1209,6 +1235,7 @@ pub async fn remote_connect(
         host: host.clone(),
         os: info.os.clone(),
         server_version: info.version.clone(),
+        server_mismatch: server_mismatch.clone(),
         commands: commands.clone(),
         channels,
         next_channel: std::sync::atomic::AtomicU64::new(1),
@@ -1326,6 +1353,7 @@ pub async fn remote_connect(
         server_version: info.version,
         os: info.os,
         idle_policy: info.idle_policy,
+        server_mismatch,
         commands,
         project,
     })
@@ -1524,6 +1552,8 @@ pub struct RemoteSession {
     pub idle_policy: Option<RemoteIdlePolicy>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken_over: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_mismatch: Option<RemoteServerMismatch>,
 }
 
 /// The remote session of this window (a settings window: its parent's), if any.
@@ -2029,7 +2059,7 @@ pub async fn remote_invoke(
             // The console can use the old command. This rejection happens before execution.
             e
         } else {
-            lost_connection_error(older_server_error(e, &c.server_version, &c.host), &c)
+            lost_connection_error(older_server_error(e, &c.target, &c.server_version, &c.host), &c)
         }
     })?;
     if web_url && let Some(url) = result.as_str() {
@@ -2113,11 +2143,73 @@ pub async fn remote_download_local(
     result
 }
 
-/// A command the server does not know, from a server of another version than this app: says so,
-/// instead of the bare JSON-RPC error.
-fn older_server_error(e: IdeError, server_version: &str, host: &str) -> IdeError {
+/// Compares a P2P server's reported version and binary build hash against this desktop build
+/// (checking any locally staged or cached `openidea-server` without downloading over the network).
+fn detect_iroh_server_mismatch(
+    local_data_dir: &std::path::Path,
+    info: &ide_host::rpc::ServerInfo,
+) -> Option<RemoteServerMismatch> {
+    let app_version = env!("CARGO_PKG_VERSION");
+    let local_bin = local_server_binary(&info.os, &info.arch).or_else(|| {
+        let cached = ide_tools::server::cached_path(local_data_dir, app_version, &info.os, &info.arch);
+        cached.is_file().then_some(cached)
+    });
+    let expected_build = local_bin.and_then(|p| binary_hash(&p).ok()).map(|h| h.to_hex()[..16].to_owned());
+    compare_iroh_server_build(info, app_version, expected_build)
+}
+
+fn compare_iroh_server_build(
+    info: &ide_host::rpc::ServerInfo,
+    app_version: &str,
+    expected_build: Option<String>,
+) -> Option<RemoteServerMismatch> {
+    if info.version != app_version {
+        return Some(RemoteServerMismatch {
+            server_version: info.version.clone(),
+            app_version: app_version.to_owned(),
+            server_build: info.build.clone(),
+            expected_build,
+        });
+    }
+    // Servers predating `ServerInfo.build` never send a build hash; same-version servers whose
+    // hash differs from a locally staged/cached binary (e.g. dogfood builds) also mismatch.
+    let build_mismatch = match (&info.build, &expected_build) {
+        (None, _) => true,
+        (Some(server), Some(expected)) => server != expected,
+        (Some(_), None) => false,
+    };
+    build_mismatch.then(|| RemoteServerMismatch {
+        server_version: info.version.clone(),
+        app_version: app_version.to_owned(),
+        server_build: info.build.clone(),
+        expected_build,
+    })
+}
+
+/// A command the server does not know, from a server of another version or build than this app:
+/// says so instead of the bare JSON-RPC error.
+fn older_server_error(e: IdeError, target: &RemoteTarget, server_version: &str, host: &str) -> IdeError {
     let app = env!("CARGO_PKG_VERSION");
-    if server_version == app || !e.message.contains("is not available remotely") {
+    if !e.message.contains("is not available remotely") {
+        return e;
+    }
+    if matches!(target, RemoteTarget::Iroh { .. }) {
+        let message = if server_version != app {
+            format!(
+                "openidea-server {server_version} on {host} does not match OpenIDEA {app}: {}. Update \
+                 openidea-server on {host} or reconnect over SSH to update it.",
+                e.message
+            )
+        } else {
+            format!(
+                "openidea-server on {host} is an older build than this OpenIDEA app: {}. Update openidea-server on \
+                 {host} or reconnect over SSH to update it.",
+                e.message
+            )
+        };
+        return IdeError::unavailable(message);
+    }
+    if server_version == app {
         return e;
     }
     IdeError::unavailable(format!(
@@ -2218,8 +2310,10 @@ mod tests {
 
     #[test]
     fn a_command_missing_on_a_server_of_another_version_says_which_versions() {
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
         let missing = || IdeError::unavailable("-32601: command web_url is not available remotely");
-        let e = older_server_error(missing(), "0.1.32", "box");
+        let e = older_server_error(missing(), &ssh, "0.1.32", "box");
         assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
         assert!(
             e.message.starts_with(&format!(
@@ -2230,10 +2324,59 @@ mod tests {
             e.message
         );
         assert!(e.message.contains("command web_url is not available remotely"), "{}", e.message);
-        // The same version, or another error: unchanged.
-        assert_eq!(older_server_error(missing(), env!("CARGO_PKG_VERSION"), "box").message, missing().message);
-        let other = older_server_error(IdeError::unavailable("No such file"), "0.1.32", "box");
+        // The same version over SSH, or another error: unchanged.
+        assert_eq!(older_server_error(missing(), &ssh, env!("CARGO_PKG_VERSION"), "box").message, missing().message);
+        let other = older_server_error(IdeError::unavailable("No such file"), &ssh, "0.1.32", "box");
         assert_eq!(other.message, "No such file");
+
+        // Over P2P, both cross-version and same-version missing commands explain how to update instead of SSH reopen.
+        let p2p_ver = older_server_error(missing(), &iroh, "0.1.32", "box");
+        assert!(p2p_ver.message.contains("does not match OpenIDEA"), "{}", p2p_ver.message);
+        assert!(p2p_ver.message.contains("reconnect over SSH"), "{}", p2p_ver.message);
+        assert!(!p2p_ver.message.contains("Reopen the remote project"), "{}", p2p_ver.message);
+
+        let p2p_same = older_server_error(missing(), &iroh, env!("CARGO_PKG_VERSION"), "box");
+        assert!(p2p_same.message.contains("is an older build"), "{}", p2p_same.message);
+        assert!(p2p_same.message.contains("command web_url is not available remotely"), "{}", p2p_same.message);
+    }
+
+    #[test]
+    fn p2p_server_mismatch_detects_version_missing_build_and_dogfood_hash_differences() {
+        let info = |version: &str, build: Option<&str>| ide_host::rpc::ServerInfo {
+            version: version.into(),
+            protocol: ide_host::rpc::PROTOCOL_VERSION,
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            home: "/home/me".into(),
+            build: build.map(str::to_owned),
+            idle_policy: None,
+        };
+        // Version mismatch always flags.
+        let m = compare_iroh_server_build(&info("0.1.59", Some("aaaa1111bbbb2222")), "0.1.60", None).unwrap();
+        assert_eq!(m.server_version, "0.1.59");
+        assert_eq!(m.app_version, "0.1.60");
+        // Older server without `build` flags even with same version and no local binary.
+        assert!(compare_iroh_server_build(&info("0.1.60", None), "0.1.60", None).is_some());
+        // Same version with a build hash and no locally staged binary: no false positive.
+        assert!(compare_iroh_server_build(&info("0.1.60", Some("aaaa1111bbbb2222")), "0.1.60", None).is_none());
+        // Same version with a different local dogfood binary hash: flags mismatch.
+        let m = compare_iroh_server_build(
+            &info("0.1.60", Some("aaaa1111bbbb2222")),
+            "0.1.60",
+            Some("cccc3333dddd4444".into()),
+        )
+        .unwrap();
+        assert_eq!(m.server_build.as_deref(), Some("aaaa1111bbbb2222"));
+        assert_eq!(m.expected_build.as_deref(), Some("cccc3333dddd4444"));
+        // Matching version and build hash: clean.
+        assert!(
+            compare_iroh_server_build(
+                &info("0.1.60", Some("cccc3333dddd4444")),
+                "0.1.60",
+                Some("cccc3333dddd4444".into()),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -2334,6 +2477,7 @@ mod tests {
             host: "host".into(),
             os: "linux".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
+            server_mismatch: None,
             commands: Vec::new(),
             channels: Arc::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),

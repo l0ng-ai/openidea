@@ -2388,6 +2388,7 @@ export const commands = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 } | null>("remote_current"),
 	remoteDelete: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_delete", { connection, path })),
 	/**
@@ -18549,6 +18550,7 @@ export type RemoteProject_Deserialize = {
 	serverVersion: string,
 	os: string,
 	idlePolicy?: RemoteIdlePolicy | null,
+	serverMismatch?: RemoteServerMismatch_Deserialize | null,
 	/**  Commands routed to the server (the rest run locally). */
 	commands: string[],
 	project: ProjectInfo_Deserialize,
@@ -18562,6 +18564,7 @@ export type RemoteProject_Serialize = {
 	serverVersion: string,
 	os: string,
 	idlePolicy?: RemoteIdlePolicy | null,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 	/**  Commands routed to the server (the rest run locally). */
 	commands: string[],
 	project: ProjectInfo_Serialize,
@@ -18580,6 +18583,22 @@ export type RemoteRecent = {
 	openedAtMs: number | null,
 };
 
+export type RemoteServerMismatch = RemoteServerMismatch_Serialize | RemoteServerMismatch_Deserialize;
+
+export type RemoteServerMismatch_Deserialize = {
+	serverVersion: string,
+	appVersion: string,
+	serverBuild?: string | null,
+	expectedBuild?: string | null,
+};
+
+export type RemoteServerMismatch_Serialize = {
+	serverVersion: string,
+	appVersion: string,
+	serverBuild?: string | null,
+	expectedBuild?: string | null,
+};
+
 export type RemoteSession = RemoteSession_Serialize | RemoteSession_Deserialize;
 
 export type RemoteSession_Deserialize = {
@@ -18591,6 +18610,7 @@ export type RemoteSession_Deserialize = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Deserialize | null,
 };
 
 export type RemoteSession_Serialize = {
@@ -18602,6 +18622,7 @@ export type RemoteSession_Serialize = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 };
 
 export type RemoteSkillBrowseResult = {

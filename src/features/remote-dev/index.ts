@@ -6,6 +6,7 @@
 import { executeAction, registerActions } from "@/platform/actions";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import {
+  connectRemote,
   disconnectRemote,
   provideBackendBusyPrompt,
   provideRemoteRetryPrompt,
@@ -20,6 +21,7 @@ import {
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
+  registerWorkbenchBanner,
 } from "@/workbench/contributions";
 import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
 import { ask, confirm } from "@/workbench/messages";
@@ -32,6 +34,7 @@ import { installDevContainerNotifications, registerDevContainerBanner, reopenInC
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
 import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
+import { ServerMismatchBanner } from "./ServerMismatchBanner";
 import { closeConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
@@ -134,6 +137,7 @@ export function activate(): () => void {
     installDirenvNotifications(),
     installDevContainerNotifications(),
     registerDevContainerBanner(),
+    registerWorkbenchBanner({ id: "remote.serverMismatch", component: ServerMismatchBanner }),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
     registerOverlay({ id: "remote.devcontainerLimits", component: DevContainerLimitsDialogHost }),
     installConnectHandoff(),
@@ -293,6 +297,44 @@ export function activate(): () => void {
             return;
           }
           await switchTransport({ kind: "ssh", config: sshId });
+        },
+      },
+      {
+        id: "remote.reconnectViaSsh",
+        title: "Reconnect via SSH to Update Server",
+        description: "Reconnects this P2P remote project over SSH so the matching openidea-server build is installed.",
+        category: "File",
+        keywords: ["remote", "ssh", "p2p", "iroh", "update", "upgrade", "server", "mismatch", "reconnect"],
+        when: "projectRemote && !remoteConnectionLost",
+        enabled: () => useRemote.getState().session?.target.kind === "iroh",
+        run: async ({ arg }) => {
+          const { session, reconnecting } = useRemote.getState();
+          if (!session || session.target.kind !== "iroh" || reconnecting) return;
+          let sshId = typeof arg === "string" && arg ? arg : null;
+          if (!sshId) {
+            const hostId = session.target.host;
+            const hosts = await commands.irohHosts();
+            sshId = hosts.find((h) => h.id === hostId)?.sshConfig ?? null;
+          }
+          if (!sshId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Reconnect via SSH"),
+              body: tx("Link an SSH configuration in Remote Development Settings before reconnecting via SSH."),
+            });
+            return;
+          }
+          if (!(await confirmLeaveProject(false))) return;
+          try {
+            if (session !== useRemote.getState().session) {
+              maybeEditorService()?.cancelClose?.();
+              return;
+            }
+            await connectRemote({ kind: "ssh", config: sshId }, session.root);
+          } catch (error) {
+            maybeEditorService()?.cancelClose?.();
+            throw error;
+          }
         },
       },
       {
