@@ -6,7 +6,7 @@ import { attachDocument, codePreviewExtensions, editorContributions, type Docume
 import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
 import { findExtension } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
-import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
+import { bindingsFor, isFindStroke, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { tokenSpans, useLineTokens, type LineSource } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
 import type { SearchQuery } from "@/platform/ipc";
@@ -180,7 +180,7 @@ export function CodePreview({
         if (!stroke || !viewRef.current || !(inPreview || (target && findScope?.current?.contains(target))))
           return false;
         let handled = true;
-        if (isActionStroke(stroke, "find.inFile")) findKeys.current.openFind();
+        if (isFindStroke(stroke)) findKeys.current.openFind();
         else if (findOpenRef.current && isActionStroke(stroke, "find.next")) searchAgain(findTarget, true);
         else if (findOpenRef.current && isActionStroke(stroke, "find.previous")) searchAgain(findTarget, false);
         else if (findOpenRef.current && inPreview && stroke === "Escape") findKeys.current.closeFind();
