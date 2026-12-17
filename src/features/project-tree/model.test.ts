@@ -38,6 +38,27 @@ const labels = (model: ReturnType<typeof buildModel>, key: string) =>
   (model.children.get(key) ?? []).map((n) => n.label);
 
 describe("buildModel", () => {
+  it("expands a physical JAR lazily and exposes its read-only class entries", () => {
+    const jar = "/r/library.jar";
+    const archive = jar + "!";
+    const pkg = archive + "/demo/library";
+    const klass = pkg + "/Calculator.class";
+    const dirs = listings({ "/r": [entry(jar)] });
+    const expanded = new Set(["/r", jar, archive + "/demo", pkg]);
+    const initial = buildModel(ROOT, dirs, DEFAULT_TREE_OPTIONS);
+    expect(initial.byKey.get(jar)).toMatchObject({ path: jar, dir: false, archivePath: archive });
+    expect(visibleInfo(initial, expanded).pending).toEqual([archive]);
+
+    dirs.set(archive, [entry(archive + "/demo", "dir")]);
+    dirs.set(archive + "/demo", [entry(pkg, "dir")]);
+    dirs.set(pkg, [entry(klass)]);
+    const loaded = buildModel(ROOT, dirs, DEFAULT_TREE_OPTIONS);
+    expect(loaded.children.get(jar)?.[0]).toMatchObject({ path: pkg, readOnly: true });
+    expect(loaded.keyOfPath.get(klass)).toBe(klass);
+    expect(loaded.byKey.get(klass)).toMatchObject({ path: klass, dir: false, readOnly: true });
+    expect(visibleInfo(loaded, expanded).visible.has(klass)).toBe(true);
+  });
+
   it("keeps configured Web resource roots separate from compacted parent and child folders", () => {
     const dirs = listings({
       "/r": [entry("/r/app", "dir")],

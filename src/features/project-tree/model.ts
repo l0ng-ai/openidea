@@ -62,6 +62,8 @@ export interface ProjectNode {
   chain: string[];
   label: string;
   dir: boolean;
+  /** A physical JAR file can be expanded to this read-only VFS directory. */
+  archivePath?: string;
   root: boolean;
   entry: FileEntry | null;
   ignored: boolean;
@@ -163,6 +165,15 @@ export function compareNames(a: string, b: string): number {
 
 /** Symlinks report the target's metadata; folders have size 0 (the entry has no target kind). */
 export const isDirEntry = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.size === 0);
+
+export const jarRootOfEntry = (path: string): string | undefined => {
+  const boundary = /\.jar!(?=[/\\]|$)/i.exec(path);
+  return boundary ? path.slice(0, boundary.index + boundary[0].length) : undefined;
+};
+
+function isJarFile(entry: FileEntry): boolean {
+  return !isDirEntry(entry) && /\.jar$/i.test(entry.name) && !jarRootOfEntry(entry.path);
+}
 
 const extensionOf = (name: string) => {
   const dot = name.lastIndexOf(".");
@@ -280,11 +291,12 @@ export function buildModel(
       ignored: entry.ignored,
       excluded: entry.excluded,
       symlink: entry.kind === "symlink",
+      readOnly: jarRootOfEntry(entry.path) ? true : undefined,
     };
   };
 
   const fill = (node: ProjectNode) => {
-    const listing = listings.get(node.path);
+    const listing = listings.get(node.archivePath ?? node.path);
     if (!listing) return;
     const entries =
       excludeRootNames && node === rootNode
@@ -322,7 +334,7 @@ export function buildModel(
       byKey.set(kid.key, kid);
       if (kid.placeholder) continue;
       for (const p of kid.chain) keyOfPath.set(p, kid.key);
-      if (kid.dir) fill(kid);
+      if (kid.dir || kid.archivePath) fill(kid);
     }
   };
   fill(rootNode);
@@ -343,7 +355,9 @@ function fileChildren(listing: readonly FileEntry[], options: TreeOptions): Proj
   const cached = filesByListing.get(listing);
   if (cached?.options === options && cached.ignoredNames === ignoredNames) return cached.nodes;
   // Folder rows can depend on another listing through compacted chains. File rows depend only here.
-  const nodes = listing.some(isDirEntry) ? undefined : visibleEntries(listing, options).map(fileNode);
+  const nodes = listing.some((entry) => isDirEntry(entry) || isJarFile(entry))
+    ? undefined
+    : visibleEntries(listing, options).map(fileNode);
   filesByListing.set(listing, { options, ignoredNames, nodes });
   return nodes;
 }
@@ -355,11 +369,13 @@ function fileNode(entry: FileEntry): ProjectNode {
     chain: [entry.path],
     label: entry.name,
     dir: false,
+    archivePath: isJarFile(entry) ? entry.path + "!" : undefined,
     root: false,
     entry,
     ignored: entry.ignored,
     excluded: entry.excluded,
     symlink: entry.kind === "symlink",
+    readOnly: jarRootOfEntry(entry.path) ? true : undefined,
   };
 }
 
@@ -808,7 +824,7 @@ export function visibleInfo(model: TreeModel, expanded: ReadonlySet<string>): Vi
       if (!expanded.has(n.key)) continue;
       const kids = model.children.get(n.key);
       if (kids) walk(kids);
-      else if (n.dir) pending.push(n.path);
+      else if (n.archivePath || n.dir) pending.push(n.archivePath ?? n.path);
     }
   };
   walk(model.roots);
@@ -861,6 +877,13 @@ export function planRefresh(
       reload.add(p);
       drop.delete(p);
     }
+  }
+  const updated = new Set([...event.created, ...event.modified]);
+  const removed = new Set(event.removed);
+  for (const dir of loadedList) {
+    const jar = jarRootOfEntry(dir)?.slice(0, -1);
+    if (jar && updated.has(jar)) reload.add(dir);
+    else if (jar && removed.has(jar)) drop.add(dir);
   }
   const inIgnoreRoot = insideAnyOf(event.ignoreRules ?? []);
   for (const dir of loadedList) if (inIgnoreRoot(dir)) reload.add(dir);

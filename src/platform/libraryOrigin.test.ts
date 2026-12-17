@@ -114,6 +114,19 @@ describe("java-analyzer cache paths and stub breakpoint guard", () => {
     expect(materializedLibraryContainer(stubPath)).toBe("demo-1.0.jar › org.demo");
   });
 
+  it("enables breakpoints for a mapped decompiled view until its origin is invalidated", () => {
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [stubPath]: { archive: "/m2/demo-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null, decompiled: true },
+      },
+      mappedBreakpoints: { [stubPath]: true },
+    });
+    expect(isDecompiledLibraryStub(stubPath)).toBe(true);
+    expect(classFileBreakpointReason(stubPath)).toBeNull();
+    invalidateLibrarySourceOriginsForJar("/m2/demo-1.0.jar", stubPath);
+    expect(classFileBreakpointReason(stubPath)).toContain("decompiled stubs");
+  });
+
   it("invalidates all cached paths belonging to the same jar when sources are attached", () => {
     useLibrarySourceOrigins.setState({
       byPath: {

@@ -499,6 +499,12 @@ impl Session {
         breakpoints: &[Breakpoint],
         temp_line: Option<u32>,
     ) -> Result<Vec<BreakpointState>, DapError> {
+        if !self.supports("supportsJavaDecompiledBreakpoints")
+            && path.extension().is_some_and(|ext| ext == "java")
+            && tokio::fs::try_exists(path.with_extension("java.breakpoints.json")).await.unwrap_or(false)
+        {
+            return Ok(crate::unsent(breakpoints));
+        }
         let enabled: Vec<usize> = (0..breakpoints.len()).filter(|&i| breakpoints[i].enabled).collect();
         let mut source_bps: Vec<Value> = enabled
             .iter()

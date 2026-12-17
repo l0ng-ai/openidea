@@ -499,12 +499,31 @@ impl LspManager {
             .and_then(uri::uri_to_path)
             .or(sources)
             .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{ATTACH_SOURCES}: missing sources URI")))?;
-        // Confirm the stub was actually replaced (a chosen archive may not contain this class).
+        // Mapped decompiled views keep their original file so stored breakpoint lines
+        // cannot be mistaken for lines in the attached source.
+        let path = if tokio::fs::try_exists(path.with_extension("java.breakpoints.json")).await.unwrap_or(false) {
+            let document: Option<ClassFileDocument> = self
+                .call(
+                    &target,
+                    CLASS_FILE,
+                    json!({ "archive": uri::path_to_uri_string(&raw_jar), "entry": origin.entry }),
+                    Some(cancel),
+                    REQUEST_TIMEOUT,
+                )
+                .await?;
+            let Some(path) = document.and_then(|doc| uri::uri_to_path(&doc.uri)) else {
+                return Ok(None);
+            };
+            path
+        } else {
+            path.to_path_buf()
+        };
+        // Confirm this class is present in the attached source archive.
         let updated = self
             .call::<_, Option<RawSourceOrigin>>(
                 &target,
                 SOURCE_ORIGIN,
-                json!({ "uri": uri::path_to_uri_string(path) }),
+                json!({ "uri": uri::path_to_uri_string(&path) }),
                 Some(cancel),
                 ORIGIN_TIMEOUT,
             )
@@ -513,7 +532,7 @@ impl LspManager {
             return Ok(None);
         }
         self.attached_java_sources.lock().insert(raw_jar.clone(), attached_sources.clone());
-        let target_path = path.to_path_buf();
+        let target_path = path.clone();
         let range = tokio::task::spawn_blocking(move || {
             let text = std::fs::read_to_string(&target_path).ok()?;
             name.as_deref().map(|n| library_source::declaration_range(&text, n))
@@ -521,7 +540,7 @@ impl LspManager {
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
         .unwrap_or_default();
-        Ok(Some((Location { path: path.to_path_buf().into(), uri: None, range }, raw_jar, attached_sources)))
+        Ok(Some((Location { path: path.into(), uri: None, range }, raw_jar, attached_sources)))
     }
 
     /// Runtime (`test == false`) or test classpath of the module at `path` from the first
