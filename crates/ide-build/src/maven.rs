@@ -793,7 +793,8 @@ pub fn local_repository_for(options: &[String]) -> Option<PathBuf> {
     default_local_repo()
 }
 
-/// A goal of the IDE's own (`help:evaluate`, `dependency:build-classpath`, …) by its plugin's
+/// A goal of the IDE's own (`help:evaluate`, `dependency:build-classpath`, …) or of the resource
+/// goals jbuild runs (`resources:resources`, `resources:testResources`) by its plugin's
 /// coordinates rather than its prefix: offline, Maven resolves a prefix only from group metadata
 /// in the local repository, which a repository filled from a private mirror often lacks even when
 /// the plugin itself is there. Uses the newest 3.x version already in `repo` that `maven` (the
@@ -804,6 +805,7 @@ pub fn plugin_goal(goal: &str, repo: Option<&Path>, maven: Option<MavenVersion>)
     let artifact = match prefix {
         "help" => "maven-help-plugin",
         "dependency" => "maven-dependency-plugin",
+        "resources" => "maven-resources-plugin",
         _ => unreachable!("not a goal of the IDE's own: {prefix}"),
     };
     let version = repo
@@ -823,6 +825,8 @@ pub(crate) fn pinned_plugin(artifact: &str, maven: Option<MavenVersion>) -> &'st
         "maven-dependency-plugin" if at_least((3, 6, 3)) => "3.8.1",
         "maven-dependency-plugin" if at_least((3, 2, 5)) => "3.6.1",
         "maven-dependency-plugin" => "3.1.2",
+        "maven-resources-plugin" if at_least((3, 2, 5)) => "3.3.1",
+        "maven-resources-plugin" => "3.1.0",
         _ => unreachable!("not a plugin of the IDE's own: {artifact}"),
     }
 }
@@ -3255,8 +3259,13 @@ mod tests {
             plugin_goal("dependency:build-classpath", None, old),
             "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath"
         );
+        assert_eq!(
+            plugin_goal("resources:resources", None, old),
+            "org.apache.maven.plugins:maven-resources-plugin:3.3.1:resources"
+        );
         assert_eq!(pinned_plugin("maven-help-plugin", Some((3, 0, 5))), "3.2.0");
         assert_eq!(pinned_plugin("maven-dependency-plugin", Some((3, 9, 6))), "3.8.1");
+        assert_eq!(pinned_plugin("maven-resources-plugin", Some((3, 0, 5))), "3.1.0");
         write_plugin_requiring(repo, "maven-help-plugin", "3.6.0", Some("3.9.0"));
         write_plugin_requiring(repo, "maven-help-plugin", "3.4.1", Some("3.6.3"));
         write_plugin_requiring(repo, "maven-help-plugin", "3.3.0", None);

@@ -1453,7 +1453,12 @@ impl JavaBuild<'_> {
             Reactor::Maven(top) => {
                 let m = self.model.maven.as_ref().expect("a Maven reactor");
                 let reactor = reactor_projects_of(m, top);
-                let mut args = vec!["process-resources".to_owned(), "resources:testResources".to_owned()];
+                let resources_test = maven::plugin_goal(
+                    "resources:testResources",
+                    self.local_repo.as_deref(),
+                    maven::maven_version(&top.command),
+                );
+                let mut args = vec!["process-resources".to_owned(), resources_test];
                 // What the linked projects of other reactors resolve to, read by the extension.
                 let mut linked_inputs = Vec::new();
                 if !workspace.is_empty() {
@@ -1586,9 +1591,11 @@ impl JavaBuild<'_> {
                 // stale while its stamp is recorded as processed.
                 let mut extra =
                     vec!["-q".to_owned(), "-pl".to_owned(), selection, "-Dmaven.resources.overwrite=true".to_owned()];
-                extra.push("resources:resources".into());
+                let repo = self.local_repo.as_deref();
+                let mvn = maven::maven_version(&top.command);
+                extra.push(maven::plugin_goal("resources:resources", repo, mvn));
                 if changed.iter().any(|(_, test, _)| *test) {
-                    extra.push("resources:testResources".into());
+                    extra.push(maven::plugin_goal("resources:testResources", repo, mvn));
                 }
                 model::maven_step(self.root, top, self.jar, &out, None, &extra)
             }

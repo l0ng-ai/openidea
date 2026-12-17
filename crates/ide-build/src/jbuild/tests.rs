@@ -514,7 +514,7 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     f.write("app/src/main/resources/app.properties", "version=${project.version}\nmore=1\n");
     let steps = f.steps_of_launch();
     assert_eq!(steps.len(), 1, "{steps:?}");
-    assert!(steps[0].contains("resources:resources") && steps[0].contains("-pl t:app"), "{steps:?}");
+    assert!(steps[0].contains("maven-resources-plugin:3.3.1:resources") && steps[0].contains("-pl t:app"), "{steps:?}");
     // #7340: content replaced without a newer mtime is copied too.
     assert!(steps[0].contains("-Dmaven.resources.overwrite=true"), "{steps:?}");
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\nmore=1\n");
@@ -742,7 +742,7 @@ fn redirects_interpolated_resource_targets_in_a_resource_only_maven_module() {
 
     f.write("lib/src/main/resources/jdbc.properties", "port=22");
     let steps = f.steps_of_launch();
-    assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains("resources:resources")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.contains("-pl t:lib") && s.contains("maven-resources-plugin:3.3.1:resources")), "{steps:?}");
     assert_eq!(fs::read_to_string(&jdbc).unwrap(), "port=22");
     let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
     let recorded: BTreeSet<PathBuf> = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
@@ -766,7 +766,7 @@ fn repairs_resource_records_outside_the_output_without_deleting_the_files() {
     let state = state_path_of(&model::reactor_dir(&f.cache, f.key), "t:lib", false, "resource-outputs");
     model::write_json(&state, &[&external]).unwrap();
 
-    assert!(f.steps_of_launch().iter().any(|s| s.contains("resources:resources")));
+    assert!(f.steps_of_launch().iter().any(|s| s.contains("maven-resources-plugin:3.3.1:resources")));
     assert_eq!(fs::read_to_string(external).unwrap(), "terminal build");
     assert_eq!(fs::read_to_string(jdbc).unwrap(), "port=1");
     assert!(f.steps_of_launch().is_empty());
@@ -788,7 +788,7 @@ fn deletes_the_output_of_a_resource_removed_from_the_sources() {
     // A deleted resource leaves no copy behind: the launch would read a file the sources no longer have.
     fs::remove_file(f.root.join("app/src/main/resources/META-INF/spring.factories")).unwrap();
     let steps = f.steps_of_launch();
-    assert!(steps.iter().any(|s| s.contains("resources:resources")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.contains("maven-resources-plugin:3.3.1:resources")), "{steps:?}");
     assert!(!f.out("t.app/classes/META-INF/spring.factories").exists(), "the removed resource stays on the classpath");
     // The resource that is still there keeps its copy, and a launch with nothing changed runs nothing.
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
@@ -1460,7 +1460,7 @@ fn resources_under_a_linked_folder_are_copied_refreshed_and_pruned() {
     // An edit behind the link reaches the copy the launch reads.
     f.write("shared/r/x.txt", "two\n");
     let steps = f.steps_of_launch();
-    assert!(steps.iter().any(|s| s.contains("resources:resources")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.contains("maven-resources-plugin:3.3.1:resources")), "{steps:?}");
     assert_eq!(fs::read_to_string(f.out("t.app/classes/r/x.txt")).unwrap(), "two\n");
 
     // So does a file deleted behind it.
