@@ -1,44 +1,12 @@
-import type { AgentProvider, AiProtocol, AiSelection } from "@/bindings";
+import type { AgentProvider, AiSelection } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { IconButton, Select, type SelectOption, T } from "@/ui";
 import { compatibleServices, ModelPicker, useModelServices } from "@/workbench/modelServices";
 import type { CommandsBackend } from "./registry";
 import { Row } from "./AgentSettingsRow";
 import styles from "./AgentList.module.css";
-const agentProtocols: Record<
-  string,
-  {
-    protocols: [AiProtocol, ...AiProtocol[]];
-    needs: string;
-    emptyHint: string;
-  }
-> = {
-  claude: {
-    protocols: ["anthropic", "anthropicBearer"],
-    needs: "Needs Anthropic Messages",
-    emptyHint: "Requires an Anthropic Messages model in Providers.",
-  },
-  codex: {
-    protocols: ["responses"],
-    needs: "Needs OpenAI Responses",
-    emptyHint: "Requires an OpenAI Responses model in Providers.",
-  },
-  gemini: {
-    protocols: ["gemini"],
-    needs: "Needs Gemini",
-    emptyHint: "Requires a Gemini model in Providers.",
-  },
-  qwen: {
-    protocols: ["chatCompletions"],
-    needs: "Needs OpenAI Chat Completions",
-    emptyHint: "Requires an OpenAI Chat Completions model in Providers.",
-  },
-  opencode: {
-    protocols: ["chatCompletions", "responses", "anthropic"],
-    needs: "Needs OpenAI or Anthropic",
-    emptyHint: "Requires an OpenAI or Anthropic model in Providers.",
-  },
-};
+import { agentProtocols } from "./agentProtocols";
+
 export function ModelServiceRow({
   agent,
   backend,
