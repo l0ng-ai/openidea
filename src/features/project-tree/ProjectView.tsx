@@ -21,7 +21,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { revealRange, useEditorRegistry } from "@/editor/api";
+import { isLibraryPath, revealRange, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -756,9 +756,13 @@ export function ProjectView() {
 
   const fileLabel = useCallback(
     (node: ProjectNode) => {
-      if (node.dir || node.group || node.member || node.placeholder || !node.label.endsWith(".java")) return node.label;
+      if (node.dir || node.group || node.member || node.placeholder || !/\.(java|class)$/.test(node.label))
+        return node.label;
       const [stem] = splitExtension(node.label);
       if (!isJavaIdentifier(stem)) return node.label;
+      // A library's sources and compiled classes, like the project's own.
+      if (node.path.includes("!/") || isLibraryPath(node.path)) return stem;
+      if (!node.label.endsWith(".java")) return node.label;
       const { ownerRoot, ownerRoots } = projectScopeForPath(node.path, root, roots, undefined, attached);
       if (!ownerRoot || !isInside(node.path, ownerRoot)) return node.label;
       const kind = rootFor(ownerRoots, relativeTo(ownerRoot, parentOf(node.path)))?.kind;

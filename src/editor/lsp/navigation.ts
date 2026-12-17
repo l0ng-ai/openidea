@@ -79,7 +79,7 @@ import {
 } from "./lsp";
 import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
 import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
-import { revealJavaPackage } from "./javaPackageNavigation";
+import { javaPackageAt, javaPackageDir } from "./javaPackageNavigation";
 import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
   SYNTAX_NOTE,
@@ -810,6 +810,16 @@ async function gotoResolved(
   let fromSyntax = false;
   let syntaxNote = SYNTAX_NOTE;
   const declaration = kind === "definition" || kind === "declaration";
+  // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+  const javaPackage = declaration && doc.language === "java" ? javaPackageAt(view, offset) : null;
+  if (javaPackage) {
+    const dir = await javaPackageDir(view, doc.path, javaPackage);
+    if (superseded()) return;
+    if (dir) {
+      void executeAction("navigate.selectInProjectView", dir);
+      return;
+    }
+  }
   // A segment of an import path names a file — possibly in a dependency project, which
   // neither the single-root server nor the name index resolves.
   const moduleName = declaration ? importModuleName(view, doc, offset) : null;
@@ -870,7 +880,7 @@ async function gotoResolved(
       serverDown = isUnavailable(e);
       // Dumb mode: the server is not ready / failing — answer from the syntax tree.
       // An import path is not a name to look up: only its file matters.
-      const fb = moduleName ? null : await gotoFallback(view, doc, pos);
+      const fb = moduleName || javaPackage ? null : await gotoFallback(view, doc, pos);
       if (superseded()) return;
       if (!fb) {
         reportLspError(view, e, true);
@@ -938,10 +948,6 @@ async function gotoResolved(
     )
       return;
     if (superseded()) return;
-    // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
-    if (declaration && !fromSyntax && doc.language === "java" && (await revealJavaPackage(view, doc.path, offset)))
-      return;
-    if (superseded()) return;
     // A property key in a string literal (`getProperty("a.b")`, Spring's `${a.b}`): IDEA resolves it
     // to the key in the project's `.properties` (and for a placeholder `application.yml`).
     const propertyKey =
@@ -975,12 +981,12 @@ async function gotoResolved(
     }
     // The server only resolves what it sees: answer from the project index, which also
     // covers attached dependency projects (an unresolved import into them). Never for a
-    // module path: a segment is not a symbol name. A C-family member needs its receiver's
-    // type, so a bare-name dependency lookup would be a guess here too.
+    // module path or a Java package: a segment is not a symbol name. A C-family member needs
+    // its receiver's type, so a bare-name dependency lookup would be a guess here too.
     const clangMember =
       declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
     if (superseded()) return;
-    if (declaration && !fromSyntax && !moduleName && !clangMember) {
+    if (declaration && !fromSyntax && !moduleName && !javaPackage && !clangMember) {
       const name = nameAt(view, offset);
       let targets = await unqualifiedCallTargets(view, doc, offset);
       if (superseded()) return;
@@ -1313,6 +1319,8 @@ async function probeNavigation(
   let navigable = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset).some(
     (definition) => definition.canHandle?.(view.state, offset) ?? true,
   );
+  const javaPackage = doc?.language === "java" ? javaPackageAt(view, offset) : null;
+  if (!navigable && doc && javaPackage) navigable = !!(await javaPackageDir(view, doc.path, javaPackage));
   if (!navigable && doc) {
     const pos = offsetToPos(view.state.doc, offset);
     let fromSyntax = false;
@@ -1320,7 +1328,7 @@ async function probeNavigation(
       navigable = (await requestNavigation(view, offset, "definition")).length > 0;
     } catch (e) {
       if (!isUnavailable(e)) throw e;
-      navigable = !!(await gotoFallback(view, doc, pos))?.length;
+      navigable = !javaPackage && !!(await gotoFallback(view, doc, pos))?.length;
       fromSyntax = true;
     }
     if (!navigable && !fromSyntax && CLANGD_LANGUAGES.has(doc.language))
@@ -1330,7 +1338,7 @@ async function probeNavigation(
     // The index answers across dependency roots too (unresolved imports), but a module path
     // segment is a file rather than a name. Keep member probing consistent with the click path.
     const clangMember = !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
-    if (!navigable && !fromSyntax && !clangMember) {
+    if (!navigable && !fromSyntax && !javaPackage && !clangMember) {
       const moduleName = importModuleName(view, doc, offset);
       if (moduleName) navigable = !!(await moduleFile(doc, moduleName).catch(() => null));
       else {

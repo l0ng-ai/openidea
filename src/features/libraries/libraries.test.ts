@@ -11,6 +11,7 @@ import {
   librariesRoot,
   openedLibraryGroup,
   openedOriginLibraryGroup,
+  packageRoots,
   rootDetail,
   touchesManifest,
 } from "./index";
@@ -137,6 +138,22 @@ describe("External Libraries", () => {
     expect(root.children?.[1]).toMatchObject({ label: "Maven: g:a:1", icon: "folder-library" });
     dispose = setLibraryRoots("test", ["/jdk/lib/src.zip!"]);
     expect(isLibraryPath("/jdk/lib/src.zip!/java.base/java/lang/String.java")).toBe(true);
+  });
+
+  it("looks for Java packages in the JDK's sources, then in the dependencies", () => {
+    const group = (kind: string, ...paths: string[]) => ({
+      name: kind,
+      kind,
+      roots: paths.map((path) => ({ name: path, path })),
+    });
+    expect(
+      packageRoots([
+        group("maven", "/m2/guava.jar!"),
+        group("nodeModules", "/p/node_modules/java"),
+        group("library", "/p/lib/classes"),
+        group("jdk", "/jdk", "/jdk/lib/src.zip!"),
+      ]),
+    ).toEqual(["/jdk/lib/src.zip!", "/m2/guava.jar!", "/p/lib/classes"]);
   });
 
   it("adds the classifier jar opened from a library class when the build model omits it", () => {

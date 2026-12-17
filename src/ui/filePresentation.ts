@@ -9,7 +9,7 @@ import { useDetectedRoots, useEffectiveRoots, useProjectRoots, type AttachedProj
 import { useProjectPresentation } from "@/platform/projectPresentation";
 import { projectScopeForPath } from "./folderPresentation";
 
-const JVM = /\.(java|kt)$/;
+const JVM = /\.(java|kt|class)$/;
 const MAX_CACHE = 4096;
 const pending = new Map<string, number>();
 const visible = new Map<string, number>();

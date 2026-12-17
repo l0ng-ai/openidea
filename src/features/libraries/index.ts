@@ -224,6 +224,17 @@ export function goModuleRoot(groups: readonly LibraryGroup[], path: string, vers
   return null;
 }
 
+const JVM_LIBRARY_KINDS = new Set(["maven", "gradle", "classpath", "library"]);
+
+/** The roots of `groups` that hold Java packages: the JDK's sources (not its home folder), then the dependencies. */
+export function packageRoots(groups: readonly LibraryGroup[]): string[] {
+  const paths = (g: LibraryGroup) => g.roots.map((r) => r.path);
+  return [
+    ...groups.filter((g) => g.kind === "jdk").flatMap((g) => paths(g).filter(isArchiveRoot)),
+    ...groups.filter((g) => JVM_LIBRARY_KINDS.has(g.kind)).flatMap(paths),
+  ];
+}
+
 const goModules = (groups: readonly LibraryGroup[]) => JSON.stringify(groups.filter((g) => g.kind === "goModules"));
 
 /** Settings that change which SDKs the project uses, or (`files`) which folders are searched for libraries. */
@@ -291,19 +302,23 @@ export function activate(): () => void {
     const [oldRoot, oldReadOnly] = [disposeRoot, disposeReadOnly];
     disposeRoot = disposeReadOnly = () => {};
     shown = key;
-    // ⌘-hover may have probed a go.mod entry before its module was listed.
-    if (goModules(all) !== goModules(shownGroups)) invalidateNavigationProviders();
+    // ⌘-hover may have probed a go.mod entry or a Java package before its library was listed.
+    const packages = packageRoots(all);
+    const stale =
+      goModules(all) !== goModules(shownGroups) || packages.join("\n") !== packageRoots(shownGroups).join("\n");
     shownGroups = all;
     const root = librariesRoot(all);
     if (root) {
       disposeReadOnly = setLibraryRoots(
         "externalLibraries",
         all.flatMap((g) => g.roots.map((r) => r.path)),
+        packages,
       );
       disposeRoot = registerProjectViewRoot(root);
     }
     oldRoot();
     oldReadOnly();
+    if (stale) invalidateNavigationProviders();
   };
   const refresh = () => {
     const id = ++seq;

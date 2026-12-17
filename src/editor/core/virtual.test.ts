@@ -45,7 +45,8 @@ const { createMemoryBackend } = await import("./backend");
 const { initialTabsState } = await import("./model/tabs");
 const { serializeSession } = await import("./model/session");
 const { useDocMeta } = await import("./model/document");
-const { registerMenuGroup } = await import("@/workbench/contributions");
+const contributions = await import("@/workbench/contributions");
+const { registerMenuGroup } = contributions;
 const { registerActions } = await import("@/platform/actions");
 const { commands } = await import("@/platform/ipc");
 const { resolveMenuItems } = await import("@/ui");
@@ -75,9 +76,10 @@ describe("virtual editor input", () => {
 
   it.each([
     ["/m2/lib.jar!/org/example/Lib.class", JDT, "virtual"],
+    ["/m2/lib.jar!/org/example/Lib.class", "/cache/java-analyzer/sources/stubs/Lib.java", "file", true],
     ["/p/target/classes/Lib.class", "/p/Lib.java", "file"],
     ["/p/build/classes/Lib.class", "file:///p/target/classes/Lib.class", "virtual"],
-  ])("routes %s before choosing a binary viewer", async (path, target, kind) => {
+  ])("routes %s before choosing a binary viewer", async (path, target, kind, readOnly = kind === "virtual") => {
     const resolve = vi.spyOn(commands, "lspResolveClassFile").mockResolvedValue({ status: "ok", data: target });
     ctrl = new EditorController(createMemoryBackend({ [target]: TEXT }));
     ctrl.start();
@@ -85,8 +87,82 @@ describe("virtual editor input", () => {
       await ctrl.openFile(path!, { focus: false });
       expect(resolve).toHaveBeenCalledWith(path);
       expect(activeTab().input).toMatchObject({ path: target, kind });
-      expect(ctrl.slotFor(activeTab().id)!.model.ctx().readOnly).toBe(kind === "virtual");
+      expect(ctrl.slotFor(activeTab().id)!.model.ctx().readOnly).toBe(readOnly);
     } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  const ENTRY = "C:/jdk/lib/src.zip!/java.base/java/util/List.java";
+  const CACHED = "C:/cache/java-analyzer/sources/src/b0a87f44431c820a/java/util/List.java";
+  const SOURCE = "package java.util;\n\npublic interface List<E> {\n}\n";
+
+  it.each([
+    // A path from the backend, in Windows' own spelling.
+    ["java-analyzer", CACHED, "file", CACHED.replaceAll("/", "\\")],
+    ["jdtls", JDT, "virtual", JDT],
+  ])("opens a library source as the document of %s", async (_server, target, kind, data) => {
+    const resolve = vi
+      .spyOn(commands, "lspResolveLibrarySource")
+      .mockResolvedValue({ status: "ok", data: { uri: data, otherJava: null } });
+    ctrl = new EditorController(createMemoryBackend({ [target]: TEXT, [ENTRY]: TEXT }));
+    ctrl.start();
+    try {
+      await ctrl.openFile(ENTRY, { focus: false, selection: { line: 3, col: 13 } });
+      expect(resolve).toHaveBeenCalledWith(ENTRY);
+      expect(activeTab().input).toMatchObject({ path: target, kind });
+      const slot = ctrl.slotFor(activeTab().id)!;
+      expect(slot.model.ctx().readOnly).toBe(true);
+      expect(slot.caret()).toMatchObject({ line: 3, col: 13 });
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("opens the archive's own file when no server has the source", async () => {
+    const resolve = vi
+      .spyOn(commands, "lspResolveLibrarySource")
+      .mockResolvedValue({ status: "error", error: { kind: "notFound", message: "none" } });
+    ctrl = new EditorController(createMemoryBackend({ [ENTRY]: SOURCE }));
+    ctrl.start();
+    try {
+      await ctrl.openFile(ENTRY, { focus: false });
+      expect(activeTab().input).toMatchObject({ path: ENTRY, kind: "file" });
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("replaces the archive's file in place once a starting server has the source", async () => {
+    vi.useFakeTimers();
+    const notify = vi.fn();
+    const service = vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+    let answer!: (target: string) => void;
+    const resolve = vi.spyOn(commands, "lspResolveLibrarySource").mockReturnValue(
+      new Promise((done) => {
+        answer = (uri) => done({ status: "ok", data: { uri, otherJava: 17 } });
+      }),
+    );
+    ctrl = new EditorController(createMemoryBackend({ [ENTRY]: SOURCE, [CACHED]: SOURCE, "/p/App.java": "" }));
+    ctrl.start();
+    try {
+      await ctrl.openFile("/p/App.java", { focus: false });
+      const opening = ctrl.openFile(ENTRY, { focus: false, selection: { line: 2, col: 17 } });
+      await vi.advanceTimersByTimeAsync(2000);
+      await opening;
+      expect(activeTab().input.path).toBe(ENTRY);
+      vi.useRealTimers();
+      answer(CACHED);
+      await vi.waitFor(() => expect(ctrl!.slotFor(activeTab().id)?.model.path).toBe(CACHED));
+      const tabs = Object.values(useTabs.getState().panes).flatMap((p) => p.tabs);
+      expect(tabs.map((t) => t.input.path)).toEqual(["/p/App.java", CACHED]);
+      expect(ctrl.slotFor(activeTab().id)!.caret()).toMatchObject({ line: 2, col: 17 });
+      expect(ctrl.slotFor(activeTab().id)!.model.ctx().readOnly).toBe(true);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "JDK classes open from Java 17" }));
+    } finally {
+      vi.useRealTimers();
+      service.mockRestore();
       resolve.mockRestore();
     }
   });

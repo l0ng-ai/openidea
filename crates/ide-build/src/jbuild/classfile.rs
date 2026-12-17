@@ -299,6 +299,15 @@ pub fn class_file_name(data: &[u8]) -> Option<String> {
     Some(pool.class(r.u2()?)?.to_owned())
 }
 
+/// The access flags and the internal name of the superclass (`None` for `java/lang/Object`).
+pub fn class_file_header(data: &[u8]) -> Option<(u16, Option<String>)> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    let access = r.u2()?;
+    r.u2()?; // this_class
+    Some((access, pool.class(r.u2()?).map(str::to_owned)))
+}
+
 /// A compile-time constant: the value of a `static final` field's `ConstantValue`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstantValue {

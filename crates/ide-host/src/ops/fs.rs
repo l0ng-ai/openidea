@@ -15,6 +15,18 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
+/// The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
+/// it, preferring one that also has the longer package `within`.
+#[command(trust = always)]
+pub async fn fs_find_package_dir(
+    host: &Host,
+    roots: Vec<PathBuf>,
+    name: String,
+    within: Option<String>,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    host.blocking(move || Ok(ide_vfs::find_package_dir(&roots, &name, within.as_deref()).map(Into::into))).await
+}
+
 /// Rejects relative paths and any `..` parent traversal without touching the filesystem.
 fn reject_parent_traversal(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
@@ -704,6 +716,7 @@ ide_command::domain!(
     fs_delete_many,
     fs_delete_with_undo,
     fs_entry_kind,
+    fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,
     fs_read_text,
