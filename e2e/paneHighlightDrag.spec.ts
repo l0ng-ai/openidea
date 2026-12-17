@@ -72,7 +72,10 @@ async function measureDragWithin(page: Page, limit: number) {
   return best;
 }
 
-test("dragging in a large file after visiting Markdown and hiding an Agent search", async ({ page }, info) => {
+test("dragging in a large file after visiting Markdown and hiding an Agent search", async ({
+  page,
+  browserName,
+}, info) => {
   test.slow();
   await page.goto("/");
   await page.getByRole("tree", { name: "Project" }).waitFor();
@@ -111,7 +114,12 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
   const hits = () => page.evaluate(() => CSS.highlights.get("agent-find")?.size ?? 0);
   await expect.poll(hits).toBeGreaterThan(0);
   const count = await hits();
-  const visible = await measureDragWithin(page, baseline.medianMs * 1.75 + 5);
+  // Frame times are compared in WebKit, whose custom highlights made unrelated text expensive to repaint.
+  // Chromium on shared runners drops whole 16.7 ms frames too often for a ratio to mean anything.
+  const timed = browserName === "webkit";
+  const visibleLimit = baseline.medianMs * 1.75 + 5;
+  const hiddenLimit = baseline.medianMs * 1.6 + 4;
+  const visible = timed ? await measureDragWithin(page, visibleLimit) : await measureDrag(page);
   expect(visible.range).toEqual(baseline.range);
   expect(await hits()).toBe(count);
 
@@ -120,15 +128,17 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
     (await import(module)).toolWindowService().hide("agents");
   });
   await expect.poll(() => page.evaluate(() => CSS.highlights.size)).toBe(0);
-  const hidden = await measureDragWithin(page, baseline.medianMs * 1.6 + 4);
+  const hidden = timed ? await measureDragWithin(page, hiddenLimit) : await measureDrag(page);
   expect(hidden.range).toEqual(baseline.range);
   await info.attach("drag-frame-medians.json", {
     body: JSON.stringify({ fresh: baseline, visible, hidden }),
     contentType: "application/json",
   });
   // Compare repeated drags on the same runner so a scheduling burst cannot determine an entire scenario.
-  expect(visible.medianMs).toBeLessThan(baseline.medianMs * 1.75 + 5);
-  expect(hidden.medianMs).toBeLessThan(baseline.medianMs * 1.6 + 4);
+  if (timed) {
+    expect(visible.medianMs).toBeLessThan(visibleLimit);
+    expect(hidden.medianMs).toBeLessThan(hiddenLimit);
+  }
   await page.evaluate(async () => {
     const module = "/src/workbench/contributions.ts";
     (await import(module)).toolWindowService().show("agents", false);
