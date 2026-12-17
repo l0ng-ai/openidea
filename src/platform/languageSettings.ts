@@ -301,6 +301,7 @@ export interface LanguagesValid {
   markdown: {
     defaultViewMode: MarkdownDefaultViewMode;
     previewLayout: MarkdownPreviewLayout;
+    restoreReadingPosition: boolean;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
     /** How single newlines inside a paragraph are rendered in Markdown previews and notebook Markdown cells. */
@@ -436,6 +437,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   markdown: {
     defaultViewMode: "remember",
     previewLayout: "sideBySide",
+    restoreReadingPosition: true,
     previewFontSize: null,
     softLineBreaks: "standard",
     mdxExecution: "ask",
@@ -701,6 +703,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     markdown: {
       defaultViewMode: markdownDefaultViewMode(markdown.defaultViewMode),
       previewLayout: markdownPreviewLayout(markdown.previewLayout),
+      restoreReadingPosition: bool(markdown.restoreReadingPosition, d.markdown.restoreReadingPosition),
       previewFontSize: previewSize(markdown.previewFontSize),
       softLineBreaks: markdownSoftLineBreaks(markdown.softLineBreaks),
       mdxExecution: mdxExecutionPolicy(markdown.mdxExecution),

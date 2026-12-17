@@ -282,6 +282,13 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { defaultViewMode: "other" } }).markdown.defaultViewMode).toBe("remember");
   });
 
+  it("restores Markdown reading positions by default and accepts disabling it", () => {
+    expect(validateLanguages({}).markdown.restoreReadingPosition).toBe(true);
+    expect(validateLanguages({ markdown: { restoreReadingPosition: false } }).markdown.restoreReadingPosition).toBe(
+      false,
+    );
+  });
+
   it("defaults Markdown preview to side by side and accepts a stacked layout", () => {
     expect(validateLanguages({}).markdown.previewLayout).toBe("sideBySide");
     expect(validateLanguages({ markdown: { previewLayout: "stacked" } }).markdown.previewLayout).toBe("stacked");

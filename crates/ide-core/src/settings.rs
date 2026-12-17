@@ -2007,6 +2007,7 @@ pub struct MarkdownSettings {
     /// Initial layout mode when opening or restoring a Markdown tab (`remember` uses the last chosen mode).
     pub default_view_mode: MarkdownDefaultViewMode,
     pub preview_layout: MarkdownPreviewLayout,
+    pub restore_reading_position: bool,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
     /// How single newlines inside a paragraph are rendered in the Markdown preview.
@@ -2026,6 +2027,7 @@ impl Default for MarkdownSettings {
         Self {
             default_view_mode: MarkdownDefaultViewMode::default(),
             preview_layout: MarkdownPreviewLayout::default(),
+            restore_reading_position: true,
             preview_font_size: None,
             soft_line_breaks: MarkdownSoftLineBreaks::default(),
             mdx_execution: MdxExecutionPolicy::default(),
@@ -3036,19 +3038,22 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
         assert_eq!(old.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Remember);
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
+        assert!(old.languages.markdown.restore_reading_position);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
         assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
         let stacked: Settings = serde_json::from_str(
-            r#"{"languages":{"markdown":{"defaultViewMode":"preview","previewLayout":"stacked","softLineBreaks":"break"}}}"#,
+            r#"{"languages":{"markdown":{"defaultViewMode":"preview","previewLayout":"stacked","restoreReadingPosition":false,"softLineBreaks":"break"}}}"#,
         )
         .unwrap();
         assert_eq!(stacked.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Preview);
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
+        assert!(!stacked.languages.markdown.restore_reading_position);
         assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
         assert_eq!(saved["languages"]["markdown"]["defaultViewMode"], "preview");
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
+        assert_eq!(saved["languages"]["markdown"]["restoreReadingPosition"], false);
         assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
     }

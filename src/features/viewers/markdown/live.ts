@@ -9,6 +9,7 @@ import { SearchCursor, getSearchQuery } from "@codemirror/search";
 import { create } from "zustand";
 import { onEditorEvent, registerEditorContribution, useEditorRegistry } from "@/editor/api";
 import { MAX_COUNT, findExcluded, findOpen, findScope } from "@/editor/core/cm/find";
+import { openFilePaths, useTabs } from "@/editor/core/controller";
 import { isNavigation } from "@/editor/core/model/navHistory";
 import { fontZoom, resetConfiguredEditorsFontZoom, stepConfiguredEditorsFontZoom } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -476,7 +477,19 @@ export function registerMarkdownLiveSource(): () => void {
         ? [markdownLivePlugin(ctx.path)]
         : [],
   });
+  const restorePosition = () => useProject.getState().settings?.languages?.markdown?.restoreReadingPosition !== false;
+  const resetPosition = (path: string) => {
+    if (useLiveMarkdown.getState()[path]) publishPreviewTop(path, 0);
+  };
+  const unsubscribeTabs = useTabs.subscribe((next, previous) => {
+    if (restorePosition()) return;
+    const opened = new Set(openFilePaths(previous));
+    for (const path of openFilePaths(next)) {
+      if (!opened.has(path)) resetPosition(path);
+    }
+  });
   const unsubscribe = onEditorEvent((event) => {
+    if (event.type === "docOpened" && !restorePosition()) resetPosition(event.path);
     if (event.type !== "docClosed") return;
     const { path } = event;
     useLiveMarkdown.setState((state) => {
@@ -490,6 +503,7 @@ export function registerMarkdownLiveSource(): () => void {
     }, true);
   });
   return () => {
+    unsubscribeTabs();
     unsubscribe();
     unregister();
   };

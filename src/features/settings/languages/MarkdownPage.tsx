@@ -38,6 +38,11 @@ export function MarkdownPage() {
         <Row label="Preview layout">
           <Select value={layout} options={PREVIEW_LAYOUTS} onChange={setLayout} aria-label="Preview layout" />
         </Row>
+        <SettingToggle
+          k="languages.markdown.restoreReadingPosition"
+          label="Restore reading position"
+          hint="Return to the last reading position when reopening a closed Markdown preview."
+        />
         <Row
           label="Preview font size"
           htmlFor={id}

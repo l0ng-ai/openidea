@@ -15064,6 +15064,7 @@ export type MarkdownSettings = {
 	/**  Initial layout mode when opening or restoring a Markdown tab (`remember` uses the last chosen mode). */
 	defaultViewMode?: MarkdownDefaultViewMode,
 	previewLayout?: MarkdownPreviewLayout,
+	restoreReadingPosition?: boolean,
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
 	/**  How single newlines inside a paragraph are rendered in the Markdown preview. */

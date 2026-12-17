@@ -2,6 +2,67 @@ import type { EditorView } from "@codemirror/view";
 import type { Locator, Page } from "@playwright/test";
 import { expect, openFromTree, stubDesktop, test } from "./fixtures";
 
+test("can reopen Markdown previews at the beginning without losing position on tab switches", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/reading-position.md";
+  await page.evaluate(async (path) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    docBackend().files.set(path, Array.from({ length: 70 }, (_, i) => `## Section ${i + 1}\n\nText.\n\n`).join(""));
+    await editorService().openFile(path);
+  }, path);
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(preview.locator("h2")).toHaveCount(70);
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("textbox", { name: "Search settings" }).fill("Markdown");
+  await settings.getByRole("treeitem", { name: "Markdown", exact: true, level: 2 }).click();
+  const restore = settings.getByRole("checkbox", { name: "Restore reading position" });
+  await expect(restore).toBeChecked();
+  await restore.uncheck();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+
+  await preview.evaluate((el) => {
+    el.scrollTop = 600;
+  });
+  await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBe(600);
+  await openFromTree(page, "README.md");
+  const tab = page.getByRole("tab", { name: "reading-position.md", exact: true });
+  await tab.click();
+  await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBe(600);
+  await tab.locator("..").getByRole("button", { name: "Close Tab" }).click();
+  await expect(tab).toHaveCount(0);
+  await page.evaluate(async (path) => {
+    const servicePath = "/src/workbench/contributions.ts";
+    const { editorService } = await import(servicePath);
+    await editorService().openFile(path);
+  }, path);
+  await expect(preview.locator("h2")).toHaveCount(70);
+  await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBe(0);
+
+  await tab.locator("..").getByRole("button", { name: "Close Tab" }).click();
+  await expect(tab).toHaveCount(0);
+  await page.evaluate(async (path) => {
+    const servicePath = "/src/workbench/contributions.ts";
+    const { editorService } = await import(servicePath);
+    await editorService().openFile(path, { selection: { line: 120, col: 0 } });
+  }, path);
+  await expect(preview.locator("h2")).toHaveCount(70);
+  await expect
+    .poll(async () =>
+      preview.locator("#user-content-section-31").evaluate((el) => {
+        const pane = el.closest('[aria-label="Markdown preview"]')!;
+        return Math.abs(el.getBoundingClientRect().top - pane.getBoundingClientRect().top);
+      }),
+    )
+    .toBeLessThan(2);
+});
+
 async function choosePreviewLayout(page: Page, layout: "Side by side" | "Stacked") {
   await page.keyboard.press("Meta+,");
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });

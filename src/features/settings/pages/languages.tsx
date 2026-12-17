@@ -215,6 +215,7 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "live preview",
       "preview only",
       "preview layout",
+      "restore reading position",
       "stacked",
       "soft line breaks",
       "line breaks",
