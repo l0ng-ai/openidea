@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getAction } from "@/platform/actions";
 import * as ipc from "@/platform/ipc";
 import type { ProjectInfo, Settings } from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
@@ -6,6 +7,7 @@ import { useProject } from "@/platform/project";
 import { menuGroupItems, textEditorWrapperFor, useTextEditorWrappers } from "@/workbench/contributions";
 import { isHtmlPath, isWebPagePath, isWebPath, isWebResource, loadBrowsers } from "./browsers";
 import { activate } from "./index";
+import { DEFAULT_WEB_SETTINGS, updateWebSettings, useWebSettings, WEB_SETTINGS_KEY } from "./settings";
 
 const types = (patterns: string[], removedPatterns: string[] = []) => ({ patterns, removedPatterns, hashbangs: [] });
 const setFiles = (files: object) =>
@@ -13,7 +15,11 @@ const setFiles = (files: object) =>
 const toFoo = { fileTypes: { html: types(["*.foo"]) } };
 const movedAway = { fileTypes: { html: types([], ["*.html"]), plaintext: types(["*.html"]) } };
 
-afterEach(() => useProject.setState({ project: null, settings: null }));
+afterEach(() => {
+  useProject.setState({ project: null, settings: null });
+  localStorage.clear();
+  useWebSettings.setState(DEFAULT_WEB_SETTINGS, true);
+});
 
 it("does not request the installed desktop browsers from a paired phone", async () => {
   const tauri = vi.spyOn(ipc, "isTauri").mockReturnValue(true);
@@ -102,6 +108,41 @@ describe("HTML files follow File Types", () => {
       const labels = (browser as { submenu: { label?: string }[] }).submenu.map((i) => i.label);
       expect(labels).toContain("Default Browser");
       expect(labels).not.toContain("Built-in Preview");
+    } finally {
+      off();
+    }
+  });
+
+  it("keeps the browser actions and menus available when the editor popup is hidden", () => {
+    setFiles({});
+    updateWebSettings({ showBrowserPopup: false });
+    const off = activate();
+    try {
+      expect(getAction("web.openInBrowser")).toBeTruthy();
+      expect(getAction("web.togglePreview")).toBeTruthy();
+      const context = { paths: ["/p/a.html"], dirs: [false] };
+      const direct = menuGroupItems("projectView", context).filter(
+        (i) => "action" in i && i.action === "web.openInBrowser",
+      );
+      expect(direct).toHaveLength(1);
+      const browser = menuGroupItems("openIn", context).find((i) => "label" in i && i.label === "Browser");
+      const labels = (browser as { submenu: { label?: string }[] }).submenu.map((i) => i.label);
+      expect(labels).toContain("Default Browser");
+      expect(labels).toContain("Built-in Preview");
+    } finally {
+      off();
+    }
+  });
+
+  it("follows the browser popup setting saved by another window", () => {
+    const off = activate();
+    try {
+      localStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify({ showBrowserPopup: false }));
+      window.dispatchEvent(new StorageEvent("storage", { key: WEB_SETTINGS_KEY }));
+      expect(useWebSettings.getState().showBrowserPopup).toBe(false);
+      localStorage.setItem(WEB_SETTINGS_KEY, JSON.stringify({ showBrowserPopup: true }));
+      window.dispatchEvent(new StorageEvent("storage", { key: WEB_SETTINGS_KEY }));
+      expect(useWebSettings.getState().showBrowserPopup).toBe(true);
     } finally {
       off();
     }

@@ -132,7 +132,7 @@ Tasks open in editor tabs by default. **Chat in Tool Window** and **Chat in Edit
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
 
-Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes and started again when you send the next message.
+Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
 ## Manage agents
 

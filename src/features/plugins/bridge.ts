@@ -17,6 +17,7 @@ import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { pluginsBackend } from "./backend";
 import { trackIconTheme } from "./iconThemes";
+import { pluginIconName } from "./pluginIcon";
 import { defineBuiltinUiPoints } from "./points";
 import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 import {
@@ -136,10 +137,13 @@ export function handlePluginEvent(e: PluginEvent) {
       announceUpdates(e.updates);
       break;
     case "notification": {
-      const name = usePlugins.getState().plugins.find((p) => p.id === e.pluginId)?.name ?? e.pluginId;
+      const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name ?? e.pluginId;
+      const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
       notifications().notify({
         group: "plugins",
         level: e.level,
+        ...(icon ? { icon } : {}),
         title: e.title || name,
         body: e.body || undefined,
         verbatim: true,

@@ -47,3 +47,29 @@ test("a language= comment highlights the next string as that language", async ({
   await page.keyboard.press("Control+Space");
   await expect(page.locator(".cm-tooltip-autocomplete")).toContainText("PostgreSQL");
 });
+
+test("a # language= comment highlights the next string in Python and follows edits", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    docBackend().files.set(
+      "/dev/acme-api/orders.py",
+      ["# language=sql", 'FIND = "SELECT id, total FROM orders"', "", 'PLAIN = "SELECT stays a string"', ""].join("\n"),
+    );
+    await editorService().openFile("/dev/acme-api/orders.py");
+  });
+  const content = page.locator('.cm-editor[data-language="Python"] .cm-content');
+  await expect(content).toBeVisible();
+  await expect(content.locator("span").filter({ hasText: /^SELECT$/ })).toBeVisible();
+  await expect(content.locator("span").filter({ hasText: /^"SELECT stays a string"$/ })).toBeVisible();
+
+  // Deleting the comment turns the string back into one token.
+  await content.evaluate((element) => {
+    const view = (element as HTMLElement & { cmTile: { view: import("@codemirror/view").EditorView } }).cmTile.view;
+    view.dispatch({ changes: { from: 0, to: "# language=sql\n".length } });
+  });
+  await expect(content.locator("span").filter({ hasText: /^SELECT$/ })).toHaveCount(0);
+  await expect(content.locator("span").filter({ hasText: /^"SELECT id, total FROM orders"$/ })).toBeVisible();
+});

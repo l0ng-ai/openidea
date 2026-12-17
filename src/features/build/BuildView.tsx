@@ -8,6 +8,7 @@ import { OutputConsole } from "@/ui/OutputConsole";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import clsx from "clsx";
+import { useShallow } from "zustand/react/shallow";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
   EmptyState,
@@ -76,7 +77,17 @@ export function BuildHeaderActions() {
 }
 
 function BuildTree() {
-  const { title, status, message, messages, durationMs, selected } = useBuildRun();
+  // Not the console `lines`: a build streams them on every output chunk.
+  const { title, status, message, messages, durationMs, selected } = useBuildRun(
+    useShallow(({ title, status, message, messages, durationMs, selected }) => ({
+      title,
+      status,
+      message,
+      messages,
+      durationMs,
+      selected,
+    })),
+  );
   const root = useProject((s) => s.project?.root ?? "");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tree = useRef<TreeHandle>(null);

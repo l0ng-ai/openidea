@@ -2736,6 +2736,7 @@ export function appendToComposer(
     if (!files.length) return 0;
     if (task) openTask(task.id);
     else openHome();
+    focusComposer(key);
     return files.length;
   }
   // A block of several lines (a test failure) goes in a paragraph of its own.
@@ -2752,6 +2753,8 @@ export function appendToComposer(
   updateComposer(key, { text, files: [...current.files, ...added] });
   if (task) openTask(task.id);
   else openHome();
+  // The caret goes to the end of the message, ready to type, as after Add to Chat in other agents.
+  focusComposer(key);
   return files.length;
 }
 

@@ -21,6 +21,7 @@ import {
 } from "@/editor/api";
 import { switchHeaderSource } from "@/editor/navigation/headerSource";
 import { tx } from "@/platform/i18n";
+import { samePath } from "@/platform/project";
 import {
   CPP_UNIMPLEMENTED_INSPECTION,
   CPP_UNIMPLEMENTED_PRODUCER,
@@ -232,15 +233,6 @@ export function functionPrototypes(text: string): Prototype[] {
   }
   return out;
 }
-
-/** Paths compared as the OS does: Windows paths (`C:/…`, `c:\…`) without case. */
-const samePath = (a: string, b: string) => {
-  const norm = (p: string) => {
-    const s = p.replace(/\\/g, "/");
-    return /^[A-Za-z]:\//.test(s) ? s.toLowerCase() : s;
-  };
-  return norm(a) === norm(b);
-};
 
 /** Whether go to definition on a prototype at `line` of `path` found nothing but the prototype itself. */
 export function onlyItself(locations: readonly Location[], path: string, line: number): boolean {

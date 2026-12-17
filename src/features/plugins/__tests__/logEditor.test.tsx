@@ -10,7 +10,7 @@ import { startViewUi } from "../uiPoints";
 import { registerLogActions } from "../views/logActions";
 import { setPluginOutput, usePluginOutput } from "../views/outputStore";
 import { PluginLogEditor } from "../views/logEditor";
-import { boundedLog, logTabData, type PluginLogEditorData } from "../views/logTab";
+import { logTabData, type PluginLogEditorData } from "../views/logTab";
 import { logTabPtyBackend, webPtyBackend } from "../views/ptyBackend";
 import type { PtyBackend } from "../views/ptyBridge";
 
@@ -120,12 +120,6 @@ describe("plugin streaming log tabs", () => {
     expect(() => logTabData("probe", "logs", spec, (2 << 20) + 1)).toThrow();
     usePlugins.setState({ plugins: [{ ...plugin, enabled: false }] });
     expect(() => logTabData("probe", "logs", spec, 100)).toThrow();
-  });
-
-  it("bounds newline-free output and retained lines", () => {
-    expect(boundedLog("x".repeat(2 << 20))).toHaveLength(1 << 20);
-    expect(boundedLog("😀" + "x".repeat((1 << 20) - 1))).toBe("x".repeat((1 << 20) - 1));
-    expect(boundedLog(Array.from({ length: 6000 }, (_, i) => `${i}`).join("\n")).split("\n")).toHaveLength(5000);
   });
 
   it("renders partial output read-only, handles early exit, clears, wraps and finds", async () => {

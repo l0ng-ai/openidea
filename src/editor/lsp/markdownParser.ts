@@ -11,7 +11,7 @@ const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|mailto|tel|file|jdt):|[^a-z]|[a-z+.-]+(
 // Servers escape literal brackets in hover signatures (`\[`), see `isPaddedBracketMath`.
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension({ strictBrackets: true }));
 
-export function markdownToSafeHtml(markdown: string, passive = false): string {
+export function markdownToSafeHtml(markdown: string, passive = true): string {
   const html = marked.parse(markdown, { async: false }) as string;
   // Comments and docs come from anyone; a `<style>` here would restyle the whole IDE.
   const root = DOMPurify.sanitize(html, {

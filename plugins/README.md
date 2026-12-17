@@ -127,6 +127,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `themes`            | `path` (theme JSON), `editor-scheme?`                                                                                                                                                                                                                                                                                                                                                      | no            |
 | `iconThemes`        | `id`, `label`, `path` (icon theme JSON, see §5)                                                                                                                                                                                                                                                                                                                                            | no            |
 | `languages`         | `path` (`languages/<id>.toml` format, see §6)                                                                                                                                                                                                                                                                                                                                              | no            |
+| `languageServers`   | a `[[language-servers]]` entry plus `languages` (1–64 ids it serves; API 1.24; §6.3) — a server for languages the plugin doesn't define, its `command` runs behind a `process:` grant, appended after the definition's own servers (same-name ones win)                                                                                                                                    | no            |
 | `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?` (API 1.4; §6.2)                                                                                                                                                                                                                                                                                                           | no            |
 | `runConfigurations` | `files`: marker files for the optional `run-configurations` export (API 1.4)                                                                                                                                                                                                                                                                                                               | yes           |
 | `javaAgents`        | `path` (a jar in the package), `args?`, `vmOptions?`, `jdk?`, `executor?` — a Java agent for Java run configurations, behind `java.agent` (API 1.10; `vmOptions`/`jdk` in 1.14; `executor` in 1.18; _Java agents_)                                                                                                                                                                         | no            |
@@ -446,6 +447,10 @@ built-in `generators/<id>.toml`, with an optional package SVG `icon` and
 options). A program a generator runs derives a `process:<program>` capability and a
 remote field's host a `net:<host>` capability.
 
+`[[contributes.languageServers]]` (§6.3) gives a language the plugin doesn't
+define a server: one `[[language-servers]]` entry plus `languages`, the ids it
+serves. The entry's `command` derives a `process:<command>` capability.
+
 Declare `modeless = true` on a `[[contributes.dialogs]]` entry to keep the
 workbench interactive while the dialog is open, and to reveal it from a
 background event: the desktop opens it in the last focused window whose project
@@ -477,7 +482,8 @@ background sync or out-of-band state update without needing `ide.commands`.
   not both.
 
 Use the [change-review provider](#read-only-change-reviews) to display a native
-file tree, diff preview and read-only snapshots.
+file tree, diff preview and read-only snapshots. For inline discussions, see
+[reviewable diffs](#reviewable-diffs).
 
 - **Project Structure from a plugin (`project.structure`).** A build-tool plugin (Bazel,
   Buck, Pants) gives the IDE the project model it knows with
@@ -493,6 +499,24 @@ file tree, diff preview and read-only snapshots.
   plugin removes it. A folder outside the project, a duplicate library, an unknown scope, a
   dependency on a library the contribution doesn't define, or a JDK `Project::sdks(Some("jdk"))` doesn't list is `Error::Invalid`. High risk; trusted
   projects only.
+  A plugin with the `ide.commands` capability can call these **hidden stable actions**
+  through `host::execute_command(id, arg)` to switch the local operating system's
+  input language (Windows only):
+
+| Action id                     | `arg`               | Effect                                              |
+| ----------------------------- | ------------------- | --------------------------------------------------- |
+| `inputMethod.switchToEnglish` | `EN=<hkl>,CN=<hkl>` | Switch to an English layout.                        |
+| `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
+| `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
+
+`EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
+An omitted value is discovered from the installed layouts; `CN` can be omitted when
+no Chinese layout is installed. The switch is performed in the desktop process on
+the UI thread, including from a remote project window, because the OS input state
+is local to that desktop. These actions have no default shortcut and are hidden
+from Find Action. On macOS/Linux the underlying commands return `unavailable`;
+a plugin should treat that as "switching not supported here" and keep any
+reminder or status display it already shows.
 
 ### API 1.23
 
@@ -1192,6 +1216,7 @@ then run `openidea-plugin check`.
 | `host::reply_content_tab(request_id, reply)`                                                                   | `views.reply-content-tab`                    | API 1.4: reply to an owned action in the originating window. No capability; commands/events only.                                                                                                                                                                                                                                                                                                                                           |
 | `host::open_diff(diff, file_name)`                                                                             | `views.open-diff`                            | API 1.7: two texts in the invoking window's diff viewer; `file_name` (at most 256 characters) picks the highlighting. Commands/events only; each side at most 8 MiB (earlier hosts: 1 MiB), a larger side fails with `Invalid("diff too large: …")`.                                                                                                                                                                                        |
 | `host::open_file_diff(diff, file_name)`                                                                        | `views.open-file-diff`                       | API 1.10: `open_diff` where a side may be `None` (the file doesn't exist there: added or deleted); the viewer shows the other side alone. Both `None` fails with `Invalid`.                                                                                                                                                                                                                                                                 |
+| `host::open_file_diff_at(diff, file_name, line, side)`                                                         | `views.open-file-diff-at`                    | API 1.24: `open_file_diff` scrolled to zero-based `line` of `side` (`ReviewSide::Left` / `Right`); a line past the end shows that side's last line.                                                                                                                                                                                                                                                                                         |
 | `RunConfigurations::configurations(root)`                                                                      | export `run-configurations.configurations`   | API 1.4: optional `plugin-run-configurations` world; SDK registration `run_configurations`. Full project list, refreshed on configuration listing.                                                                                                                                                                                                                                                                                          |
 | `LaunchConfigurations::launch_configurations(root)`                                                            | export `launch-configurations`               | API 1.9: optional `plugin-launch-configurations` world; SDK registration `launch_configurations`. The same list with `env` and `debugger`; preferred over `run-configurations`.                                                                                                                                                                                                                                                             |
 | `ExecutionConfigurations::execution_configurations(root)`                                                      | export `execution-configurations`            | API 1.18: optional `plugin-execution-configurations` world; SDK registration `execution_configurations`. Adds a default `output_mode` (`Pipes` or `Pty`); preferred over `launch-configurations` and `run-configurations`.                                                                                                                                                                                                                  |
@@ -2742,6 +2767,34 @@ openidea.postMessage(JSON.stringify({ op: "clone-url", url: "https://gitee.com/a
 The dialog fills its URL field with it and switches to its normal form (target
 directory, shallow clone), so git only runs what the user confirms. Any other
 text reaches the plugin unchanged.
+
+### Reviewable diffs
+
+With `engines.openidea = "^1.24"`, call
+`host::open_review_diff(&file_diff, key, path, &review)` from a window command or event.
+The existing `open_diff` and `open_file_diff` calls stay read-only. The key identifies
+the immutable revision in your plugin. The path names the file and picks its syntax
+highlighting. Neither value grants access to a local file.
+
+`DiffReview` contains `can_comment` and a list of threads. Each thread has a unique
+ID, an existing side, a zero-based inclusive line range, resolved state, reply and
+resolve permissions, and one or more plain-text comments with author and date.
+The last line anchors the discussion. Use stable IDs across updates.
+
+In `handle_events`, call `event.diff_review_action()` to get the original key and
+path, a request ID and a `Comment`, `Reply` or `SetResolved` action. Only the plugin
+that opened this comparison receives the event. Check permissions and revision on
+your server before writing. Answer once in that window with
+`host::reply_diff_review(&event.request_id, Ok(&updated_review))` or
+`Err("message")` as the second argument. The new snapshot replaces all threads and
+permissions. Errors keep the draft. The host accepts one pending action per session
+and waits up to 30 seconds. A timeout does not imply that a remote write failed.
+
+Each plugin can open 32 review diffs per window. Keys, paths and thread IDs are
+limited to 256 UTF-16 code units each, author and date to 128 each. A snapshot
+allows 1,000 comments, 64 KiB per body and 1 MiB of bodies in total.
+See the [execution fixture](../crates/ide-plugin/tests/fixtures/execution/src/lib.rs)
+for the round trip.
 
 ### Read-only change reviews
 
@@ -4359,6 +4412,29 @@ test = true                  # results go to the test tree
 
 The configuration appears among the detected ones while `process:<command>` is
 granted, and starts the approved program.
+
+### 6.3 Language servers (API 1.24)
+
+A plugin that doesn't define a language can still give one a server: one
+`[[language-servers]]` entry (the same table as in a language definition, §6)
+plus `languages`, the ids it serves (1–64, lowercased and deduped):
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"     # needs process:gh-actions-ls
+languages = ["yaml"]          # ids of languages it serves
+args = ["--stdio"]
+root-markers = [".github"]
+```
+
+The server is appended after the definition's own ones; a definition server
+with the same name wins, so a plugin can't replace a built-in server. Until
+`process:<command>` is granted the server is left out, and with the grant it
+runs the approved file (a remote server pins the same file there). Disabling
+the plugin removes its servers; Settings › Language Servers can disable one
+by name like any other. A plugin can contribute the same server name only
+once.
 
 ## 7. Installing and developing
 

@@ -151,6 +151,8 @@ export interface BuildSettingsValid {
   javacHeapMb?: number;
   /** Build an Xcode project in the background until it has a build log for code insight. */
   xcodeIndexBuild: boolean;
+  /** Extra javac arguments for projects built from their Project Structure. */
+  javacOptions: string;
 }
 
 export interface ConsoleSettingsValid {
@@ -411,6 +413,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
+    javacOptions: "",
   },
   console: {
     softWrap: false,
@@ -652,6 +655,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
     javacHeapMb: javacHeapMb(v.javacHeapMb) ?? undefined,
     xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
+    javacOptions: text(v.javacOptions, d.javacOptions),
   };
 }
 

@@ -88,11 +88,14 @@ export function startPluginNavigation(): () => void {
     reportedTruncated = true;
     const project = useProject.getState().project;
     const name = project?.displayName || project?.name || "";
+    const plugins = indexers()
+      .map((p) => p.name)
+      .join(", ");
     notifications().notify({
       group: "plugins",
       level: "warning",
       title: "Plugin navigation indexing truncated",
-      body: tx`Plugin navigation covers ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}; exclude folders to narrow it`,
+      body: tx`${plugins} indexed only ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}: their Go to Declaration, Find Usages and gutter markers do not reach the other files. In the Project view, mark folders you don't need (build output, dependencies, generated code) as Excluded to fit the project within the limit.`,
     });
   }
   let fileExtensions = new Set<string>();
@@ -103,16 +106,15 @@ export function startPluginNavigation(): () => void {
     const name = path.slice(path.lastIndexOf("/") + 1);
     return fileNames.some((pattern) => fileNameMatches(pattern, name));
   };
-  const ready = () =>
-    !disposed &&
-    !!useProject.getState().project?.trusted &&
+  const indexers = () =>
     usePlugins
       .getState()
-      .plugins.some(
+      .plugins.filter(
         (p) =>
           (p.status === "active" || p.status === "inactive") &&
           p.contributions.some((c) => c.point === "documentIndexers"),
       );
+  const ready = () => !disposed && !!useProject.getState().project?.trusted && indexers().length > 0;
   let lastNotifyAt = 0;
   const notify = () => {
     lastNotifyAt = Date.now();

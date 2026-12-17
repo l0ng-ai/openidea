@@ -1,6 +1,7 @@
 /** Opens file locations printed in run output (resolving relative and bare names). */
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { hostSupports } from "@/platform/hostCommands";
@@ -293,12 +294,7 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
 
 export async function openUrl(url: string): Promise<void> {
   try {
-    if (isTauri()) {
-      const opener = await import("@tauri-apps/plugin-opener");
-      await opener.openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openExternalUrl(url);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

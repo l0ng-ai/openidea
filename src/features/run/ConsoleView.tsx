@@ -41,7 +41,7 @@ import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
-import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions } from "@/ui/consoleFind";
+import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions } from "@/ui/consoleFind";
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => !!line.continues;
@@ -226,11 +226,36 @@ export function foldRows(
   expanded: ReadonlySet<number>,
 ): DisplayRow[] {
   const rows: DisplayRow[] = [];
+  foldFrom(rows, 0, lines, patterns, expanded);
+  return rows;
+}
+
+/**
+ * Appends the rows of `lines` from `from` on. Returns the line to fold again from (and the length
+ * `rows` had there) once the last line changes or more lines come.
+ */
+function foldFrom(
+  rows: DisplayRow[],
+  from: number,
+  lines: readonly ConsoleLine[],
+  patterns: readonly string[],
+  expanded: ReadonlySet<number>,
+): { line: number; row: number } {
   const matches = (l: ConsoleLine) => l.kind !== "system" && patterns.some((p) => l.text.includes(p));
-  for (let i = 0; i < lines.length;) {
+  let tail = from;
+  let tailRow = rows.length;
+  let run = from;
+  let runRow = rows.length;
+  let runEnd = -1;
+  for (let i = from; i < lines.length;) {
+    tail = i;
+    tailRow = rows.length;
     if (patterns.length && matches(lines[i]!)) {
       let j = i + 1;
       while (j < lines.length && matches(lines[j]!)) j++;
+      run = i;
+      runRow = rows.length;
+      runEnd = j;
       const fold: Fold = { start: i, count: j - i, id: lines[i]!.id, expanded: expanded.has(lines[i]!.id) };
       const prev = rows[rows.length - 1];
       if (prev?.kind === "line") prev.fold = fold;
@@ -245,7 +270,51 @@ export function foldRows(
     rows.push({ kind: "line", index: i });
     i++;
   }
-  return rows;
+  // The last line may still change: a run that reaches it, or ends just before it, may change with it.
+  return runEnd >= lines.length - 1 ? { line: run, row: runRow } : { line: tail, row: tailRow };
+}
+
+/**
+ * `foldRows` kept up to date as a console's output streams in. `ConsoleModel` only appends lines,
+ * changes its last one and drops lines from the front, so a call folds again only from the run or
+ * line the last lines were in; anything else (trimmed or cleared output, other settings) folds all.
+ */
+export class FoldedRows {
+  private last: {
+    lines: readonly ConsoleLine[];
+    first: ConsoleLine | undefined;
+    length: number;
+    patterns: readonly string[];
+    expanded: ReadonlySet<number>;
+    rows: DisplayRow[];
+    resume: { line: number; row: number };
+  } | null = null;
+
+  rows(lines: readonly ConsoleLine[], patterns: readonly string[], expanded: ReadonlySet<number>): DisplayRow[] {
+    const last = this.last;
+    let rows: DisplayRow[] = [];
+    let from = 0;
+    if (
+      last &&
+      last.lines === lines &&
+      last.first === lines[0] &&
+      lines.length >= last.length &&
+      last.patterns === patterns &&
+      last.expanded === expanded
+    ) {
+      from = last.resume.line;
+      rows = last.rows.slice(0, last.resume.row);
+      // Copy the row a resumed run attaches its fold to, so the previous rows stay as they were.
+      const prev = rows[rows.length - 1];
+      if (prev?.kind === "line") {
+        const { fold, ...line } = prev;
+        rows[rows.length - 1] = fold && fold.start < from ? { ...line, fold } : line;
+      }
+    }
+    const resume = foldFrom(rows, from, lines, patterns, expanded);
+    this.last = { lines, first: lines[0], length: lines.length, patterns, expanded, rows, resume };
+    return rows;
+  }
 }
 
 /**
@@ -331,10 +400,15 @@ export function ConsoleView({
   const innerRef = useRef<HTMLDivElement>(null);
   // Pause Output: the output so far stays on screen while the process keeps
   // writing; resuming shows everything that arrived meanwhile.
-  const [paused, setPaused] = useState<readonly ConsoleLine[] | null>(null);
+  const [, setPauseChanged] = useState(0);
+  const paused = model.paused;
   const lines = paused ?? model.lines;
+  const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
+    model.paused = snapshot;
+    setPauseChanged((n) => n + 1);
+  };
   const togglePaused = () =>
-    setPaused((p) => (p ? null : model.lines.map((l, i, all) => (i === all.length - 1 ? copyLine(l) : l))));
+    setPaused(model.paused ? null : model.lines.map((l, i, all) => (i === all.length - 1 ? copyLine(l) : l)));
   const patterns = useWorkflowSettings((s) => s.console.foldPatterns);
   const logColors = useWorkflowSettings((s) => s.console.logColors);
   const consoleRules = compileConsoleRules(useConsoleRules((s) => s.providers));
@@ -369,8 +443,12 @@ export function ConsoleView({
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
   const wheelUpAt = useRef(-Infinity);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
-  const folded = useMemo(() => foldRows(lines, patterns, expanded), [lines, version, patterns, expanded]);
+  const [foldedRows] = useState(() => new FoldedRows());
+  const folded = useMemo(
+    () => foldedRows.rows(lines, patterns, expanded),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
+    [foldedRows, lines, version, patterns, expanded],
+  );
   // Pending input continues the open line (a prompt), or starts a row of its own.
   const lastRow = folded[folded.length - 1];
   const inputInline =
@@ -506,11 +584,11 @@ export function ConsoleView({
   });
 
   // Find (⌘F): search the whole buffer, not just the rendered rows.
+  const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () =>
-      findOpen ? findInCutLines(lines, cut, query, findOptions) : { matches: [], overflow: false, invalid: false },
+    () => (findOpen ? appendedFind.find(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
-    [findOpen, lines, version, query, findOptions],
+    [appendedFind, findOpen, lines, version, query, findOptions],
   );
   const activeIndex = found.matches.length ? Math.min(Math.max(active, 0), found.matches.length - 1) : -1;
   const activeMatch = activeIndex >= 0 ? found.matches[activeIndex] : undefined;

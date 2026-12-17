@@ -536,6 +536,9 @@ pub struct BuildSettings {
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
+    /// Compiler › Java Compiler › Additional command line parameters: extra `javac` arguments
+    /// for projects built from their Project Structure.
+    pub javac_options: String,
 }
 
 impl Default for BuildSettings {
@@ -545,6 +548,7 @@ impl Default for BuildSettings {
             focus_tool_window: "never".into(),
             javac_heap_mb: None,
             xcode_index_build: true,
+            javac_options: String::new(),
         }
     }
 }

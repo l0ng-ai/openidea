@@ -83,6 +83,8 @@ pub fn archive_entry_path(archive: &Path, entry: &str) -> PathBuf {
 struct Node {
     dir: bool,
     size: u64,
+    /// The entry's own modification time (ms since the epoch), when the archive records one.
+    modified: Option<f64>,
     /// Index in the zip's central directory (`None` for implicit directories).
     index: Option<usize>,
     children: Vec<String>,
@@ -146,14 +148,17 @@ impl Archive {
 /// The directory tree of a zip, with each entry's central-directory index.
 fn zip_nodes(zip: &mut zip::ZipArchive<File>) -> IdeResult<HashMap<String, Node>> {
     let mut nodes: HashMap<String, Node> = HashMap::new();
-    nodes.insert(String::new(), Node { dir: true, size: 0, index: None, children: Vec::new() });
+    nodes.insert(String::new(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
     for i in 0..zip.len() {
         let Ok(file) = zip.by_index_raw(i) else { continue };
         let Ok(name) = file.name() else { continue };
         let Some(name) = clean_name(&name) else { continue };
         let (dir, size) = (file.is_dir(), file.size());
+        let modified = file
+            .last_modified()
+            .map(|t| dos_time_ms(t.year().into(), t.month().into(), t.day().into(), t.hour(), t.minute(), t.second()));
         drop(file);
-        add_entry(&mut nodes, name, i, dir, size);
+        add_entry(&mut nodes, name, i, dir, size, modified);
     }
     Ok(link_children(nodes))
 }
@@ -162,7 +167,7 @@ fn zip_nodes(zip: &mut zip::ZipArchive<File>) -> IdeResult<HashMap<String, Node>
 /// Entries are re-read by streaming the (decompressed) tar again.
 fn tar_nodes(file: &File) -> IdeResult<HashMap<String, Node>> {
     let mut nodes: HashMap<String, Node> = HashMap::new();
-    nodes.insert(String::new(), Node { dir: true, size: 0, index: None, children: Vec::new() });
+    nodes.insert(String::new(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     for (i, entry) in tar.entries()?.enumerate() {
         let Ok(entry) = entry else { break };
@@ -172,21 +177,45 @@ fn tar_nodes(file: &File) -> IdeResult<HashMap<String, Node>> {
             true => (true, 0),
             false => (false, entry.header().size().unwrap_or_default()),
         };
-        add_entry(&mut nodes, name, i, dir, size);
+        let modified = entry.header().mtime().ok().map(|s| s as f64 * 1000.0);
+        add_entry(&mut nodes, name, i, dir, size, modified);
     }
     Ok(link_children(nodes))
 }
 
-fn add_entry(nodes: &mut HashMap<String, Node>, name: String, index: usize, dir: bool, size: u64) {
+/// A zip's MS-DOS timestamp (no time zone) as milliseconds since the epoch, read as UTC:
+/// what matters is comparing two entries' times, which share the convention.
+fn dos_time_ms(year: i64, month: i64, day: i64, hour: u8, minute: u8, second: u8) -> f64 {
+    // Days from civil (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let seconds = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+    seconds as f64 * 1000.0
+}
+
+fn add_entry(
+    nodes: &mut HashMap<String, Node>,
+    name: String,
+    index: usize,
+    dir: bool,
+    size: u64,
+    modified: Option<f64>,
+) {
     let mut parent = parent_of(&name).0;
     while !nodes.contains_key(parent) {
-        nodes.insert(parent.to_owned(), Node { dir: true, size: 0, index: None, children: Vec::new() });
+        nodes.insert(parent.to_owned(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
         parent = parent_of(parent).0;
     }
-    let node = nodes.entry(name).or_insert(Node { dir, size: 0, index: None, children: Vec::new() });
+    let node = nodes.entry(name).or_insert(Node { dir, size: 0, modified: None, index: None, children: Vec::new() });
     node.dir |= dir;
     node.index = Some(index);
     node.size = if node.dir { 0 } else { size };
+    node.modified = modified;
 }
 
 /// Makes every named entry a child of its parent folder node.
@@ -270,6 +299,34 @@ pub fn read_archive_dir(archive_path: &Path, dir: &str) -> IdeResult<Vec<FileEnt
     Ok(entries)
 }
 
+/// One entry below a folder of an archive, for Compare Directories.
+pub(crate) struct TreeEntry {
+    /// Relative to the listed folder, `/`-separated.
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    pub modified: Option<f64>,
+}
+
+/// Every entry below `dir` of an archive (`""` = its root), in no particular order.
+pub(crate) fn archive_tree(archive_path: &Path, dir: &str) -> IdeResult<Vec<TreeEntry>> {
+    let a = archive(archive_path)?;
+    let dir = dir.trim_matches('/');
+    match a.nodes.get(dir) {
+        Some(node) if node.dir => {}
+        Some(_) => return Err(IdeError::invalid(format!("{dir} is not a directory"))),
+        None => return Err(IdeError::not_found(format!("{dir} not found in {}", archive_path.display()))),
+    }
+    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    Ok(a.nodes
+        .iter()
+        .filter_map(|(name, node)| {
+            let path = name.strip_prefix(&prefix).filter(|p| !p.is_empty() && !name.is_empty())?;
+            Some(TreeEntry { path: path.to_owned(), dir: node.dir, size: node.size, modified: node.modified })
+        })
+        .collect())
+}
+
 /// Uncompressed size of an archive entry.
 pub(crate) fn entry_size(archive_path: &Path, entry: &str) -> IdeResult<(u64, f64)> {
     let a = archive(archive_path)?;
@@ -285,38 +342,51 @@ pub(crate) fn entry_size(archive_path: &Path, entry: &str) -> IdeResult<(u64, f6
 
 /// The contents of a file inside an archive, and the archive's mtime (ms).
 pub fn read_archive_entry(archive_path: &Path, entry: &str) -> IdeResult<(Vec<u8>, f64)> {
+    let max = crate::MAX_OPEN_SIZE;
+    let (bytes, mtime) = with_archive_entry(archive_path, entry, |reader, size| {
+        let mut bytes = Vec::with_capacity(size.min(max) as usize);
+        reader.take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
+            return Err(IdeError::invalid(format!("{entry} exceeds maximum size ({max} bytes)")));
+        }
+        Ok(bytes)
+    })?;
+    Ok((bytes, mtime))
+}
+
+/// Streams an archive entry's uncompressed bytes to `f` (with the entry's size), without
+/// holding the whole entry in memory; returns `f`'s result and the archive's mtime.
+pub(crate) fn with_archive_entry<R>(
+    archive_path: &Path,
+    entry: &str,
+    f: impl FnOnce(&mut dyn Read, u64) -> IdeResult<R>,
+) -> IdeResult<(R, f64)> {
     let a = archive(archive_path)?;
     let index = match a.nodes.get(entry) {
         Some(Node { dir: false, index: Some(i), .. }) => *i,
         Some(_) => return Err(IdeError::invalid(format!("{entry} is a directory"))),
         None => return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display()))),
     };
-    let bytes = match &a.contents {
+    let result = match &a.contents {
         Contents::Zip(zip) => {
             let mut zip = zip.lock();
             let mut file = zip.by_index(index).map_err(|e| zip_error(archive_path, e))?;
-            let mut bytes = Vec::with_capacity(file.size().min(crate::MAX_OPEN_SIZE) as usize);
-            file.read_to_end(&mut bytes)?;
-            bytes
+            let size = file.size();
+            f(&mut file, size)?
         }
         Contents::Tar(file) => {
             let mut file = file.lock();
             file.seek(std::io::SeekFrom::Start(0))?;
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&mut *file));
-            for (i, entry) in tar.entries()?.enumerate() {
-                if i != index {
-                    continue;
-                }
-                let mut entry = entry.map_err(|e| IdeError::invalid(format!("{}: {e}", archive_path.display())))?;
-                let mut bytes =
-                    Vec::with_capacity(entry.header().size().unwrap_or_default().min(crate::MAX_OPEN_SIZE) as usize);
-                entry.read_to_end(&mut bytes)?;
-                return Ok((bytes, a.mtime_ms));
-            }
-            return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display())));
+            let Some(entry) = tar.entries()?.nth(index) else {
+                return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display())));
+            };
+            let mut entry = entry.map_err(|e| IdeError::invalid(format!("{}: {e}", archive_path.display())))?;
+            let size = entry.header().size().unwrap_or_default();
+            f(&mut entry, size)?
         }
     };
-    Ok((bytes, a.mtime_ms))
+    Ok((result, a.mtime_ms))
 }
 
 #[cfg(test)]

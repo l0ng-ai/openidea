@@ -138,6 +138,7 @@ optional = ["net:api.openai.com", "secrets"]
 | `themes`            | `path`、`editor-scheme?`                                                                                                              | 否              | [主题](/zh/plugins/guides/themes)                                                                                                                      |
 | `iconThemes`        | `id`、`label`、`path`                                                                                                                 | 否              | [图标主题](/zh/plugins/guides/icon-themes)                                                                                                             |
 | `languages`         | `path`（`languages/<id>.toml` 格式的文件）                                                                                            | 否              | [添加语言](/zh/languages/adding)                                                                                                                       |
+| `languageServers`   | 一条 `[[language-servers]]` 加上 `languages`（它服务的语言 id，1–64 个；API 1.24）                                                    | 否              | [语言功能](/zh/plugins/guides/language-features)                                                                                                       |
 
 `progressBar` 可省略 `surfaces`，也可填写 `surfaces = ["status-bar"]`。只有状态栏的任务进度指示器支持换肤。见 [进度条皮肤](/zh/plugins/guides/views#进度条皮肤)。
 

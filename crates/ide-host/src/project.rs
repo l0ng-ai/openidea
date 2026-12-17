@@ -247,6 +247,17 @@ pub struct OpenedProject {
     pub carried_untitled: Option<BTreeMap<String, String>>,
 }
 
+/// The event that tells a window `index` is still indexing; none when it is idle.
+fn indexing_state(index: &ProjectIndex) -> Option<IdeEvent> {
+    let status = index.status();
+    status.indexing.then_some(IdeEvent::IndexState {
+        indexing: true,
+        scan: status.scan,
+        files: status.files,
+        symbols: status.symbols,
+    })
+}
+
 fn restore_untitled(project: &Project, carried: UntitledBuffers) -> BTreeMap<String, String> {
     carried
         .into_iter()
@@ -307,15 +318,7 @@ impl Host {
             && current.root == root
             && !current.light
         {
-            let status = current.index.status();
-            if status.indexing {
-                current.sink.emit(IdeEvent::IndexState {
-                    indexing: true,
-                    scan: status.scan,
-                    files: status.files,
-                    symbols: status.symbols,
-                });
-            }
+            current.views.replay(window, || indexing_state(&current.index));
             return Ok(OpenedProject { project: current, carried_untitled: None });
         }
         let background = crate::mcp::BackgroundProjects::is_key(window);
@@ -330,15 +333,7 @@ impl Host {
             self.close_project_for_switch(window, &mut carried);
             self.insert_project(window, shared.clone());
             let carried_untitled = Some(restore_untitled(&shared, carried));
-            let status = shared.index.status();
-            if status.indexing {
-                (self.window_sink_for)(window).emit(IdeEvent::IndexState {
-                    indexing: true,
-                    scan: status.scan,
-                    files: status.files,
-                    symbols: status.symbols,
-                });
-            }
+            shared.views.replay(window, || indexing_state(&shared.index));
             tracing::info!(window, root = %root.display(), windows = ?shared.views.windows(), "joined an open project");
             return Ok(OpenedProject { project: shared, carried_untitled });
         }
@@ -1168,6 +1163,9 @@ impl Host {
         // The source keeps its documents until fallible destination setup finishes.
         self.close_project_for_switch(window, &mut carried);
         self.wait_detached_closes_for(&root);
+        // Detaching the previous project may have cleared its indexing state in this window;
+        // re-send the new project's state if its scan already started above.
+        views.replay(window, || indexing_state(&index));
         // Start the new project environment after the old remote environment was cleared.
         let post_start =
             trusted.load(Ordering::Acquire).then(|| self.environment.project_opened(&root, &sink)).flatten();
@@ -1316,6 +1314,12 @@ impl Host {
             let weak = Arc::downgrade(&project);
             project.agents.set_security_hook(Arc::new(move || {
                 weak.upgrade().map(|p| p.settings.effective().agent_security).unwrap_or_default()
+            }));
+        }
+        {
+            let settings = project.settings.clone();
+            project.agents.set_idle_release_hook(Arc::new(move || {
+                ide_core::settings::agent_idle_release_delay(settings.read_effective(|s| s.agents.idle_release_minutes))
             }));
         }
         {
@@ -1511,6 +1515,12 @@ impl Host {
             agents.set_recovery_settings_hook(Arc::new(move || {
                 let effective = settings.effective();
                 (effective.agents.network_retry_window, effective.agents.resume_interrupted)
+            }));
+        }
+        {
+            let settings = settings.clone();
+            agents.set_idle_release_hook(Arc::new(move || {
+                ide_core::settings::agent_idle_release_delay(settings.read_effective(|s| s.agents.idle_release_minutes))
             }));
         }
         if let Some(git_on) = force_git_enabled {

@@ -1016,6 +1016,7 @@ fn dotnet_tool_falls_back_to_the_newest_version_the_sdk_runs() {
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("0.28.0"));
     let call = fs::read_to_string(&calls).unwrap();
+    assert!(call.contains("--add-source https://api.nuget.org/v3/index.json --ignore-failed-sources"), "{call}");
     assert!(call.trim_end().ends_with("--verbosity normal --version 0.28.0"), "{call}");
     let said = events.into_inner().into_iter().any(|e| {
         matches!(e, InstallEvent::Line { text } if text == "csharp-ls 0.29.0 needs the .NET 11 SDK, found 10.0.403; installing 0.28.0, the newest version that runs on it")
@@ -1032,6 +1033,18 @@ fn dotnet_tool_installs_the_latest_on_a_new_enough_sdk() {
     env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let call = fs::read_to_string(&calls).unwrap();
     assert!(!call.contains("--version"), "{call}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_tool_install_keeps_to_the_configured_sources_when_asked() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(&env, "11.0.100", FAKE_TOOL_INSTALL);
+    let downloads = ToolDownloadSettings { configured_registries_only: true, ..Default::default() };
+    env.tools().with_downloads(downloads).install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let call = fs::read_to_string(&calls).unwrap();
+    assert!(!call.contains("--add-source"), "{call}");
 }
 
 #[cfg(unix)]
