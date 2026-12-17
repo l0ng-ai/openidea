@@ -741,6 +741,7 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-rust-trait": inheritedStyle("rust-trait", "type"),
   ".cm-sem-rust-type-parameter": inheritedStyle("rust-type-parameter", "type"),
   ".cm-sem-rust-lifetime": inheritedStyle("rust-lifetime", "decorator"),
+  ".cm-sem-rust-format-specifier": inheritedStyle("rust-format-specifier", "escape"),
   ".cm-sem-rust-doc-comment": semanticStyle("doc-comment", "comment"),
   // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
   ".cm-sem-rust-trait-method": { fontStyle: "italic" },
