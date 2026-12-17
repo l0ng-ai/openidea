@@ -440,6 +440,10 @@ struct Shared {
     all_tasks: std::sync::OnceLock<Weak<TaskRegistry>>,
     /// Serializes claiming `pending_judge` across concurrent attempt completions or deletions.
     judge_claim_lock: Mutex<()>,
+    /// In a project's own checkout, the task that first changed each file during a turn
+    /// (`(checkout, relative path) -> task id`): two tasks sharing the checkout don't
+    /// attribute each other's files, so each changes list shows only its own work.
+    local_change_claims: Mutex<HashMap<(PathBuf, String), String>>,
     /// Bumped on every [`AgentManager::shutdown`]: in-flight turns, session opens,
     /// permissions, notifications and delayed saves started before a shutdown check
     /// their captured epoch and exit quietly instead of failing the task or overwriting
@@ -1599,6 +1603,7 @@ impl AgentManager {
             attention_seq: AtomicU64::new(0),
             all_tasks: std::sync::OnceLock::new(),
             judge_claim_lock: Mutex::new(()),
+            local_change_claims: Mutex::new(HashMap::new()),
             shutdown_epoch: AtomicU64::new(0),
         });
         shared.paths.catalogs.subscribe(&shared);
@@ -5028,6 +5033,8 @@ impl AgentManager {
         }
         // The list drops the task now; removing a large worktree's folder can take a while.
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
+        // Its change claims go with it: a new task may claim the files it left in the checkout.
+        self.shared.local_change_claims.lock().retain(|_, task| task != id);
     }
 
     fn store_contains(store: &Path, path: &Path) -> bool {
@@ -6117,6 +6124,13 @@ impl Task {
         }
     }
 
+    /// Claims `rel` in the checkout at `cwd` for this task: true when this task (or an earlier
+    /// turn of it) changed the file first, so its changes list is the only one to show it.
+    fn claim_change(&self, cwd: &Path, rel: &str) -> bool {
+        let mut claims = self.shared.local_change_claims.lock();
+        claims.entry((cwd.to_path_buf(), rel.to_owned())).or_insert_with(|| self.id.clone()).as_str() == self.id
+    }
+
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
     async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
@@ -6160,7 +6174,13 @@ impl Task {
                 && let Some(touched) = &s.touched
             {
                 let mut touched = (**touched).clone();
-                touched.extend(in_worktree);
+                for rel in in_worktree {
+                    // Two tasks share the checkout: the file stays with whichever task's
+                    // turn changed it first, so neither lists the other's work.
+                    if self.claim_change(&cwd, &rel) {
+                        touched.insert(rel);
+                    }
+                }
                 s.touched = Some(Arc::new(touched));
             }
             if !kept.is_empty() {
