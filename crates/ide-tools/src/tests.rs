@@ -1960,3 +1960,48 @@ fn a_corrupt_download_leaves_the_installed_version_intact() {
     let out = Command::new(env.root.join("marksman/bin/marksman")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2024-11-20");
 }
+
+#[test]
+fn requires_env_marks_server_missing_until_set() {
+    let env = Env::new();
+    env.script(&env.sys, "pwsh", "echo 7.5.0");
+    let mut ls = langs();
+    let ps_idx = ls.iter().position(|l| l.id.as_str() == "powershell").unwrap();
+    assert_eq!(ls[ps_idx].language_servers[0].name, "powershell-editor-services");
+    ls[ps_idx].language_servers[0].requires_env = vec!["OPENIDEA_TEST_PSES_BUNDLE_PATH_UNSET".into()];
+
+    // Even when `pwsh` is on PATH, missing requires-env makes the server Missing (not OnPath).
+    let list = env.tools().list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Missing);
+    assert_eq!(info.path, None);
+    assert!(!info.can_install);
+    assert!(info.install_hint.as_deref().is_some_and(|h| h.contains("PSES_BUNDLE_PATH")));
+
+    // A custom executable path alone does not satisfy requires-env.
+    let custom_pwsh = env.sys.join(if cfg!(windows) { "pwsh.cmd" } else { "pwsh" });
+    let with_custom = env.tools().with_custom_paths(BTreeMap::from([("pwsh".into(), custom_pwsh.clone())]));
+    let list = with_custom.list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Missing);
+    assert_eq!(info.path, None);
+
+    // An empty value in server.env still counts as missing.
+    ls[ps_idx].language_servers[0].env.insert("OPENIDEA_TEST_PSES_BUNDLE_PATH_UNSET".into(), String::new());
+    let list = env.tools().list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Missing);
+    assert_eq!(info.path, None);
+
+    // Once the required env var is set in server.env, it resolves normally.
+    ls[ps_idx].language_servers[0].env.insert("OPENIDEA_TEST_PSES_BUNDLE_PATH_UNSET".into(), "/opt/pses".into());
+    let list = env.tools().list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::OnPath);
+    assert!(info.path.is_some());
+
+    let list = with_custom.list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Custom);
+    assert_eq!(info.path, Some(custom_pwsh.into()));
+}

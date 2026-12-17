@@ -21,7 +21,7 @@ const server = (status: ServerEntry["status"], message: string | null): ServerEn
 
 afterEach(() => {
   useServers.setState({ servers: new Map() });
-  useToolUpdates.setState({ latest: {} });
+  useToolUpdates.setState({ latest: {}, canInstall: {} });
   useEditorRegistry.setState({ active: null });
   useProject.setState({ project: null });
 });
@@ -169,5 +169,45 @@ describe("Language server status popup", () => {
       expect(!!screen.queryByRole("button", { name: "Stop jdtls" }), status).toBe(stoppable);
       unmount();
     }
+  });
+
+  it("hides Install for missing servers that cannot be auto-installed (#10989)", () => {
+    const install = vi.fn();
+    const offInstall = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });
+    const offConfigure = registerAction({ id: "tools.languageServers", title: "Language Servers…", run: () => {} });
+    useServers.setState({
+      servers: new Map([
+        [
+          1 as never,
+          {
+            ...server("missing", "Install PowerShell 7 and set PSES_BUNDLE_PATH"),
+            id: 1 as never,
+            name: "powershell-editor-services",
+            languages: ["PowerShell"],
+          },
+        ],
+        [
+          2 as never,
+          {
+            ...server("missing", null),
+            id: 2 as never,
+            name: "rust-analyzer",
+            languages: ["Rust"],
+          },
+        ],
+      ]),
+    });
+    useToolUpdates.setState({
+      canInstall: { "powershell-editor-services": false, "rust-analyzer": true },
+    });
+    render(<ServerStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+    expect(screen.queryByRole("button", { name: "Install powershell-editor-services" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Configure powershell-editor-services…" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Check for powershell-editor-services again" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Install rust-analyzer" }));
+    expect(install).toHaveBeenCalledWith("rust-analyzer");
+    offInstall();
+    offConfigure();
   });
 });
