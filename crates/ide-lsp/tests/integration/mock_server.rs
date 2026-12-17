@@ -16390,3 +16390,272 @@ async fn roslyn_defers_background_queries_and_fast_fallbacks_until_projects_load
 
     h.mgr.shutdown_all().await;
 }
+
+/// Built-in `languages/dockerfile.toml` pairs `dockerfile-language-server` (1st) with
+/// `docker-language-server` (2nd): hovering a keyword short-circuits on the 1st server (0 requests
+/// to the 2nd), while hovering a `FROM` image where the 1st returns `null` falls through to the 2nd.
+#[tokio::test(flavor = "multi_thread")]
+async fn dockerfile_dual_lsp_hover_short_circuits_keywords_and_falls_through_on_image() {
+    let builtin = LanguageRegistry::load(None).unwrap();
+    let dockerfile = builtin.get(&LanguageId::new("dockerfile")).expect("builtin dockerfile language").clone();
+    assert_eq!(
+        dockerfile.language_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["dockerfile-language-server", "docker-language-server"],
+        "dockerfile.toml must pair dockerfile-language-server first and docker-language-server second"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let registry = Arc::new(LanguageRegistry::from_configs(vec![dockerfile]));
+    let launcher = Arc::new(MockLauncher::default());
+    let caps = json!({
+        "textDocumentSync": 1,
+        "hoverProvider": true,
+    });
+    *launcher.state("dockerfile-language-server").caps.lock() = caps.clone();
+    *launcher.state("docker-language-server").caps.lock() = caps;
+
+    let legacy = launcher.state("dockerfile-language-server");
+    *legacy.responder.lock() = Some(Arc::new(|_, method, params| {
+        if method != "textDocument/hover" {
+            return None;
+        }
+        let col = params["position"]["character"].as_u64().unwrap_or(0);
+        if col < 4 {
+            Some(json!({ "contents": { "kind": "markdown", "value": "**FROM** instruction docs" } }))
+        } else {
+            Some(Value::Null)
+        }
+    }));
+
+    let modern = launcher.state("docker-language-server");
+    *modern.responder.lock() = Some(Arc::new(|_, method, _| {
+        if method != "textDocument/hover" {
+            return None;
+        }
+        Some(json!({ "contents": { "kind": "markdown", "value": "Docker Scout: golang:1.23" } }))
+    }));
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let mgr = LspManager::with_launcher(root.clone(), registry, sink, launcher.clone());
+    let path = root.join("Dockerfile");
+    let text = "FROM golang:1.23 AS builder\n";
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("dockerfile"), 1, text);
+    eventually(|| {
+        let ready: Vec<_> =
+            mgr.servers().into_iter().filter(|s| s.status == ServerStatus::Ready).map(|s| s.name).collect();
+        ready.iter().any(|n| n == "dockerfile-language-server") && ready.iter().any(|n| n == "docker-language-server")
+    })
+    .await;
+
+    // 1. Hover on `FROM` keyword -> 1st server answers and short-circuits; 2nd gets 0 hover requests.
+    let kw_hover = mgr.hover(doc, Pos::new(0, 1), CancellationToken::new()).await.unwrap().expect("keyword hover");
+    assert!(kw_hover.contents.value.contains("FROM"), "unexpected keyword hover: {}", kw_hover.contents.value);
+    assert_eq!(modern.requested("textDocument/hover").len(), 0, "2nd server must not be queried on keyword hover");
+
+    // 2. Hover on `golang:1.23` -> 1st returns null, falls through to 2nd (Docker Scout).
+    let img_hover = mgr.hover(doc, Pos::new(0, 8), CancellationToken::new()).await.unwrap().expect("image hover");
+    assert!(
+        img_hover.contents.value.contains("Docker Scout"),
+        "expected Scout hover, got: {}",
+        img_hover.contents.value
+    );
+    assert_eq!(modern.requested("textDocument/hover").len(), 1);
+
+    mgr.shutdown_all().await;
+}
+
+/// Online mode restricts diagnostics to `docker-language-server` (silencing legacy pushes);
+/// offline fallback restores diagnostics on `dockerfile-language-server` (with `.` sanitization).
+#[tokio::test(flavor = "multi_thread")]
+async fn dockerfile_dual_lsp_diagnostics_gate_online_and_offline() {
+    let builtin = LanguageRegistry::load(None).unwrap();
+    let dockerfile = builtin.get(&LanguageId::new("dockerfile")).expect("builtin dockerfile language").clone();
+    assert_eq!(dockerfile.language_servers.len(), 2, "expected paired Dockerfile language servers");
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let registry = Arc::new(LanguageRegistry::from_configs(vec![dockerfile]));
+    let launcher = Arc::new(MockLauncher::default());
+    *launcher.state("dockerfile-language-server").caps.lock() = incremental_caps();
+    *launcher.state("docker-language-server").caps.lock() = incremental_caps();
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let mgr = LspManager::with_launcher(root.clone(), registry, sink, launcher.clone());
+
+    let online = Arc::new(AtomicBool::new(true));
+    let online_hook = online.clone();
+    mgr.set_config_hook(Box::new(move |cfg, _| {
+        if cfg.name == "dockerfile-language-server"
+            && !online_hook.load(Ordering::Acquire)
+            && !cfg.features.iter().any(|f| f == "diagnostics")
+        {
+            cfg.features.push("diagnostics".into());
+        }
+    }));
+
+    let path = root.join("Dockerfile");
+    let text = "FROM golang:1.23\nCOPY go.mod go.sum .\nCOPY go.mod go.sum bad\n";
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("dockerfile"), 1, text);
+    eventually(|| mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count() == 2).await;
+
+    let legacy = launcher.state("dockerfile-language-server");
+    let modern = launcher.state("docker-language-server");
+    eventually(|| !legacy.notified("textDocument/didOpen").is_empty()).await;
+    eventually(|| !modern.notified("textDocument/didOpen").is_empty()).await;
+
+    // Online: both publish diagnostics, ONLY docker-language-server reaches UI.
+    let legacy_msg =
+        "When using COPY with more than one source file, the destination must be a directory and end with a / or a \\";
+    legacy
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [{
+                    "range": { "start": { "line": 2, "character": 19 }, "end": { "line": 2, "character": 22 } },
+                    "severity": 1,
+                    "code": 23,
+                    "source": "dockerfile-utils",
+                    "message": legacy_msg
+                }]
+            }),
+        )
+        .unwrap();
+    modern
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [{
+                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 16 } },
+                    "severity": 2,
+                    "code": "FromAsCasing",
+                    "source": "docker-language-server",
+                    "message": "buildkit check"
+                }]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        events.lock().iter().any(|e| {
+            matches!(e, IdeEvent::Diagnostics { path: p, source, items } if **p == *path && source == "docker-language-server" && items.len() == 1)
+        })
+    })
+    .await;
+    assert!(
+        !events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { source, items, .. } if source == "dockerfile-language-server" && !items.is_empty())),
+        "legacy diagnostics must be gated off while online"
+    );
+
+    // Offline fallback: flip to offline, reconfigure, legacy publishes `.` + `bad`, only `bad` arrives.
+    online.store(false, Ordering::Release);
+    mgr.reconfigure().await;
+    eventually(|| {
+        mgr.servers().iter().any(|s| s.name == "dockerfile-language-server" && s.status == ServerStatus::Ready)
+            && legacy.launches.load(Ordering::SeqCst) >= 2
+    })
+    .await;
+    eventually(|| legacy.notified("textDocument/didOpen").len() >= 2).await;
+
+    legacy
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 1, "character": 19 }, "end": { "line": 1, "character": 20 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": legacy_msg
+                    },
+                    {
+                        "range": { "start": { "line": 2, "character": 19 }, "end": { "line": 2, "character": 22 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": legacy_msg
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        events.lock().iter().any(|e| {
+            matches!(e, IdeEvent::Diagnostics { path: p, source, items } if **p == *path && source == "dockerfile-language-server" && !items.is_empty())
+        })
+    })
+    .await;
+    let offline_items = events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, source, items }
+                if **p == *path && source == "dockerfile-language-server" =>
+            {
+                Some(items.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(offline_items.len(), 1);
+    assert_eq!(offline_items[0].range.start.line, 2);
+
+    // Manual restart invokes the restart hook so cached Buildx probes are invalidated.
+    let restarted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let restarted_hook = restarted.clone();
+    mgr.set_restart_hook(Box::new(move |name| {
+        restarted_hook.lock().push(name.to_owned());
+    }));
+    let modern_id = mgr.servers().into_iter().find(|s| s.name == "docker-language-server").unwrap().id;
+    mgr.restart(modern_id).await.unwrap();
+    assert!(restarted.lock().iter().any(|n| n == "docker-language-server"));
+
+    // did_save on Dockerfile invokes dockerfile_probe_hook and reconfigures ONLY when state flips.
+    let launches_before = legacy.launches.load(Ordering::SeqCst);
+    let should_flip = Arc::new(AtomicBool::new(false));
+    let flip_flag = should_flip.clone();
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls_hook = probe_calls.clone();
+    mgr.set_dockerfile_probe_hook(Box::new(move |_| {
+        probe_calls_hook.fetch_add(1, Ordering::SeqCst);
+        flip_flag.swap(false, Ordering::AcqRel)
+    }));
+    mgr.did_save(doc, text);
+    eventually(|| probe_calls.load(Ordering::SeqCst) == 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        legacy.launches.load(Ordering::SeqCst),
+        launches_before,
+        "steady probe on did_save must not restart servers"
+    );
+
+    // Now flip back to online on save -> reconfigure_soon() restarts legacy without diagnostics.
+    online.store(true, Ordering::Release);
+    should_flip.store(true, Ordering::Release);
+    mgr.did_save(doc, text);
+    eventually(|| probe_calls.load(Ordering::SeqCst) == 2).await;
+    eventually(|| legacy.launches.load(Ordering::SeqCst) > launches_before).await;
+
+    mgr.shutdown_all().await;
+}

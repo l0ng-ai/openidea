@@ -221,6 +221,17 @@ pub struct Project {
     trust: Arc<crate::trust::TrustStore>,
 }
 
+/// Default local/TCP Docker endpoint from Services (`docker.json`), ignoring disconnected
+/// or SSH-tunnelled endpoints that cannot be passed directly to a background language server.
+fn default_docker_endpoint(data_dir: &Path) -> ide_docker::DockerEndpoint {
+    ide_docker::load_settings(data_dir)
+        .connections
+        .into_iter()
+        .find(|c| !c.disconnected && !matches!(c.endpoint, ide_docker::DockerEndpoint::Ssh { .. }))
+        .map(|c| c.endpoint)
+        .unwrap_or_default()
+}
+
 /// clangd reads the active CMake profile's `compile_commands.json`, as CLion's code insight follows
 /// its profile switcher, instead of one it would find by itself in a parent folder or its `build/`
 /// (another profile's, or a stale one). Left alone: an explicit `--compile-commands-dir`, a
@@ -424,6 +435,18 @@ impl Host {
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
+                if matches!(cfg.name.as_str(), ide_sdk::docker::MODERN_SERVER | ide_sdk::docker::LEGACY_SERVER) {
+                    let docker_bin = ide_docker::docker_executable();
+                    let docker_env = ide_docker::run_env(&default_docker_endpoint(&data_dir));
+                    ide_sdk::docker::configure_with_host(
+                        cfg,
+                        root,
+                        server_root,
+                        &effective,
+                        docker_bin.as_deref(),
+                        &docker_env,
+                    );
+                }
                 configure_clangd_database(cfg, root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
@@ -623,6 +646,27 @@ impl Host {
                     // After the import settings: they extend the workspace folder's name.
                     ide_sdk::jdtls_workspaces::use_own_temp(cfg, &data_dir);
                 }
+            }));
+        }
+        {
+            lsp.set_restart_hook(Box::new(|name| {
+                if matches!(name, ide_sdk::docker::MODERN_SERVER | ide_sdk::docker::LEGACY_SERVER) {
+                    ide_sdk::docker::invalidate_probe_cache();
+                }
+            }));
+            let probe_settings = settings.clone();
+            let probe_data_dir = self.local_data_dir.clone();
+            lsp.set_dockerfile_probe_hook(Box::new(move |project_root| {
+                let effective = probe_settings.effective();
+                let docker_bin = ide_docker::docker_executable();
+                let docker_env = ide_docker::run_env(&default_docker_endpoint(&probe_data_dir));
+                ide_sdk::docker::probe_state_changed(
+                    project_root,
+                    project_root,
+                    &effective,
+                    docker_bin.as_deref(),
+                    &docker_env,
+                )
             }));
         }
         {

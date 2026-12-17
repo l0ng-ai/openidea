@@ -631,6 +631,68 @@ describe("missing language server prompt", () => {
     expect(notes).toHaveLength(0);
     off();
   });
+
+  it("offers only primary co-server when both Dockerfile servers are missing and falls back when primary cannot be installed", async () => {
+    const template = sampleTools().find((t) => t.name === "gopls")!;
+    const legacy = {
+      ...template,
+      name: "dockerfile-language-server",
+      displayName: "Dockerfile Language Server",
+      command: "docker-langserver",
+      languages: ["Dockerfile"],
+      alternatives: [],
+      status: "missing" as const,
+      canInstall: true,
+    };
+    const modern = {
+      ...template,
+      name: "docker-language-server",
+      displayName: "Docker Language Server",
+      command: "docker-language-server",
+      languages: ["Dockerfile"],
+      alternatives: [],
+      status: "missing" as const,
+      canInstall: true,
+    };
+
+    // 1. Both missing & installable -> only 1 notification (primary).
+    setToolsBackend(new MemoryToolsBackend([legacy, modern], 1));
+    let off = installMissingServerPrompts();
+    emitLocalIdeEvent({ type: "languageServer", server: 50, name: legacy.name, status: "missing", message: null });
+    emitLocalIdeEvent({ type: "languageServer", server: 51, name: modern.name, status: "missing", message: null });
+    await waitFor(() => expect(notes).toHaveLength(1));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(notes.map((n) => n.key)).toEqual([missingKey(legacy.name)]);
+    off();
+
+    // 2. Primary cannot be installed (e.g. no Node.js) -> falls through to Docker Language Server.
+    notes = [];
+    useTools.setState({ tools: [], loaded: false });
+    setToolsBackend(new MemoryToolsBackend([{ ...legacy, canInstall: false }, modern], 1));
+    off = installMissingServerPrompts();
+    emitLocalIdeEvent({ type: "languageServer", server: 52, name: legacy.name, status: "missing", message: null });
+    emitLocalIdeEvent({ type: "languageServer", server: 53, name: modern.name, status: "missing", message: null });
+    await waitFor(() => expect(notes).toHaveLength(1));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(notes.map((n) => n.key)).toEqual([missingKey(modern.name)]);
+    off();
+
+    // 3. Existing user with legacy already installed -> silent (0 notifications).
+    notes = [];
+    useTools.setState({ tools: [], loaded: false });
+    setToolsBackend(new MemoryToolsBackend([{ ...legacy, status: "installed" }, modern], 1));
+    off = installMissingServerPrompts();
+    emitLocalIdeEvent({ type: "languageServer", server: 54, name: modern.name, status: "missing", message: null });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(notes).toHaveLength(0);
+    off();
+  });
 });
 
 describe("LanguageServersPage", () => {

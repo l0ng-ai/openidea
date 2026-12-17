@@ -11,6 +11,7 @@ use crate::text::{DocText, Encoding, col_to_byte};
 use lsp_types as lsp;
 
 pub(crate) const LEGACY_SERVER: &str = "dockerfile-language-server";
+pub(crate) const MODERN_SERVER: &str = "docker-language-server";
 
 const SOURCE: &str = "dockerfile-utils";
 const INVALID_DESTINATION_CODE: i32 = 23;

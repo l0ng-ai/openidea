@@ -54,14 +54,15 @@ export async function promptInstall(
   const position = tool.alternatives.indexOf(name);
   if (position > 0 && tool.alternatives.slice(0, position).some((n) => offered.has(n))) return false;
   const formatter = purpose === "formatter" || tool.kind === "formatter";
-  // An installed alternative (typescript-language-server for vtsls) already serves these files.
+  // An installed alternative (typescript-language-server for vtsls), or a co-server
+  // just offered for the exact same language(s), already covers these files.
   const served = useTools
     .getState()
     .tools.some(
       (t) =>
         t.name !== name &&
         t.kind === tool.kind &&
-        t.status !== "missing" &&
+        (t.status !== "missing" || (offered.has(t.name) && tool.languages.every((l) => t.languages.includes(l)))) &&
         (!tool.alternatives.length || tool.alternatives.includes(t.name)) &&
         t.languages.some((l) => tool.languages.includes(l)),
     );

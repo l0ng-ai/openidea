@@ -169,6 +169,10 @@ pub type PrepareFn = dyn Fn(&LanguageServerConfig, &Path, &CancellationToken) + 
 pub type ServersFn = dyn Fn(&LanguageId, &[LanguageServerConfig]) -> Vec<LanguageServerConfig> + Send + Sync;
 /// Whether language servers may see a file edited without a project.
 pub type FileTrustFn = dyn Fn(&Path) -> bool + Send + Sync;
+/// Called before a manual restart of `server_name` (e.g. to clear cached tool probes).
+pub type RestartFn = dyn Fn(&str) + Send + Sync;
+/// Re-probes Dockerfile Buildx availability off the UI thread; returns `true` only on a state flip.
+pub type DockerfileProbeFn = dyn Fn(&Path) -> bool + Send + Sync;
 type JdtRecoveryFn = dyn Fn(DocId, VirtualDocumentContent, &dyn Fn() -> bool) + Send + Sync;
 
 struct Attached {
@@ -518,6 +522,9 @@ pub struct LspManager {
     config_hook: RwLock<Option<ConfigHook>>,
     prepare_hook: RwLock<Option<Arc<PrepareFn>>>,
     servers_hook: RwLock<Option<Arc<ServersFn>>>,
+    restart_hook: RwLock<Option<Arc<RestartFn>>>,
+    dockerfile_probe_hook: RwLock<Option<Arc<DockerfileProbeFn>>>,
+    dockerfile_probe_inflight: Arc<AtomicBool>,
     candidates_hook: RwLock<Option<Arc<CandidateFn>>>,
     excludes_hook: RwLock<Option<Arc<external_project::ExcludesFn>>>,
     /// Script libraries by contributor ([`Self::set_script_libraries`]).
@@ -908,6 +915,9 @@ impl LspManager {
             config_hook: RwLock::new(None),
             prepare_hook: RwLock::new(None),
             servers_hook: RwLock::new(None),
+            restart_hook: RwLock::new(None),
+            dockerfile_probe_hook: RwLock::new(None),
+            dockerfile_probe_inflight: Arc::new(AtomicBool::new(false)),
             candidates_hook: RwLock::new(None),
             excludes_hook: RwLock::new(None),
             script_libraries: Mutex::default(),
@@ -2583,6 +2593,7 @@ impl LspManager {
             }
         }
         let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
+        let is_dockerfile = d.language.as_str() == "dockerfile";
         drop(docs);
         if let Some(path) = asmdef_path {
             self.bump_workspace_revision();
@@ -2591,6 +2602,34 @@ impl LspManager {
         self.schedule_pull(doc, None, Duration::ZERO);
         self.pull_dependents(doc);
         self.go_mod_saved(doc);
+        if is_dockerfile {
+            self.refresh_dockerfile_probe_soon();
+        }
+    }
+
+    /// Re-probes Docker/Buildx availability in the background on Dockerfile saves (single-flight);
+    /// reconfigures servers only when the probe reports an online/offline state flip.
+    fn refresh_dockerfile_probe_soon(&self) {
+        let Some(hook) = self.dockerfile_probe_hook.read().clone() else { return };
+        let Some(me) = self.me.upgrade() else { return };
+        if self.dockerfile_probe_inflight.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        let inflight = self.dockerfile_probe_inflight.clone();
+        let root = self.project_root.clone();
+        self.runtime.spawn(async move {
+            struct Guard(Arc<AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard(inflight);
+            let flipped = tokio::task::spawn_blocking(move || hook(&root)).await.unwrap_or(false);
+            if flipped {
+                me.reconfigure_soon();
+            }
+        });
     }
 
     pub fn did_close(&self, doc: DocId) {
@@ -6660,6 +6699,14 @@ impl LspManager {
         *self.servers_hook.write() = Some(Arc::from(hook));
     }
 
+    pub fn set_restart_hook(&self, hook: Box<RestartFn>) {
+        *self.restart_hook.write() = Some(Arc::from(hook));
+    }
+
+    pub fn set_dockerfile_probe_hook(&self, hook: Box<DockerfileProbeFn>) {
+        *self.dockerfile_probe_hook.write() = Some(Arc::from(hook));
+    }
+
     /// The server's base configuration with the settings hook applied.
     fn configured(&self, server: &Server) -> LanguageServerConfig {
         let mut cfg = server.config.clone();
@@ -7058,6 +7105,9 @@ impl LspManager {
                     s.root.display()
                 )));
             }
+            if let Some(hook) = self.restart_hook.read().clone() {
+                hook(&s.name);
+            }
             self.stop_instance(&s, false).await;
             s.reset_for_restart();
             self.ensure_started(&s);
@@ -7065,6 +7115,11 @@ impl LspManager {
             self.detach_shadowed_fallbacks().await;
             s
         };
+        if matches!(s.name.as_str(), dockerfile::LEGACY_SERVER | dockerfile::MODERN_SERVER)
+            && let Some(me) = self.me.upgrade()
+        {
+            me.reconfigure_soon();
+        }
         match s.wait_ready(Duration::from_secs(60)).await {
             Some(_) => Ok(()),
             // Still importing the project: the restart worked, the server is just not ready yet.

@@ -7,8 +7,57 @@ line-comment = "#"
 indent = { tab-size = 4, insert-spaces = true }
 ui-mode = "Dockerfile"
 
+# First: instant offline completion, instruction/flag/variable hover, links,
+# symbols, formatting and rename. `ide-sdk::docker` adds `diagnostics` back
+# whenever `docker-language-server` or `docker buildx` is unavailable.
 [[language-servers]]
 name = "dockerfile-language-server"
 command = "docker-langserver"
 args = ["--stdio"]
+features = [
+  "completion",
+  "hover",
+  "signature-help",
+  "definition",
+  "document-highlight",
+  "document-symbol",
+  "code-action",
+  "formatting",
+  "rename",
+  "document-link",
+  "semantic-tokens",
+  "folding-range",
+]
 install-hint = "npm i -g dockerfile-language-server-nodejs"
+
+# Second: BuildKit (`docker buildx build --call=check`) diagnostics, quick fixes,
+# Docker Hub tag inlay hints, and Docker Scout hover on `FROM <image>` arguments
+# (where `dockerfile-language-server` returns null).
+[[language-servers]]
+name = "docker-language-server"
+command = "docker-language-server"
+args = ["start", "--stdio"]
+features = ["diagnostics", "code-action", "inlay-hint", "hover"]
+install-hint = "Install Docker Language Server in Settings › Languages & Frameworks › Language Servers"
+
+[language-servers.initialization-options]
+telemetry = "off"
+
+# Answers `workspace/configuration` for section `docker.lsp` on `didOpen` so Go
+# does not unmarshal `[null]` into zero-value booleans that disable Scout checks.
+[language-servers.initialization-options.docker.lsp]
+telemetry = "off"
+
+[language-servers.initialization-options.docker.lsp.experimental]
+vulnerabilityScanning = true
+
+[language-servers.initialization-options.docker.lsp.experimental.scout]
+criticalHighVulnerabilities = true
+notPinnedDigest = false
+recommendedTag = false
+# Intentional spelling: upstream `docker/docker-language-server` spells this
+# JSON struct tag `vulnerabilites` (missing the third "i") in
+# `internal/configuration/configuration.go`. Do not "fix" it to
+# `vulnerabilities`, or Go will leave the field at its zero value and silently
+# change the default.
+vulnerabilites = true
