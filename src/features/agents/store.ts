@@ -81,6 +81,7 @@ import {
   isWaitingForNetwork,
   providerIcon,
   sessionKey,
+  updateEntryInPlace,
   upsertEntry,
 } from "./model";
 import { collectBatchTasks, type CompareAttemptTarget, type CompareJudgeTarget } from "./compareModel";
@@ -880,6 +881,22 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
       const changed = appendEntryInPlace(current, index, e.from, e.text);
       if (changed === null) void loadEntries(e.task, e.subagent);
       else if (changed) bumpEntryRevision(key);
+      return;
+    }
+  } else {
+    const index = e.index - firstEntry(current);
+    if (index < 0) return;
+    const have = current[index];
+    if (
+      have &&
+      (have.type === "agent" || have.type === "thought") &&
+      e.entry.type === have.type &&
+      have.text.length > e.entry.text.length &&
+      have.text.startsWith(e.entry.text)
+    )
+      return;
+    if (have && updateEntryInPlace(current, index, e.entry)) {
+      if (have !== e.entry) bumpEntryRevision(key);
       return;
     }
   }
