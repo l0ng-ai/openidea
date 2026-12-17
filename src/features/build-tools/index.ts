@@ -351,7 +351,10 @@ export function activate(): () => void {
       if (s.project) void loadModel();
     }),
     onEditorEvent((e) => {
-      if (e.type === "docSaved" && isBuildFile(e.path)) noteIdeSave(e.path);
+      if (e.type !== "docSaved" || !isBuildFile(e.path)) return;
+      noteIdeSave(e.path);
+      // A POM save may have no watcher event. Share its debounce when both arrive.
+      if (e.path.endsWith("pom.xml")) scheduleLoad();
     }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed].filter(isBuildFile);
