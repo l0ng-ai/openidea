@@ -13,6 +13,7 @@ import type {
   ExternalSession,
 } from "@/bindings";
 import type { ComposerDraft } from "./composerModel";
+import type { TaskGoal } from "./goalMode";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
 import {
   HISTORY_KEY,
@@ -21,6 +22,7 @@ import {
   SESSION_LOCATION_KEY,
   load,
   loadSavedComposerDrafts,
+  loadSavedGoals,
   loadSavedStashes,
   lastDraft,
   type Draft,
@@ -62,6 +64,8 @@ export interface AgentsState {
   entryRevisions: Map<string, number>;
   /** Local echoes while an idle task accepts its next message. Never part of backend history. */
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
+  /** Goal mode state by task, persisted locally across restarts. */
+  goals: Map<string, TaskGoal>;
   entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
@@ -120,6 +124,7 @@ export const useAgents = create<AgentsState>(() => ({
   entries: new Map(),
   entryRevisions: new Map(),
   pendingPrompts: new Map(),
+  goals: loadSavedGoals(),
   entryLoads: new Map(),
   changes: new Map(),
   groupedChanges: new Map(),

@@ -28,7 +28,7 @@ import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
-import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
+import { AGENT_GOAL_ROUND_LIMITS, AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
@@ -1020,6 +1020,10 @@ export const TOOLS_PAGES: PageSpec[] = [
       "idle",
       "timeout",
       "release",
+      "goal",
+      "goal mode",
+      "rounds",
+      "autonomous",
       "cache",
       "prompt cache",
       "network",
@@ -1064,6 +1068,20 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+        ],
+      },
+      {
+        title: "Goal Mode",
+        options: [
+          {
+            kind: "number",
+            key: "agents.goalMaxRounds",
+            label: "Maximum rounds per goal",
+            ...AGENT_GOAL_ROUND_LIMITS,
+            integer: true,
+            unit: "rounds",
+            hint: "Goal mode keeps working across rounds until the goal is achieved, then pauses at this limit. 0 means unlimited.",
           },
         ],
       },

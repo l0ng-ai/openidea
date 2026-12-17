@@ -1,0 +1,6 @@
+<!-- OpenIDEA: plan mode (clipboard) in the expui style. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M5.5 2.5H4.5C3.94772 2.5 3.5 2.94772 3.5 3.5V13C3.5 13.5523 3.94772 14 4.5 14H11.5C12.0523 14 12.5 13.5523 12.5 13V3.5C12.5 2.94772 12.0523 2.5 11.5 2.5H10.5" stroke="#6C707E" stroke-linecap="round"/>
+<rect x="5.5" y="1.5" width="5" height="2.5" rx="0.8" stroke="#6C707E"/>
+<path d="M6 7H10M6 9.5H9" stroke="#6C707E" stroke-linecap="round"/>
+</svg>

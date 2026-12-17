@@ -55,6 +55,8 @@ export const USAGE_KIND = "agent-usage";
 export const usageKey = (task: string) => `agent-usage:${task}`;
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
+export const PLAN_KIND = "agent-plan";
+export const planKey = (task: string) => `agent-plan:${task}`;
 
 export const SWARM_KIND = "agent-swarm";
 export const swarmKey = (id: string) => `agent-swarm:${id}`;

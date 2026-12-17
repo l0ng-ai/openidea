@@ -41,6 +41,8 @@ import {
 } from "./model";
 import { openTaskChanges, useChangesRefresh, useLocalHead, useTaskChanges } from "./session/ChangesTab";
 import { FoldedContent } from "./session/Folds";
+import { GoalCard } from "./session/GoalCard";
+import { PlanCard } from "./session/PlanCard";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
@@ -251,6 +253,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         ) : (
           <>
             <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
+            <GoalCard task={task} entries={entries ?? null} />
+            <PlanCard task={task} entries={entries ?? null} />
             <SessionComposer
               task={task}
               focusRequest={inputFocus}

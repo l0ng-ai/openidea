@@ -24,6 +24,7 @@ describe("agent chat settings", () => {
       resumeInterrupted: "ask",
       confirmTerminateOnClose: true,
       idleReleaseMinutes: 5,
+      goalMaxRounds: 20,
       chatUseUiFont: true,
       chatFontFamily: "Inter",
       chatFontFallback: "",
@@ -105,6 +106,7 @@ describe("agent chat settings", () => {
         resumeInterrupted: "window",
         confirmTerminateOnClose: false,
         idleReleaseMinutes: 30,
+        goalMaxRounds: 50,
         defaults: { claude: { model: "opus", effort: 3 }, codex: "x" },
       },
     }).agents;
@@ -117,6 +119,7 @@ describe("agent chat settings", () => {
       resumeInterrupted: "window",
       confirmTerminateOnClose: false,
       idleReleaseMinutes: 30,
+      goalMaxRounds: 50,
       defaults: { claude: { model: "opus" }, codex: {} },
     });
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
@@ -128,6 +131,11 @@ describe("agent chat settings", () => {
     expect(validateSettings({ agents: { idleReleaseMinutes: 5000 } }).agents.idleReleaseMinutes).toBe(1440);
     expect(validateSettings({ agents: { idleReleaseMinutes: 12.6 } }).agents.idleReleaseMinutes).toBe(13);
     expect(validateSettings({ agents: { idleReleaseMinutes: "off" } }).agents.idleReleaseMinutes).toBe(5);
+    expect(validateSettings({ agents: { goalMaxRounds: 0 } }).agents.goalMaxRounds).toBe(0);
+    expect(validateSettings({ agents: { goalMaxRounds: -1 } }).agents.goalMaxRounds).toBe(0);
+    expect(validateSettings({ agents: { goalMaxRounds: 500 } }).agents.goalMaxRounds).toBe(100);
+    expect(validateSettings({ agents: { goalMaxRounds: 12.6 } }).agents.goalMaxRounds).toBe(13);
+    expect(validateSettings({ agents: { goalMaxRounds: "unlimited" } }).agents.goalMaxRounds).toBe(20);
     expect(
       validateSettings({
         agents: {

@@ -9,6 +9,7 @@ import type {
 } from "@/bindings";
 import { canSend, type ComposerDraft, type FileRef } from "./composerModel";
 import type { CompareAttemptTarget, CompareJudgeTarget } from "./compareModel";
+import { isGoalRecord, type TaskGoal } from "./goalMode";
 
 /** New Task page settings (its text lives in the `HOME` composer). */
 export interface Draft {
@@ -91,6 +92,21 @@ export const HISTORY_KEY = "openidea.agents.history.v1";
 export const HISTORY_SIZE = 50;
 export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
 export const PINNED_MODELS_KEY = "openidea.agents.pinnedModels.v1";
+const GOALS_KEY = "{{SECRET_goalTasks}}";
+
+export function loadSavedGoals(): Map<string, TaskGoal> {
+  const saved = load<Record<string, unknown>>(GOALS_KEY, {});
+  const out = new Map<string, TaskGoal>();
+  if (!saved || typeof saved !== "object") return out;
+  for (const [task, value] of Object.entries(saved)) {
+    if (isGoalRecord(value)) out.set(task, { ...value, objective: value.objective.trim() });
+  }
+  return out;
+}
+
+export function saveGoals(goals: Map<string, TaskGoal>) {
+  save(GOALS_KEY, Object.fromEntries(goals));
+}
 
 export function load<T>(key: string, fallback: T): T {
   try {
@@ -114,6 +130,8 @@ interface SavedComposerDraft {
   targetConfig?: AgentConfigChoice[];
   text: string;
   files: FileRef[];
+  planMode?: boolean;
+  goalMode?: boolean;
 }
 
 /** Loads persisted text/file drafts from localStorage (images are omitted to respect storage quota). */
@@ -132,6 +150,8 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
       text: entry.text,
       files,
       images: [],
+      ...(entry.planMode === true && { planMode: true }),
+      ...(entry.goalMode === true && { goalMode: true }),
       ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
       ...(Array.isArray(entry.targetConfig) && {
         targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
@@ -159,7 +179,14 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     }
     entries.push([
       key,
-      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+      {
+        text: draft.text,
+        files: draft.files,
+        ...(draft.planMode && { planMode: true }),
+        ...(draft.goalMode && { goalMode: true }),
+        targetProvider: draft.targetProvider,
+        targetConfig: draft.targetConfig,
+      },
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);

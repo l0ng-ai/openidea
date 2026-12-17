@@ -44,6 +44,7 @@ import {
   HOME_KIND,
   MCP_PAGE,
   OBSERVABILITY_KIND,
+  PLAN_KIND,
   REGISTRY_PAGE,
   SESSION_KIND,
   SWARM_KIND,
@@ -400,6 +401,24 @@ export function activate(): () => void {
         return !s.loaded || s.tasks.has(task);
       },
       onClose: (input) => releaseClosedTaskCache((input.data as { task: string }).task),
+    }),
+    registerEditorKind({
+      kind: PLAN_KIND,
+      component: lazyComponent(() => import("./PlanTab").then((m) => m.PlanTab)),
+      title: () => "Plan",
+      icon: () => "plan",
+      restorable: true,
+      canNavigate: (input, open) => {
+        if (open) return true;
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (!task) return false;
+        const s = useAgents.getState();
+        return !s.loaded || s.tasks.has(task);
+      },
+      onClose: (input) => {
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (task) releaseClosedTaskCache(task);
+      },
     }),
     registerEditorKind({
       kind: HOME_KIND,

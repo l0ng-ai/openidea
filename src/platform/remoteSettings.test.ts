@@ -162,6 +162,7 @@ describe("remote client settings", () => {
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
     "agents.idleReleaseMinutes",
+    "agents.goalMaxRounds",
     "agents.defaults",
     "agents.mcpServers",
     "keymapExtra",

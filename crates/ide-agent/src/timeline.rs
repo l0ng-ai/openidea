@@ -228,6 +228,11 @@ impl Timeline {
         if update.get("locations").is_some_and(Value::is_array) {
             *locs = locations(update.get("locations"));
         }
+        if locs.is_empty()
+            && let Some(path) = raw_input_path(update)
+        {
+            *locs = vec![IpcPath(path.into())];
+        }
         let mut raw_text_bytes: Option<u32> = None;
         if let Some(content) = update.get("content").and_then(Value::as_array) {
             // Claude ACP v1 repeats the Bash input description as a pending text result.
@@ -609,6 +614,16 @@ fn locations(v: Option<&Value>) -> Vec<IpcPath> {
         .unwrap_or_default()
 }
 
+fn raw_input_path(update: &Value) -> Option<&str> {
+    ["file_path", "filePath", "path"].iter().find_map(|key| {
+        update
+            .pointer(&format!("/rawInput/{key}"))
+            .or_else(|| update.pointer(&format!("/rawInput/arguments/{key}")))
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+    })
+}
+
 fn tail(mut text: String) -> String {
     if text.len() > MAX_OUTPUT {
         let mut cut = text.len() - MAX_OUTPUT;
@@ -778,6 +793,20 @@ mod tests {
                 AgentEntry::Agent { text: "again".into() },
             ]
         );
+    }
+
+    #[test]
+    fn tool_calls_take_their_file_path_from_raw_input_when_locations_are_absent() {
+        let mut t = Timeline::default();
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w1", "title": "Write plan", "kind": "edit",
+            "rawInput": {"file_path": "/Users/dev/.qoder/plans/plan.md", "content": "# Plan"}}));
+        let AgentEntry::Tool { locations, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(locations, &vec![IpcPath("/Users/dev/.qoder/plans/plan.md".into())]);
+        let mut explicit = Timeline::default();
+        explicit.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w2", "title": "Write", "kind": "edit",
+            "rawInput": {"file_path": "/a.rs"}, "locations": [{"path": "/b.rs"}]}));
+        let AgentEntry::Tool { locations, .. } = &explicit.entries[0] else { panic!() };
+        assert_eq!(locations, &vec![IpcPath("/b.rs".into())]);
     }
 
     #[test]

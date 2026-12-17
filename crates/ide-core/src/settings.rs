@@ -171,6 +171,9 @@ pub struct AgentSettings {
     /// 1440); 0 disables automatic idle release (the agent still stops on archive, window close,
     /// or quit). User settings only.
     pub idle_release_minutes: u32,
+    /// Maximum rounds a goal-mode task may run before pausing (at most 100); 0 means unlimited.
+    /// User settings only.
+    pub goal_max_rounds: u32,
     /// Settings new tasks of an agent start with: agent id → option id → value.
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
@@ -242,6 +245,7 @@ impl Default for AgentSettings {
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,
             idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
+            goal_max_rounds: DEFAULT_AGENT_GOAL_MAX_ROUNDS,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
@@ -259,6 +263,10 @@ impl Default for AgentSettings {
 pub const DEFAULT_AGENT_IDLE_RELEASE_MINUTES: u32 = 5;
 /// Upper bound for [`AgentSettings::idle_release_minutes`]: 24 hours (0 disables idle release).
 pub const MAX_AGENT_IDLE_RELEASE_MINUTES: u32 = 24 * 60;
+/// Default for [`AgentSettings::goal_max_rounds`]: pause after 20 rounds.
+pub const DEFAULT_AGENT_GOAL_MAX_ROUNDS: u32 = 20;
+/// Upper bound for [`AgentSettings::goal_max_rounds`] (0 means unlimited).
+pub const MAX_AGENT_GOAL_MAX_ROUNDS: u32 = 100;
 
 /// Duration an idle resumable agent stays alive; `None` when `minutes` is 0 (idle release off).
 pub fn agent_idle_release_delay(minutes: u32) -> Option<std::time::Duration> {
@@ -3565,6 +3573,22 @@ mod tests {
             agent_idle_release_delay(MAX_AGENT_IDLE_RELEASE_MINUTES + 500),
             Some(std::time::Duration::from_secs(u64::from(MAX_AGENT_IDLE_RELEASE_MINUTES) * 60))
         );
+    }
+
+    #[test]
+    fn agent_goal_max_rounds_defaults_to_20_and_round_trips() {
+        for settings in [Settings::default(), serde_json::from_str(r#"{"agents":{}}"#).unwrap()] {
+            assert_eq!(settings.agents.goal_max_rounds, DEFAULT_AGENT_GOAL_MAX_ROUNDS);
+            assert_eq!(settings.agents.goal_max_rounds, 20);
+        }
+        for rounds in [0, 5, 10, 15, 20, 50, 100, MAX_AGENT_GOAL_MAX_ROUNDS] {
+            let mut settings = Settings::default();
+            settings.agents.goal_max_rounds = rounds;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(&format!(r#""goalMaxRounds":{rounds}"#)), "{json}");
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.agents.goal_max_rounds, rounds);
+        }
     }
 }
 

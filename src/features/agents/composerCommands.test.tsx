@@ -179,6 +179,7 @@ describe("New Task composer commands", () => {
         .map((o) => o.textContent),
     ).toEqual([
       "/compact",
+      "/goal<objective> | status | clear | pause | resumeWork toward a goal until it is achieved",
       "/swarm<task>Plan a team of agents that work on this in parallel",
       "/mcpConfigure MCP servers for this session",
       "/skillsConfigure skills for this session",
@@ -188,7 +189,7 @@ describe("New Task composer commands", () => {
     ]);
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/compact");
     fireEvent.keyDown(box, { key: "ArrowDown" });
-    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/swarm");
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/goal");
     fireEvent.keyDown(box, { key: "ArrowUp" });
     fireEvent.keyDown(box, { key: "ArrowUp" });
     expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("/review");
