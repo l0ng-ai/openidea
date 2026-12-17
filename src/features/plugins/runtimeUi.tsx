@@ -102,6 +102,7 @@ import { revealWindowView } from "./views/viewWindows";
 import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
 import { isLive, runPluginCommand, usePlugins } from "./store";
+import { gutterButtonRect } from "./gutterAnchor";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -819,12 +820,17 @@ function anchoredPick(
   if (anchor.line >= doc.lines) return Promise.resolve(null);
   const docLine = doc.line(anchor.line + 1);
   const coords = view.coordsAtPos(docLine.from);
+  // Opened by a gutter button's action on this line: the list drops down from that button.
+  const button = gutterButtonRect(view, anchor.line);
   const x =
+    button?.left ??
     view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
     coords?.left ??
     view.dom.getBoundingClientRect().left;
   let y: number;
-  if (coords) {
+  if (button) {
+    y = button.bottom;
+  } else if (coords) {
     y = coords.bottom + 2;
   } else {
     // The line is outside the rendered viewport: clamp to the visible content edge
@@ -854,6 +860,7 @@ function anchoredPick(
       kind: "list",
       anchor: { x, y },
       title: prompt.title,
+      compact: !!button,
       items: prompt.items.map((item) => ({
         id: item.key,
         label: item.label,

@@ -36,6 +36,7 @@ import { gutterIconMarkup } from "@/ui/icons";
 import { resolveMarkerIcon, onMarkerIconsChanged } from "./markerIcons";
 import { markerIcon } from "./lineMarkerGutter";
 import { runEditorAction } from "./runEditorAction";
+import { withGutterButton } from "./gutterAnchor";
 import { hoverActionLayer, type HoverActionLayer, type PlacedHoverAction } from "./hoverActions";
 import styles from "@/editor/navigation/LineMarkers.module.css";
 
@@ -96,15 +97,18 @@ class ActionMarker extends GutterMarker {
       e.preventDefault();
       e.stopPropagation();
       const current = actionsCurrent(view.state);
-      void runEditorAction(view, this.ctx, {
-        plugin: this.plugin,
-        command: this.action.command,
-        argument: this.action.argument,
-        title: this.action.tooltip,
-        pos: view.posAtDOM(el),
-        // Edited since the plugin placed it: the action may no longer mean this line.
-        current,
-      }).then(() => {
+      const pos = view.posAtDOM(el);
+      void withGutterButton(view, el, this.action.line, () =>
+        runEditorAction(view, this.ctx, {
+          plugin: this.plugin,
+          command: this.action.command,
+          argument: this.action.argument,
+          title: this.action.tooltip,
+          pos,
+          // Edited since the plugin placed it: the action may no longer mean this line.
+          current,
+        }),
+      ).then(() => {
         if (current && view.dom.isConnected) view.dispatch({ effects: refreshActions.of(null) });
       });
     };
