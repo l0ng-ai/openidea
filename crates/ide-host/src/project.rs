@@ -115,9 +115,9 @@ pub struct Project {
     external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
-    /// OpenIDEA's own runtime directories (`data_dir`, `local_data_dir`, `config_dir`, and
-    /// server siblings like `logs`/`run`/`server`), excluded whenever they sit inside a watched
-    /// root so opening `~` or `/` cannot watch, index or snapshot the IDE's own state.
+    /// OpenIDEA's own runtime directories (`data_dir`, `local_data_dir`, and the server's
+    /// `logs`/`run`/`server`), excluded whenever they sit inside a watched root so opening `~`
+    /// or `/` cannot watch, index or snapshot the IDE's own state.
     internal_dirs: Vec<PathBuf>,
     /// The roots language servers serve besides the project folder (content roots, workspace
     /// projects); a file's framework UI mode looks for markers up to the one holding it.
@@ -3940,11 +3940,12 @@ fn escape_glob_literal(text: &str) -> String {
 }
 
 /// Host-owned runtime directories that must not be watched or indexed if a user opens an
-/// ancestor directory (such as `~` or `/` over SSH).
+/// ancestor directory (such as `~` or `/` over SSH). The config directory stays visible: it
+/// holds the user's settings, which a dotfiles project may track.
 fn host_internal_dirs(config_dir: &Path, data_dir: &Path, local_data_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![data_dir.to_path_buf(), local_data_dir.to_path_buf(), config_dir.to_path_buf()];
+    let mut dirs = vec![data_dir.to_path_buf(), local_data_dir.to_path_buf()];
     // `openidea-server` lays out `<base>/{config,data,logs,run,server}` under `~/.openidea`.
-    // Exclude those runtime siblings too without hiding a project's own `.openidea/settings.toml`.
+    // Exclude its runtime siblings too without hiding a project's own `.openidea/settings.toml`.
     if data_dir.file_name().is_some_and(|n| n == "data")
         && config_dir.file_name().is_some_and(|n| n == "config")
         && let (Some(dp), Some(cp)) = (data_dir.parent(), config_dir.parent())
@@ -5636,12 +5637,12 @@ mod internal_exclude_tests {
 
         assert!(matcher.is_excluded(Path::new(".openidea/data/history/abc/index.jsonl")));
         assert!(matcher.is_excluded(Path::new(".openidea/data/index/xyz/segments")));
-        assert!(matcher.is_excluded(Path::new(".openidea/config/settings.toml")));
         assert!(matcher.is_excluded(Path::new(".openidea/logs/server.log")));
         assert!(matcher.is_excluded(Path::new(".openidea/run/h-123.sock")));
         assert!(matcher.is_excluded(Path::new(".openidea/server/0.1.59/openidea-server")));
 
-        // Project-level `.openidea/settings.toml` and normal source files remain visible.
+        // The user's settings, project-level `.openidea/settings.toml` and source files remain visible.
+        assert!(!matcher.is_excluded(Path::new(".openidea/config/settings.toml")));
         assert!(!matcher.is_excluded(Path::new(".openidea/settings.toml")));
         assert!(!matcher.is_excluded(Path::new("src/main.rs")));
 
