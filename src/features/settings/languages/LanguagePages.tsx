@@ -19,7 +19,6 @@ import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
-import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
@@ -842,10 +841,8 @@ export function TypeScriptPage() {
         detail: workspace ? tildify(workspace.path) : "not installed in this project",
       },
     ];
-    if (version && version !== "bundled" && version !== "workspace")
-      out.push({ value: version, label: tildify(version), detail: "custom" });
     return out;
-  }, [workspace, version]);
+  }, [workspace]);
   const memoryOptions = useMemo<SelectOption[]>(
     () => [
       { value: "0", label: "Auto", detail: "8192 MB in Vue hybrid mode, else the server default" },
@@ -864,18 +861,16 @@ export function TypeScriptPage() {
           label="TypeScript"
           hint="Version used by vtsls / typescript-language-server (typescript.tsdk, tsserver.path)."
         >
-          <span className={styles.pathRow}>
-            <Select value={version} options={options} onChange={setVersion} aria-label="TypeScript version" />
-            <IconButton
-              icon="folder-open"
-              size="small"
-              title="Browse…"
-              onClick={async () => {
-                const p = await choosePath({ directory: true, title: "Select TypeScript lib Directory" });
-                if (p) setVersion(p);
-              }}
-            />
-          </span>
+          <SdkField
+            kind="typeScript"
+            value={version}
+            onChange={setVersion}
+            extra={options}
+            exclude={workspace ? [workspace.path] : []}
+            directory
+            browseTitle="Select TypeScript lib Directory"
+            aria-label="TypeScript version"
+          />
         </Row>
         <Row
           label="tsserver memory limit"

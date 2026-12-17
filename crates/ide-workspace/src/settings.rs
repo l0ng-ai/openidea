@@ -93,6 +93,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["webServer"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
+    &["languages", "sdks"],
+    &["languages", "java", "addedJdks"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -1521,6 +1523,45 @@ mod tests {
         let loaded = SettingsStore::load(&cfg, Some(&proj)).effective();
         assert_eq!(loaded.vcs.svn.checkout_urls, ["https://svn.example.com/repos"]);
         assert_eq!(loaded.vcs.svn.typed_urls, ["https://svn.example.com/repos"]);
+    }
+
+    #[test]
+    fn editing_a_shared_sdk_keeps_the_other_projects_selected_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        let registry = "languages.sdks.rust";
+        let toolchain = "languages.rust.toolchain";
+        let stable = "/rust/stable/bin";
+        let nightly = "/rust/nightly/bin";
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root.join(".openidea")).unwrap();
+            std::fs::write(root.join(".openidea/settings.toml"), "[projectStructure]\ncompilerOutput = 'classes'\n")
+                .unwrap();
+        }
+        let load = |root: &Path| SettingsStore::load(&config, Some(root));
+        let a = load(&first);
+        a.set(SettingsScope::Global, registry, json!([stable])).unwrap();
+        assert_eq!(a.global_layer().unwrap()["languages"]["sdks"]["rust"], json!([stable]));
+        a.set(SettingsScope::Project, toolchain, json!(stable)).unwrap();
+        let b = load(&second);
+        assert_eq!(b.effective().languages.sdks["rust"], [stable]);
+        b.set(SettingsScope::Project, toolchain, json!(stable)).unwrap();
+        assert!(b.set(SettingsScope::Project, registry, json!([nightly])).is_err());
+        let other_file = second.join(".openidea/settings.toml");
+        let before = std::fs::read(&other_file).unwrap();
+
+        a.set(SettingsScope::Global, registry, json!([nightly])).unwrap();
+        a.set(SettingsScope::Project, toolchain, json!(nightly)).unwrap();
+
+        let a = load(&first).effective();
+        let b = load(&second).effective();
+        assert_eq!(a.languages.rust.toolchain, nightly);
+        assert_eq!(b.languages.sdks["rust"], [nightly]);
+        assert_eq!(b.languages.rust.toolchain, stable);
+        assert_eq!(std::fs::read(other_file).unwrap(), before);
+        assert_eq!(a.project_structure.compiler_output, "classes");
     }
 
     #[test]

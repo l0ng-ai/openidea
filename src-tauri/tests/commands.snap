@@ -875,6 +875,7 @@ sdk_dotnet_pin                               outside_restricted project_host bin
 sdk_dotnet_status                            outside_restricted project_host bindings async
 sdk_dotnet_user_secrets                      trusted            project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
+sdk_inspect                                  outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async
 sdk_php_composer_install                     trusted            project_host bindings async
