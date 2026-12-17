@@ -45,7 +45,7 @@ function thoughtPreview(text: string): string {
 }
 
 /** The agent's reasoning: open while it streams, folded after, as Settings › Agents › Chat says. */
-export function ThoughtEntry({
+export const ThoughtEntry = memo(function ThoughtEntry({
   task,
   sessionKey,
   entryIndex,
@@ -106,7 +106,7 @@ export function ThoughtEntry({
       </Fold>
     </div>
   );
-}
+});
 
 /**
  * Where the title names `path`: the whitespace-delimited word that ends with its file name

@@ -12,7 +12,6 @@ export type ConversationRow = { index: number; previews?: AgentToolDiff[] } & (
   | { kind: "process"; entries: IndexedEntry[] }
 );
 
-export type EntryRow = Extract<ConversationRow, { kind: "entry" }>;
 export type ProcessRow = Extract<ConversationRow, { kind: "process" }>;
 
 export const liveTool = (entry: AgentEntry) =>

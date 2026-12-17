@@ -946,6 +946,7 @@ const docsTheme = EditorView.theme({
     border: "none",
     background: "none",
     color: "var(--fg-muted)",
+    cursor: "pointer",
   },
   ".cm-openidea-docToggle:hover": { color: "var(--fg-strong)" },
 });

@@ -9,6 +9,7 @@ import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
+  type RefObject,
   Fragment,
   useCallback,
   useEffect,
@@ -74,15 +75,45 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
   });
 }
 
-// Subscribe at the two consumers so streamed text doesn't render the composer or question forms.
+// Subscribe at the stream so streamed text and in-place entry updates don't render the header, composer or question forms.
 function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
   const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(session) ?? 0);
   return <Stream {...props} revision={revision} />;
 }
 
-function LiveHeader(props: Omit<ComponentProps<typeof SessionHeader>, "entriesRevision">) {
-  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(props.task.id) ?? 0);
-  return <SessionHeader {...props} entriesRevision={revision} />;
+/**
+ * Discrete width breakpoints on `.session` (`data-narrow-<px>`), replacing `container-type:
+ * inline-size` on `.session` / `.conversation`. In WebKit, resizing a size container re-evaluates
+ * styles across the entire conversation subtree on every frame (even off-screen rows with
+ * `content-visibility: auto`), making splitter drags stutter in long chats.
+ */
+const SESSION_WIDTH_BREAKPOINTS = [640, 580, 560, 420] as const;
+
+function syncSessionBreakpoints(el: HTMLElement, width: number) {
+  if (width <= 0) return;
+  for (const bp of SESSION_WIDTH_BREAKPOINTS) {
+    const attr = `data-narrow-${bp}`;
+    if (width <= bp) {
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, "");
+    } else if (el.hasAttribute(attr)) {
+      el.removeAttribute(attr);
+    }
+  }
+}
+
+function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: boolean) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !active) return;
+    syncSessionBreakpoints(el, el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentBoxSize?.[0]?.inlineSize ?? el.clientWidth;
+      syncSessionBreakpoints(el, width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, active]);
 }
 
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
@@ -132,6 +163,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
+  useSessionBreakpoints(sessionRoot, shown && !!task);
   const { fontZoom, zoomStyle } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
@@ -183,7 +215,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     >
       <div className={styles.conversation}>
         {!view && (
-          <LiveHeader
+          <SessionHeader
             task={task}
             entries={entries ?? null}
             head={head}

@@ -353,21 +353,8 @@ const OWN_MODES = [
     extensions: ["vue"],
     load: () => import("./vue").then((m) => m.vueLanguage()),
   }),
-  LanguageDescription.of({
-    name: "YAML",
-    alias: ["yml"],
-    extensions: ["yaml", "yml"],
-    load: async () => {
-      const support = await languageData.find((l) => l.name === "YAML")!.load();
-      // @lezer/yaml can give a mapping that follows comment lines an inverted range when it
-      // lands on a tree buffer boundary (1024 entries by default); highlighting then skips
-      // the whole mapping. Larger buffers keep ordinary YAML files in one.
-      return new LanguageSupport(
-        (support.language as LRLanguage).configure({ bufferLength: 1 << 16 }),
-        support.support,
-      );
-    },
-  }),
+  // Keep filename detection without the oversized buffers that overflowed on dense YAML (#10822).
+  languageData.find((l) => l.name === "YAML")!,
   LanguageDescription.of({
     name: "TOML",
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
