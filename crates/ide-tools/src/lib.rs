@@ -1371,7 +1371,12 @@ impl Tools {
         let mut c = self.command(&dotnet);
         c.args(["tool", "install", package, "--tool-path"]).arg(&tool);
         // Machines with only an offline source (Visual Studio's NuGetPackages) have no nuget.org.
-        c.args(["--add-source", dotnet::NUGET_ORG_SOURCE, "--verbosity", "normal"]);
+        // It is added next to the configured sources, and a machine that can't reach it still
+        // installs from them; "configured registries only" leaves the sources alone.
+        if !self.downloads.configured_registries_only {
+            c.args(["--add-source", dotnet::NUGET_ORG_SOURCE, "--ignore-failed-sources"]);
+        }
+        c.args(["--verbosity", "normal"]);
         match &version {
             Some(version) => {
                 c.args(["--version", version]);
