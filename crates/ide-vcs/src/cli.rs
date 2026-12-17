@@ -176,6 +176,13 @@ fn git_install_dirs(binary: &Path) -> Option<Vec<PathBuf>> {
     Some(vec![bin.to_path_buf(), root.join("usr/bin"), root.join("bin"), root.join("cmd")])
 }
 
+/// The `MSYSTEM` the launcher sets for an installation's real binary: `MINGW64` for `mingw64\bin`.
+#[cfg(any(windows, test))]
+fn git_msystem(binary: &Path) -> Option<String> {
+    git_install_dirs(binary)?;
+    Some(binary.parent()?.parent()?.file_name()?.to_string_lossy().to_ascii_uppercase())
+}
+
 /// The auto-detected git executable, if any.
 pub fn detected_git_executable() -> Option<PathBuf> {
     detected_git().map(Path::to_path_buf)
@@ -466,6 +473,13 @@ fn prepend_git_install_path(cmd: &mut Command, binary: &Path) {
     paths.extend(existing);
     if let Ok(joined) = std::env::join_paths(paths) {
         cmd.env("PATH", joined);
+    }
+    let msystem_set = cmd.get_envs().any(|(key, value)| key.eq_ignore_ascii_case("MSYSTEM") && value.is_some());
+    if !msystem_set
+        && std::env::var_os("MSYSTEM").is_none()
+        && let Some(msystem) = git_msystem(binary)
+    {
+        cmd.env("MSYSTEM", msystem);
     }
 }
 
@@ -1343,6 +1357,9 @@ mod git_install_tests {
         );
         assert!(git_install_dirs(Path::new("/usr/bin/git")).is_none());
         assert!(git_install_dirs(Path::new("/opt/git/git")).is_none());
+        assert_eq!(git_msystem(Path::new("/Git/mingw64/bin/git.exe")).as_deref(), Some("MINGW64"));
+        assert_eq!(git_msystem(Path::new("/Git/clangarm64/bin/git.exe")).as_deref(), Some("CLANGARM64"));
+        assert_eq!(git_msystem(Path::new("/usr/bin/git")), None);
     }
 }
 
