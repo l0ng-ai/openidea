@@ -6,7 +6,7 @@ import { analyze, analyzeInserts, templateContexts, valuesSlot } from "./analyze
 import { aliasFor, quoteIdent, sqlCandidates, type SqlCandidate } from "./complete";
 import { expandColumnList } from "./expand";
 import { identName, inLiteral, lex } from "./lexer";
-import { DATA_TYPES, statementStarters, type SqlDriver } from "./dialect";
+import { DATA_TYPES, isReserved, statementStarters, type SqlDriver } from "./dialect";
 import { bindParams, findParams, unbindRange } from "./params";
 import { SqlResolver } from "./resolve";
 import { jdbcDialect } from "../vendors";
@@ -219,6 +219,18 @@ describe("DuckDB SQL", () => {
     expect(labels(candidates)).not.toContain("email");
     expect(candidates.every((c) => c.kind === "column")).toBe(true);
     expect(labels(complete("select * excl| from orders", "jdbc"), "keyword")).not.toContain("exclude");
+  });
+
+  it("quotes SQL Server's reserved words, and only there", () => {
+    for (const word of ["Plan", "rule", "File", "Key", "Open", "User"]) {
+      expect(quoteIdent(word, "sqlServer"), word).toBe(`"${word}"`);
+      expect(isReserved(word, "sqlServer"), word).toBe(true);
+    }
+    expect(quoteIdent("plan", "postgres")).toBe("plan");
+    expect(isReserved("Plan", "postgres")).toBe(false);
+    // Called like functions, so no reserved words.
+    for (const word of ["COALESCE", "CONVERT", "NULLIF"]) expect(isReserved(word, "sqlServer"), word).toBe(false);
+    expect(quoteIdent("Name", "sqlServer")).toBe("Name");
   });
 
   it("completes table functions and preserves spelling of identifiers using DuckDB quoting", () => {
