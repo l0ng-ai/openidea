@@ -14,6 +14,7 @@ import { setContext } from "@/platform/context";
 import { compareChangedFiles } from "../api/requests";
 import { addCommitComment, createReview, createThread } from "../data/operations";
 import { loadPullRequestData } from "../data/pullRequest";
+import { useReviewText } from "../details/state";
 import { diffPosition, draftThread, type CommentLocation, type SubmitAction } from "./model";
 import { setReviewDiffSettings } from "./settings";
 
@@ -37,7 +38,11 @@ const dirtyCommentEditors = new Set<number>();
 let nextEditorId = 0;
 
 export function hasGitHubCommentDrafts(): boolean {
-  return dirtyCommentEditors.size > 0 || useNewComments.getState().comments.some((c) => c.text.trim().length > 0);
+  return (
+    dirtyCommentEditors.size > 0 ||
+    useNewComments.getState().comments.some((c) => c.text.trim().length > 0) ||
+    Object.values(useReviewText.getState().text).some((t) => t.trim().length > 0)
+  );
 }
 
 function syncGitHubCommentDraftContext(): void {
@@ -45,6 +50,7 @@ function syncGitHubCommentDraftContext(): void {
 }
 
 useNewComments.subscribe(syncGitHubCommentDraftContext);
+useReviewText.subscribe(syncGitHubCommentDraftContext);
 
 export function createGitHubCommentDraftTracker() {
   const id = ++nextEditorId;

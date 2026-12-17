@@ -11,17 +11,29 @@ export { submitShortcut } from "@/workbench/review/CommentEditor";
 interface Props extends Omit<CommentEditorProps, "path" | "avatar" | "mentions" | "compact"> {
   showAvatar?: boolean;
   variant?: ChatItemVariant;
+  /** Track unsent text for the hibernation guard. Set false when a store already tracks it. */
+  trackDraft?: boolean;
 }
 
 /** The repository supplies the signed-in author and its mentionable users. */
-export function CommentEditor({ showAvatar, variant = "full", onTextChange, initialText, ...props }: Props) {
+export function CommentEditor({
+  showAvatar,
+  variant = "full",
+  trackDraft = true,
+  onTextChange,
+  initialText,
+  ...props
+}: Props) {
   const me = useGhRepository((s) => s.connection?.currentUser ?? null);
   const users = useRepositoryList("mentionableUsers").items;
+  const [baseline] = useState(() => (initialText !== undefined ? initialText.trim() : null));
   const [tracker] = useState(createGitHubCommentDraftTracker);
   useEffect(() => () => tracker.dispose(), [tracker]);
   const handleTextChange = (text: string) => {
-    const dirty = initialText !== undefined ? text.trim() !== initialText.trim() : text.trim().length > 0;
-    tracker.setDirty(dirty);
+    if (trackDraft) {
+      const dirty = baseline !== null ? text.trim() !== baseline : text.trim().length > 0;
+      tracker.setDirty(dirty);
+    }
     onTextChange?.(text);
   };
   return (

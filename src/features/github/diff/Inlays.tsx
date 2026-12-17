@@ -76,6 +76,7 @@ export function NewCommentInlay({ id, onDiscard }: { id: string; onDiscard?: () 
       <div className={styles.newComment}>
         <CommentEditor
           initialText={comment.text}
+          trackDraft={false}
           submitLabel={primary ? SUBMIT_ACTION_TEXT[primary] : "Add Review Comment"}
           submitHint={primary ? tx`${submitShortcut()} to comment` : ""}
           onSubmit={(text) => (primary ? submitNewComment(comment, primary, text) : Promise.resolve())}
