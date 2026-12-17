@@ -14508,5 +14508,8 @@
   "No runs yet": "暂无运行",
   "1 run": "1 次运行",
   "{runCountDisplay} runs": "{runCountDisplay} 次运行",
-  "Resize inspector": "调整检查器宽度"
+  "Resize inspector": "调整检查器宽度",
+  "Focus on Subtree": "聚焦子树",
+  "Reset Focus": "重置聚焦",
+  "Focused on {name}": "已聚焦到 {name}"
 }

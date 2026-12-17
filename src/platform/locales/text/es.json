@@ -6280,5 +6280,8 @@
   "Show Bytecode": "Mostrar bytecode",
   "Shows the javap output of the compiled class at the caret": "Muestra la salida de javap de la clase compilada en el cursor",
   "{name} is not compiled yet": "{name} aún no está compilada",
-  "{name} changed since it was compiled": "{name} cambió desde que se compiló"
+  "{name} changed since it was compiled": "{name} cambió desde que se compiló",
+  "Focus on Subtree": "Enfocar en el subárbol",
+  "Reset Focus": "Restablecer enfoque",
+  "Focused on {name}": "Enfocado en {name}"
 }

@@ -8877,5 +8877,8 @@
   "Show Bytecode": "Bytecode Göster",
   "Shows the javap output of the compiled class at the caret": "İmleçteki derlenmiş sınıfın javap çıktısını gösterir",
   "{name} is not compiled yet": "{name} henüz derlenmedi",
-  "{name} changed since it was compiled": "{name} derlendikten sonra değişti"
+  "{name} changed since it was compiled": "{name} derlendikten sonra değişti",
+  "Focus on Subtree": "Alt Ağaca Odaklan",
+  "Reset Focus": "Odağı Sıfırla",
+  "Focused on {name}": "{name} öğesine odaklanıldı"
 }
