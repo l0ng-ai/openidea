@@ -258,6 +258,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EvaluateExpression: "debug.evaluate",
   ViewBreakpoints: "debug.viewBreakpoints",
   "XDebugger.AttachToProcess": "debug.attachToProcess",
+  "XDebugger.MoveWatchUp": "debug.moveWatchUp",
+  "XDebugger.MoveWatchDown": "debug.moveWatchDown",
   FindNext: "find.next",
   FindPrevious: "find.previous",
   CompileDirty: "build.buildProject",

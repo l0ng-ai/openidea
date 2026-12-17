@@ -214,6 +214,8 @@ describe("debugger actions (IDEA parity)", () => {
       "debug.forceRunToCursor": ["Meta+Alt+F9"],
       "debug.showExecutionPoint": ["Alt+F10"],
       "debug.setValue": ["F2"],
+      "debug.moveWatchUp": ["Alt+Shift+Up"],
+      "debug.moveWatchDown": ["Alt+Shift+Down"],
       "debug.jumpToSource": ["F4", "Meta+Down"],
       "debug.resetFrame": undefined,
       "debug.memory.refresh": undefined,
@@ -237,6 +239,8 @@ describe("debugger actions (IDEA parity)", () => {
     }
     // F2 / F4 only act inside the debugger views, so the editor keeps its own.
     expect(getAction("debug.setValue")!.keyWhen).toBe("debugVariablesFocus");
+    expect(getAction("debug.moveWatchUp")!.keyWhen).toBe("debugVariablesFocus");
+    expect(getAction("debug.moveWatchDown")!.keyWhen).toBe("debugVariablesFocus");
     expect(getAction("debug.jumpToSource")!.keyWhen).toBe("debugFramesFocus || debugVariablesFocus");
   });
 
