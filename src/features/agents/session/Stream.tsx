@@ -775,7 +775,8 @@ export function Stream({
         const content = el.scrollHeight - slack.current;
         if (slack.current === 0 || content - el.clientHeight > el.scrollTop) {
           if (slack.current !== 0) setSlack(0);
-          if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) pinEnd(el);
+          // Already at the end: skip the write, which costs a layout on every streamed chunk.
+          if (Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) > 1) pinEnd(el);
           else follow.save(el.scrollTop, true);
         } else {
           trimSlack();
