@@ -90,6 +90,16 @@
   background: color-mix(in srgb, var(--row-tint) var(--row-tint-strength, var(--file-tint-strength, 14%)), transparent);
   pointer-events: none;
 }
+/* Soften tint bands over a background image so consecutive excluded/ignored folders do not
+   wash out the image while keeping File Colors recognizable (#10681). */
+:global(:root[data-background-image-scope]) .tinted::before {
+  background: color-mix(
+    in srgb,
+    var(--row-tint)
+      calc(var(--row-tint-strength, var(--file-tint-strength, 14%)) * (1 - var(--background-image-opacity, 0)) * 0.5),
+    transparent
+  );
+}
 /* Sticky scroll: a zero-height host stuck to the scroller's top, so the stack scrolls horizontally with the rows. */
 .stickyHost {
   position: sticky;
