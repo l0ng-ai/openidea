@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Explorer "Open with" candidates for text and source files. Never sets an extension's default app.
+         Keep the extensions in sync with OpenWithExtensions in installer.nsi
+         (scripts/file-associations.test.ts checks it). The MSI installs per machine, hence HKLM. -->
+    <ComponentGroup Id="OpenIdeaOpenWith">
+      <Component Id="OpenIdeaOpenWith" Directory="INSTALLDIR" Guid="{6E1F0B6A-3C1D-4B8E-9E47-2A9F5C3D7B10}">
+        <RegistryKey Root="HKLM" Key="Software\Classes\OpenIDEA.File">
+          <RegistryValue Type="string" Value="[ProductName] File" KeyPath="yes" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[!Path]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[!Path]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Applications\openidea.exe">
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="[ProductName]" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[!Path]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[!Path]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Applications\openidea.exe\SupportedTypes">
+          <RegistryValue Name=".txt" Type="string" Value="" />
+          <RegistryValue Name=".md" Type="string" Value="" />
+          <RegistryValue Name=".markdown" Type="string" Value="" />
+          <RegistryValue Name=".rst" Type="string" Value="" />
+          <RegistryValue Name=".tex" Type="string" Value="" />
+          <RegistryValue Name=".log" Type="string" Value="" />
+          <RegistryValue Name=".csv" Type="string" Value="" />
+          <RegistryValue Name=".json" Type="string" Value="" />
+          <RegistryValue Name=".jsonc" Type="string" Value="" />
+          <RegistryValue Name=".yaml" Type="string" Value="" />
+          <RegistryValue Name=".yml" Type="string" Value="" />
+          <RegistryValue Name=".toml" Type="string" Value="" />
+          <RegistryValue Name=".xml" Type="string" Value="" />
+          <RegistryValue Name=".ini" Type="string" Value="" />
+          <RegistryValue Name=".cfg" Type="string" Value="" />
+          <RegistryValue Name=".conf" Type="string" Value="" />
+          <RegistryValue Name=".properties" Type="string" Value="" />
+          <RegistryValue Name=".env" Type="string" Value="" />
+          <RegistryValue Name=".lock" Type="string" Value="" />
+          <RegistryValue Name=".html" Type="string" Value="" />
+          <RegistryValue Name=".htm" Type="string" Value="" />
+          <RegistryValue Name=".css" Type="string" Value="" />
+          <RegistryValue Name=".scss" Type="string" Value="" />
+          <RegistryValue Name=".less" Type="string" Value="" />
+          <RegistryValue Name=".js" Type="string" Value="" />
+          <RegistryValue Name=".mjs" Type="string" Value="" />
+          <RegistryValue Name=".cjs" Type="string" Value="" />
+          <RegistryValue Name=".jsx" Type="string" Value="" />
+          <RegistryValue Name=".ts" Type="string" Value="" />
+          <RegistryValue Name=".mts" Type="string" Value="" />
+          <RegistryValue Name=".cts" Type="string" Value="" />
+          <RegistryValue Name=".tsx" Type="string" Value="" />
+          <RegistryValue Name=".vue" Type="string" Value="" />
+          <RegistryValue Name=".svelte" Type="string" Value="" />
+          <RegistryValue Name=".jsp" Type="string" Value="" />
+          <RegistryValue Name=".java" Type="string" Value="" />
+          <RegistryValue Name=".kt" Type="string" Value="" />
+          <RegistryValue Name=".kts" Type="string" Value="" />
+          <RegistryValue Name=".gradle" Type="string" Value="" />
+          <RegistryValue Name=".groovy" Type="string" Value="" />
+          <RegistryValue Name=".scala" Type="string" Value="" />
+          <RegistryValue Name=".sc" Type="string" Value="" />
+          <RegistryValue Name=".c" Type="string" Value="" />
+          <RegistryValue Name=".h" Type="string" Value="" />
+          <RegistryValue Name=".cc" Type="string" Value="" />
+          <RegistryValue Name=".cpp" Type="string" Value="" />
+          <RegistryValue Name=".cxx" Type="string" Value="" />
+          <RegistryValue Name=".hh" Type="string" Value="" />
+          <RegistryValue Name=".hpp" Type="string" Value="" />
+          <RegistryValue Name=".cs" Type="string" Value="" />
+          <RegistryValue Name=".fs" Type="string" Value="" />
+          <RegistryValue Name=".fsx" Type="string" Value="" />
+          <RegistryValue Name=".m" Type="string" Value="" />
+          <RegistryValue Name=".swift" Type="string" Value="" />
+          <RegistryValue Name=".dart" Type="string" Value="" />
+          <RegistryValue Name=".go" Type="string" Value="" />
+          <RegistryValue Name=".rs" Type="string" Value="" />
+          <RegistryValue Name=".zig" Type="string" Value="" />
+          <RegistryValue Name=".py" Type="string" Value="" />
+          <RegistryValue Name=".pyi" Type="string" Value="" />
+          <RegistryValue Name=".pyw" Type="string" Value="" />
+          <RegistryValue Name=".rb" Type="string" Value="" />
+          <RegistryValue Name=".php" Type="string" Value="" />
+          <RegistryValue Name=".lua" Type="string" Value="" />
+          <RegistryValue Name=".jl" Type="string" Value="" />
+          <RegistryValue Name=".hs" Type="string" Value="" />
+          <RegistryValue Name=".ml" Type="string" Value="" />
+          <RegistryValue Name=".mli" Type="string" Value="" />
+          <RegistryValue Name=".ex" Type="string" Value="" />
+          <RegistryValue Name=".exs" Type="string" Value="" />
+          <RegistryValue Name=".erl" Type="string" Value="" />
+          <RegistryValue Name=".clj" Type="string" Value="" />
+          <RegistryValue Name=".cljs" Type="string" Value="" />
+          <RegistryValue Name=".edn" Type="string" Value="" />
+          <RegistryValue Name=".nix" Type="string" Value="" />
+          <RegistryValue Name=".sh" Type="string" Value="" />
+          <RegistryValue Name=".bash" Type="string" Value="" />
+          <RegistryValue Name=".zsh" Type="string" Value="" />
+          <RegistryValue Name=".fish" Type="string" Value="" />
+          <RegistryValue Name=".ps1" Type="string" Value="" />
+          <RegistryValue Name=".bat" Type="string" Value="" />
+          <RegistryValue Name=".sql" Type="string" Value="" />
+          <RegistryValue Name=".graphql" Type="string" Value="" />
+          <RegistryValue Name=".gql" Type="string" Value="" />
+          <RegistryValue Name=".proto" Type="string" Value="" />
+          <RegistryValue Name=".http" Type="string" Value="" />
+          <RegistryValue Name=".tf" Type="string" Value="" />
+          <RegistryValue Name=".hcl" Type="string" Value="" />
+          <RegistryValue Name=".diff" Type="string" Value="" />
+          <RegistryValue Name=".patch" Type="string" Value="" />
+          <RegistryValue Name=".gitignore" Type="string" Value="" />
+          <RegistryValue Name=".dockerignore" Type="string" Value="" />
+          <RegistryValue Name=".editorconfig" Type="string" Value="" />
+          <RegistryValue Name=".dockerfile" Type="string" Value="" />
+        </RegistryKey>
+        <!-- Any other file Windows perceives as text (PerceivedType=text). -->
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\text\OpenWithList\openidea.exe"
+                     ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.txt\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.md\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.markdown\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.rst\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.tex\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.log\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.csv\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.json\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jsonc\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.yaml\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.yml\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.toml\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.xml\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.ini\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cfg\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.conf\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.properties\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.env\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.lock\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.html\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.htm\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.css\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.scss\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.less\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.js\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.mjs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cjs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jsx\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.ts\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.mts\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cts\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.tsx\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.vue\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.svelte\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jsp\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.java\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.kt\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.kts\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.gradle\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.groovy\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.scala\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.sc\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.c\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.h\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cc\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cpp\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cxx\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.hh\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.hpp\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.fs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.fsx\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.m\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.swift\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.dart\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.go\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.rs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.zig\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.py\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.pyi\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.pyw\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.rb\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.php\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.lua\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jl\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.hs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.ml\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.mli\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.ex\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.exs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.erl\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.clj\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cljs\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.edn\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.nix\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.sh\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.bash\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.zsh\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.fish\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.ps1\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.bat\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.sql\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.graphql\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.gql\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.proto\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.http\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.tf\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.hcl\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.diff\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.patch\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.gitignore\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.dockerignore\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.editorconfig\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.dockerfile\OpenWithProgids" Name="OpenIDEA.File" Type="string" Value="" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
