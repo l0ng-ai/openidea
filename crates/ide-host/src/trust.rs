@@ -158,7 +158,7 @@ impl TrustStore {
     }
 
     pub fn trusted(&self, path: &Path) -> IdeResult<bool> {
-        let root = dunce::canonicalize(path)?;
+        let root = project_folder(path)?;
         let decisions = self.decisions()?;
         Ok(!decisions.restricted.contains(&root)
             && (decisions.projects.contains(&root)
@@ -241,6 +241,16 @@ impl TrustStore {
         *state = Ok(next);
         Ok(())
     }
+}
+
+/// `path` without symlinks. The error for a missing folder names it.
+fn project_folder(path: &Path) -> IdeResult<PathBuf> {
+    dunce::canonicalize(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            IdeError::not_found(format!("Project folder does not exist: {}", path.display()))
+        }
+        _ => e.into(),
+    })
 }
 
 fn persist<T: Serialize>(file: &Path, state: &T) -> IdeResult<()> {
@@ -487,7 +497,7 @@ pub struct TrustStatus {
 }
 impl TrustStore {
     pub fn status(&self, path: &Path) -> IdeResult<TrustStatus> {
-        let root = dunce::canonicalize(path)?;
+        let root = project_folder(path)?;
         let trusted = self.trusted(&root)?;
         let state = self.decisions()?;
         Ok(TrustStatus { decided: trusted || state.restricted.contains(&root), root: root.into(), trusted })
