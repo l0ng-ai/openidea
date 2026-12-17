@@ -6152,6 +6152,7 @@
   "Loading types…": "正在加载类型…",
   "Loading usage telemetry…": "正在加载使用遥测…",
   "Loading was cancelled": "加载已取消",
+  "Loading {dir}…": "正在加载 {dir}…",
   "Loading, running or building a project may execute potentially malicious code from its build scripts.": "加载、运行或构建项目可能会执行其构建脚本中的恶意代码。",
   "Loading…": "正在加载…",
   "Local": "本地",
