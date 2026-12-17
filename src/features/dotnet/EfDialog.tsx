@@ -5,6 +5,7 @@ import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Checkbox, Dialog, IconButton, Input, Select, T } from "@/ui";
 import {
+  changeStartup,
   closeEfDialog,
   confirmEfDialog,
   refreshDbContexts,
@@ -101,7 +102,7 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
               aria-label="Startup project"
               value={s.startup}
               options={request.startupProjects.map((p) => ({ value: p, label: basename(p), verbatim: true }))}
-              onChange={(startup) => set({ startup })}
+              onChange={changeStartup}
             />,
           )}
 

@@ -129,10 +129,12 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
   const { projects } = useDotnet.getState().model;
   const candidates = startupProjects(project, projects);
   const frameworksOf = (path: string) => projects.find((p) => p.path === path)?.frameworks ?? [];
-  const startup = candidates[0] ?? project;
-  const frameworks = frameworksOf(startup);
-  const projectData = projects.find((p) => p.path === project);
+  const defaultStartup = candidates[0] ?? project;
   const saved = root ? loadSaved(root) : {};
+  // Use the saved startup if it's still a valid candidate; derive frameworks from it.
+  const resolvedStartup = saved.startup && candidates.includes(saved.startup) ? saved.startup : defaultStartup;
+  const frameworks = frameworksOf(resolvedStartup);
+  const projectData = projects.find((p) => p.path === project);
 
   const request: EfDialogRequest = {
     command,
@@ -147,7 +149,7 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
 
   const settings: EfSettings = {
     migrationName: "",
-    startup: saved.startup && candidates.includes(saved.startup) ? saved.startup : startup,
+    startup: resolvedStartup,
     context: saved.context ?? "",
     framework: saved.framework && frameworks.includes(saved.framework) ? saved.framework : (frameworks[0] ?? ""),
     outputDir: saved.outputDir ?? "",
@@ -159,6 +161,18 @@ export async function openEfDialog(command: EfCommand, arg?: unknown): Promise<v
   useEfDialog.setState({ request, settings });
 }
 
+/** Updates frameworks when the startup project changes. */
+export function changeStartup(startup: string) {
+  const { request, settings } = useEfDialog.getState();
+  if (!request || !settings) return;
+  const frameworks = request.projects.find((p) => p.path === startup)?.frameworks ?? [];
+  const framework = settings.framework && frameworks.includes(settings.framework) ? settings.framework : (frameworks[0] ?? "");
+  useEfDialog.setState({
+    request: { ...request, frameworks, contexts: [], loadingContexts: false },
+    settings: { ...settings, startup, framework, context: "" },
+  });
+}
+
 /** Discovers DbContexts by building the project. Called on demand from the dialog's Refresh button. */
 export async function refreshDbContexts(): Promise<void> {
   const { request, settings } = useEfDialog.getState();
@@ -166,8 +180,7 @@ export async function refreshDbContexts(): Promise<void> {
 
   const { project } = request;
   const cwd = dirname(project);
-  const startup = settings.startup;
-  const frameworks = request.frameworks;
+  const { startup, framework } = settings;
 
   useEfDialog.setState({ request: { ...request, loadingContexts: true } });
 
@@ -178,7 +191,7 @@ export async function refreshDbContexts(): Promise<void> {
         "ef", "dbcontext", "list",
         "--project", project,
         "--startup-project", startup,
-        ...(frameworks.length > 1 && frameworks[0] ? ["--framework", frameworks[0]] : []),
+        ...(framework ? ["--framework", framework] : []),
         "--json", "--prefix-output",
       ],
       cwd,
