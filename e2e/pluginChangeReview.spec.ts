@@ -1,10 +1,14 @@
+import type { Page } from "@playwright/test";
 import type { ReviewRequest } from "../src/bindings";
 import { expect, test } from "./fixtures";
 
-test("a plugin review browses snapshots in the native tree, preview and read-only editor", async ({
-  workbench: page,
-}) => {
-  await page.evaluate(async () => {
+async function openReview(page: Page, reviewInEditor = false) {
+  await page.evaluate(async (reviewInEditor) => {
+    if (reviewInEditor) {
+      const project = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ project);
+      useProject.setState({ settings: { editor: { tabs: { previewTab: false } } } });
+    }
     const backend = "/src/features/plugins/backend.ts";
     const store = "/src/features/plugins/store.ts";
     const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ backend);
@@ -16,6 +20,7 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
     let expanded = true;
     let stage = 2;
     let mount = 0;
+    let session = 0;
     const item = (key: string, label: string) => ({
       key,
       label,
@@ -29,12 +34,13 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
       ...base,
       review: async (_plugin: string, _view: string, _id: string, request: ReviewRequest) => {
         const comparisonKey = "config:1-" + stage;
+        const notes = (request.kind === "activate" || request.kind === "preview") && request.value.rowKey === "notes";
         const diff = {
           left: "timeout = 10\n",
-          right: `timeout = ${stage}0\n`,
+          right: notes ? "notes\n" : `timeout = ${stage}0\n`,
           leftLabel: "Stage 1",
           rightLabel: `Stage ${stage}`,
-          title: "config.toml",
+          title: notes ? "notes.md" : "config.toml",
         };
         switch (request.kind) {
           case "open":
@@ -84,7 +90,17 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
           case "preview":
             return { kind: "diff", value: diff };
           case "activate":
-            return { kind: "opened", value: { name: "config.toml", diff } };
+            if (notes)
+              return {
+                kind: "discussion",
+                value: {
+                  session: String(++session),
+                  diff,
+                  path: diff.title,
+                  review: { canComment: true, threads: [] },
+                },
+              };
+            return { kind: "opened", value: { name: diff.title, diff } };
         }
         return { kind: "done" };
       },
@@ -96,12 +112,18 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
           pluginId,
           point: "views",
           key: "changes",
-          decl: { id: "changes", title: "Changes", location: "left", review: true },
+          decl: { id: "changes", title: "Changes", location: "left", review: true, reviewInEditor },
         },
       ],
     });
-  });
+  }, reviewInEditor);
   await page.locator('[data-stripe-button="plugin.test.review.changes"]').click();
+}
+
+test("a plugin review browses snapshots in the native tree, preview and read-only editor", async ({
+  workbench: page,
+}) => {
+  await openReview(page);
   const pane = page.locator("[data-readonly-review]");
   const file = pane.getByRole("treeitem", { name: /config.toml/ }).last();
   await file.click();
@@ -158,4 +180,56 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
   await button("Collapse All").click();
   await expect(file).toBeHidden();
   await expect(pane.getByRole("alert")).toHaveCount(0);
+});
+
+test("an opted-in review reuses a Diff tab until double-click or Enter keeps it", async ({ workbench: page }) => {
+  await openReview(page, true);
+  const pane = page.locator("[data-readonly-review]");
+  const config = pane.getByRole("treeitem", { name: /config.toml/ });
+  const notes = pane.getByRole("treeitem", { name: /notes.md/ });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const configTab = tabs.getByRole("tab", { name: "config.toml" });
+  const notesTab = tabs.getByRole("tab", { name: "notes.md" });
+  const inline = pane.locator(".cm-merge-b .cm-content");
+
+  await config.click();
+  await expect(configTab).toBeVisible();
+  await expect(inline).toHaveCount(0);
+  await expect(pane.getByRole("tree")).toBeFocused();
+  await expect(page.locator(".cm-merge-b .cm-content:visible")).toHaveAttribute("contenteditable", "false");
+  await notes.click();
+  await expect(notesTab).toBeVisible();
+  await expect(configTab).toHaveCount(0);
+  await expect(page.locator(".cm-merge-b .cm-content:visible")).toHaveText("notes");
+  await notes.dblclick();
+  await config.click();
+  await expect(configTab).toBeVisible();
+  await expect(notesTab).toBeVisible();
+  await expect(pane.getByRole("tree")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await pane.getByRole("button", { name: "Stage 1 → 3" }).click();
+  await config.click();
+  await expect(tabs.getByRole("tab", { name: "config.toml" })).toHaveCount(2);
+
+  await pane.getByRole("button", { name: "Preview Diff" }).click();
+  await notes.click();
+  await expect(inline).toHaveText("notes");
+  await expect(notesTab).toHaveAttribute("aria-selected", "false");
+});
+
+test("a review preview keeps an unsent comment when selecting another file", async ({ workbench: page }) => {
+  await openReview(page, true);
+  const pane = page.locator("[data-readonly-review]");
+  const notes = pane.getByRole("treeitem", { name: /notes.md/ });
+  await notes.click();
+  const right = page.locator(".cm-editor.cm-merge-b:visible");
+  await right.locator(".cm-line").filter({ hasText: "notes" }).hover();
+  await right.locator('.cm-reviewControls[data-line="0"] .cm-reviewControl-add').click();
+  const draft = right.getByRole("textbox", { name: "Add Review Comment" });
+  await draft.pressSequentially("Unsent draft");
+  await pane.getByRole("treeitem", { name: /config.toml/ }).click();
+  await expect(right.locator(".cm-content")).toHaveText("timeout = 20");
+  await notes.click();
+  await expect(draft).toHaveText("Unsent draft");
+  await expect(page.getByRole("tab", { name: "notes.md" })).toHaveCount(1);
 });
