@@ -56,6 +56,9 @@ export function ServerMismatchBanner() {
       <Icon name="warning" size={14} className={styles.icon} />
       <span className={styles.message}>{serverMismatchText(session.host, session.serverMismatch)}</span>
       <div className={styles.actions}>
+        <Button size="small" disabled={reconnecting} onClick={() => void executeAction("remote.upgradeServer")}>
+          <T>Update Remote Server</T>
+        </Button>
         {linkedSsh && (
           <Button
             size="small"

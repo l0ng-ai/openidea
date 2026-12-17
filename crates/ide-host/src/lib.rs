@@ -46,6 +46,8 @@ mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
+#[cfg(unix)]
+pub mod upgrade;
 mod views;
 pub mod web_server;
 mod xcode_env;

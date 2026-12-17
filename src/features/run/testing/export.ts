@@ -135,7 +135,7 @@ h1 { font-size: 18px; margin: 0 0 4px; }
 ul { list-style: none; margin: 0; padding-left: 20px; }
 body > ul { padding-left: 0; }
 summary, .test { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; }
-summary { cursor: pointer; list-style: none; }
+summary { cursor: default; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::before { content: "\\25B8"; width: 10px; color: var(--muted); }
 details[open] > summary::before { content: "\\25BE"; }

@@ -1,4 +1,6 @@
 .session {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   --session-content-width: var(--agent-conversation-width);
   --session-card-width: 80%;
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
@@ -7,11 +9,9 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  container-type: inline-size;
-  container-name: agent-session;
   display: flex;
   flex-direction: column;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
@@ -19,7 +19,6 @@
 
 .conversation {
   flex: 1;
-  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -271,6 +270,7 @@
   position: absolute;
   top: var(--space-3);
   bottom: calc(var(--space-3) + var(--nav-size));
+  left: 0;
   right: var(--space-3);
   z-index: 4;
   display: flex;
@@ -299,7 +299,6 @@
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
 }
 .turnRailTick:focus-visible {
   outline: 1px solid var(--focus-ring);
@@ -340,7 +339,7 @@
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  width: min(312px, calc(100cqi - 44px));
+  width: min(312px, calc(100% - 32px));
   max-height: min(420px, 100%);
   overflow: hidden;
   border: 1px solid var(--border-popup);
@@ -407,7 +406,6 @@
   font-size: var(--fs-small);
   line-height: 1.4;
   text-align: left;
-  cursor: pointer;
 }
 .turnOutlineItem:hover {
   background: var(--bg-tree-hover);
@@ -484,13 +482,11 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
-@container (max-width: 560px) {
-  .turnRail {
-    display: none;
-  }
-  .turnNavPinned .turnOutline {
-    width: min(312px, calc(100cqi - 16px));
-  }
+.session[data-narrow-560] .turnRail {
+  display: none;
+}
+.session[data-narrow-560] .turnNavPinned .turnOutline {
+  width: min(312px, calc(100% - 4px));
 }
 /* Your message with its actions, shown on hover. */
 .message {
@@ -591,33 +587,27 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@container (max-width: 640px) {
-  .stream {
-    --session-card-width: 96%;
-  }
+.session[data-narrow-640] .stream {
+  --session-card-width: 96%;
 }
 /* A narrower session: the provider shows its icon alone. */
-@container (max-width: 560px) {
-  .providerName {
-    display: none;
-  }
+.session[data-narrow-560] .providerName {
+  display: none;
 }
 /* A narrow docked session: what the IDE shows elsewhere (the project's branch) is left out. */
-@container (max-width: 420px) {
-  .shownElsewhere {
-    display: none;
-  }
-  .processBody,
-  .planBody {
-    padding-left: var(--space-2);
-  }
-  .processBody > .thoughtEntry ~ .toolEntry {
-    padding-left: var(--space-3);
-  }
-  .processBody > .thoughtEntry ~ .toolCard {
-    padding-left: 0;
-    margin-left: var(--space-3);
-  }
+.session[data-narrow-420] .shownElsewhere {
+  display: none;
+}
+.session[data-narrow-420] .processBody,
+.session[data-narrow-420] .planBody {
+  padding-left: var(--space-2);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolEntry {
+  padding-left: var(--space-3);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolCard {
+  padding-left: 0;
+  margin-left: var(--space-3);
 }
 .messageActions {
   display: inline-flex;
@@ -1204,10 +1194,8 @@
   color: color-mix(in srgb, var(--danger) 75%, var(--fg-muted));
 }
 
-@container (max-width: 580px) {
-  .processStat:not(.processFailed) {
-    display: none;
-  }
+.session[data-narrow-580] .processStat:not(.processFailed) {
+  display: none;
 }
 
 /* What the run is doing now, after its counts. */
@@ -1283,6 +1271,13 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+.planGoal {
+  color: var(--fg);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .planItem {
   display: flex;
   align-items: flex-start;
@@ -1300,7 +1295,7 @@
   --icon-color: currentColor;
 }
 .planStepActive {
-  color: var(--accent);
+  color: var(--fg-secondary);
 }
 .planStepDone {
   color: var(--fg-muted);
@@ -1797,13 +1792,15 @@
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
 .changes {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   flex: 1;
   height: 100%;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
@@ -2789,7 +2786,6 @@
   min-height: 30px;
   padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
@@ -2914,7 +2910,8 @@
   background: var(--bg-app);
   font-size: var(--fs-small);
 }
-.activityDrawer .planItem {
+.activityDrawer .planItem,
+.activityDrawer .planGoal {
   font-size: inherit;
 }
 .activityFileRow {
@@ -2940,7 +2937,6 @@
   color: var(--fg);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .activityFileActions {
   flex: none;
@@ -3156,7 +3152,6 @@
   text-align: left;
   white-space: pre;
   color: var(--fg-secondary);
-  cursor: pointer;
 }
 .previewLine:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
@@ -3229,7 +3224,6 @@
   border: 0;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .inlineDiffHunkBtn:hover,
 .inlineDiffHunkBtn:focus-visible {
@@ -3262,7 +3256,6 @@
   font-family: var(--agent-font-code, var(--font-mono));
   font-size: var(--agent-fs-small, var(--fs-small));
   text-align: left;
-  cursor: pointer;
 }
 .searchMatchRow:hover {
   background: var(--bg-tree-hover);

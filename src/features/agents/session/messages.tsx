@@ -209,7 +209,7 @@ function EntryView({
     case "tool":
       return <ToolEntry task={task} entry={entry} />;
     case "plan":
-      return <PlanEntry items={entry.items} foldId={`plan:${index}`} />;
+      return <PlanEntry items={entry.items} explanation={entry.explanation} foldId={`plan:${index}`} />;
     case "subagent":
       return (
         <SubagentCard

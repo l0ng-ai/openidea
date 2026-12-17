@@ -12,13 +12,19 @@ import { reviewActions } from "../views/reviewActions";
 import { focusedViewItem } from "../views/PluginView";
 import { ChangeReview } from "../views/ChangeReview";
 
-const editor = vi.hoisted(() => ({ path: "" }));
+const editor = vi.hoisted(() => ({ path: "", openInput: vi.fn() }));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
-  editorService: () => ({ activeInput: () => ({ kind: "diff", path: editor.path }) }),
+  editorService: () => ({
+    openInput: editor.openInput,
+    openTabs: () => [{ input: { kind: "diff", path: editor.path } }],
+    activeInput: () => ({ kind: "diff", path: editor.path }),
+  }),
 }));
 
 beforeEach(() => {
+  editor.path = "";
+  editor.openInput.mockClear();
   vi.spyOn(actions, "executeAction").mockResolvedValue(true);
   return registerEditorKind({
     kind: "diff",
@@ -94,6 +100,18 @@ function setup() {
                   },
                   file: { name: "config.toml", status: "conflicted", comparisonKey: pair },
                 },
+                {
+                  item: {
+                    key: "notes",
+                    label: "notes.md",
+                    icon: null,
+                    detail: null,
+                    parent: null,
+                    expandable: false,
+                    expanded: false,
+                  },
+                  file: { name: "notes.md", status: "added", comparisonKey: "notes" },
+                },
               ],
             },
           };
@@ -121,8 +139,10 @@ function setup() {
   return { renderReplies, pendingReads, closed, activations, locate, closeDiffReview };
 }
 
-async function mount() {
-  const { container, unmount } = render(<ChangeReview pluginId="test" view="changes" />);
+async function mount(reviewInEditor = false) {
+  const { container, unmount } = render(
+    <ChangeReview pluginId="test" view="changes" reviewInEditor={reviewInEditor} />,
+  );
   const pane = within(container);
   const row = await pane.findByText("config.toml");
   const select = () => {
@@ -236,6 +256,69 @@ it.each(["opened", "discussion"])("locates only the originating mount for %s dif
     await actions.executeAction("plugins.review.locate", "1");
   });
   expect(locate.mock.calls).toEqual([["1", "1/2"]]);
+});
+
+it("drops a superseded editor preview and releases its discussion", async () => {
+  const { activations, closeDiffReview } = setup();
+  const slow = pending();
+  activations.push(slow.promise);
+  const pane = await mount(true);
+  pane.select();
+  await waitFor(() => expect(activations).toHaveLength(0));
+  fireEvent.mouseDown(within(pane.container).getByText("notes.md"), { button: 0 });
+  await act(async () => slow.resolve(discussion()));
+  expect(closeDiffReview).toHaveBeenCalledWith("thread-session");
+  expect(actions.executeAction).toHaveBeenCalledTimes(1);
+  expect(actions.executeAction).toHaveBeenCalledWith(
+    "vcs.openDiff",
+    expect.objectContaining({
+      path: "plugin-diff:/review/1/notes/notes.md",
+      preview: true,
+      focus: false,
+    }),
+  );
+});
+
+it("cancels a pending editor preview when switching back to inline", async () => {
+  vi.mocked(actions.executeAction).mockRestore();
+  cleanupAfterTest(actions.registerActions(reviewActions));
+  const run = vi.spyOn(actions, "executeAction");
+  const { activations, pendingReads } = setup();
+  const slow = pending();
+  activations.push(slow.promise);
+  const pane = await mount(true);
+  pane.select();
+  await waitFor(() => expect(activations).toHaveLength(0));
+  const toggle = within(pane.container).getByRole("button", { name: "Preview Diff" });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(pendingReads).toHaveLength(1));
+  await act(async () => slow.resolve({ kind: "opened", value: { name: null, diff: diff("1/2") } }));
+  expect(run).not.toHaveBeenCalledWith("vcs.openDiff", expect.anything());
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+  await act(async () => {
+    fireEvent.mouseDown(within(pane.container).getByText("notes.md"), { button: 2 });
+  });
+  expect(run).not.toHaveBeenCalledWith("vcs.openDiff", expect.anything());
+});
+
+it("keeps the same discussion session on Enter after previewing a file", async () => {
+  const { activations } = setup();
+  activations.push(Promise.resolve(discussion()));
+  const open = vi.spyOn(actions, "executeActionOrThrow").mockResolvedValue();
+  const pane = await mount(true);
+  pane.select();
+  const path = "plugin-diff:/review/1/1%2F2/discussion/thread-session/config.toml";
+  await waitFor(() =>
+    expect(open).toHaveBeenCalledWith("vcs.openDiff", expect.objectContaining({ path, preview: true })),
+  );
+  editor.path = path;
+  pane.activate();
+  await waitFor(() =>
+    expect(editor.openInput).toHaveBeenCalledWith({ kind: "diff", path }, { preview: false, focus: true }),
+  );
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(actions.executeAction).not.toHaveBeenCalled();
 });
 
 it("releases a discussion returned after its review pane closed", async () => {

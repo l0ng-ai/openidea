@@ -91,7 +91,11 @@ export function scriptToCells(text: string): ScriptCell[] {
     }
     flush();
     const rest = marker[1]!.trim().toLowerCase();
-    type = /^\[?(markdown|md)\]?/.test(rest) ? "markdown" : /^\[raw\]/.test(rest) ? "raw" : "code";
+    type = /^(?:\[(?:markdown|md)\]|(?:markdown|md)(?:\s|$))/.test(rest)
+      ? "markdown"
+      : /^\[raw\]/.test(rest)
+        ? "raw"
+        : "code";
     lines = [];
     marked = true;
   }

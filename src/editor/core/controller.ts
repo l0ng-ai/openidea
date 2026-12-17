@@ -1524,6 +1524,16 @@ export class EditorController implements SlotHost {
     this.checkOpening(generation);
     await this.closingDocuments.get(input.key);
     this.checkOpening(generation);
+    // Replacing a preview bypasses close confirmation. Preserve busy inputs
+    // (e.g. an unsent review comment) before reusing the slot.
+    const previous = o.preview && useTabs.getState().panes[generation.pane]?.tabs.find((tab) => tab.preview);
+    let keepPreviewId: string | undefined;
+    if (previous && previous.input.key !== input.key) {
+      const kinds = useContributions.getState().editorKinds;
+      if (kinds.get(previous.input.kind)?.isBusy && (await inputBusy(previous.input, kinds)))
+        keepPreviewId = previous.id;
+      this.checkOpening(generation);
+    }
     this.navSuppress++;
     try {
       const before = useTabs.getState();
@@ -1667,6 +1677,7 @@ export class EditorController implements SlotHost {
               activate,
             }).state;
         } else {
+          if (preview && keepPreviewId) s = promoteTab(s, paneId, keepPreviewId);
           const tabs = editorPrefs().tabs;
           const r = openTab(s, paneId, input, {
             preview,

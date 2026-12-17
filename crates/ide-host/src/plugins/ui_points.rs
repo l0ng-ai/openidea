@@ -1125,6 +1125,8 @@ struct ViewDecl {
     detail: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     review: bool,
+    #[serde(rename = "reviewInEditor", default, skip_serializing_if = "std::ops::Not::not")]
+    review_in_editor: bool,
     /// `default` or `none` (tool-window web views that render their own header row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     header: Option<String>,
@@ -1231,6 +1233,12 @@ pub(super) fn view(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         pkg.manifest.needs_api("contributes.views.secondary", 3)?;
         if d.location == SERVICES_LOCATION {
             return Err(format!("view {:?}: `secondary` does not apply to a services view", d.id));
+        }
+    }
+    if d.review_in_editor {
+        pkg.manifest.needs_api("contributes.views.reviewInEditor", 24)?;
+        if !d.review {
+            return Err(format!("view {:?}: `reviewInEditor` requires `review = true`", d.id));
         }
     }
     if d.review {
@@ -2173,6 +2181,26 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editor_preview_requires_a_native_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let declare = |api: &str, fields: &str| {
+            let source = format!(
+                "id='test.review'\nname='Review'\nversion='1.0.0'\nengines.openidea='{api}'\nwasm='plugin.wasm'"
+            );
+            let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), dir.path().into());
+            view(&pkg, toml::from_str(&format!("id='changes'\ntitle='Changes'\n{fields}")).unwrap())
+        };
+        let enabled = "review = true\nreviewInEditor = true";
+        assert!(declare("^1.23", "review = true").unwrap().json.get("reviewInEditor").is_none());
+        assert!(declare("^1.23", enabled).is_err_and(|e| e.contains("new in plugin API 1.24")));
+        assert_eq!(declare("^1.24", enabled).unwrap().json["reviewInEditor"], true);
+        assert!(declare("^1.24", "reviewInEditor = true").is_err_and(|e| e.contains("requires `review = true`")));
+        assert!(
+            declare("^1.24", &format!("{enabled}\ndetail = true")).is_err_and(|e| e.contains("native tool window"))
+        );
+    }
+
     #[test]
     fn modeless_dialog_requires_api_1_24_and_uses_window_chrome() {
         let dir = tempfile::tempdir().unwrap();

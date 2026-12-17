@@ -6,11 +6,17 @@ import { useSettingsPageFocus } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { modelServices, protocolLabels, useModelServices } from "@/workbench/modelServices";
 import { AgentMasterDetailShell, MasterRow, masterStyles as master } from "./AgentMasterDetail";
+import { agentsFor } from "./agentProtocols";
 import { tauriCommands } from "./registry";
 import { newService, parseNewApi, presets, validEndpoint } from "./servicePresets";
 import styles from "./ModelServicesPage.module.css";
 
-const protocols = Object.entries(protocolLabels).map(([value, label]) => ({ value: value as AiProtocol, label }));
+const protocols = Object.entries(protocolLabels).map(([value, label]) => ({
+  value: value as AiProtocol,
+  label,
+  detail: agentsFor(value as AiProtocol),
+  verbatimDetail: true,
+}));
 function hasName(services: AiService[], name: string) {
   return services.some((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase());
 }

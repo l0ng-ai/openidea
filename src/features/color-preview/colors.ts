@@ -44,9 +44,10 @@ const PROSE = new Set(["markdown", "mdx", "plaintext", "text", "restructuredtext
 
 const HEX = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`;
 const NUMBER = String.raw`[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?`;
-const FUNCTION = String.raw`\b(?:rgba?|hsla?)\(\s*${NUMBER}(?:deg|%)?(?:\s*[,\s]\s*${NUMBER}%?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+const ANGLE = String.raw`(?:deg|grad|rad|turn)`;
+const FUNCTION = String.raw`\b(?:rgba?\(\s*${NUMBER}%?|hsla?\(\s*${NUMBER}${ANGLE}?)(?:\s*[,\s]\s*${NUMBER}%?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
 /** Modern color syntaxes: `oklch()` and friends keep the three-component shape; `color()` needs a color space (or custom property) id and `color-mix()` the `in` keyword, so plain `color(…)` calls don't match. */
-const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*${NUMBER}(?:deg|%)?(?:\s*[,\s]\s*${NUMBER}(?:%|deg)?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*${NUMBER}(?:${ANGLE}|%)?(?:\s*[,\s]\s*${NUMBER}(?:%|${ANGLE})?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
 const SPACES = String.raw`(?:srgb(?:-linear)?|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz(?:-d(?:50|65))?|--[\w-]+)`;
 const COLOR_FUNCTION = String.raw`\bcolor\(\s*${SPACES}\b[^()]*\)`;
 const MIX_FUNCTION = String.raw`\bcolor-mix\(\s*in\b(?:[^()]|\([^()]*\))*\)`;

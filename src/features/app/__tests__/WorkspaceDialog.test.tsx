@@ -252,6 +252,53 @@ it.each(["restricted", "cancelled"])("retains Manage Workspace when project trus
   }
 });
 
+it("asks about trust for each project before creating the workspace", async () => {
+  const create = vi.spyOn(commands, "workspaceCreate").mockResolvedValue(created("/work/full"));
+  const trust = vi.fn(async (_path: string) => {
+    expect(create).not.toHaveBeenCalled();
+    return true;
+  });
+  const dispose = provideProjectTrustPrompt(trust);
+  try {
+    showWorkspaceDialog("create");
+    render(<WorkspaceDialogHost />);
+    fireEvent.change(screen.getByLabelText("Workspace location"), { target: { value: "/work/full" } });
+    fireEvent.change(screen.getByLabelText("Project folder path"), { target: { value: "/work/frontend" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.change(screen.getByLabelText("Project folder path"), { target: { value: "/work/backend" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(openProjectWithPolicy).toHaveBeenCalledWith("/work/full"));
+  } finally {
+    dispose();
+  }
+  expect(trust.mock.calls.map(([path]) => path)).toEqual(["/work/frontend", "/work/backend"]);
+});
+
+it.each(["restricted", "cancelled"])("keeps the New Workspace form when project trust is %s", async (decision) => {
+  vi.mocked(commands.projectTrustStatus).mockResolvedValue({
+    status: "ok",
+    data: { root: "/work/restricted", trusted: false, decided: true },
+  });
+  const create = vi.spyOn(commands, "workspaceCreate").mockResolvedValue(created("/work/full"));
+  const dispose = provideProjectTrustPrompt(async () => decision !== "cancelled");
+  try {
+    showWorkspaceDialog("create");
+    render(<WorkspaceDialogHost />);
+    fireEvent.change(screen.getByLabelText("Workspace location"), { target: { value: "/work/full" } });
+    fireEvent.change(screen.getByLabelText("Project folder path"), { target: { value: "/work/restricted" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(screen.getByLabelText("Workspace location")).toHaveFocus());
+  } finally {
+    dispose();
+  }
+  expect(create).not.toHaveBeenCalled();
+  expect(openProjectWithPolicy).not.toHaveBeenCalled();
+  if (decision === "restricted")
+    expect(screen.getByRole("alert")).toHaveTextContent("Cannot attach /work/restricted because it is restricted.");
+  else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Project folder path")).toHaveValue("/work/restricted");
+});
+
 const existing = (open = false, projects = ["/work/storefront", "/work/billing"]) => ({
   status: "ok" as const,
   data: { root: "/work/shop", workspace: { version: 1, name: "Shop", projects }, open },
@@ -288,12 +335,12 @@ it("opens the workspace that is already at the location", async () => {
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
-it("replaces the existing workspace after confirming trust for the projects it gains", async () => {
+it("replaces the existing workspace without asking about trust again", async () => {
   const create = vi
     .spyOn(commands, "workspaceCreate")
     .mockResolvedValueOnce(existing())
     .mockResolvedValueOnce(created("/work/shop"));
-  const trust = vi.fn(async () => true);
+  const trust = vi.fn(async (..._args: unknown[]) => true);
   const dispose = provideProjectTrustPrompt(trust);
   try {
     fireEvent.click(within(await createOverExisting()).getByRole("button", { name: "Replace" }));
@@ -306,20 +353,7 @@ it("replaces the existing workspace after confirming trust for the projects it g
     ["/work/shop", "Mine", projects, false],
     ["/work/shop", "Mine", projects, true],
   ]);
-  expect(trust).toHaveBeenCalledTimes(1);
-  expect(trust).toHaveBeenCalledWith("/work/notifications", "current", false);
-});
-
-it("keeps the existing workspace when a project it would gain is restricted", async () => {
-  const create = vi.spyOn(commands, "workspaceCreate").mockResolvedValue(existing());
-  vi.mocked(commands.projectTrustStatus).mockResolvedValue({
-    status: "ok",
-    data: { root: "/work/notifications", trusted: false, decided: true },
-  });
-  fireEvent.click(within(await createOverExisting()).getByRole("button", { name: "Replace" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Cannot attach /work/notifications");
-  expect(create).toHaveBeenCalledTimes(1);
-  expect(openProjectWithPolicy).not.toHaveBeenCalled();
+  expect(trust.mock.calls).toEqual(projects.map((path) => [path, "current", false]));
 });
 
 it("reaches all choices by keyboard and returns to the location on Escape", async () => {

@@ -297,8 +297,30 @@ fn main() {
     init_tracing();
     init_process_env(&base);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    let code = runtime.block_on(run(base, mode));
-    std::process::exit(code);
+    let outcome = runtime.block_on(run(base, mode));
+    #[cfg(unix)]
+    if let Some(upgrade) = outcome.upgrade {
+        // Bounded: a blocking task that never returns must not keep the old server alive.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+        ide_host::upgrade::exec_replacement(&upgrade);
+    }
+    std::process::exit(outcome.code);
+}
+
+struct RunOutcome {
+    code: i32,
+    #[cfg(unix)]
+    upgrade: Option<ide_host::upgrade::UpgradeExec>,
+}
+
+impl RunOutcome {
+    fn exit(code: i32) -> Self {
+        Self {
+            code,
+            #[cfg(unix)]
+            upgrade: None,
+        }
+    }
 }
 
 fn init_tracing() {
@@ -325,19 +347,19 @@ fn server_home() -> PathBuf {
     std::env::var_os("OPENIDEA_SERVER_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".openidea"))
 }
 
-async fn run(base: PathBuf, mode: Mode) -> i32 {
+async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
     let (config_dir, data_dir) = (base.join("config"), base.join("data"));
     for dir in [&config_dir, &data_dir] {
         if let Err(e) = std::fs::create_dir_all(dir) {
             eprintln!("cannot create {}: {e}", dir.display());
-            return 1;
+            return RunOutcome::exit(1);
         }
     }
     let languages = match LanguageRegistry::load(Some(&config_dir.join("languages"))) {
         Ok(l) => Arc::new(l),
         Err(e) => {
             eprintln!("language definitions: {e}");
-            return 1;
+            return RunOutcome::exit(1);
         }
     };
     // The desktop's plugin languages (`plugin_sync_languages`); programs pinned on this machine.
@@ -371,7 +393,7 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             let dispatcher = build_dispatcher(&plugins, plugin_languages);
             rpc::serve(host.clone(), dispatcher, peer, tokio::io::stdin(), tokio::io::stdout()).await;
             shutdown_all(&host, plugins.as_ref()).await;
-            0
+            RunOutcome::exit(0)
         }
         Mode::Scheduler => {
             let host = Arc::new(Host::new(HostConfig {
@@ -429,13 +451,14 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 }
             }
             shutdown_all(&host, None).await;
-            0
+            RunOutcome::exit(0)
         }
         #[cfg(unix)]
         Mode::Daemon(socket, build, serve_mode) => {
             let clients = Arc::new(ide_host::clients::Clients::default());
             let sink_clients = clients.clone();
             let plugins_data = data_dir.clone();
+            let upgrade_data = data_dir.clone();
             let phones = ide_host::phones::HostPhones::new(&config_dir, &data_dir);
             if serve_mode {
                 phones.enable_serve_mode();
@@ -461,9 +484,17 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
-            let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
-            add_daemon_commands(&mut dispatcher, &phones, &recent);
             let shutdown = ide_core::CancellationToken::new();
+            let upgrade = ide_host::upgrade::HostUpgrade::new(
+                &base,
+                &upgrade_data,
+                &socket,
+                serve_mode,
+                shutdown.clone(),
+                Arc::downgrade(&host),
+            );
+            let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
+            add_daemon_commands(&mut dispatcher, &phones, &recent, &upgrade);
             if serve_mode {
                 let stop = shutdown.clone();
                 tokio::spawn(async move {
@@ -481,21 +512,18 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 });
             }
             phones.serve(&host, dispatcher.clone(), clients.clone(), shutdown.clone(), ide_host::daemon::idle_policy());
-            let result = ide_host::daemon::serve(
-                &socket,
-                build,
-                host.clone(),
-                dispatcher,
-                clients,
-                shutdown,
-                shutdown_all(&host, plugins.as_ref()),
-            )
+            let cleanup_phones = phones.clone();
+            let result = ide_host::daemon::serve(&socket, build, host.clone(), dispatcher, clients, shutdown, async {
+                shutdown_all(&host, plugins.as_ref()).await;
+                cleanup_phones.close().await;
+            })
             .await;
+            let pending_upgrade = upgrade.take_pending_exec();
             match result {
-                Ok(()) => 0,
+                Ok(()) => RunOutcome { code: 0, upgrade: pending_upgrade },
                 Err(e) => {
                     eprintln!("daemon error: {e}");
-                    1
+                    RunOutcome { code: 1, upgrade: None }
                 }
             }
         }
@@ -509,6 +537,7 @@ fn add_daemon_commands(
     dispatcher: &mut Dispatcher,
     phones: &Arc<ide_host::phones::HostPhones>,
     recent: &Arc<ide_workspace::RecentProjects>,
+    upgrade: &Arc<ide_host::upgrade::HostUpgrade>,
 ) {
     use ide_core::IdeError;
     let denied = || IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "a phone cannot do this");
@@ -620,6 +649,67 @@ fn add_daemon_commands(
     dispatcher.add("host_instance", TrustClass::Always, move |_| {
         let instance = instance.clone();
         async move { Ok(instance) }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_release", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let version: String = c.arg("version")?;
+            let prefer_mirror = c.args.get("preferMirror").and_then(|v| v.as_bool()).unwrap_or(false);
+            let updater_pubkey = c.args.get("updaterPubkey").and_then(|v| v.as_str()).map(str::to_owned);
+            upgrade.upgrade_release(version, prefer_mirror, updater_pubkey).await
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_begin", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let version: String = c.arg("version")?;
+            let expected_build: String = c.arg("expectedBuild")?;
+            let compressed = c.args.get("compressed").and_then(|v| v.as_bool()).unwrap_or(true);
+            upgrade.upload_begin(version, expected_build, compressed)
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_chunk", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let upload_id: u64 = c.arg("uploadId")?;
+            let data: String = c.arg("data")?;
+            upgrade.upload_chunk(upload_id, data).await
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_apply", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let upload_id: u64 = c.arg("uploadId")?;
+            upgrade.upload_apply(upload_id).await
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_cancel", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let upload_id: u64 = c.arg("uploadId")?;
+            upgrade.upload_cancel(upload_id);
+            Ok(())
+        }
     });
     let listing = recent.clone();
     dispatcher.add("recent_projects", TrustClass::Always, move |_| {
