@@ -2280,6 +2280,11 @@ export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
   // Two or more carried targets are a comparison: dispatch it like Compare Models does.
   if ((spec.compareTargets?.length ?? 0) >= 2) {
     const started = generation;
+    // A launch is consumed as soon as the project opens, which can be before the host's provider
+    // discovery lands. An empty list is discovery still pending, not evidence the slots are gone:
+    // building from it would refuse every carried comparison, so wait for the real list first.
+    if (useAgents.getState().providers.length === 0) await refreshProviders();
+    if (generation !== started) return;
     // The same overrides and choice resolution a local Compare start applies: the carried
     // draft is only the spec, so it seeds a synthetic draft `buildTargetRequest` maps from
     // (it replaces `provider`/`config` with each slot's own).
