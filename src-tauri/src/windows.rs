@@ -359,6 +359,8 @@ pub struct WindowsState {
     dormant_serial: AtomicU64,
     /// Windows woken as the successor of a closing tab skip auto-merge into another window.
     skip_auto_merge: Mutex<HashSet<String>>,
+    /// Windows closed via single-tab actions (`Close Tab`); whole-window closes are not marked.
+    single_tab_closes: Mutex<HashSet<String>>,
     /// Successor wakes currently in progress; keeps the app alive until the replacement window exists.
     waking_successor: AtomicUsize,
     launches: Mutex<HashMap<String, Launch>>,
@@ -443,6 +445,7 @@ impl WindowsState {
                 close.prompt_holder = None;
             }
         }
+        self.single_tab_closes.lock().remove(label);
         self.close_notify.notify_waiters();
     }
 
@@ -665,6 +668,26 @@ impl WindowsState {
 
     pub fn take_skip_auto_merge(&self, label: &str) -> bool {
         self.skip_auto_merge.lock().remove(label)
+    }
+
+    pub fn mark_single_tab_close(&self, label: &str) {
+        self.single_tab_closes.lock().insert(label.to_owned());
+    }
+
+    pub fn is_single_tab_close(&self, label: &str) -> bool {
+        self.single_tab_closes.lock().contains(label)
+    }
+
+    /// Whether `label` is closing as a whole window (OS close button) rather than a single/batch tab close.
+    pub fn is_whole_window_close(&self, label: &str) -> bool {
+        self.is_closing(label) && !self.is_single_tab_close(label) && !self.in_tab_close_batch(label)
+    }
+
+    /// Number of dormant tabs belonging to groups other than `label`'s own group.
+    pub fn dormant_count_outside_group(&self, label: &str) -> usize {
+        let same_group: HashSet<String> =
+            self.groups.lock().group(label).map(|g| g.members.iter().cloned().collect()).unwrap_or_default();
+        self.dormant_tabs.lock().keys().filter(|k| !same_group.contains(*k)).count()
     }
 
     pub fn begin_successor_wake(&self) {
@@ -2055,6 +2078,20 @@ pub(crate) fn run_open_at(
                 }
             }
             OpenStep::New(project, files) => {
+                if let Some(root) = project.as_deref() {
+                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
+                    if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
+                    {
+                        if !positions.is_empty() {
+                            match app.get_webview_window(&label) {
+                                Some(w) => send_files_at(app, &w, files, positions),
+                                None => windows.add_files_at(&label, files, positions),
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let title = project.as_deref().or(files.first().map(PathBuf::as_path)).and_then(Path::file_name);
                 let title = title.map(|n| n.to_string_lossy().into_owned());
                 let mut launch = path_launch_of(project, files);
@@ -2062,6 +2099,10 @@ pub(crate) fn run_open_at(
                 open_launch_window(app, title, launch, wait_for_window)?;
             }
             OpenStep::NewRemote(remote) => {
+                let remote_loc = PathBuf::from(crate::remote_dev::remote_location(&remote.target, &remote.path));
+                if crate::window_groups::wake_dormant_by_path(app, &remote_loc, &[], None)?.is_some() {
+                    continue;
+                }
                 let title = remote.path.trim_end_matches('/').rsplit('/').next().map(str::to_owned);
                 let launch = Launch { remote: Some(remote), ..Default::default() };
                 open_launch_window(app, title, launch, wait_for_window)?;

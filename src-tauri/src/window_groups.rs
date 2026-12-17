@@ -901,9 +901,56 @@ async fn wake_next_dormant(app: AppHandle, first: String, _guard: SuccessorWakeG
     }
 }
 
+/// Leaves `caller`'s window group when closing its project (e.g. returning to Welcome).
+/// A whole-window close (OS Close Window button) closes dormant siblings along with the window
+/// instead of waking one; File -> Close Project detaches normally so a dormant sibling wakes.
+pub fn leave_on_project_close(app: &AppHandle, caller: &str) {
+    let state = app.state::<WindowsState>();
+    if !state.quitting() && state.is_whole_window_close(caller) {
+        let mut groups = state.groups.lock();
+        if let Some(group) = groups.group(caller).cloned() {
+            let has_other_live = group
+                .members
+                .iter()
+                .any(|m| m != caller && !state.is_dormant(m) && app.get_webview_window(m).is_some());
+            if !has_other_live {
+                for member in &group.members {
+                    if member != caller && state.is_dormant(member) {
+                        groups.detach(member);
+                        state.take_dormant(member);
+                    }
+                }
+                groups.detach(caller);
+                drop(groups);
+                changed(app);
+                return;
+            }
+        }
+    }
+    let _ = detach(app, caller);
+}
+
 pub fn destroyed(app: &AppHandle, caller: &str) {
     let Some(state) = app.try_state::<WindowsState>() else { return };
-    let next = state.groups.lock().detach(caller);
+    let whole_window_close = !state.quitting() && state.is_whole_window_close(caller);
+    let next = {
+        let mut groups = state.groups.lock();
+        if whole_window_close
+            && let Some(group) = groups.group(caller).cloned()
+            && !group.members.iter().any(|m| m != caller && !state.is_dormant(m) && app.get_webview_window(m).is_some())
+        {
+            for member in &group.members {
+                if member != caller && state.is_dormant(member) {
+                    groups.detach(member);
+                    state.take_dormant(member);
+                }
+            }
+            groups.detach(caller);
+            None
+        } else {
+            groups.detach(caller)
+        }
+    };
     let completed_batch = {
         let mut batch = state.tab_closes.lock();
         if let Some(b) = batch.as_mut()
@@ -973,7 +1020,12 @@ pub fn close(app: &AppHandle, label: &str) -> IdeResult<()> {
         return Ok(());
     }
     let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
-    window.close().map_err(|err| IdeError::internal(err.to_string()))
+    state.mark_single_tab_close(label);
+    let result = window.close().map_err(|err| IdeError::internal(err.to_string()));
+    if result.is_err() {
+        state.close_settled(label);
+    }
+    result
 }
 
 /// Tabs closing together in a batch (Close Other / Left / Right Tabs), keeping `keep`.
@@ -1269,7 +1321,8 @@ fn finish_cohort_visuals(
             group.members.iter().any(|m| !cohort_set.contains(m.as_str()) && app.get_webview_window(m).is_some());
         let dormant_survivors: Vec<String> =
             group.members.iter().filter(|m| !cohort_set.contains(m.as_str()) && state.is_dormant(m)).cloned().collect();
-        if !has_live_survivor && !dormant_survivors.is_empty() {
+        let whole_window_close = cohort.iter().all(|m| state.is_whole_window_close(m));
+        if !has_live_survivor && !dormant_survivors.is_empty() && !whole_window_close {
             // Closing the last live window of a group that still has dormant tabs: wake a dormant
             // sibling in place before hiding the closing windows, so a live window stays on screen.
             let keep_candidate = keep_label.and_then(|k| dormant_survivors.iter().find(|d| d.as_str() == k).cloned());
@@ -1635,5 +1688,37 @@ mod tests {
             assert!(state.is_waking_successor());
         }
         assert!(!state.is_waking_successor());
+    }
+
+    #[test]
+    fn whole_window_close_excludes_own_group_dormant_tabs_and_distinguishes_single_tab_close() {
+        use crate::windows::{DormantTab, WindowsState};
+
+        let state = WindowsState::default();
+        let d1 = state.insert_dormant(DormantTab { path: "/tmp/p1".into(), name: "p1".into(), remote_host: None });
+        let d2 = state.insert_dormant(DormantTab { path: "/tmp/p2".into(), name: "p2".into(), remote_host: None });
+        let d3 = state.insert_dormant(DormantTab { path: "/tmp/p3".into(), name: "p3".into(), remote_host: None });
+        state.groups.lock().merge(vec!["main".into(), d1, d2], "main").unwrap();
+        state.groups.lock().merge(vec!["project-1".into(), d3], "project-1").unwrap();
+
+        assert_eq!(state.dormant_count(), 3);
+        assert_eq!(state.dormant_count_outside_group("main"), 1);
+        assert_eq!(state.dormant_count_outside_group("project-1"), 2);
+
+        // Before CloseRequested, neither whole-window nor single-tab close is active.
+        assert!(!state.is_whole_window_close("main"));
+
+        // OS close button: close_requested without mark_single_tab_close => whole-window close.
+        state.close_requested("main");
+        assert!(state.is_whole_window_close("main"));
+        state.close_settled("main");
+        assert!(!state.is_whole_window_close("main"));
+
+        // Close Tab: mark_single_tab_close + close_requested => NOT a whole-window close.
+        state.mark_single_tab_close("main");
+        state.close_requested("main");
+        assert!(!state.is_whole_window_close("main"));
+        state.close_settled("main");
+        assert!(!state.is_single_tab_close("main"));
     }
 }
