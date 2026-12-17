@@ -303,18 +303,16 @@ impl Shared {
                         self.wake.wait(&mut q);
                     }
                 }
-                if save_due {
-                    Vec::new()
-                } else {
-                    q.busy = true;
-                    q.jobs.drain(..).collect()
-                }
+                // Busy for the snapshot pass too: it reconciles the folders reported since the last
+                // one, and `wait_idle` must not return halfway through.
+                q.busy = true;
+                if save_due { Vec::new() } else { q.jobs.drain(..).collect() }
             };
             if save_due {
                 self.save_snapshot_now();
-                continue;
+            } else {
+                self.process(jobs);
             }
-            self.process(jobs);
             let mut q = self.queue.lock();
             q.busy = false;
             if q.jobs.is_empty() {
