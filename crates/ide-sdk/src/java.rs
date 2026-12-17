@@ -449,7 +449,8 @@ fn manifest_min_java(manifest: &str) -> Option<u32> {
 /// jdtls `java.configuration.runtimes`: one JDK per Java version (the first
 /// found, i.e. `JAVA_HOME` wins), named after its execution environment, so a
 /// project targeting Java 21 compiles against a JDK 21 rather than the JDK
-/// jdtls itself runs on.
+/// jdtls itself runs on. A JDK 8 is also registered for m2e's compact-profile
+/// execution environments, which map to the full JDK 8 (see [`COMPACT_PROFILES`]).
 pub fn runtimes(jdks: &[Jdk]) -> Vec<serde_json::Value> {
     let mut by_major: BTreeMap<u32, &Jdk> = BTreeMap::new();
     for j in jdks.iter().filter(|jdk| project_jdk_is_usable(jdk)) {
@@ -458,9 +459,17 @@ pub fn runtimes(jdks: &[Jdk]) -> Vec<serde_json::Value> {
     by_major
         .into_iter()
         .filter(|(major, _)| *major >= 8)
-        .map(|(major, j)| {
+        .flat_map(|(major, j)| {
             let name = if major == 8 { "JavaSE-1.8".to_owned() } else { format!("JavaSE-{major}") };
-            json!({ "name": name, "path": j.home.to_string_lossy() })
+            let mut entries = vec![json!({ "name": name, "path": j.home.to_string_lossy() })];
+            // Only the compact-profile containers m2e picks (#10686) get the full JDK 8;
+            // modules with a regular `JavaSE-N` container keep their own runtime.
+            if major == 8 {
+                entries.extend(COMPACT_PROFILES.map(|profile| {
+                    json!({ "name": profile, "path": j.home.to_string_lossy() })
+                }));
+            }
+            entries
         })
         .collect()
 }
@@ -501,29 +510,18 @@ fn add_jdtls_proxy_args(args: &mut Vec<String>, proxy: &ide_core::proxy_settings
 
 const METADATA_PROPERTY: &str = "java.import.generatesMetadataFilesAtProjectRoot";
 
-/// m2e maps a Maven project with `maven.compiler.source`/`target` (but no `<release>`) to
-/// the compact profile `JavaSE/compact3-1.8` (#10686): packages such as `javax.annotation`
-/// are not in a compact profile, so imports like `javax.annotation.Resource` fail to
-/// resolve, and the language server then writes classes that throw `java.lang.Error` over
-/// the ones Maven already built into `target/classes`. The workspace default JRE — the
-/// project JDK the runtimes below register — always carries the full SE packages, so this
-/// asks m2e to build against it. A value set in the user's own JVM arguments wins.
-const M2E_PLUGIN_CUSTOMIZATION: &str = "org.eclipse.m2e.jdt/jreSystemLibraryVersion=WORKSPACE_DEFAULT\n";
-
-/// Writes [`M2E_PLUGIN_CUSTOMIZATION`] to a small file under the IDE's data directory and
-/// passes it via `-Declipse.pluginCustomization`, unless the user already set that
-/// property. Nothing happens when the file cannot be written.
-fn add_m2e_plugin_customization(cfg: &mut LanguageServerConfig, data_dir: &Path) {
-    if cfg.args.iter().any(|a| a.contains("eclipse.pluginCustomization")) {
-        return;
-    }
-    let ini = data_dir.join("lsp").join("jdtls").join("plugin-customization.ini");
-    if std::fs::create_dir_all(ini.parent().expect("the path has a parent")).is_ok()
-        && std::fs::write(&ini, M2E_PLUGIN_CUSTOMIZATION).is_ok()
-    {
-        cfg.args.push(format!("--jvm-arg=-Declipse.pluginCustomization={}", ini.to_string_lossy()));
-    }
-}
+/// m2e maps a Maven project with `maven.compiler.source`/`target` (but no `<release>`)
+/// to the compact profile `JavaSE/compact3-1.8` instead of the full `JavaSE-1.8`
+/// (eclipse-m2e/m2e-core#2273): packages such as `javax.annotation` are not in a compact
+/// profile, so imports like `javax.annotation.Resource` fail to resolve, and the language
+/// server then writes classes that throw `java.lang.Error` over the ones Maven already
+/// built into `target/classes` (#10686). Rather than redirect every Maven module to one
+/// JRE — which would cost a `release=17` module its Java 17 API — a JDK 8 install is
+/// additionally registered as the runtime for the compact-profile execution
+/// environments, so only modules whose build path really carries a `JavaSE/compact*`
+/// container compile against the full JDK 8; every other module keeps its own
+/// execution-environment runtime.
+const COMPACT_PROFILES: [&str; 3] = ["JavaSE/compact1-1.8", "JavaSE/compact2-1.8", "JavaSE/compact3-1.8"];
 
 /// JDK 25's `ZipFile` validates the ZIP64 extra field, and jars written by older tools
 /// carry a size that check rejects: ECJ reports the dependency as "cannot be read or is
@@ -595,7 +593,6 @@ pub fn configure_jdtls(
     if !cfg.args.iter().any(|a| a.contains(METADATA_PROPERTY)) {
         cfg.args.push(format!("--jvm-arg=-D{METADATA_PROPERTY}=false"));
     }
-    add_m2e_plugin_customization(cfg, data_dir);
     if own_agent.is_none()
         && let Some(jar) = lombok
     {
@@ -1212,7 +1209,10 @@ echo 'openjdk version 1.8'
         .unwrap();
         let rt = runtimes(&[jdk8.clone(), jdk25.clone()]);
         assert_eq!(rt[0], json!({ "name": "JavaSE-1.8", "path": jdk8.home }));
-        assert_eq!(rt[1]["name"], "JavaSE-25");
+        for (i, profile) in ["JavaSE/compact1-1.8", "JavaSE/compact2-1.8", "JavaSE/compact3-1.8"].iter().enumerate() {
+            assert_eq!(rt[1 + i], json!({ "name": profile, "path": jdk8.home }));
+        }
+        assert_eq!(rt[4]["name"], "JavaSE-25");
     }
 
     #[cfg(unix)]
@@ -1311,8 +1311,11 @@ echo 'openjdk version 1.8'
         let opts = serde_json::to_value(cfg.initialization_options.clone().unwrap()).unwrap();
         let rt = &opts["settings"]["java"]["configuration"]["runtimes"];
         assert_eq!(rt[0], json!({ "name": "JavaSE-1.8", "path": jdks[3].home }));
-        assert_eq!(rt[1], json!({ "name": "JavaSE-21", "path": jdks[1].home }));
-        assert_eq!(rt[2], json!({ "name": "JavaSE-25", "path": jdks[0].home, "default": true }));
+        assert_eq!(rt[1]["name"], "JavaSE/compact1-1.8");
+        assert_eq!(rt[2]["name"], "JavaSE/compact2-1.8");
+        assert_eq!(rt[3]["name"], "JavaSE/compact3-1.8");
+        assert_eq!(rt[4], json!({ "name": "JavaSE-21", "path": jdks[1].home }));
+        assert_eq!(rt[5], json!({ "name": "JavaSE-25", "path": jdks[0].home, "default": true }));
         assert_eq!(opts["bundles"], json!(["/tools/java-debug/bin/com.microsoft.java.debug.plugin.jar"]));
         assert_eq!(cfg.env["JAVA_HOME"], jdks[0].home.to_string_lossy(), "first JDK new enough to run jdtls");
         assert_eq!(cfg.launch_error, None);
@@ -1348,7 +1351,7 @@ echo 'openjdk version 1.8'
         );
         let opts = serde_json::to_value(cfg.initialization_options.clone().unwrap()).unwrap();
         let rt = &opts["settings"]["java"]["configuration"]["runtimes"];
-        assert_eq!(rt[1], json!({ "name": "JavaSE-21", "path": project.home, "default": true }));
+        assert_eq!(rt[4], json!({ "name": "JavaSE-21", "path": project.home, "default": true }));
         assert_eq!(cfg.env["JAVA_HOME"], project.home.to_string_lossy());
 
         let mut other: LanguageServerConfig = toml::from_str("name = \"pyright\"\ncommand = \"x\"").unwrap();
@@ -1367,26 +1370,43 @@ echo 'openjdk version 1.8'
     }
 
     #[test]
-    fn maven_java8_projects_get_the_workspace_default_jre_system_library() {
-        let data = tempfile::tempdir().unwrap();
-        let config = || toml::from_str::<LanguageServerConfig>("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
-        let mut cfg = config();
-        configure_jdtls(&mut cfg, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
-        let ini = data.path().join("lsp").join("jdtls").join("plugin-customization.ini");
-        assert_eq!(
-            std::fs::read_to_string(&ini).unwrap(),
-            "org.eclipse.m2e.jdt/jreSystemLibraryVersion=WORKSPACE_DEFAULT\n"
-        );
-        let arg = cfg.args.iter().find(|a| a.contains("eclipse.pluginCustomization")).unwrap();
-        assert!(arg.ends_with(&ini.to_string_lossy().into_owned().as_str()), "{arg}");
-        assert_eq!(cfg.args.iter().filter(|a| a.contains("eclipse.pluginCustomization")).count(), 1);
+    fn compact_profile_containers_map_to_the_full_jdk_8() {
+        let jdk8 = test_jdk(Path::new("/tmp"), 8, "/jdk8");
+        let jdk17 = test_jdk(Path::new("/tmp"), 17, "/jdk17");
 
-        // The user's own pluginCustomization wins.
-        let mut own = config();
-        own.args = vec!["--jvm-arg=-Declipse.pluginCustomization=/mine.ini".into()];
-        configure_jdtls(&mut own, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
-        assert_eq!(own.args.iter().filter(|a| a.contains("eclipse.pluginCustomization")).count(), 1, "{own:?}");
-        assert!(own.args.contains(&"--jvm-arg=-Declipse.pluginCustomization=/mine.ini".to_owned()));
+        // A JDK 8 is also registered as the runtime for the compact profiles m2e
+        // picks (eclipse-m2e/m2e-core#2273), so those modules compile against the
+        // full SE packages again.
+        let rt = runtimes(&[jdk8.clone(), jdk17.clone()]);
+        let mut compact: Vec<serde_json::Value> =
+            rt.iter().filter(|r| r["name"].as_str().unwrap().contains("compact")).cloned().collect();
+        compact.sort_by(|a, b| a["name"].as_str().unwrap().cmp(b["name"].as_str().unwrap()));
+        assert_eq!(
+            compact,
+            [
+                "JavaSE/compact1-1.8",
+                "JavaSE/compact2-1.8",
+                "JavaSE/compact3-1.8",
+            ]
+            .map(|name| json!({ "name": name, "path": jdk8.home }))
+        );
+
+        // Without a JDK 8 there is nothing to map the compact profiles to; no entry
+        // is invented.
+        let rt = runtimes(&[jdk17.clone()]);
+        assert!(rt.iter().all(|r| !r["name"].as_str().unwrap().contains("compact")), "{rt:?}");
+    }
+
+    #[test]
+    fn non_compact_containers_keep_their_own_runtime() {
+        let jdk8 = test_jdk(Path::new("/tmp"), 8, "/jdk8");
+        let jdk17 = test_jdk(Path::new("/tmp"), 17, "/jdk17");
+        let rt = runtimes(&[jdk8.clone(), jdk17.clone()]);
+        // Regular execution-environment runtimes are untouched: the compact entries
+        // are additive and only match m2e's `JavaSE/compact*` containers.
+        assert!(rt.contains(&json!({ "name": "JavaSE-1.8", "path": jdk8.home })));
+        assert!(rt.contains(&json!({ "name": "JavaSE-17", "path": jdk17.home })));
+        assert_eq!(rt.iter().filter(|r| r["name"] == "JavaSE-17").count(), 1);
     }
 
     #[test]
