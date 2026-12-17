@@ -6764,6 +6764,7 @@
   "Navigate to Event Publishers": "导航到事件发布处",
   "Navigate to the beans injected into {name}": "转到注入到 {name} 的 Bean",
   "Navigate to the injection points of {name}": "转到 {name} 的注入点",
+  "Navigate with Single Click": "单击时导航到源代码",
   "Navigation": "导航",
   "Navigation Bar": "导航栏",
   "Navigation bar": "导航栏",
