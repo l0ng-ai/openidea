@@ -112,6 +112,7 @@
   max-height: calc(100vh - 48px);
   padding: var(--space-2) var(--space-3);
   background: var(--bg-popup);
+  --toast-badge-ring: var(--bg-popup);
   border: 1px solid var(--border-popup);
   border-radius: var(--radius-popup-large, 10px);
   box-shadow: var(--shadow-balloon);
@@ -121,6 +122,30 @@
 .toastIcon {
   grid-area: 1 / 1;
   margin-top: var(--space-0-5);
+}
+.toastIconWrap {
+  grid-area: 1 / 1;
+  position: relative;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  margin-top: var(--space-0-5);
+}
+.toastIconBadge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--toast-badge-ring, var(--bg-popup));
+  pointer-events: none;
+}
+.badge-error {
+  background: var(--danger);
+}
+.badge-warning {
+  background: var(--warning);
 }
 .level-info {
   color: var(--info);
@@ -200,6 +225,7 @@
   border: 0;
   border-radius: var(--radius-selection);
   background: transparent;
+  --toast-badge-ring: var(--background-image-surface, var(--bg-island));
   box-shadow: none;
 }
 .toastHistory:hover,
