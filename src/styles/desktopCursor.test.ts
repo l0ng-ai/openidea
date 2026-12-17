@@ -7,20 +7,25 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const SCAN_DIRS = ["src", "public", "e2e", "crates"];
 const SOURCE = /\.(?:css|tsx?|rs)$/;
 
-/** Hand-cursor occurrences whose visual role is a link although their class does not say so. */
-const LINK_OWNERS = new Set(
+/** Hand-cursor occurrences whose visual role is a link or a clickable editor gutter icon. */
+const POINTER_OWNERS = new Set(
   (
     [
       ["src/editor/core/cm/codeLens.ts", ".cm-openidea-lensAction"],
+      ["src/editor/core/cm/renderedDocs.ts", ".cm-openidea-docToggle"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-diag-action"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-navigation-modifier .cm-lsp-inlay-part:hover"],
+      ["src/editor/navigation/LineMarkers.module.css", ".marker"],
+      ["src/editor/navigation/LineMarkers.module.css", ".stubMarker"],
       ["src/features/agents/Session.module.css", ".crumb"],
       ["src/features/agents/Session.module.css", ".toolPath"],
       ["src/features/agents/Session.module.css", ".toolTitlePath"],
       ["src/features/agents/Session.module.css", ".toolCardFile"],
       ["src/features/agents/Session.module.css", ".previewFooter button"],
       ["src/features/agents/Swarm.module.css", ".ref"],
+      ["src/features/build-tools/PomNavigation.module.css", ".managedMarker"],
       ["src/features/build/Build.module.css", ".detailLocation"],
+      ["src/features/color-preview/ColorPreview.module.css", ".editable"],
       ["src/features/database/Database.module.css", ":global(.cm-openidea-db-banner-action)"],
       ["src/features/database/Database.module.css", ".filterPillClear"],
       ["src/features/database/Database.module.css", ".resultPagerCount"],
@@ -30,7 +35,12 @@ const LINK_OWNERS = new Set(
       ["src/features/debugger/ui/VariablesView.module.css", ".showValue"],
       ["src/features/github/timeline/comments/comments.module.css", ".author"],
       ["src/features/github/timeline/comments/comments.module.css", ".fileName"],
+      ["src/features/graphql/GraphQL.module.css", ".runMarker"],
+      ["src/features/http-client/HttpClient.module.css", ".runMarker"],
+      ["src/features/plugins/indexedMarkers.ts", ".cm-plugin-mapping-button"],
+      ["src/features/run/Run.module.css", ".runMarker"],
       ["src/features/run/TomcatSession.module.css", ".urlButton"],
+      ["src/features/services/Services.module.css", ".marker"],
       ["src/features/project-tree/ProjectView.module.css", ".unityNoticeActions button"],
       ["src/features/settings/keymap/Keymap.module.css", ".inherited"],
       ["src/features/vcs/ApplyPatch.module.css", ".chooseBase"],
@@ -77,15 +87,15 @@ function ownerAt(lines: string[], line: number, column: number): string {
   return "<unknown>";
 }
 
-function linkOwner(file: string, owner: string): boolean {
+function pointerOwner(file: string, owner: string): boolean {
   const lower = owner.toLowerCase();
   if (lower.includes("link") || lower.includes("data-doc-ref")) return true;
   // A real anchor selector: `a`, `.markdown a`, `.prose a`, or `:global(a)`.
   if (/(?:^|[^\w-])a(?![\w-])/.test(lower)) return true;
-  return LINK_OWNERS.has(`${file}\0${lower}`);
+  return POINTER_OWNERS.has(`${file}\0${lower}`);
 }
 
-it("keeps the hand cursor limited to links and link-styled text", () => {
+it("keeps the hand cursor limited to links, link-styled text and clickable gutter icons", () => {
   const offenders: string[] = [];
   for (const scan of SCAN_DIRS) {
     for (const file of files(resolve(ROOT, scan))) {
@@ -94,7 +104,7 @@ it("keeps the hand cursor limited to links and link-styled text", () => {
       for (let line = 0; line < lines.length; line++) {
         for (const match of lines[line]!.matchAll(/cursor\s*:\s*["']?pointer["']?/gi)) {
           const owner = ownerAt(lines, line, match.index);
-          if (!linkOwner(file.slice(ROOT.length + 1), owner))
+          if (!pointerOwner(file.slice(ROOT.length + 1), owner))
             offenders.push(`${file.slice(ROOT.length + 1)}:${line + 1} (${owner})`);
         }
       }

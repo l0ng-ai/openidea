@@ -3,22 +3,22 @@
 <g filter="url(#grey)"><g transform="translate(-10 -10) scale(1.0390625)"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
     <linearGradient id="tile" x2="85%" y2="100%">
-      <stop stop-color="#2c396d"/>
-      <stop offset=".48" stop-color="#141839"/>
-      <stop offset=".78" stop-color="#0f1339"/>
-      <stop offset="1" stop-color="#191948"/>
+      <stop stop-color="#ffffff"/>
+      <stop offset=".48" stop-color="#fcfdff"/>
+      <stop offset=".78" stop-color="#f6f8fe"/>
+      <stop offset="1" stop-color="#f1f3fc"/>
     </linearGradient>
     <linearGradient id="rim" x2="100%" y2="55%">
-      <stop stop-color="#7889c6"/>
-      <stop offset=".38" stop-color="#585286"/>
-      <stop offset=".72" stop-color="#50308b"/>
-      <stop offset="1" stop-color="#5441af"/>
+      <stop stop-color="#e0e4f2"/>
+      <stop offset=".38" stop-color="#d7dcf2"/>
+      <stop offset=".72" stop-color="#cfcbf0"/>
+      <stop offset="1" stop-color="#c8c2ec"/>
     </linearGradient>
     <linearGradient id="pink" gradientUnits="userSpaceOnUse" x1="232" y1="132" x2="162" y2="322">
-      <stop stop-color="#ff85d6"/>
-      <stop offset=".32" stop-color="#fda2da"/>
-      <stop offset=".7" stop-color="#f9c2f7"/>
-      <stop offset="1" stop-color="#e9dbff"/>
+      <stop stop-color="#ff7ad2"/>
+      <stop offset=".32" stop-color="#fd98d8"/>
+      <stop offset=".7" stop-color="#f8b9f4"/>
+      <stop offset="1" stop-color="#ecc8ff"/>
     </linearGradient>
     <linearGradient id="violet" gradientUnits="userSpaceOnUse" x1="283" y1="173" x2="351" y2="259">
       <stop stop-color="#6028e7"/>
@@ -27,29 +27,29 @@
     </linearGradient>
     <linearGradient id="cyan" gradientUnits="userSpaceOnUse" x1="196" y1="268" x2="155" y2="341">
       <stop stop-color="#0076fa"/>
-      <stop offset=".48" stop-color="#34b8fd"/>
-      <stop offset="1" stop-color="#13eff6"/>
+      <stop offset=".48" stop-color="#2bb4fd"/>
+      <stop offset="1" stop-color="#10eaf4"/>
     </linearGradient>
     <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="211" y1="381" x2="380" y2="215">
-      <stop stop-color="#41d6fa"/>
-      <stop offset=".26" stop-color="#598bfe"/>
-      <stop offset=".52" stop-color="#8771fa"/>
-      <stop offset=".8" stop-color="#af80fa"/>
-      <stop offset="1" stop-color="#d1b0ff"/>
+      <stop stop-color="#35d0fa"/>
+      <stop offset=".26" stop-color="#5386fe"/>
+      <stop offset=".52" stop-color="#826bfa"/>
+      <stop offset=".8" stop-color="#a877fa"/>
+      <stop offset="1" stop-color="#c8a2ff"/>
     </linearGradient>
     <radialGradient id="pinkFold" gradientUnits="userSpaceOnUse" cx="325" cy="168" r="70">
-      <stop stop-color="#f6a0ff"/>
-      <stop offset=".56" stop-color="#fa73f0" stop-opacity=".66"/>
-      <stop offset="1" stop-color="#fa73f0" stop-opacity="0"/>
+      <stop stop-color="#f698ff"/>
+      <stop offset=".56" stop-color="#fa6bee" stop-opacity=".66"/>
+      <stop offset="1" stop-color="#fa6bee" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="blueFold" gradientUnits="userSpaceOnUse" cx="169" cy="346" r="82">
-      <stop stop-color="#29f5ff"/>
-      <stop offset="1" stop-color="#29f5ff" stop-opacity="0"/>
+      <stop stop-color="#22f0ff"/>
+      <stop offset="1" stop-color="#22f0ff" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="shine">
       <stop stop-color="white" stop-opacity="0"/>
-      <stop offset=".28" stop-color="white" stop-opacity=".78"/>
-      <stop offset=".75" stop-color="white" stop-opacity=".75"/>
+      <stop offset=".28" stop-color="white" stop-opacity=".82"/>
+      <stop offset=".75" stop-color="white" stop-opacity=".78"/>
       <stop offset="1" stop-color="white" stop-opacity="0"/>
     </linearGradient>
     <filter id="soft" x="-.2" y="-.2" width="1.4" height="1.4">
@@ -60,8 +60,8 @@
   </defs>
   <use href="#plate" fill="url(#tile)"/>
   <g clip-path="url(#edge)" fill="none" stroke="url(#rim)">
-    <use href="#plate" stroke-width="15" opacity=".56" filter="url(#soft)"/>
-    <use href="#plate" stroke-width="3" opacity=".75"/>
+    <use href="#plate" stroke-width="12" opacity=".28" filter="url(#soft)"/>
+    <use href="#plate" stroke-width="4" opacity=".78"/>
   </g>
   <path fill="url(#violet)" d="M249 195c31-23 53-34 81-30 24 3 42 18 49 36 11 28-15 48-50 68 5-19-5-34-23-51-19-17-37-25-57-23Z"/>
   <path fill="url(#cyan)" d="M177 252c-6 19 12 41 33 55 18 12 35 16 51 12-27 24-49 40-78 38-26-1-47-15-55-35-11-28 12-44 49-70Z"/>

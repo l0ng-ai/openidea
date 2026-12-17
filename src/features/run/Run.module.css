@@ -1283,6 +1283,7 @@ html[data-os="linux"] .formSettings {
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
 
 /* Run dialogs (rerun confirmation, $Prompt$). */

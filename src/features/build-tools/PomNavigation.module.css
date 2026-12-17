@@ -9,6 +9,7 @@
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;
+  cursor: pointer;
 }
 
 .managedMarker:hover,
