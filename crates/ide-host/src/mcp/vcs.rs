@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const STATUS_DEFAULT_LIMIT: usize = 100;
 
 pub fn tools() -> Vec<Tool> {
-    vec![get_repositories(), git_status(), git_diff()]
+    vec![get_repositories(), git_status(), git_diff(), set_log_filter()]
 }
 
 /// `path` with symbolic links resolved (macOS `/var` is `/private/var`), as given when it
@@ -395,6 +395,38 @@ fn git_diff() -> Tool {
     .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository"))
     .param(Param::optional("filePath", ParamType::String, "Optional project-relative file; omit for the working tree"))
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
+}
+
+fn set_log_filter() -> Tool {
+    Tool::new(
+        "set_log_filter",
+        "Sets the Git Log's Branch and Paths filters of the project's Log view. `branches` replaces the Branch filter (an empty list shows every branch); `repositories` replaces the Paths filter (repository roots, project-relative or absolute; an empty list shows every repository). A filter that is not passed keeps its value; at least one must be passed. The Log reloads at once and remembers the choice with the project. Needs the project open in a window.",
+        |call| async move {
+            call.needs_window()?;
+            let branches = list_arg(&call, "branches")?;
+            let repositories = list_arg(&call, "repositories")?;
+            if branches.is_none() && repositories.is_none() {
+                return Err(IdeError::invalid("pass `branches`, `repositories`, or both"));
+            }
+            call.project().sink.emit(ide_core::IdeEvent::VcsLogFilterChanged {
+                root: call.root().to_path_buf().into(),
+                branches,
+                repositories,
+            });
+            Output::json(json!({ "branches": branches, "repositories": repositories }))
+        },
+    )
+    .write()
+    .param(Param::optional("branches", ParamType::StringList, "Branch names to show; an empty list shows every branch"))
+    .param(Param::optional("repositories", ParamType::StringList, "Repository roots to show; an empty list shows every repository"))
+}
+
+/// The list argument `name`: `None` when it was not passed, `Some` (possibly empty) when it was.
+fn list_arg(call: &Call, name: &str) -> IdeResult<Option<Vec<String>>> {
+    if call.args.get(name).is_none() {
+        return Ok(None);
+    }
+    call.str_list(name).map(Some)
 }
 
 #[cfg(test)]

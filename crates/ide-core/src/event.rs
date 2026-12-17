@@ -284,6 +284,19 @@ pub enum IdeEvent {
     MailmapChanged {
         root: crate::IpcPath,
     },
+    /// The Git Log's Branch and Paths filters were set (by an MCP tool); the window of the
+    /// project at `root` replaces each filter it is given and keeps the others.
+    VcsLogFilterChanged {
+        root: crate::IpcPath,
+        /// Branch names; an empty list shows every branch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        branches: Option<Vec<String>>,
+        /// Repository roots of the Paths filter; an empty list shows every repository.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        repositories: Option<Vec<String>>,
+    },
     LanguageServer {
         server: ServerId,
         name: String,

@@ -723,6 +723,12 @@ export function installGitLog(): () => void {
       void reloadLog({ preserve: true });
     }
   });
+  // The MCP `set_log_filter` tool: replace the Branch and Paths filters this project's Log shows.
+  const offLogFilter = onIdeEvent("vcsLogFilterChanged", (e) => {
+    if (e.root !== useVcs.getState().root) return;
+    if (e.branches) setLogBranches(e.branches);
+    if (e.repositories) setLogFilters({ repositories: e.repositories });
+  });
   return () => {
     saveLogSession(useVcs.getState().root);
     cancelLogRequests();
@@ -731,6 +737,7 @@ export function installGitLog(): () => void {
     unsubscribeBookmarks();
     unsubscribeVcs();
     offMailmap();
+    offLogFilter();
     document.removeEventListener("focusin", trackFocus);
     setContext("vcsLogFocus", false);
   };
