@@ -232,7 +232,6 @@
   border-radius: var(--radius-small);
   background: var(--bg-elev);
   color: var(--fg-secondary);
-  cursor: pointer;
   opacity: 0;
   pointer-events: none;
   -webkit-user-select: none;
@@ -600,7 +599,7 @@
   background: var(--bg-editor-inline, var(--bg-elev));
 }
 .preview :global(details > summary) {
-  cursor: pointer;
+  cursor: default;
   font-weight: 600;
   color: var(--fg-editor, var(--fg-strong));
 }

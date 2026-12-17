@@ -23,7 +23,6 @@
   color: var(--fg-strong);
   font-size: var(--fs-small);
   line-height: 1.4;
-  cursor: pointer;
   flex-shrink: 0;
   transition: background var(--dur-fast) var(--ease);
 }

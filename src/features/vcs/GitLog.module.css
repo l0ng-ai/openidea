@@ -1016,7 +1016,6 @@
 .rootCell {
   display: flex;
   align-items: center;
-  cursor: pointer;
   /* IDEA paints the column as an unselected, unhovered row. */
   background: var(--bg-island);
 }
