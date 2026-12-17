@@ -440,9 +440,9 @@ struct Shared {
     all_tasks: std::sync::OnceLock<Weak<TaskRegistry>>,
     /// Serializes claiming `pending_judge` across concurrent attempt completions or deletions.
     judge_claim_lock: Mutex<()>,
-    /// In a project's own checkout, the task that first changed each file during a turn
-    /// (`(checkout, relative path) -> task id`): two tasks sharing the checkout don't
-    /// attribute each other's files, so each changes list shows only its own work.
+    /// While turns of two tasks sharing the checkout overlap, the task that changed a file
+    /// first keeps it (`(checkout, relative path) -> task id`), so neither attributes the
+    /// other's work. Files a turn's own tool calls reported never need the tie-break.
     local_change_claims: Mutex<HashMap<(PathBuf, String), String>>,
     /// Bumped on every [`AgentManager::shutdown`]: in-flight turns, session opens,
     /// permissions, notifications and delayed saves started before a shutdown check
@@ -6126,9 +6126,35 @@ impl Task {
 
     /// Claims `rel` in the checkout at `cwd` for this task: true when this task (or an earlier
     /// turn of it) changed the file first, so its changes list is the only one to show it.
+    /// Only a tie-break for files changed while two turns ran together: a turn whose tool
+    /// calls reported their files never gets here, so a later task that edits a file an
+    /// earlier task's turn had claimed still lists its own edit.
     fn claim_change(&self, cwd: &Path, rel: &str) -> bool {
         let mut claims = self.shared.local_change_claims.lock();
         claims.entry((cwd.to_path_buf(), rel.to_owned())).or_insert_with(|| self.id.clone()).as_str() == self.id
+    }
+
+    /// The files the turn's own tool calls reported (diff paths and locations), relative to
+    /// the checkout at `cwd`: when an agent reports them, attribute exactly those, and fall
+    /// back to the whole-checkout diff only when the turn reported none.
+    fn reported_turn_files(&self, cwd: &Path) -> Vec<String> {
+        let s = self.state.lock();
+        let entries = &s.history.conversation.main.entries;
+        let Some(index) = turn_starts(entries).last().copied() else { return Vec::new() };
+        let mut reported = BTreeSet::new();
+        for entry in &entries[index..] {
+            let AgentEntry::Tool { locations, diffs, status, .. } = entry else { continue };
+            if *status == AgentToolStatus::Failed {
+                continue;
+            }
+            let paths = diffs.iter().map(|d| d.path.0.clone()).chain(locations.iter().map(|p| p.0.clone()));
+            for path in paths {
+                if let Ok(rel) = worktree::rel_in(cwd, &cwd.join(path)) {
+                    reported.insert(rel);
+                }
+            }
+        }
+        reported.into_iter().collect()
     }
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
@@ -6137,6 +6163,8 @@ impl Task {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
+        // The files this turn's tool calls reported: they attribute exactly when present.
+        let reported = self.reported_turn_files(&cwd);
         let (before, handed) = {
             let s = self.state.lock();
             (s.before.clone(), s.saved.clone())
@@ -6177,12 +6205,19 @@ impl Task {
                 && let Some(touched) = &s.touched
             {
                 let mut touched = (**touched).clone();
-                for rel in in_worktree {
-                    // Two tasks share the checkout: the file stays with whichever task's
-                    // turn changed it first, so neither lists the other's work.
-                    if self.claim_change(&cwd, &rel) {
-                        touched.insert(rel);
+                if reported.is_empty() {
+                    // Two turns ran together and the tools reported nothing: the file stays
+                    // with whichever task's turn changed it first, so neither lists the
+                    // other's work.
+                    for rel in in_worktree {
+                        if self.claim_change(&cwd, &rel) {
+                            touched.insert(rel);
+                        }
                     }
+                } else {
+                    // The turn's own tool calls reported these files: attribute exactly them,
+                    // so a file another task's earlier turn claimed still counts as ours.
+                    touched.extend(reported);
                 }
                 s.touched = Some(Arc::new(touched));
             }

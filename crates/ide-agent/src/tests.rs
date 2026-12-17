@@ -11385,3 +11385,65 @@ echo '{"plan":"pro","windows":[{"label":"5h","used_percent":25}],"account":"priv
     assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
     mgr.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_still_lists_a_file_another_task_edited_in_an_earlier_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("Foo.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+
+    // Task A edits Foo.txt, its tool reporting the diff.
+    let a = mgr
+        .create(NewAgentTask {
+            prompt: text("edit Foo.txt"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let a = a.id;
+    wait_for(&mgr, &a, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(&a).unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-a", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"Foo.txt","oldText":"base\n","newText":"a edit\n"}]}),
+    );
+    repo.write("Foo.txt", "a edit\n");
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+    assert_eq!(changed(&mgr, &a).await, ["Foo.txt"]);
+
+    // Task B, run after A finished, edits the same file. Its tool reports the diff too, so
+    // B lists the edit even though A's earlier turn claimed the file first.
+    let b = mgr
+        .create(NewAgentTask {
+            prompt: text("edit Foo.txt again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let b = b.id;
+    wait_for(&mgr, &b, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(&b).unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-b", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"Foo.txt","oldText":"a edit\n","newText":"a edit\nb edit\n"}]}),
+    );
+    repo.write("Foo.txt", "a edit\nb edit\n");
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+    assert_eq!(changed(&mgr, &b).await, ["Foo.txt"]);
+
+    // B rolls its own edit back to what A left, without losing A's work.
+    mgr.rollback_changes(&b, Some(vec!["Foo.txt".into()]), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("Foo.txt"), "a edit\n");
+    assert!(changed(&mgr, &b).await.is_empty());
+    mgr.delete(&a, false, false).await.unwrap();
+    mgr.delete(&b, false, false).await.unwrap();
+}
