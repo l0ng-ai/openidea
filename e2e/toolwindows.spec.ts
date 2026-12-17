@@ -38,6 +38,27 @@ test("an explicitly renamed terminal tab keeps a default-looking name across loc
   await expect(page.getByRole("tablist", { name: "终端会话" }).getByRole("tab")).toHaveText(["本地", "Local (2)"]);
 });
 
+for (const theme of ["light", "dark"] as const) {
+  test(`narrow tool window header maximizes and restores in ${theme}`, async ({ workbench: page }) => {
+    await page.evaluate(async (theme) => {
+      const themePath = "/src/workbench/theme.ts";
+      const storePath = "/src/workbench/toolwindows/store.ts";
+      await (await import(themePath)).setTheme(theme);
+      const layout = await import(storePath);
+      layout.moveToolWindow("terminal", "right");
+      layout.setToolWindowSize("right", 300);
+      layout.showToolWindow("terminal", true);
+    }, theme);
+    const panel = page.getByRole("region", { name: "Terminal", exact: true });
+    const editor = page.locator("[data-editor-area]");
+    await panel.hover();
+    await panel.getByRole("button", { name: "Maximize", exact: true }).click();
+    await expect(editor).toBeHidden();
+    await panel.getByRole("button", { name: "Restore Size", exact: true }).click();
+    await expect(editor).toBeVisible();
+  });
+}
+
 for (const anchor of ["left", "right", "bottom"] as const) {
   test(`maximized ${anchor} Terminal fills the workbench and restores the layout`, async ({ workbench: page }) => {
     await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();

@@ -746,7 +746,7 @@ export function useToolWindowPageNav(nav: ToolWindowPageNav | null) {
 }
 
 /**
- * The Options (`⋮` Move To / Maximize / Hide) and Hide (`—`) buttons of a tool
+ * The Options, Maximize/Restore and Hide buttons of a tool
  * window that uses `useOwnToolWindowHeader` without a full `ToolWindowHeader`.
  */
 export function ToolWindowCornerActions({ className }: { className?: string }) {
@@ -772,19 +772,17 @@ function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; c
 
   const useHeaderMenu = typeof tw.headerMenu === "function" ? tw.headerMenu : staticHeaderMenu(tw.headerMenu);
   const own = useHeaderMenu(tw.id);
+  const maximize = {
+    label: maximized ? "Restore Size" : "Maximize",
+    icon: maximized ? "minimize" : "maximize",
+    run: () => toggleMaximizeToolWindow(tw.id),
+  } satisfies MenuItem;
+  const canMaximize = !asPage && !isDetachedMode(viewMode);
   const layout: MenuItem[] = [
     ...(own.length ? [{ kind: "separator" } as MenuItem] : []),
     viewModeMenu(tw.id, viewMode),
     moveToMenu(tw),
-    ...(!isDetachedMode(viewMode)
-      ? [
-          {
-            label: maximized ? "Restore Size" : "Maximize",
-            icon: maximized ? "minimize" : "maximize",
-            run: () => toggleMaximizeToolWindow(tw.id),
-          } satisfies MenuItem,
-        ]
-      : []),
+    ...(canMaximize ? [maximize] : []),
     { kind: "separator" },
     { label: "Hide", icon: "hide", shortcut: shortcutLabel("toolwindow.hideActive"), run: () => hideToolWindow(tw.id) },
   ];
@@ -808,6 +806,16 @@ function ToolWindowActionsBar({ tw, className }: { tw: ToolWindowContribution; c
             aria-haspopup="menu"
             aria-expanded={moreOpen}
             onClick={() => setMoreOpen((v) => !v)}
+          />
+        )}
+        {canMaximize && (
+          <IconButton
+            icon={maximize.icon}
+            title={maximize.label}
+            shortcut={shortcutLabel("toolwindow.maximize")}
+            size="small"
+            iconSize={16}
+            onClick={maximize.run}
           />
         )}
         {!asPage && (

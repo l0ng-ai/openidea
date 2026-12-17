@@ -426,6 +426,32 @@ describe("tool window split areas", () => {
     disposers.forEach((d) => d());
   });
 
+  it("maximizes and restores a docked tool window between Options and Hide", () => {
+    const dispose = registerToolWindow({
+      id: "test.inspector",
+      title: "Inspector",
+      icon: "folder",
+      anchor: "right",
+      requiresProject: false,
+      component: () => <div>inspector-content</div>,
+    });
+    loadToolWindowLayout("/inspector");
+    const { unmount } = render(<ToolWindowLayout editor={<div>editor-surface</div>} />);
+    try {
+      act(() => showToolWindow("test.inspector", true));
+      const toggle = screen.getByRole("button", { name: "Maximize" });
+      expect(toggle.previousElementSibling).toHaveAccessibleName("Options");
+      expect(toggle.nextElementSibling).toHaveAccessibleName("Hide");
+      fireEvent.click(toggle);
+      expect(screen.getByText("editor-surface").parentElement).toHaveAttribute("hidden");
+      fireEvent.click(screen.getByRole("button", { name: "Restore Size" }));
+      expect(screen.getByText("editor-surface").parentElement).not.toHaveAttribute("hidden");
+    } finally {
+      unmount();
+      dispose();
+    }
+  });
+
   it("unhides the editor and other tool windows if a maximized window unregisters", () => {
     useProject.setState({ project: { root: "/max", name: "max", trusted: true, isGit: false, settings: {} } });
     const disposeProject = registerToolWindow({
