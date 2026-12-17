@@ -52,6 +52,9 @@ pub fn nuget_errors(output: &str) -> Vec<String> {
     found
 }
 
+/// NuGet v3 service index pinned for `dotnet tool install`, matching the source the version picker queries.
+pub const NUGET_PUBLIC_SOURCE: &str = "https://api.nuget.org/v3/index.json";
+
 pub fn registration_url(package: &str) -> String {
     format!("https://api.nuget.org/v3/registration5-semver1/{}/index.json", package.to_ascii_lowercase())
 }

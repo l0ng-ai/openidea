@@ -1370,6 +1370,12 @@ impl Tools {
         let version = self.dotnet_tool_version(spec, options, langs, &dotnet, cancel, emit)?;
         let mut c = self.command(&dotnet);
         c.args(["tool", "install", package, "--tool-path"]).arg(&tool).args(["--verbosity", "normal"]);
+        // A machine's NuGet config can omit nuget.org (e.g. only an offline VS SDK folder), while
+        // the version picker already queries nuget.org; keep machine feeds when Settings › Tools ›
+        // Download Mirrors enables "configured registries only".
+        if !self.downloads.configured_registries_only {
+            c.args(["--source", dotnet::NUGET_PUBLIC_SOURCE]);
+        }
         match &version {
             Some(version) => {
                 c.args(["--version", version]);

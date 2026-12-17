@@ -1016,7 +1016,11 @@ fn dotnet_tool_falls_back_to_the_newest_version_the_sdk_runs() {
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("0.28.0"));
     let call = fs::read_to_string(&calls).unwrap();
-    assert!(call.trim_end().ends_with("--verbosity normal --version 0.28.0"), "{call}");
+    assert!(
+        call.trim_end()
+            .ends_with(&format!("--verbosity normal --source {} --version 0.28.0", dotnet::NUGET_PUBLIC_SOURCE)),
+        "{call}"
+    );
     let said = events.into_inner().into_iter().any(|e| {
         matches!(e, InstallEvent::Line { text } if text == "csharp-ls 0.29.0 needs the .NET 11 SDK, found 10.0.403; installing 0.28.0, the newest version that runs on it")
     });
@@ -1032,6 +1036,7 @@ fn dotnet_tool_installs_the_latest_on_a_new_enough_sdk() {
     env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let call = fs::read_to_string(&calls).unwrap();
     assert!(!call.contains("--version"), "{call}");
+    assert!(call.contains(&format!("--source {}", dotnet::NUGET_PUBLIC_SOURCE)), "{call}");
 }
 
 #[cfg(unix)]
@@ -1095,7 +1100,10 @@ fn prerelease_dotnet_tool_installs_with_prerelease_on_a_new_enough_sdk() {
     let info = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     let call = fs::read_to_string(&calls).unwrap();
-    assert!(call.trim_end().ends_with("--verbosity normal --prerelease"), "{call}");
+    assert!(
+        call.trim_end().ends_with(&format!("--verbosity normal --source {} --prerelease", dotnet::NUGET_PUBLIC_SOURCE)),
+        "{call}"
+    );
 }
 
 #[cfg(unix)]
@@ -1111,6 +1119,34 @@ fn dotnet_tool_on_an_older_sdk_names_the_sdk_and_an_alternative_that_runs_on_it(
         "Roslyn (C#) needs the .NET 10 SDK or newer; found 8.0.416. Install it from https://dotnet.microsoft.com/download, or install csharp-ls, which runs on it"
     );
     assert!(!calls.exists(), "dotnet tool install ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_tool_install_pins_the_public_nuget_source() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(&env, "10.0.403", FAKE_TOOL_INSTALL);
+    env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let call = fs::read_to_string(&calls).unwrap();
+    assert!(call.contains(&format!("--source {}", dotnet::NUGET_PUBLIC_SOURCE)), "{call}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_tool_install_respects_configured_registries_only() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(&env, "10.0.403", FAKE_TOOL_INSTALL);
+    let downloads = ToolDownloadSettings { configured_registries_only: true, ..Default::default() };
+    let mut dirs = vec![env.sys.clone()];
+    dirs.extend(bin_dirs_in(&env.root, Platform::current()));
+    let mut tools = Tools::with_paths(env.root.clone(), std::env::join_paths(dirs).unwrap(), Platform::current())
+        .with_downloads(downloads);
+    tools.version_timeout = Duration::from_secs(60);
+    tools.install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let call = fs::read_to_string(&calls).unwrap();
+    assert!(!call.contains("--source"), "{call}");
 }
 
 #[test]
