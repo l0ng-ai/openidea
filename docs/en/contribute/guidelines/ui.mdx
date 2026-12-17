@@ -32,7 +32,7 @@ Toolbar icon actions use `IconButton`: its full hit target uses `--bg-toolbar-ho
 
 ## Accessibility
 
-- Keep the desktop cursor contract: rows, buttons, disclosure triangles, gutter icons and other controls use the arrow (`cursor: default` where inheritance would say otherwise); reserve the hand (`cursor: pointer`) for links and link-styled navigation or action text.
+- Keep the desktop cursor contract: rows, buttons, disclosure triangles and other controls use the arrow (`cursor: default` where inheritance would say otherwise); reserve the hand (`cursor: pointer`) for links, link-styled navigation or action text, and clickable editor gutter icons (navigation, run and action line markers).
 - Use real `<button>` and `<input>` elements (or the primitives that render them), never clickable `<div>`s.
 - Every icon-only button has an `aria-label`. `aria-label` is one of the props the text catalog translates, so write it in English like any other label.
 - Everything a user can do is an [action](/en/contribute/architecture/frontend#actions) with a stable id, so it is reachable from the keyboard and Find Action, not only by mouse.

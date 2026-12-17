@@ -12,6 +12,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
 
 /* The globe before a Spring mapping's path. */

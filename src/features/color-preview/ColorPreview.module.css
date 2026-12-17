@@ -34,7 +34,7 @@
   background: none;
 }
 .editable {
-  cursor: default;
+  cursor: pointer;
 }
 .editable:hover {
   border-color: var(--fg-muted);
