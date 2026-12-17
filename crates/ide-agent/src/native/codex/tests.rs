@@ -437,8 +437,14 @@ fn other_items() {
     let spawn = json!({"id": "x", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed"});
     assert!(tool_call(&spawn, true, None, None).is_none());
 
-    let plan = plan(&json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "inProgress"}]}));
-    assert_eq!(plan["entries"][1], json!({"content": "b", "priority": "medium", "status": "in_progress"}));
+    let update = plan(&json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "inProgress"}]}));
+    assert_eq!(update["entries"][1], json!({"content": "b", "priority": "medium", "status": "in_progress"}));
+    assert!(update.get("explanation").is_none());
+    let explained =
+        plan(&json!({"explanation": " Ship the goal view ", "plan": [{"step": "a", "status": "completed"}]}));
+    assert_eq!(explained["explanation"], "Ship the goal view");
+    let blank = plan(&json!({"explanation": "  ", "plan": [{"step": "a", "status": "completed"}]}));
+    assert!(blank.get("explanation").is_none());
     let u = usage(
         &json!({"tokenUsage": {"last": {"totalTokens": 20}, "total": {"totalTokens": 99}, "modelContextWindow": 1000}}),
     );

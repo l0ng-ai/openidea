@@ -1281,6 +1281,13 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+.planGoal {
+  color: var(--fg);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .planItem {
   display: flex;
   align-items: flex-start;
@@ -1298,7 +1305,7 @@
   --icon-color: currentColor;
 }
 .planStepActive {
-  color: var(--accent);
+  color: var(--fg-secondary);
 }
 .planStepDone {
   color: var(--fg-muted);
@@ -2912,7 +2919,8 @@
   background: var(--bg-app);
   font-size: var(--fs-small);
 }
-.activityDrawer .planItem {
+.activityDrawer .planItem,
+.activityDrawer .planGoal {
   font-size: inherit;
 }
 .activityFileRow {

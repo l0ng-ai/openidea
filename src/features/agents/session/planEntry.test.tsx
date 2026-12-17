@@ -32,6 +32,8 @@ const sampleItems: AgentPlanItem[] = [
   { content: "Run tests", status: "pending" },
 ];
 
+const sampleGoal = "Ship the goal view";
+
 beforeEach(() => {
   useAgents.setState({ changes: new Map(), providers: [] });
   vi.restoreAllMocks();
@@ -49,6 +51,30 @@ describe("PlanEntry and PlanList", () => {
     fireEvent.click(summary);
     expect(screen.getByText("Inspect backend")).toBeInTheDocument();
     expect(screen.getByText("Run tests")).toBeInTheDocument();
+  });
+
+  it("shows the plan's goal in the summary and above the steps", () => {
+    const goal = "Ship the goal view";
+    render(<PlanEntry items={sampleItems} explanation={goal} />);
+
+    const summary = screen.getByText("Plan 1/3").closest("summary")!;
+    expect(summary).toHaveTextContent(goal);
+    expect(summary).not.toHaveTextContent("Update UI");
+
+    fireEvent.click(summary);
+    const heading = screen.getByText(goal, { selector: `.${styles.planGoal}` });
+    expect(heading).toHaveClass(styles.planGoal!);
+    expect(heading.parentElement?.firstElementChild).toBe(heading);
+    expect(heading.parentElement).toContainElement(screen.getByText("Inspect backend"));
+  });
+
+  it("renders the goal in the shared plan list, as the activity drawer does", () => {
+    const goal = "Ship the goal view";
+    render(<PlanList items={sampleItems} explanation={goal} />);
+
+    const heading = screen.getByText(goal, { selector: `.${styles.planGoal}` });
+    expect(heading).toBeInTheDocument();
+    expect(heading.nextElementSibling).toHaveTextContent("Inspect backend");
   });
 
   it("uses check, step-active and step-pending icons for step statuses", () => {
@@ -122,7 +148,7 @@ describe("PlanEntry and PlanList", () => {
         output: null,
         diffs: [],
       },
-      { type: "plan", items: sampleItems },
+      { type: "plan", items: sampleItems, explanation: sampleGoal },
       {
         type: "tool",
         id: "t2",
@@ -156,10 +182,11 @@ describe("PlanEntry and PlanList", () => {
 
     fireEvent.click(runSummary);
     const planSummary = screen.getByText("Plan 1/3").closest("summary")!;
-    expect(planSummary).toHaveTextContent("Update UI");
+    expect(planSummary).toHaveTextContent(sampleGoal);
 
     fireEvent.click(planSummary);
     const planDetails = planSummary.parentElement!;
+    expect(within(planDetails).getByText(sampleGoal, { selector: `.${styles.planGoal}` })).toBeInTheDocument();
     expect(within(planDetails).getByText("Inspect backend")).toBeInTheDocument();
     expect(within(planDetails).getByText("Run tests")).toBeInTheDocument();
   });
