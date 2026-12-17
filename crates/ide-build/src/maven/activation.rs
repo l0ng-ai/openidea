@@ -84,6 +84,10 @@ impl MavenConfig {
         std::fs::read_to_string(file).map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
+    pub(super) fn apply_properties(&self, props: &mut HashMap<String, String>) {
+        props.extend(self.properties.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+
     /// Since Maven 3.9 each line is one argument (`-P a` and `-P` followed by `a` both work);
     /// lines starting with `#` are comments.
     fn parse(text: &str) -> Self {
@@ -233,7 +237,7 @@ impl Env<'_> {
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), system_property(k)?)))
             .collect();
-        props.extend(self.config.properties.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
         props.insert("project.basedir".into(), basedir.clone());
