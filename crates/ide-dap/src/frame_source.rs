@@ -135,10 +135,7 @@ mod tests {
     fn breakpoint_hits_override_the_adapter_s_same_name_source() {
         let sources = Sources::default();
         let hit_path = PathBuf::from("/proj/app/src/main/java/com/example/DemoMain.java");
-        sources.hits.lock().insert(
-            1,
-            Hit { stop: 7, path: hit_path.clone(), declaring_type: None },
-        );
+        sources.hits.lock().insert(1, Hit { stop: 7, path: hit_path.clone(), declaring_type: None });
         let frame = |path: &str| StackFrame {
             id: 0,
             name: "com.example.DemoMain.main".into(),
@@ -153,11 +150,7 @@ mod tests {
             adapter_source: true,
             decompiled: false,
         };
-        let resolved = sources.hit(
-            1,
-            Some(7),
-            &frame("/proj/_docs/test/src/main/java/com/example/DemoMain.java"),
-        );
+        let resolved = sources.hit(1, Some(7), &frame("/proj/_docs/test/src/main/java/com/example/DemoMain.java"));
         assert_eq!(resolved.as_deref(), Some(hit_path.as_path()));
     }
 
