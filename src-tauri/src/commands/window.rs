@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State, WebviewWindow, Window};
+use tauri::{AppHandle, Emitter, State, WebviewWindow, Window};
 
 /// Opens `path` in a new window (`new_window`) or tells the caller to open it
 /// itself (`current`). A project already open in some window is focused instead.
@@ -803,16 +802,23 @@ pub fn app_update_window_ready(
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_update_status(state: State<'_, AppState>) -> IdeResult<UpdateStatus> {
+pub fn app_update_status(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> IdeResult<UpdateStatus> {
+    if let Some(snapshot) = state.updates.replay_install_snapshot() {
+        let _ = app.emit_to(window.label(), crate::updates::UPDATE_INSTALL_EVENT, &snapshot);
+    }
     Ok(state.updates.state.lock().policy.status.clone())
 }
 
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_update_announcement(state: State<'_, AppState>, version: String, automatic: bool) -> IdeResult<bool> {
-    let claimed = state.updates.state.lock().policy.announce(&version);
-    Ok(!automatic || claimed)
+pub fn app_update_announcement(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    version: String,
+    automatic: bool,
+) -> IdeResult<bool> {
+    Ok(state.updates.claim_announcement(window.label(), &version, automatic))
 }
 
 /// Progress of [`app_install_update`], streamed to the UI's background task.
@@ -827,7 +833,7 @@ pub enum UpdateProgress {
 
 /// Limits download events to one per whole percent (or per 256 KiB without a length).
 #[derive(Default)]
-struct ProgressThrottle {
+pub(crate) struct ProgressThrottle {
     last_step: Option<u64>,
 }
 
@@ -835,7 +841,7 @@ impl ProgressThrottle {
     const UNKNOWN_STEP: u64 = 256 * 1024;
 
     /// Converts the downloader's absolute byte count into a throttled event.
-    fn report(&mut self, downloaded: u64, total: Option<u64>) -> Option<UpdateProgress> {
+    pub(crate) fn report(&mut self, downloaded: u64, total: Option<u64>) -> Option<UpdateProgress> {
         let step = match total {
             Some(t) if t > 0 => downloaded.min(t) * 100 / t,
             _ => downloaded / Self::UNKNOWN_STEP,
@@ -848,86 +854,34 @@ impl ProgressThrottle {
     }
 }
 
-/// Set while an update is being downloaded or installed (by any window).
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-
-struct InstallingGuard;
-
-impl InstallingGuard {
-    fn acquire() -> Option<Self> {
-        (!INSTALLING.swap(true, Ordering::SeqCst)).then_some(Self)
-    }
-}
-
-impl Drop for InstallingGuard {
-    fn drop(&mut self) {
-        INSTALLING.store(false, Ordering::SeqCst);
-    }
-}
-
 /// Runs the platform installer on a verified package, dropping its download checkpoint
 /// first. On Windows the NSIS installer replaces this process and ends it, so the code
 /// after `install` — including a later `remove_file` — never runs there, and the package
 /// (about 64 MB) would stay in the update cache for good.
-fn install_verified(path: &Path, bytes: Vec<u8>, install: impl FnOnce(Vec<u8>) -> IdeResult<()>) -> IdeResult<()> {
+pub(crate) fn install_verified(
+    path: &Path,
+    bytes: Vec<u8>,
+    install: impl FnOnce(Vec<u8>) -> IdeResult<()>,
+) -> IdeResult<()> {
     let _ = std::fs::remove_file(path);
     install(bytes)
 }
 
-/// Downloads and installs the available update, streaming progress to `on_progress`.
-/// Cancellable through `request` until the download completes; the UI then restarts
-/// with `app_restart`. One install runs at a time.
+/// Downloads and installs the available update, streaming progress to `on_progress` and
+/// broadcasting app-wide status to every open window. Cancellable through `request` until
+/// the download completes; the UI (or backend if the initiating window closed) then restarts
+/// with `app_restart`. One install runs at a time; concurrent callers join it.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn app_install_update(
     app: AppHandle,
-    state: State<'_, AppState>,
+    window: WebviewWindow,
     source: UpdateSource,
     request: RequestId,
     on_progress: Channel<UpdateProgress>,
 ) -> IdeResult<()> {
-    let _guard =
-        InstallingGuard::acquire().ok_or_else(|| IdeError::unavailable("an update is already being installed"))?;
-    let token = state.host.begin_request(request);
-    let result = async {
-        let mut throttle = ProgressThrottle::default();
-        let progress = on_progress.clone();
-        let downloaded = tokio::select! {
-            result = crate::updates::download_update(&app, source, &token, move |done, total| {
-                if let Some(p) = throttle.report(done, total) {
-                    let _ = progress.send(p);
-                }
-            }) => result?,
-            _ = token.cancelled() => return Err(IdeError::cancelled()),
-        };
-        let crate::updates::DownloadedUpdate { update, bytes, path } = downloaded;
-        if token.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let _ = on_progress.send(UpdateProgress::Installing);
-        tauri::async_runtime::spawn_blocking(move || {
-            install_verified(&path, bytes, |bytes| {
-                #[cfg(windows)]
-                if update.target.ends_with("-portable") {
-                    let exe = tauri::utils::platform::current_exe()?;
-                    return ide_tools::portable_update::install(&exe, &bytes);
-                }
-                if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
-                    return crate::updates::install_rpm(&bytes);
-                }
-                update.install(bytes).map_err(|e| {
-                    tracing::error!(target = %update.target, error = %e, "update install failed");
-                    IdeError::internal(e.to_string())
-                })
-            })
-        })
-        .await
-        .map_err(|e| IdeError::internal(e.to_string()))?
-    }
-    .await;
-    state.host.end_request(request);
-    result
+    crate::updates::install_update(&app, window.label(), source, request, on_progress).await
 }
 
 /// Release notes of `version` from the update manifest (`latest.json`), read
@@ -1188,11 +1142,22 @@ mod tests {
     }
 
     #[test]
-    fn only_one_install_at_a_time() {
-        let first = InstallingGuard::acquire().expect("first install starts");
-        assert!(InstallingGuard::acquire().is_none());
-        drop(first);
-        assert!(InstallingGuard::acquire().is_some());
+    fn only_one_install_starts_while_second_window_joins() {
+        let mut coord = crate::updates::InstallCoordinator::default();
+        let first = coord.begin_or_join("main", Some("0.1.56".into()), UpdateSource::Cnb, RequestId(1));
+        let first_id = match first {
+            crate::updates::InstallHandle::Started { id, .. } => id,
+            _ => panic!("expected first install to start"),
+        };
+        assert!(matches!(
+            coord.begin_or_join("project-2", Some("0.1.56".into()), UpdateSource::Cnb, RequestId(2)),
+            crate::updates::InstallHandle::Joined { id, .. } if id == first_id
+        ));
+        let _ = coord.finish(first_id, Err(IdeError::cancelled()));
+        assert!(matches!(
+            coord.begin_or_join("project-2", Some("0.1.56".into()), UpdateSource::Cnb, RequestId(3)),
+            crate::updates::InstallHandle::Started { .. }
+        ));
     }
 }
 
