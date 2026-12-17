@@ -747,8 +747,11 @@ export function targetConfig(
     case "node":
       return named([...file.args, "-t", jsNamePattern(target)]);
     case "pytest":
-    case "python":
-      return named(withLast(file.args, (f) => `${f}::${target.path.join("::")}`));
+    case "python": {
+      const args = withLast(file.args, (f) => `${f}::${target.path.join("::")}`);
+      if (file.kind !== "pytest" || file.params?.target === undefined) return named(args);
+      return { ...named(args), params: { ...file.params, target: formatArgs([args.at(-1)!]) } };
+    }
     case "phpunit": {
       const filter = !target.pest
         ? phpunitFilter([target.path], target.kind === "test" ? "test" : "suite")

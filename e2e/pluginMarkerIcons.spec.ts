@@ -162,3 +162,75 @@ test("plugin gutter action button updates icon and tooltip after running its com
   await expect(button.locator("svg")).toHaveAttribute("data-icon", "gutter-implemented");
   await page.screenshot({ path: test.info().outputPath("gutter-action-after.png"), animations: "disabled" });
 });
+
+test("a plugin list picked from a gutter button drops down from that button, compact and untitled", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const bridgePath = "/src/features/plugins/bridge.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    const { handlePluginEvent } = await import(bridgePath);
+    const source = "/dev/acme-api/contract.rs";
+    const files = docBackend().files;
+    files.set(source, "fn first() {}\nfn service() {}\n");
+    const action = (icon: string, tooltip: string, command: string) => ({
+      line: 1,
+      icon,
+      tooltip,
+      command,
+      argument: null,
+    });
+    window.__ipc.handlers.plugin_language_visuals = () => ({
+      version: 1,
+      injections: [],
+      colors: [],
+      gutterActions: [
+        ["impl", action("implemented", "Go to implementation", "impl")],
+        ["logs", action("run", "Open logs", "logs")],
+      ],
+    });
+    window.__ipc.handlers.plugin_answer_prompt = () => true;
+    window.__ipc.handlers.lsp_execute_command = () =>
+      new Promise((resolve) => {
+        handlePluginEvent({
+          type: "promptRequested",
+          pluginId: "logs",
+          promptId: "p1",
+          prompt: {
+            kind: "quickPick",
+            title: "",
+            multiple: false,
+            anchor: { path: source, line: 1 },
+            items: ["CK", "CK FWS", "INVOKE", "INVOKE FWS"].map((label) => ({ key: label, label, description: null })),
+          },
+        });
+        window.__ipc.handlers.plugin_answer_prompt = () => {
+          resolve(null);
+          return true;
+        };
+      });
+    window.__ipc.handlers.fs_read_text = (args) => files.get(String(args.path)) ?? "";
+    window.__ipc.handlers.fs_probe = () => ({ size: 32, binary: false, tooLarge: false });
+    window.__ipc.handlers.window_is_fullscreen = () => false;
+    await editorService().openFile(source);
+  });
+  const logs = page.locator('.cm-plugin-gutter-action[aria-label="Open logs"]');
+  await expect(logs).toBeVisible();
+  await logs.click();
+  const list = page.getByTestId("list-popup");
+  await expect(list.getByRole("option")).toHaveText(["CK", "CK FWS", "INVOKE", "INVOKE FWS"]);
+  await expect(list.locator("[class*=listHeader]")).toHaveCount(0);
+  const button = (await logs.boundingBox())!;
+  const popup = (await list.boundingBox())!;
+  expect(Math.abs(popup.x - button.x)).toBeLessThanOrEqual(8);
+  expect(popup.y).toBeGreaterThanOrEqual(button.y + button.height - 2);
+  expect(popup.y).toBeLessThanOrEqual(button.y + button.height + 12);
+  expect(popup.width).toBeLessThan(320);
+  await page.screenshot({ path: test.info().outputPath("gutter-pick-at.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+});

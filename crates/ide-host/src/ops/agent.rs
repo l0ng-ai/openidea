@@ -361,6 +361,7 @@ fn spawn_login_pty(
         cols: if cols == 0 { 80 } else { cols },
         rows: if rows == 0 { 20 } else { rows },
         shell_integration: false,
+        use_project_sdks: false,
     };
     let exit_channel = on_event.clone();
     host.terminals.spawn_program(

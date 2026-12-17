@@ -49,6 +49,7 @@ mod spring_events;
 mod switch_source_header;
 mod tcp;
 mod text;
+mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
 mod tsserver_bridge;
@@ -213,6 +214,8 @@ struct DocState {
     symbols: Option<SymbolsRequest>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
+    /// The last semantic tokens a server sent with a `resultId`, to ask it for a delta next.
+    semantic_tokens: Option<SemanticTokensResult>,
 }
 
 /// Builds full-text `didChange` notifications for every server that has `d`
@@ -249,6 +252,19 @@ struct ClosingLabels {
     server: ide_core::ServerId,
     generation: u64,
     hints: Vec<InlayHint>,
+}
+
+struct SemanticTokensResult {
+    server: ide_core::ServerId,
+    generation: u64,
+    result_id: String,
+    /// The server's relative encoding, which its delta edits index into.
+    data: Arc<Vec<i64>>,
+}
+
+/// The `data` of a `SemanticTokens` answer.
+fn semantic_token_array(v: &Value) -> Option<Vec<i64>> {
+    Some(v.get("data")?.as_array()?.iter().map(|n| n.as_i64().unwrap_or(0)).collect())
 }
 
 type SymbolsAnswer = IdeResult<Option<Vec<OutlineItem>>>;
@@ -1763,6 +1779,7 @@ impl LspManager {
         self.reopen_notebooks(&server, &run);
         self.check_clang_tidy(&server).await;
         self.check_vue_navigation(&server).await;
+        self.check_ts_ancestor_modules(&server).await;
         server.refresh_busy_status(&self.sink);
         server.announce_ready(generation);
         self.spawn_supervisor(server, generation, peer, registration);
@@ -2017,6 +2034,7 @@ impl LspManager {
             flutter_outline: None,
             symbols: None,
             closing_labels: None,
+            semantic_tokens: None,
         };
         // A diff pane may have this file swapped while an editor tab opens it:
         // put the working copy back first, so both documents agree again, then
@@ -4983,11 +5001,7 @@ impl LspManager {
             .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some())
             .await;
         let Some(t) = targets.first() else { return Ok(None) };
-        let params = json!({ "textDocument": snap.ident() });
-        let r: Option<Value> =
-            self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
-        let Some(data) = r.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array) else { return Ok(None) };
-        let data: Vec<i64> = data.iter().map(|n| n.as_i64().unwrap_or(0)).collect();
+        let Some(data) = self.semantic_token_data(doc, &snap, t).await? else { return Ok(None) };
         let (enc, legend) = {
             let caps = t.caps();
             (caps.encoding, caps.semantic_legend.clone().unwrap_or_default())
@@ -4998,6 +5012,63 @@ impl LspManager {
             token_types: legend.0,
             token_modifiers: legend.1,
         }))
+    }
+
+    /// The server's raw token data for the document: a delta on its previous answer when it
+    /// supports them, else (or when the delta can't be used) everything.
+    async fn semantic_token_data(&self, doc: DocId, snap: &DocSnap, t: &Target) -> IdeResult<Option<Arc<Vec<i64>>>> {
+        let previous = t
+            .caps()
+            .semantic_tokens_delta()
+            .then(|| {
+                let docs = self.docs.lock();
+                let p = docs.get(&doc)?.semantic_tokens.as_ref()?;
+                (p.server == t.server.id && p.generation == t.run.generation)
+                    .then(|| (p.result_id.clone(), p.data.clone()))
+            })
+            .flatten();
+        let mut answer = None;
+        if let Some((result_id, base)) = previous {
+            let params = json!({ "textDocument": snap.ident(), "previousResultId": result_id });
+            match self
+                .call_retrying::<_, Option<Value>>(t, "textDocument/semanticTokens/full/delta", params, DEFAULT_TIMEOUT)
+                .await
+            {
+                Ok(Some(v)) => {
+                    let data = match v.get("edits").and_then(Value::as_array) {
+                        Some(edits) => convert::apply_semantic_token_edits(&base, edits),
+                        None => semantic_token_array(&v),
+                    };
+                    answer = data.map(|d| (v.get("resultId").and_then(Value::as_str).map(str::to_owned), d));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!("{}: semanticTokens/full/delta: {}", t.server.name, e.message),
+            }
+        }
+        if answer.is_none() {
+            let params = json!({ "textDocument": snap.ident() });
+            let r: Option<Value> =
+                self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
+            answer = r.and_then(|v| {
+                Some((v.get("resultId").and_then(Value::as_str).map(str::to_owned), semantic_token_array(&v)?))
+            });
+        }
+        let Some((result_id, data)) = answer else {
+            if let Some(d) = self.docs.lock().get_mut(&doc) {
+                d.semantic_tokens = None;
+            }
+            return Ok(None);
+        };
+        let data = Arc::new(data);
+        if let Some(d) = self.docs.lock().get_mut(&doc) {
+            d.semantic_tokens = result_id.map(|result_id| SemanticTokensResult {
+                server: t.server.id,
+                generation: t.run.generation,
+                result_id,
+                data: data.clone(),
+            });
+        }
+        Ok(Some(data))
     }
 
     pub async fn code_lens(&self, doc: DocId) -> IdeResult<Vec<CodeLens>> {

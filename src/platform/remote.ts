@@ -20,6 +20,7 @@ import {
   type RemoteSession,
   type RemoteStage,
   type RemoteTarget,
+  type RemoteUpgradeResult,
 } from "./ipc";
 import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
@@ -126,6 +127,9 @@ async function clientSettings<T extends Settings>(settings: T): Promise<T> {
   return overlayClientSettings(settings, await invokeLocal<Settings>("settings_get_global"));
 }
 
+/** Commands that answer with the project and its effective settings. */
+const PROJECT_INFO_COMMANDS = new Set(["project_current", "project_rename", "workspace_update"]);
+
 const route: InvokeRoute = (cmd, args, options) => {
   if (cmd === "open_project" || cmd === "light_edit_open") {
     return invokeLocal(cmd, args, options).then((result) => {
@@ -149,7 +153,7 @@ const route: InvokeRoute = (cmd, args, options) => {
   if (destination === "local") return null;
   return remoteInvoke(cmd, args, options).then(async (result) => {
     if (cmd === "settings_get" || cmd === "settings_get_global") return clientSettings(result as Settings);
-    if (cmd === "project_current" && result) {
+    if (PROJECT_INFO_COMMANDS.has(cmd) && result) {
       const project = result as { settings: Settings };
       return { ...project, settings: await clientSettings(project.settings) };
     }
@@ -273,6 +277,7 @@ async function attachRemote(
       os: r.os,
       commands: r.commands,
       idlePolicy: r.idlePolicy,
+      serverMismatch: r.serverMismatch,
     });
     if (takeLegacyRemoteTrust(r.target, path, r.host)) {
       const status = await call(commands.projectTrustStatus(r.root));
@@ -448,6 +453,29 @@ export async function switchRemoteTransport(nextTarget: RemoteTarget): Promise<v
     } finally {
       transportSwitchSource = null;
     }
+  } finally {
+    useRemote.setState({ reconnecting: false });
+  }
+}
+
+/**
+ * Updates `openidea-server` on the active P2P remote host (via host-side signed release fetch,
+ * direct P2P binary upload, or linked SSH fallback) and reconnects this window over P2P.
+ */
+export async function upgradeRemoteServer(
+  onProgress?: (progress: RemoteProgress) => void,
+): Promise<RemoteUpgradeResult | null> {
+  const session = useRemote.getState().session;
+  if (!session || session.target.kind !== "iroh") return null;
+  useRemote.setState({ reconnecting: true });
+  try {
+    const channel = new Channel<RemoteProgress>();
+    if (onProgress) channel.onmessage = onProgress;
+    const upgraded = await call(commands.remoteUpgradeServer(channel));
+    const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
+    useProject.setState({ project: null });
+    await attachRemote(r, session.root);
+    return upgraded;
   } finally {
     useRemote.setState({ reconnecting: false });
   }

@@ -2806,8 +2806,8 @@ Each mount gets its own resource, even in two windows on the same project.
 Return `none` from `open` to use the ordinary view provider for that mount.
 
 Return groups before their children. Keep grouping and expansion on the
-resource. The host renders the tree, handles selection and requests a preview
-only for the selected file while the preview is visible. Echo both target
+resource. The host renders the tree, handles selection and calls `read-preview`
+only for the selected file while the inline preview is visible. Echo both target
 keys. The row key tracks selection. The comparison key identifies the exact
 pair of immutable snapshots, so keep it stable across regrouping and change
 it when either side changes.
@@ -2824,6 +2824,19 @@ literal sides. A missing side represents an addition or deletion. The IDE
 opens the read-only Diff in the originating window. For Locate, reveal the
 exact comparison and its ancestors or return `not-found`. The host drops
 the resource on unmount or project close.
+
+By default, **Preview Diff** starts on and selecting a file previews it
+inside the tool window. Set `reviewInEditor = true` alongside `review = true`
+to start with **Preview Diff** off and preview selections in a reusable,
+read-only Diff tab in the same window, even when ordinary preview tabs are
+disabled. Turn **Preview Diff** on to return to inline previews.
+
+In editor preview mode, a single click or keyboard navigation can send
+`activate` after `select` so the plugin can open the Diff. Opening a context
+menu does not activate the file. If the same comparison is already open for
+this review, the host reuses it without another `activate`. Double-click or
+Enter keeps the tab open. Keep `activate` safe to repeat while browsing.
+For example, use a separate action to mark a file as reviewed.
 
 Toolbar labels and status text use the plugin's translation catalog. File
 names and comparison keys stay unchanged. The focused review exposes Preview

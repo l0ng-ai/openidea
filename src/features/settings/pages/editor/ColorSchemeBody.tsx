@@ -234,6 +234,24 @@ function revealPreviewAttr(attrId: string, ids: Set<string>, reveal: (id: string
 
 type Seg = [string, string?];
 
+/**
+ * Text of one preview segment. Samples sometimes keep spaces inside a coloured segment
+ * ("import ", '    """', blame suffixes); the inner span lets the hover outline hug the
+ * token itself rather than the whitespace around it.
+ */
+function SegmentText({ text }: { text: string }) {
+  const core = text.trim();
+  if (!core) return <>{text}</>;
+  const start = text.indexOf(core);
+  return (
+    <>
+      {text.slice(0, start)}
+      <span className={styles.tokenCore}>{core}</span>
+      {text.slice(start + core.length)}
+    </>
+  );
+}
+
 interface CodeSample {
   code: Seg[][];
   /** Line shown with the caret-row background. */
@@ -495,17 +513,29 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["     ", "pyDocstring"],
         ["Color#1 ", "semantic1"],
-        ["SC1.1 SC1.2 SC1.3 SC1.4 ", "semantic1"],
+        ["SC1.1 ", "semantic1"],
+        ["SC1.2 ", "semantic1"],
+        ["SC1.3 ", "semantic1"],
+        ["SC1.4 ", "semantic1"],
         ["Color#2 ", "semantic2"],
-        ["SC2.1 SC2.2 SC2.3 SC2.4 ", "semantic2"],
+        ["SC2.1 ", "semantic2"],
+        ["SC2.2 ", "semantic2"],
+        ["SC2.3 ", "semantic2"],
+        ["SC2.4 ", "semantic2"],
         ["Color#3", "semantic3"],
       ],
       [
         ["     ", "pyDocstring"],
         ["Color#3 ", "semantic3"],
-        ["SC3.1 SC3.2 SC3.3 SC3.4 ", "semantic3"],
+        ["SC3.1 ", "semantic3"],
+        ["SC3.2 ", "semantic3"],
+        ["SC3.3 ", "semantic3"],
+        ["SC3.4 ", "semantic3"],
         ["Color#4 ", "semantic4"],
-        ["SC4.1 SC4.2 SC4.3 SC4.4 ", "semantic4"],
+        ["SC4.1 ", "semantic4"],
+        ["SC4.2 ", "semantic4"],
+        ["SC4.3 ", "semantic4"],
+        ["SC4.4 ", "semantic4"],
         ["Color#5", "semantic5"],
       ],
       [['    """', "pyDocstring"]],
@@ -764,7 +794,8 @@ const SAMPLES: Record<string, CodeSample> = {
       [["// Java", "java.lineComment"]],
       [["@Override", "java.metadata"]],
       [
-        ["public class ", "java.keyword"],
+        ["public ", "java.keyword"],
+        ["class ", "java.keyword"],
         ["Greeter", "java.className"],
         ["<", "java.operator"],
         ["T", "java.typeParameter"],
@@ -782,13 +813,16 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "java.operator"],
       ],
       [
-        ["    private static ", "java.keyword"],
+        ["    private ", "java.keyword"],
+        ["static ", "java.keyword"],
         ["int", "java.keyword"],
         [" count", "java.staticField"],
         [";", "java.operator"],
       ],
       [
-        ["    private static final ", "java.keyword"],
+        ["    private ", "java.keyword"],
+        ["static ", "java.keyword"],
+        ["final ", "java.keyword"],
         ["int", "java.keyword"],
         [" MAX", "java.staticFinalField"],
         [" = ", "java.operator"],
@@ -796,7 +830,8 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "java.operator"],
       ],
       [
-        ["    private final ", "java.keyword"],
+        ["    private ", "java.keyword"],
+        ["final ", "java.keyword"],
         ["String", "java.className"],
         [" name", "java.instanceFinalField"],
         [" = ", "java.operator"],
@@ -972,9 +1007,11 @@ const SAMPLES: Record<string, CodeSample> = {
     code: [
       [["// TypeScript", "javascript.lineComment"]],
       [
-        ["export const ", "javascript.keyword"],
+        ["export ", "javascript.keyword"],
+        ["const ", "javascript.keyword"],
         ["KINDS", "javascript.exportedVariable"],
-        [" = [", "javascript.operator"],
+        [" = ", "javascript.operator"],
+        ["[", "javascript.operator"],
         ['"single', "javascript.string"],
         ["\\n", "javascript.escape"],
         ['"', "javascript.string"],
@@ -985,7 +1022,9 @@ const SAMPLES: Record<string, CodeSample> = {
         ["Pair", "javascript.typeAlias"],
         ["<", "javascript.operator"],
         ["T", "javascript.typeParameter"],
-        ["> = [", "javascript.operator"],
+        ["> ", "javascript.operator"],
+        ["= ", "javascript.operator"],
+        ["[", "javascript.operator"],
         ["T", "javascript.typeParameter"],
         [", ", "javascript.operator"],
         ["T", "javascript.typeParameter"],
@@ -1000,7 +1039,8 @@ const SAMPLES: Record<string, CodeSample> = {
         [" })", "javascript.operator"],
       ],
       [
-        ["export class ", "javascript.keyword"],
+        ["export ", "javascript.keyword"],
+        ["class ", "javascript.keyword"],
         ["Quiz", "javascript.className"],
         [" implements ", "javascript.keyword"],
         ["Named", "javascript.interface"],
@@ -1018,10 +1058,13 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["  static ", "javascript.keyword"],
         ["empty", "javascript.staticMethod"],
-        ["() { ", "javascript.operator"],
-        ["return new ", "javascript.keyword"],
+        ["() ", "javascript.operator"],
+        ["{ ", "javascript.operator"],
+        ["return ", "javascript.keyword"],
+        ["new ", "javascript.keyword"],
         ["Quiz", "javascript.className"],
-        ["(); }", "javascript.operator"],
+        ["(); ", "javascript.operator"],
+        ["}", "javascript.operator"],
       ],
       [
         ["  ", "text"],
@@ -1030,7 +1073,8 @@ const SAMPLES: Record<string, CodeSample> = {
         ["n", "javascript.parameter"],
         [": ", "javascript.operator"],
         ["number", "javascript.keyword"],
-        [") {", "javascript.operator"],
+        [") ", "javascript.operator"],
+        ["{", "javascript.operator"],
       ],
       [
         ["    const ", "javascript.keyword"],
@@ -1175,13 +1219,15 @@ const SAMPLES: Record<string, CodeSample> = {
         ["times", "rust.parameter"],
         [": ", "rust.operator"],
         ["u32", "rust.predefinedType"],
-        [") {", "rust.operator"],
+        [") ", "rust.operator"],
+        ["{", "rust.operator"],
       ],
       [
         ["        ", "text"],
         ["println!", "rust.macro"],
         ["(", "rust.operator"],
-        ['"Hi {}', "rust.string"],
+        ['"Hi ', "rust.string"],
+        ["{}", "rust.formatSpecifier"],
         ["\\n", "rust.escape"],
         ['"', "rust.string"],
         [", ", "rust.operator"],
@@ -1221,11 +1267,13 @@ const SAMPLES: Record<string, CodeSample> = {
         ["]", "csharp.operator"],
       ],
       [
-        ["public class ", "csharp.keyword"],
+        ["public ", "csharp.keyword"],
+        ["class ", "csharp.keyword"],
         ["Greeter", "csharp.className"],
         ["<", "csharp.operator"],
         ["T", "csharp.typeParameter"],
-        ["> : ", "csharp.operator"],
+        ["> ", "csharp.operator"],
+        [": ", "csharp.operator"],
         ["IGreeter", "csharp.interface"],
       ],
       [["{", "csharp.operator"]],
@@ -1242,7 +1290,8 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "csharp.operator"],
       ],
       [
-        ["    private const ", "csharp.keyword"],
+        ["    private ", "csharp.keyword"],
+        ["const ", "csharp.keyword"],
         ["int", "csharp.predefinedKeyword"],
         [" ", "csharp.operator"],
         ["MaxRetries", "csharp.constant"],
@@ -1257,7 +1306,8 @@ const SAMPLES: Record<string, CodeSample> = {
         ["Name", "csharp.field"],
         [" { ", "csharp.operator"],
         ["get", "csharp.keyword"],
-        ["; }", "csharp.operator"],
+        ["; ", "csharp.operator"],
+        ["}", "csharp.operator"],
       ],
       [
         ["    public ", "csharp.keyword"],
@@ -1311,7 +1361,8 @@ const SAMPLES: Record<string, CodeSample> = {
         ["std", "cpp.packageReference"],
         ["::", "cpp.operator"],
         ["cout", "cpp.predefined"],
-        [" << msg", "cpp.operator"],
+        [" << ", "cpp.operator"],
+        ["msg", "cpp.operator"],
       ],
       [],
       [
@@ -1410,19 +1461,22 @@ const SAMPLES: Record<string, CodeSample> = {
         ["]", "php.attributeBracket"],
       ],
       [
-        ["final class ", "php.keyword"],
+        ["final ", "php.keyword"],
+        ["class ", "php.keyword"],
         ["Order", "php.className"],
         [" {", "php.brackets"],
       ],
       [
-        ["    public const ", "php.keyword"],
+        ["    public ", "php.keyword"],
+        ["const ", "php.keyword"],
         ["STATUS", "php.classConstant"],
         [" = ", "php.operator"],
         ["'new'", "php.string"],
         [";", "php.separator"],
       ],
       [
-        ["    private static ", "php.keyword"],
+        ["    private ", "php.keyword"],
+        ["static ", "php.keyword"],
         ["int", "php.predefinedType"],
         [" $max", "php.staticField"],
         [" = ", "php.operator"],
@@ -1438,20 +1492,26 @@ const SAMPLES: Record<string, CodeSample> = {
         [" */", "php.docComment"],
       ],
       [
-        ["    public function ", "php.keyword"],
+        ["    public ", "php.keyword"],
+        ["function ", "php.keyword"],
         ["__construct", "php.functionDeclaration"],
         ["(", "php.brackets"],
       ],
       [
-        ["        public readonly ", "php.keyword"],
+        ["        public ", "php.keyword"],
+        ["readonly ", "php.keyword"],
         ["string", "php.predefinedType"],
         [" $name", "php.promotedProperty"],
         [",", "php.separator"],
       ],
-      [["    ) {}", "php.brackets"]],
+      [
+        ["    ) ", "php.brackets"],
+        ["{}", "php.brackets"],
+      ],
       [],
       [
-        ["    public function ", "php.keyword"],
+        ["    public ", "php.keyword"],
+        ["function ", "php.keyword"],
         ["greet", "php.functionDeclaration"],
         ["(", "php.brackets"],
         ["string", "php.predefinedType"],
@@ -1478,7 +1538,8 @@ const SAMPLES: Record<string, CodeSample> = {
         ["$text", "php.identifier"],
         [", ", "php.separator"],
         ["0", "php.number"],
-        [", (", "php.brackets"],
+        [", ", "php.brackets"],
+        ["(", "php.brackets"],
         ["int", "php.cast"],
         [") ", "php.brackets"],
         ["self", "php.keyword"],
@@ -1756,7 +1817,7 @@ function GitPreview({
   const click = (attrId: string) => revealPreviewAttr(attrId, ids, reveal);
   const blameSeg = (text: string, attrId: string, key: string) => (
     <span key={key} style={tokenStyle(A(attrId))} className={styles.clickable} onClick={() => click(attrId)}>
-      {text}
+      <SegmentText text={text} />
     </span>
   );
   return (
@@ -1780,7 +1841,7 @@ function GitPreview({
                     className={attrId ? styles.clickable : undefined}
                     onClick={attrId ? () => click(attrId) : undefined}
                   >
-                    {text}
+                    {attrId ? <SegmentText text={text} /> : text}
                   </span>
                 ))}
                 {line.blame && (
@@ -1815,7 +1876,7 @@ function GitPreview({
                     style={tokenStyle(A(root.branchAttr))}
                     onClick={() => click(root.branchAttr)}
                   >
-                    {root.branch}
+                    <SegmentText text={root.branch} />
                   </span>
                 </span>
               </span>
@@ -2275,7 +2336,7 @@ export function ColorSchemePage({
                                 : undefined
                             }
                           >
-                            {text}
+                            {attr ? <SegmentText text={text} /> : text}
                           </span>
                         );
                       })}

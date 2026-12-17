@@ -261,6 +261,17 @@ function platformPreset(preset: string): Keymap {
   return { ...own, [id]: own[id].filter((binding) => binding !== "Button2") };
 }
 
+/**
+ * Whether `stroke` opens Find on a surface that has Find but no Replace (read-only previews, data
+ * views). Keymaps that fold Find into one Find/Replace dialog bind only `find.replaceInFile`
+ * (Eclipse: Ctrl+F) and leave `find.inFile` unbound; those strokes open Find too.
+ */
+export function isFindStroke(stroke: string): boolean {
+  const matches = (id: string) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke);
+  if (matches("find.inFile")) return true;
+  return bindingsFor("find.inFile").length === 0 && matches("find.replaceInFile");
+}
+
 export function bindingsFor(actionId: string): string[] {
   const { preset, overrides, extensions } = useKeymap.getState();
   return (

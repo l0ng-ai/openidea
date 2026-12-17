@@ -111,7 +111,7 @@ async function resetProjectIcon(root: string) {
 
 /**
  * IDEA's project widget and Welcome screen: Change Project Color…, and for a local project
- * Change Project Icon… (with Reset Project Icon once it has one). Also an open project's menu.
+ * Change Project Icon… (with Reset Project Icon once it has one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [
@@ -122,6 +122,31 @@ export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "nam
   if (hasCustomProjectIcon(project.path))
     items.push({ id: "resetIcon", label: "Reset Project Icon", run: () => void resetProjectIcon(project.path) });
   return items;
+}
+
+/** Show in Finder/Explorer (a local project only) and Copy Path. */
+function projectFileMenu(project: Pick<RecentProject, "path">): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (!parseRemoteLocation(project.path)) {
+    items.push({
+      id: "reveal",
+      label: showInFileManagerLabel(),
+      icon: "external-link",
+      run: () => void revealInFileManager(project.path, null).catch(() => undefined),
+    });
+  }
+  items.push({
+    id: "copy",
+    label: "Copy Path",
+    icon: "copy",
+    run: () => void writeClipboardText(project.path).catch(() => undefined),
+  });
+  return items;
+}
+
+/** An open project's menu: its folder actions, colour and icon. */
+export function openProjectMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
+  return [...projectFileMenu(project), { kind: "separator" }, ...projectAppearanceMenu(project)];
 }
 
 /** The tooltip of a recent project whose folder is gone. */
@@ -213,7 +238,7 @@ export function groupMenu(group: RecentProjectGroup): MenuItem[] {
 export function recentMenu(project: RecentProject, onOpened?: () => void, onRemove?: () => void): MenuItem[] {
   // A remote project has no local folder.
   const remote = parseRemoteLocation(project.path);
-  const items: MenuItem[] = [
+  return [
     {
       id: "open",
       label: "Open",
@@ -231,18 +256,7 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
               .catch(() => undefined),
         }
       : { kind: "action", action: "file.openInNewWindow", arg: project.path, label: "Open in New Window" },
-    {
-      id: "reveal",
-      label: showInFileManagerLabel(),
-      icon: "external-link",
-      run: () => void revealInFileManager(project.path, null).catch(() => undefined),
-    },
-    {
-      id: "copy",
-      label: "Copy Path",
-      icon: "copy",
-      run: () => void writeClipboardText(project.path).catch(() => undefined),
-    },
+    ...projectFileMenu(project),
     { kind: "separator" },
     ...projectAppearanceMenu(project),
     { kind: "separator" },
@@ -256,7 +270,6 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
       run: () => void askRemoveRecent(project, onRemove),
     },
   ];
-  return remote ? items.filter((i) => !("id" in i && i.id === "reveal")) : items;
 }
 
 function relativeTime(ms: number | null): string | null {

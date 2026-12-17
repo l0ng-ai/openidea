@@ -28,6 +28,7 @@ import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
+import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
@@ -886,6 +887,12 @@ export const TOOLS_PAGES: PageSpec[] = [
         options: [
           { kind: "custom", label: "Start directory", component: StartDirectoryRow },
           { kind: "custom", label: "Environment variables", keywords: ["env"], component: EnvRow },
+          {
+            kind: "toggle",
+            key: "terminal.useProjectSdks",
+            label: "Use project SDKs in new terminals",
+            hint: "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.",
+          },
         ],
       },
       {
@@ -1010,6 +1017,11 @@ export const TOOLS_PAGES: PageSpec[] = [
       "resume",
       "interrupted",
       "recovery",
+      "idle",
+      "timeout",
+      "release",
+      "cache",
+      "prompt cache",
       "network",
       "offline",
       "width",
@@ -1038,6 +1050,15 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "When reopening a project with interrupted tasks",
             options: RESUME_INTERRUPTED_OPTIONS,
             hint: "Tasks waiting for tool permission or sharing a local checkout always ask before resuming.",
+          },
+          {
+            kind: "number",
+            key: "agents.idleReleaseMinutes",
+            label: "Stop idle resumable agents after",
+            ...AGENT_IDLE_RELEASE_LIMITS,
+            integer: true,
+            unit: "min",
+            hint: "Resumable agents restart automatically on your next message. 0 keeps them running until archived, the window closes, or OpenIDEA quits.",
           },
           {
             kind: "toggle",

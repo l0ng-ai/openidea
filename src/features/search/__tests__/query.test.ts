@@ -17,6 +17,18 @@ describe("parseLocationQuery", () => {
     expect(parseLocationQuery("lib.rs(3,7)")).toEqual({ text: "lib.rs", line: 2, col: 6 });
   });
 
+  it("accepts a location after the closing quote of a path", () => {
+    expect(parseLocationQuery('"README.md":2:3')).toEqual({ text: "README.md", line: 1, col: 2 });
+    expect(parseLocationQuery("'src/My File.ts'(12,5)")).toEqual({ text: "src/My File.ts", line: 11, col: 4 });
+    expect(parseLocationQuery('"file:///C:/repo/My%20File.ts":7', "C:/repo")).toEqual({
+      text: "My File.ts",
+      line: 6,
+      col: null,
+    });
+    expect(parseLocationQuery('"a.ts:3:4"')).toEqual({ text: "a.ts", line: 2, col: 3 });
+    expect(parseLocationQuery('"a.ts:3').text).toBe('"a.ts');
+  });
+
   it("ignores :0 and non-numeric suffixes", () => {
     expect(parseLocationQuery("File.kt:0").line).toBeNull();
     expect(parseLocationQuery("a:b").text).toBe("a:b");

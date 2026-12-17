@@ -7,6 +7,7 @@ use ide_core::{IdeError, IdeResult};
 use serde::Deserialize;
 
 pub const SDK_DOWNLOAD_URL: &str = "https://dotnet.microsoft.com/download";
+pub const NUGET_ORG_SOURCE: &str = "https://api.nuget.org/v3/index.json";
 
 /// Catalog entries read before giving up on finding an older compatible version.
 const MAX_VERSIONS_CHECKED: usize = 20;

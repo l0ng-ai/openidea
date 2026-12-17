@@ -46,6 +46,8 @@ mod swiftlint;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
+#[cfg(unix)]
+pub mod upgrade;
 mod views;
 pub mod web_server;
 mod xcode_env;
@@ -1081,6 +1083,14 @@ impl Host {
     pub fn apply_git_executable(&self) {
         let exe = self.global_settings.read_effective(|s| s.vcs.git.executable.trim().to_owned());
         ide_vcs::set_default_git_executable((!exe.is_empty()).then(|| Path::new(&exe)));
+    }
+
+    /// Re-applies `agents.idleReleaseMinutes` to every open project and headless automation agent manager.
+    pub fn notify_agent_idle_release_changed(&self) {
+        for project in self.projects() {
+            project.agents.notify_idle_release_changed();
+        }
+        self.automations.notify_idle_release_changed();
     }
 
     /// Settings › Version Control › Git › Enable Git integration, as it applies to `window`

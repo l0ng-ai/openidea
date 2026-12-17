@@ -948,4 +948,27 @@ describe("language server capability warning", () => {
       off();
     }
   });
+
+  it("deduplicates warnings without installTool by message", async () => {
+    const off = installServerWarningPrompts();
+    const first = {
+      type: "languageServerWarning" as const,
+      name: "vtsls",
+      message:
+        "Found node_modules in an ancestor directory outside this project (/Users/demo/node_modules). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.",
+      installTool: "",
+    };
+    const second = { ...first, message: first.message.replace("/Users/demo", "/opt/demo") };
+    try {
+      emitLocalIdeEvent(first);
+      emitLocalIdeEvent(first);
+      emitLocalIdeEvent(second);
+      await waitFor(() => expect(notes).toHaveLength(2));
+      expect(notes[0]!.body).toContain("/Users/demo/node_modules");
+      expect(notes[1]!.body).toContain("/opt/demo/node_modules");
+      expect(notes[0]!.actions!.map((a) => a.label)).toEqual(["Language Servers…"]);
+    } finally {
+      off();
+    }
+  });
 });
