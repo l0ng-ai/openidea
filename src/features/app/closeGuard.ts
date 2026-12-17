@@ -92,7 +92,8 @@ export function hasUnsavedChanges(): boolean {
   if (dirtyDocumentIds().size > 0) return true;
   if ((maybeEditorService()?.dirtyCustomDocumentCount?.() ?? 0) > 0) return true;
   if (hasReviewDrafts()) return true;
-  return getContext().unsavedAutomationPrompt === true;
+  const ctx = getContext();
+  return ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true;
 }
 
 export function confirmExitEnabled(settings: Settings | null | undefined): boolean {
