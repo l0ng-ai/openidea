@@ -1,5 +1,6 @@
 {
   "1 memory read": "1 memory read",
+  "1 project": "1 project",
   "API key limit": "API key limit",
   "Additional command line parameters": "Additional command line parameters",
   "Cannot copy the session ID": "Cannot copy the session ID",
@@ -5665,6 +5666,7 @@
   "Show Aggregate View": "Show Aggregate View",
   "Show All Automated Runs": "Show All Automated Runs",
   "Show All Endpoints of Module": "Show All Endpoints of Module",
+  "Show All Files": "Show All Files",
   "Show All Files in One Diff View": "Show All Files in One Diff View",
   "Show Branch Diff": "Show Branch Diff",
   "Show CPU Profile": "Show CPU Profile",
@@ -7317,6 +7319,7 @@
   "{count} MCP": "{count} MCP",
   "{count} MCP servers": "{count} MCP servers",
   "{count} MCP tools": "{count} MCP tools",
+  "{count} projects": "{count} projects",
   "{count} Pull Requests": "{count} Pull Requests",
   "{count} Resources": "{count} Resources",
   "{count} TODO item found in the changed lines": "{count} TODO item found in the changed lines",

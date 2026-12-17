@@ -58,6 +58,7 @@ import {
   expandAll,
   expandSelected,
   hasVisibleSelection,
+  modeAvailable,
   modeShows,
   reloadAll,
   revealPath,
@@ -143,8 +144,8 @@ export function selectInProjectView(path?: string | null, focus = true, expand =
  * menu groups), the navigation bar, Finder / Explorer and the terminal.
  */
 export function selectInTargets(path: string): MenuItem[] {
-  const { unity } = useProjectTree.getState();
-  const views: MenuItem[] = VIEW_MODES.filter(([mode]) => mode !== "unity" || unity).map(([mode, label]) => ({
+  const state = useProjectTree.getState();
+  const views: MenuItem[] = VIEW_MODES.filter(([mode]) => modeAvailable(state, mode)).map(([mode, label]) => ({
     label,
     disabled: !modeShows(path, mode),
     run: () => {
@@ -247,6 +248,8 @@ export function registerProjectActions(): () => void {
     title: tx`Project View: ${txPart(label)}`,
     category: "View",
     ...(key === "showUnityMetaWarnings" ? { when: "unity.project", visibleWhen: "unity.project" } : {}),
+    // Only the Solution pane has files its projects leave out.
+    ...(key === "showAllFiles" ? { enabled: () => useProjectTree.getState().mode === "solution" } : {}),
     // IDEA's former name of Always Select Opened File.
     keywords: ["project", "tree", "toggle", ...(key === "autoscrollFromSource" ? ["autoscroll from source"] : [])],
     toggled: () => isToggled(key),
