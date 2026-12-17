@@ -746,11 +746,13 @@ describe("commit details", () => {
 
   it("names the commit's repository in the message only when the log spans repositories", async () => {
     useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"] });
-    const view = render(<CommitMessage commit={{ ...c("tip"), repo: "/p/api" }} />);
+    const inApi = { ...c("tip"), repo: "/p/api" };
+    const view = render(<CommitMessage commit={inApi} />);
     expect(await screen.findByText("Repository: api")).toBeInTheDocument();
     view.unmount();
     useVcs.setState({ root: "/repo", roots: ["/repo"] });
-    render(<CommitMessage commit={{ ...c("tip"), repo: "/repo" }} />);
+    const onlyRepo = { ...c("tip"), repo: "/repo" };
+    render(<CommitMessage commit={onlyRepo} />);
     expect(screen.queryByText(/Repository:/)).toBeNull();
   });
 
