@@ -247,6 +247,33 @@ describe("SQL in C# strings", () => {
     expect(classOf(v, "Clean")).not.toBe("cm-sql-column");
   });
 
+  it("colours a marked fragment's first name as a column, like the names after it", async () => {
+    const csharp = await loadSupport(findLanguageDescription("C#", "")!);
+    const doc = `class A
+{
+    // language=sql
+    const string Filter = "email IS NOT NULL AND name <> ''";
+    // lang=sql
+    const string Columns = "id, user_id";
+}
+`;
+    const v = open(doc, [csharp!, syntaxHighlighting(classHighlighter)]);
+    for (const column of ["email", "name", "id", "user_id"]) expect(classOf(v, column)).toBe("cm-sql-column");
+  });
+
+  it("leaves a statement's first word alone where a name or a value follows it", async () => {
+    useDatabase.setState({ sources: [] });
+    const csharp = await loadSupport(findLanguageDescription("C#", "")!);
+    const doc = `class A
+{
+    // language=sql
+    const string Fail = "THROW 50000, 'No order', 1";
+}
+`;
+    const v = open(doc, [csharp!, syntaxHighlighting(classHighlighter)]);
+    expect(classOf(v, "THROW")).not.toBe("cm-sql-column");
+  });
+
   it("starts the background of a tab-indented raw string at the column the tabs reach", () => {
     const doc = 'class A\n{\n\tvoid F() => Run("""\n\t\tSELECT id FROM users\n\t\t""");\n}\n';
     const v = open(doc, EditorState.tabSize.of(4));

@@ -7,7 +7,16 @@
  */
 import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
 import { analyze, type Analysis, type TableRef } from "./analyze";
-import { CLAUSE_WORDS, DATA_TYPES, functions, identifierKey, isReserved, nameMatcher, type SqlDriver } from "./dialect";
+import {
+  CLAUSE_WORDS,
+  DATA_TYPES,
+  functions,
+  identifierKey,
+  isReserved,
+  nameMatcher,
+  statementStarters,
+  type SqlDriver,
+} from "./dialect";
 import { identName, lex, type Lexed, type Token } from "./lexer";
 
 export type SqlSymbol =
@@ -22,6 +31,15 @@ type NameKind = "table" | "alias" | "column";
 
 /** Statements that call a procedure. */
 const CALLS = new Set(["EXEC", "EXECUTE", "CALL"]);
+
+const starterWords = new Map<SqlDriver, Set<string>>();
+/** The words a statement of the dialect starts with (`SELECT`, `PRAGMA`, `EXEC`…), upper-cased. */
+function startersOf(driver: SqlDriver): Set<string> {
+  let words = starterWords.get(driver);
+  if (!words)
+    starterWords.set(driver, (words = new Set([...statementStarters(driver).map((s) => s.split(" ")[0]!), ...CALLS])));
+  return words;
+}
 
 /** How a resolved name is coloured; a schema keeps the plain colour. */
 const SYMBOL_NAMES: Record<SqlSymbol["kind"], NameKind | null> = {
@@ -271,8 +289,19 @@ export class SqlResolver {
 
     switch (ctx.kind) {
       case "none":
-      case "statement":
         return null;
+      case "statement":
+        // A fragment's first name (`// language=sql` on `id, name` or a condition, a mapper's `<sql>`):
+        // a column, like the names after it. A statement's word (`SHOW TABLES`, `THROW 50000`) is followed
+        // by a name or a value, a column by punctuation, a keyword or nothing.
+        if (t.kind === "word" && startersOf(this.driver).has(t.upper)) return null;
+        if (
+          next &&
+          next.kind !== "punct" &&
+          !(next.kind === "word" && (CLAUSE_WORDS.has(next.upper) || isReserved(next.text, this.driver)))
+        )
+          return null;
+        break;
       case "table": {
         // Table functions (`generate_series(1, 3)`), `DROP TABLE IF EXISTS`.
         if (isP(next, "(") && !isIntoTarget(toks, i)) return null;
