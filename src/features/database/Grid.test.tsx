@@ -2002,4 +2002,38 @@ describe("selection and editor bounds when rows shrink", () => {
       lead: { row: 0, col: 1 },
     });
   });
+
+  it("selects all cells on top-left corner left/right click, commits active edit, and ignores empty grids", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(<Grid columns={columns} rowCount={rows.length} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />);
+    const grid = screen.getByRole("grid");
+    const corner = screen.getByRole("button", { name: "Select All" });
+
+    fireEvent.doubleClick(screen.getAllByRole("gridcell")[0]!);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "edited" } });
+
+    fireEvent.mouseDown(corner, { button: 0 });
+    fireEvent.mouseUp(window);
+    expect(onEdit).toHaveBeenCalledWith(0, 0, "edited");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(corner.className).toContain("rowNumberSelected");
+    expect(screen.getAllByRole("gridcell").every((cell) => cell.getAttribute("aria-selected") === "true")).toBe(true);
+
+    fireEvent.keyDown(grid, { key: "c", metaKey: true });
+    expect(writeText).toHaveBeenLastCalledWith("Alice\t10\nBob\t20\nCarol\t30");
+
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    expect(corner.className).not.toContain("rowNumberSelected");
+    fireEvent.mouseDown(corner, { button: 2 });
+    expect(screen.getAllByRole("gridcell").every((cell) => cell.getAttribute("aria-selected") === "true")).toBe(true);
+
+    const empty = render(<Grid columns={columns} rowCount={0} value={() => null} />);
+    const emptyCorner = empty.getAllByRole("button", { name: "Select All" })[1]!;
+    fireEvent.mouseDown(emptyCorner, { button: 0 });
+    expect(emptyCorner.className).not.toContain("rowNumberSelected");
+  });
 });

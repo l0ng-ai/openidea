@@ -739,6 +739,15 @@ export function Grid(props: GridProps) {
     else void copy(copyFormat, false);
   };
 
+  const selectAllGrid = () => {
+    if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+  };
+  const allSelected = (() => {
+    if (!sel || rowCount <= 0 || columns.length <= 0) return false;
+    const n = norm(sel);
+    return n.top === 0 && n.left === 0 && n.bottom === rowCount - 1 && n.right === columns.length - 1;
+  })();
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
@@ -754,7 +763,7 @@ export function Grid(props: GridProps) {
     }
     if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+      selectAllGrid();
       return;
     }
     if (!sel) return;
@@ -850,6 +859,17 @@ export function Grid(props: GridProps) {
     scrollRef.current?.focus();
     dragging.current = "rows";
     setSel(rowNumberClick(sel, r, columns.length - 1, { shift: e.shiftKey, add: hasPrimaryModifier(e) }));
+  };
+
+  const onCornerMouseDown = (e: MouseEvent) => {
+    if (e.button !== 0) {
+      if (!allSelected) selectAllGrid();
+      return;
+    }
+    if (editing) commit();
+    e.preventDefault();
+    scrollRef.current?.focus();
+    selectAllGrid();
   };
 
   const onContextMenu = (e: MouseEvent) => {
@@ -1013,7 +1033,15 @@ export function Grid(props: GridProps) {
           style={{ gridTemplateColumns: template, height: rowH }}
           role="row"
         >
-          <div className={styles.rowNumber} />
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={rowCount === 0 || columns.length === 0}
+            aria-label={tx("Select All")}
+            title={tx("Select All")}
+            className={clsx(styles.rowNumber, styles.cornerButton, allSelected && styles.rowNumberSelected)}
+            onMouseDown={onCornerMouseDown}
+          />
           {columns.map((c, ci) => {
             const s = sort?.find((k) => k.column === c.name);
             return (

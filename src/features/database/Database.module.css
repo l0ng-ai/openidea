@@ -110,6 +110,20 @@
 .rowNumberSelected {
   color: var(--fg-line-number-current);
 }
+.cornerButton {
+  appearance: none;
+  border-top: 0;
+  border-left: 0;
+  font: inherit;
+  width: 100%;
+  height: 100%;
+}
+.cornerButton:not(:disabled) {
+  cursor: pointer;
+}
+.cornerButton:not(:disabled):hover {
+  background: var(--bg-hover);
+}
 .cell {
   display: flex;
   align-items: center;
