@@ -768,7 +768,11 @@ export function templateBrace(language: string): Extension {
     if (text !== "{" || from !== to || view.state.readOnly || !TEMPLATE_BRACE_LANGS.has(language)) return false;
     const { state } = view;
     if (state.sliceDoc(from - 1, from) !== "$" || state.sliceDoc(from, from + 1) === "}") return false;
-    if (literalAt(state, from - 1)?.kind !== "string" || !insideQuotes(state, from)) return false;
+    const lit = literalAt(state, from - 1);
+    if (lit?.kind !== "string" || !insideQuotes(state, from)) return false;
+    // `\${` in a JavaScript template is literal text, not an expression.
+    const js = language.startsWith("javascript") || language.startsWith("typescript");
+    if (js && /(^|[^\\])(\\\\)*\\$/.test(state.sliceDoc(lit.from, from - 1))) return false;
     view.dispatch({ changes: { from, insert: "{}" }, selection: { anchor: from + 1 }, userEvent: "input.type" });
     return true;
   });
