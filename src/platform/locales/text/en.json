@@ -7714,5 +7714,8 @@
   "1 run": "1 run",
   "{runCountDisplay} runs": "{runCountDisplay} runs",
   "Resize inspector": "Resize inspector",
-  "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server."
+  "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.",
+  "Open settings.xml": "Open settings.xml",
+  "Opens the Maven user settings file, creating it when it doesn't exist": "Opens the Maven user settings file, creating it when it doesn't exist",
+  "Cannot create settings.xml": "Cannot create settings.xml"
 }

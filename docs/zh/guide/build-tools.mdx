@@ -81,6 +81,8 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 | **线程数**                           | 作为 `-T` 传入（如 `4` 或 `2C`）                                                                                                                            |
 | **使用 Maven Daemon (mvnd)**         | 构建、同步和运行配置都通过 `mvnd` 执行；找不到 mvnd 或 JDK 低于 17 时退回 `mvn`                                                                             |
 
+**打开 settings.xml**（查找操作，或模块 `pom.xml` 的右键菜单）打开上面设置的用户设置文件，未设置时打开 `~/.m2/settings.xml`；文件不存在时先按模板创建。
+
 ## Gradle
 
 项目中有 Gradle 构建文件时，右侧会出现 **Gradle** 工具窗口。首次打开项目时，OpenIDEA 会在后台用 Gradle 读取任务列表。

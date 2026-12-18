@@ -14527,6 +14527,9 @@
   "1 run": "1 次运行",
   "{runCountDisplay} runs": "{runCountDisplay} 次运行",
   "Resize inspector": "调整检查器宽度",
+  "Open settings.xml": "打开 settings.xml",
+  "Opens the Maven user settings file, creating it when it doesn't exist": "打开 Maven 用户设置文件，不存在时先创建",
+  "Cannot create settings.xml": "无法创建 settings.xml",
   "Focus on Subtree": "聚焦子树",
   "Reset Focus": "重置聚焦",
   "Focused on {name}": "已聚焦到 {name}"
