@@ -70,3 +70,16 @@ export function permissionResult(entry: PermissionEntry) {
 export function commandPrefix(command: string) {
   return `${command.trim().split(/\s/)[0] ?? ""} …`;
 }
+
+/**
+ * Whether a permission entry produces no row in the conversation stream:
+ * pending non-question requests wait in the pinned card above the composer, and
+ * settled plain approvals (including legacy whitelisted records) are redundant beside the tool call itself.
+ * Denials, blocks, cancellations, and interactive prompts stay visible.
+ */
+export function isHiddenPermission(entry: AgentEntry): boolean {
+  if (entry.type !== "permission") return false;
+  if (!entry.chosen) return !entry.questions?.length;
+  if (asksInCard(entry)) return false;
+  return permissionResult(entry).allowed || entry.chosen.endsWith(" (whitelisted)");
+}

@@ -10032,23 +10032,20 @@ impl Task {
                         .iter()
                         .find(|o| o.kind == "allow_once")
                         .or_else(|| options.iter().find(|o| o.kind.starts_with("allow")))
-                        .cloned()
                     {
-                        let _ = self.push_entry(AgentEntry::Permission {
-                            id,
-                            title,
-                            command: shown.clone(),
-                            options,
-                            questions: Vec::new(),
-                            form: None,
-                            url_elicitation: None,
-                            chosen: Some(format!("{} (whitelisted)", allow.name)),
-                        });
                         return json!({ "outcome": { "outcome": "selected", "optionId": allow.id } });
                     }
                 }
                 security::PolicyDecision::Allowed | security::PolicyDecision::AskUser => {}
             }
+        }
+        // Short-circuit bypass approvals without recording a permission entry, flashing NeedsInput, or persisting.
+        if !self.cancel_pending.load(Ordering::Acquire)
+            && questions.is_empty()
+            && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
+            && config::bypass_approvals(&self.state.lock().task.config)
+        {
+            return json!({ "outcome": { "outcome": "selected", "optionId": option.id } });
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let entry = {
