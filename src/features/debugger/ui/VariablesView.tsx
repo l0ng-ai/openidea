@@ -38,7 +38,7 @@ import {
 } from "../state";
 import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
-import { openTableView } from "./popoverStore";
+import { openEvaluateDialog, openTableView, useOverlays } from "./popoverStore";
 import { isTableType } from "../tableView";
 import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
 import { stringText, valueText } from "../valueText";
@@ -388,6 +388,7 @@ export function VariablesView({
       const node = leadNode();
       if (node?.kind === "watch" && !latest.current.editing) moveWatchRow(node, delta);
     },
+    evaluateSeed: () => leadNode()?.evaluateName ?? undefined,
   });
   /** Keeps the moved row (same key) selected and in view. */
   const moveWatchRow = (node: VarNode, delta: -1 | 1) => {
@@ -492,17 +493,24 @@ export function VariablesView({
       { label: "Copy Name", run: () => void writeClipboardText(node.name) },
     );
 
-    const watchActions: MenuItem[] = [];
+    const expressionActions: MenuItem[] = [];
     const expression = node.evaluateName;
+    // Not in the Evaluate dialog's own result tree: the dialog is already open.
+    if (expression && pausedIn(session) && !useOverlays.getState().evaluate)
+      expressionActions.push({
+        label: "Evaluate Expression…",
+        shortcut: shortcutLabel("debug.evaluate"),
+        run: () => openEvaluateDialog(expression),
+      });
     if (node.kind === "var" && expression)
-      watchActions.push({ label: "Add to Watches", icon: "eye", run: () => addWatch(expression) });
+      expressionActions.push({ label: "Add to Watches", icon: "eye", run: () => addWatch(expression) });
     if (canWatch(node))
-      watchActions.push({
+      expressionActions.push({
         label: "Add Field Watchpoint",
         icon: "breakpoint-field",
         run: () => void addWatchpointFor(session!, node),
       });
-    if (watchActions.length) items.push({ kind: "separator" }, ...watchActions);
+    if (expressionActions.length) items.push({ kind: "separator" }, ...expressionActions);
     const memoryReference = node.memoryReference;
     if (memoryReference && sessionSupports("readMemory"))
       items.push({

@@ -1528,7 +1528,7 @@ export function registerDebugActions(): () => void {
       title: "Evaluate Expression…",
       category: "Debug",
       when: "debugSessionActive",
-      run: () => openEvaluateDialog(evaluateSeed()),
+      run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
     },
     {
       id: "debug.traceStreamChain",
