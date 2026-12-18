@@ -653,6 +653,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["promotedProperty", "Identifiers › Promoted property", "php-promoted-property", "param"],
       ["enumCase", "Classes › Enum case", "php-enum-case", "constant"],
       ["classConstant", "Identifiers › Class constant", "php-class-constant", "constant"],
+      ["classReference", "Classes › Class reference", "php-class-reference", "type"],
       ["cast", "Braces and Operators › Cast", "php-cast", "builtin-type"],
       ["attributeBracket", "Attributes › Attribute brackets", "php-attribute-bracket", "decorator"],
     ] as const
