@@ -856,8 +856,13 @@ impl Server {
     /// Whether the server says it is still loading the project, so an empty
     /// answer may not be final. Only `serverStatus` tells: `$/progress` also
     /// covers background work (indexing, builds) during which answers are final.
+    /// vtsls is the exception: until its semantic server has loaded the project
+    /// (`Initializing '…'`, `Analyzing '…' and its dependencies`) its single-file
+    /// syntax server answers instead.
     pub fn is_loading(&self) -> bool {
         *self.loading.lock() == Some(true)
+            || (self.config.tsserver_project
+                && self.progress.lock().values().any(|p| !p.stalled && is_tsserver_loading(&p.title)))
     }
 
     /// Records `experimental/serverStatus`: `quiescent` false while the project loads (also
@@ -1270,6 +1275,11 @@ fn is_expired_build_line(line: &str) -> bool {
 pub(crate) fn reports_expired_license(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     text.contains("jetbrains license has expired") || text.contains("license gate: parked")
+}
+
+/// vtsls' progress titles while its semantic server loads a project or a file's dependencies.
+fn is_tsserver_loading(title: &str) -> bool {
+    title.starts_with("Initializing '") || (title.starts_with("Analyzing '") && title.ends_with("and its dependencies"))
 }
 
 #[cfg(test)]
