@@ -6679,6 +6679,8 @@
   "Move Up": "上移",
   "Move Up and Scroll": "向上移动并滚动",
   "Move Up and Scroll with Selection": "向上移动并滚动并选择",
+  "Move Watch Down": "下移监视",
+  "Move Watch Up": "上移监视",
   "Move Worktree": "移动工作树",
   "Move Worktree…": "移动工作树…",
   "Move directory '{name}'": "移动目录「{name}」",
