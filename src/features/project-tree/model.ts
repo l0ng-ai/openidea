@@ -5,7 +5,7 @@
  */
 import type { ClassKind, FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
-import { ipcPath } from "@/platform/paths";
+import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui/Menu";
 import {
@@ -177,6 +177,13 @@ export function compareNames(a: string, b: string): number {
 /** Symlinks report the target's metadata; folders have size 0 (the entry has no target kind). */
 export const isDirEntry = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.size === 0);
 
+/** The folder listing an archive's entries: `<archive>!`. */
+export const archiveRoot = (path: string) => `${path}!`;
+
+/** A file row that expands into its archive's entries, as IDEA shows jars and zips in the Project view. */
+export const isArchiveNode = (n: ProjectNode) =>
+  !n.dir && !!n.entry && !n.member && !n.group && !n.placeholder && isArchiveFilePath(n.path);
+
 const extensionOf = (name: string) => {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1) : "";
@@ -307,6 +314,7 @@ export function buildModel(
       ignored: entry.ignored,
       excluded: entry.excluded,
       symlink: entry.kind === "symlink",
+      ...(isArchiveEntryPath(entry.path) && { readOnly: true }),
     };
   };
 
@@ -321,6 +329,7 @@ export function buildModel(
       for (const file of files) {
         byKey.set(file.key, file);
         keyOfPath.set(file.path, file.key);
+        if (isArchiveNode(file)) fillArchive(file);
       }
       return;
     }
@@ -347,7 +356,14 @@ export function buildModel(
       if (kid.placeholder) continue;
       for (const p of kid.chain) keyOfPath.set(p, kid.key);
       if (kid.dir) fill(kid);
+      else if (isArchiveNode(kid)) fillArchive(kid);
     }
+  };
+  // An archive's entries list below `<archive>!`, as the children of the archive file's row.
+  const fillArchive = (file: ProjectNode) => {
+    const at = archiveRoot(file.path);
+    keyOfPath.set(at, file.key);
+    fill({ ...file, path: at });
   };
   fill(rootNode);
 
@@ -384,6 +400,7 @@ function fileNode(entry: FileEntry): ProjectNode {
     ignored: entry.ignored,
     excluded: entry.excluded,
     symlink: entry.kind === "symlink",
+    ...(isArchiveEntryPath(entry.path) && { readOnly: true }),
   };
 }
 
@@ -857,6 +874,7 @@ export function visibleInfo(model: TreeModel, expanded: ReadonlySet<string>): Vi
       const kids = model.children.get(n.key);
       if (kids) walk(kids);
       else if (n.dir) pending.push(n.path);
+      else if (isArchiveNode(n)) pending.push(archiveRoot(n.path));
     }
   };
   walk(model.roots);
@@ -895,15 +913,24 @@ export function planRefresh(
   const drop = new Set<string>();
   const loadedList = [...loaded];
 
+  // An archive's loaded folders (`<archive>!…`) go with it, and are re-read when it changes.
+  const archiveDirs = (p: string) =>
+    loaded.has(archiveRoot(p)) ? loadedList.filter((d) => d.startsWith(archiveRoot(p))) : [];
+
   const inRemoved = insideAnyOf(event.removed);
   for (const dir of loadedList) if (inRemoved(dir)) drop.add(dir);
   for (const p of event.removed) {
     const parent = parentOf(p);
     if (loaded.has(parent)) reload.add(parent);
+    for (const d of archiveDirs(p)) drop.add(d);
   }
   for (const p of [...event.created, ...event.modified]) {
     const parent = parentOf(p);
     if (loaded.has(parent)) reload.add(parent);
+    for (const d of archiveDirs(p)) {
+      reload.add(d);
+      drop.delete(d);
+    }
     // A folder recreated / renamed into place, or a watcher reporting the folder itself.
     if (loaded.has(p)) {
       reload.add(p);

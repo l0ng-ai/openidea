@@ -38,7 +38,7 @@ import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { webResourceRoots } from "@/platform/projectFacets";
 import { isConfiguredLibraryDirectory } from "./addLibrary";
-import { ipcPath } from "@/platform/paths";
+import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
 import {
   DEFAULT_TREE_OPTIONS,
@@ -1805,7 +1805,11 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
       for (const key of archiveRoots.keys()) {
         if ((norm === key || norm.startsWith(`${key}/`)) && (!best || key.length > best.length)) best = key;
       }
-      return best ? { root: archiveRoots.get(best)! } : null;
+      if (best) return { root: archiveRoots.get(best)! };
+      // An archive of the project's own files expands in place, below its folder.
+      const file = p.slice(0, p.indexOf("!/"));
+      const own = isArchiveFilePath(file) && (memberRootOf(file) ?? (isSameOrInside(file, project) ? project : null));
+      return own ? { root: own } : null;
     }
     let best: string | null = null;
     for (const r of beforeFolders)
@@ -2009,7 +2013,10 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
   const rootKey = beforeProject || root !== project ? (model.keyOfPath.get(root) ?? root) : root;
   const baseFolders = ancestorsWithin(root, path);
   const folders = expand && !baseFolders.includes(path) ? [...baseFolders, path] : baseFolders;
-  const ancestors = [...groupAncestors(model, rootKey), ...folders.map((a) => keyLike(rootKey, a))];
+  // An archive's root folder (`<archive>!`) below the root shows as the archive file's row.
+  const rowOf = (folder: string) =>
+    folder !== root && folder.endsWith("!") && isArchiveFilePath(folder.slice(0, -1)) ? folder.slice(0, -1) : folder;
+  const ancestors = [...groupAncestors(model, rootKey), ...folders.map((a) => keyLike(rootKey, rowOf(a)))];
   const next = new Set(expanded);
   let changed = false;
   for (const a of ancestors)
@@ -2113,9 +2120,9 @@ export function modeShows(path: string, mode = get().mode): boolean {
   }
 }
 
-/** Whether `path` lies in read-only library sources or an unavailable root. */
+/** Whether `path` lies in read-only library sources, an archive or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path)) return true;
+  if (isGroupKey(path) || isArchiveEntryPath(path)) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
     return node ? !!node.readOnly : true;

@@ -258,19 +258,6 @@ describe("library reveal root selection", () => {
       expected: `${GRADLE}/sourceHash/a-1.0-sources.jar!/x/A.java`,
     },
     {
-      name: "an unregistered archive inside the project",
-      requested: "jar:file:///p/lib/a.jar!/x/A.class",
-      roots: [],
-      expected: null,
-    },
-    {
-      name: "an unregistered archive inside a workspace member",
-      requested: "/member/lib/a.jar!/x/A.class",
-      roots: [],
-      members: ["/member"],
-      expected: null,
-    },
-    {
       name: "an unregistered archive inside a broader library folder",
       requested: "jar:file:///jdk8/jre/lib/rt.jar!/java/lang/String.class",
       roots: ["/jdk8"],
@@ -305,6 +292,21 @@ describe("library reveal root selection", () => {
       const key = model.keyOfPath.get(expected)!;
       expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key)).toBe(true);
     });
+  });
+
+  it.each([
+    { name: "the project", requested: "jar:file:///p/lib/a.jar!/x/A.class", members: undefined },
+    { name: "a workspace member", requested: "/member/lib/a.jar!/x/A.class", members: ["/member"] },
+  ])("reveals an unregistered archive inside $name in place, below its folder", ({ requested, members }) => {
+    setProjectFsForTests(new MemoryFs({ "/p/pom.xml": "x" }, "/p"), "/p");
+    initProjectTree("/p", "proj", members);
+    const entry = requested.replace("jar:file://", "");
+    const archive = entry.slice(0, entry.indexOf("!/"));
+    expect(revealPath(requested)).toBe(true);
+    const { expanded, revealRequest } = useProjectTree.getState();
+    expect(revealRequest?.path).toBe(entry);
+    expect(expanded.has(archive)).toBe(true);
+    expect(expanded.has(`${archive}!/x`)).toBe(true);
   });
 
   it("matches a Windows archive root registered with backslashes", () => {
