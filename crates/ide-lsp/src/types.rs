@@ -505,6 +505,10 @@ pub struct References {
     #[serde(default)]
     #[specta(optional)]
     pub libraries_skipped: bool,
+    /// This search covers the dependencies and the JDK, also while it still goes on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub libraries_searched: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]

@@ -669,7 +669,7 @@ struct ClassFileDocument {
 
 /// The class file compiled from source `entry` of an archive, without the module folder a JDK 9+
 /// `src.zip` starts with. `None` for `package-info.java` and `module-info.java`.
-fn source_class_entry(entry: &str) -> Option<String> {
+pub(crate) fn source_class_entry(entry: &str) -> Option<String> {
     let stem = entry.strip_suffix(".java")?;
     // Unlike a module, a package folder can't have a dot in its name.
     let class = stem.split_once('/').filter(|(module, _)| module.contains('.')).map_or(stem, |(_, class)| class);

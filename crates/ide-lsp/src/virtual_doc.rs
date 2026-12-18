@@ -164,6 +164,18 @@ pub(crate) fn jdt_archive(uri: &str) -> Option<String> {
         .filter(|p| p.ends_with(".jar") || p.ends_with(".jmod"))
 }
 
+/// Whether two `jdt://` URIs show the same library source. Every project of the workspace has
+/// URIs of its own for the classes of its libraries, and so do the nested classes of a source.
+pub(crate) fn same_jdt_source(a: &str, b: &str) -> bool {
+    let source = |uri: &str| uri.split_once('?').map(|(source, _)| source.to_owned());
+    scheme(a) == "jdt"
+        && scheme(b) == "jdt"
+        && source(a).is_some()
+        && source(a) == source(b)
+        && jdt_archive(a).is_some()
+        && jdt_archive(a) == jdt_archive(b)
+}
+
 /// Where the document comes from, e.g. the jar path of a `jdt://` class.
 pub fn description(uri: &str) -> Option<String> {
     if scheme(uri) == "jar" {
@@ -302,6 +314,22 @@ mod tests {
             false,
         );
         assert_eq!(strict, None);
+    }
+
+    #[test]
+    fn a_library_source_is_the_same_in_every_project_of_the_workspace() {
+        let uri = |source: &str, project: &str, jar: &str, class: &str| {
+            format!("jdt://contents/{source}?={project}/C:%5C/{jar}%60java.base=/a=/b=/%3Cp%28{class}.class")
+        };
+        let list = uri("java.base/java.util/List.java", "app", "jdk%5C/lib%5C/jrt-fs.jar", "List");
+        for (other, same) in [
+            (uri("java.base/java.util/List.java", "core", "jdk%5C/lib%5C/jrt-fs.jar", "List"), true),
+            (uri("java.base/java.util/List.java", "core", "jdk%5C/lib%5C/jrt-fs.jar", "List$Nested"), true),
+            (uri("java.base/java.util/List.java", "core", "jdk8%5C/lib%5C/jrt-fs.jar", "List"), false),
+            (uri("java.base/java.util/Map.java", "app", "jdk%5C/lib%5C/jrt-fs.jar", "Map"), false),
+        ] {
+            assert_eq!(same_jdt_source(&list, &other), same, "{other}");
+        }
     }
 
     #[test]

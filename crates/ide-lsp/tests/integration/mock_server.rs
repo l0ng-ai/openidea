@@ -8458,6 +8458,8 @@ async fn java_library_scope_requires_server_support_and_an_explicit_request() {
 
         let all = search(true).await.unwrap();
         assert!(!all.libraries_skipped);
+        // Says whether the answer covers them: a server without the search has the project's alone.
+        assert_eq!((first.libraries_searched, all.libraries_searched), (false, supported));
         if !supported {
             assert_eq!(all.locations, first.locations);
             assert!(s.requested(METHOD).is_empty());
@@ -8473,6 +8475,126 @@ async fn java_library_scope_requires_server_support_and_an_explicit_request() {
         assert_eq!(malformed.locations, first.locations);
         assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
     }
+}
+
+/// jdtls has a URI per project of the workspace for a library class: an open one keeps its own in
+/// the answers, so its declaration is not a jump to the same source in another tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project() {
+    let uri = |project: &str, class: &str| {
+        format!("jdt://contents/lib.jar/p/{class}.java?={project}/%5C/m2%5C/lib.jar%3Cp%28{class}.class")
+    };
+    let mut caps = incremental_caps();
+    caps["definitionProvider"] = json!(true);
+    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let s = h.launcher.state("jdtls");
+    h.open("App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let range = json!({"start":{"line":0,"character":6},"end":{"line":0,"character":9}});
+    let at = |class: &str| json!({"uri": uri("core", class), "range": range});
+    s.respond("textDocument/definition", json!([at("Lib")]));
+    s.respond(
+        "workspace/executeCommand",
+        json!([{"location": at("Lib"), "kind": "unknown"}, {"location": at("Other"), "kind": "unknown"}]),
+    );
+    let text = "class Lib { Lib next; }";
+    s.respond("java/classFileContents", json!(text));
+    let doc = DocId::next();
+    h.mgr.did_open_virtual(doc, &uri("app", "Lib"), &h.lang, 0, text);
+    let pos = Pos::new(0, 7);
+    let uris = |locs: &[ide_core::Location]| locs.iter().map(|l| l.uri.clone().unwrap()).collect::<Vec<_>>();
+    let declaration = h.mgr.goto(doc, pos, GotoKind::Definition).await.unwrap();
+    assert_eq!(uris(&declaration), [uri("app", "Lib")]);
+    let usages = h.mgr.references_streaming(doc, pos, false, true, true, Default::default(), None).await.unwrap();
+    assert_eq!(uris(&usages.locations), [uri("app", "Lib"), uri("core", "Other")]);
+    assert_eq!(usages.classified[0].location, usages.locations[0]);
+}
+
+/// java-analyzer searches the dependencies but not the JDK: its classes that mention a JDK
+/// symbol are opened for the search, and closed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
+    let mut caps = incremental_caps();
+    caps["definitionProvider"] = json!(true);
+    caps["experimental"] = json!({
+        "java-analyzer/findUsagesInLibraries": true, "java-analyzer/classFile": true, "java-analyzer/sourceOrigin": true
+    });
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let s = h.launcher.state("java-analyzer");
+    let jdk = tempfile::tempdir().unwrap();
+    let jdk = dunce::canonicalize(jdk.path()).unwrap();
+    let cached = jdk.join("cache/java/util");
+    std::fs::create_dir_all(&cached).unwrap();
+    let sources = jdk.join("src.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&sources).unwrap());
+    for (name, text) in [("Declares", "void target();"), ("Uses", "{ target(); }"), ("Other", "{ targets(); }")] {
+        std::fs::write(cached.join(format!("{name}.java")), text).unwrap();
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(format!("java.base/java/util/{name}.java"), options).unwrap();
+        std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let range = json!({"start":{"line":0,"character":5},"end":{"line":0,"character":11}});
+    let declaration = json!({"uri": uri_of(&cached.join("Declares.java")), "range": range});
+    let declared_in_jdk = Arc::new(AtomicBool::new(true));
+    let unresolved = Arc::new(AtomicBool::new(false));
+    let (in_jdk, archive, missing) = (declared_in_jdk.clone(), uri_of(&sources), unresolved.clone());
+    let project = uri_of(&h.root.join("App.java"));
+    *s.responder.lock() = Some(Arc::new(move |s, method, params| match method {
+        "textDocument/references" => {
+            Some(Value::Array(s.docs.lock().iter().flat_map(|(uri, text)| occurrences(uri, text)).collect()))
+        }
+        "textDocument/definition" if in_jdk.load(Ordering::SeqCst) => Some(declaration.clone()),
+        "textDocument/definition" => Some(json!({"uri": project, "range": range})),
+        "java-analyzer/findUsages" => Some(json!({"usages": [], "complete": true})),
+        "java-analyzer/sourceOrigin" => {
+            Some(json!({"archive": archive, "entry": "java.base/java/util/Declares.java", "decompiled": false}))
+        }
+        "java-analyzer/classFile" => {
+            let class = params["entry"].as_str().unwrap().rsplit('/').next().unwrap().replace(".class", ".java");
+            if missing.load(Ordering::SeqCst) && class == "Uses.java" {
+                return Some(Value::Null);
+            }
+            Some(json!({"uri": uri_of(&cached.join(class))}))
+        }
+        _ => None,
+    }));
+    let (doc, _) = h.open("App.java", "target();");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    eventually(|| s.docs.lock().len() == 1).await;
+    let partials = Mutex::new(Vec::new());
+    let shown = |r: References| partials.lock().push(r);
+    let search = |libraries| {
+        h.mgr.references_streaming(doc, Pos::new(0, 1), false, true, libraries, Default::default(), Some(&shown))
+    };
+    let names = |r: &References| {
+        let mut names: Vec<_> =
+            r.locations.iter().map(|l| l.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let all = search(true).await.unwrap();
+    // The mock lists the declaration too; a longer name is no mention.
+    assert_eq!(names(&all), ["App.java", "Declares.java", "Uses.java"]);
+    assert_eq!(all.incomplete, None);
+    assert!(partials.lock().iter().all(|r| names(r) == ["App.java"] && r.libraries_searched));
+    assert_eq!(s.requested("java-analyzer/classFile").len(), 2);
+    // The JDK's classes are asked for by the sources they were found in: java-analyzer finds
+    // them by name in its own JDK, whatever the archive.
+    assert_eq!(s.requested("java-analyzer/classFile")[0]["archive"], json!(uri_of(&sources)));
+    eventually(|| s.docs.lock().len() == 1).await;
+    // Nothing in the JDK uses the project's own symbols, and Project Files leave it out.
+    assert_eq!(names(&search(false).await.unwrap()), ["App.java"]);
+    declared_in_jdk.store(false, Ordering::SeqCst);
+    assert_eq!(names(&search(true).await.unwrap()), ["App.java"]);
+    assert_eq!(s.requested("java-analyzer/classFile").len(), 2);
+    // A class the server can't open leaves its usages out: the result says it is incomplete.
+    declared_in_jdk.store(true, Ordering::SeqCst);
+    unresolved.store(true, Ordering::SeqCst);
+    let partial = search(true).await.unwrap();
+    assert_eq!(names(&partial), ["App.java", "Declares.java"]);
+    assert_eq!(partial.incomplete, Some(ReferencesIncomplete::FilesSkipped));
 }
 
 /// The Java command must participate in the same widening contract as standard LSP.
@@ -8659,6 +8781,7 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
     let line = |r: &References| r.classified.iter().find(|c| c.location.uri.is_some()).and_then(|c| c.text.clone());
     assert_eq!(line(&refs).as_deref(), Some("    target();"));
     assert!(!refs.libraries_skipped);
+    assert!(refs.libraries_searched && partials.iter().all(|r| r.libraries_searched));
     let scopes: Vec<_> =
         s.requested("workspace/executeCommand").iter().map(|p| p["arguments"].get(4).cloned()).collect();
     assert_eq!(scopes, [Some(json!("sources")), Some(json!("sources")), None]);
@@ -8679,7 +8802,7 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
         .unwrap();
     let partials = partials.into_inner();
     assert_eq!(partials.iter().map(paths).collect::<Vec<_>>(), [[(a.clone(), false)]]);
-    assert!(project.libraries_skipped);
+    assert!(project.libraries_skipped && !project.libraries_searched);
     assert_eq!(project.locations.len(), 2);
     assert!(project.locations.iter().all(|l| l.uri.is_none()));
     let scopes: Vec<_> =

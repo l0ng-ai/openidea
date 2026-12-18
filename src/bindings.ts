@@ -18492,6 +18492,8 @@ export type References = {
 	incomplete: ReferencesIncomplete | null,
 	/**  The dependencies and the JDK were not searched (asked for without `libraries`). */
 	librariesSkipped?: boolean,
+	/**  This search covers the dependencies and the JDK, also while it still goes on. */
+	librariesSearched?: boolean,
 };
 
 /**  Why a references search may have missed usages. */
