@@ -4027,6 +4027,7 @@
   "Enabled models: {count}": "已启用 {count} 个模型",
   "Enabled tools appear in Find Action (⇧⌘A) under “External Tools” and can get shortcuts in Keymap. Output is shown in the Run tool window.": "已启用的工具会出现在“查找操作”(⇧⌘A) 的“外部工具”下，并可以在“按键映射”中设置快捷键。输出显示在“运行”工具窗口中。",
   "Enable…": "启用…",
+  "Encode XML/HTML Special Characters": "编码 XML/HTML 特殊字符",
   "Encoding of new files; decodes project files that are not valid UTF-8 and have no BOM.": "新文件的编码；也用于解码不是有效 UTF-8 且没有 BOM 的项目文件。",
   "Encoding of the output of processes started from Run configurations.": "从运行配置启动的进程的输出编码。",
   "Encoding:": "编码：",
