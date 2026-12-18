@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { registerAction } from "@/platform/actions";
+import { useProject } from "@/platform/project";
 import { formatPattern, formatTimestamp } from "@/platform/dateFormat";
 import { usePlatform } from "@/platform/platformInfo";
 import { resolveThemeId } from "@/workbench/theme";
 import { useCompactMode } from "@/ui/density";
 import { useTreeStickyScroll } from "@/ui/treeStickyScroll";
-import { applyAppearanceOptions, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
+import { applyAppearanceOptions, installIdleSave, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
 import { smoothScrollingHint } from "../pages/behavior";
 import { validateSettings } from "../model/schema";
 import { validateGeneralExtras, validateAppearanceExtras, validateNotifications } from "../model/behaviorSchema";
@@ -433,5 +435,25 @@ describe("update channel", () => {
       for (const key of ["Update channel", "Stable", "Nightly", hint])
         expect(text[key], `${langs[i]}: ${key}`).toBeTruthy();
     });
+  });
+});
+
+describe("save files if the IDE is idle", () => {
+  it("saves all but untitled buffers once input stops (#11305)", async () => {
+    vi.useFakeTimers();
+    const runs: unknown[] = [];
+    const unregister = registerAction({ id: "file.save", title: "Save All", run: ({ arg }) => void runs.push(arg) });
+    useProject.setState({ project: { root: "/p" } as never });
+    const stop = installIdleSave(() => ({ enabled: true, seconds: 15 }));
+    try {
+      window.dispatchEvent(new KeyboardEvent("keydown"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(runs).toEqual([{ skipUntitled: true }]);
+    } finally {
+      stop();
+      unregister();
+      useProject.setState({ project: null } as never);
+      vi.useRealTimers();
+    }
   });
 });

@@ -2378,7 +2378,13 @@ export function registerEditorActions(): () => void {
       title: "Save All",
       category: "File",
       keywords: ["save"],
-      run: () => ctrl.saveAll(),
+      // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers alone.
+      run: ({ arg }) =>
+        ctrl.saveAll(
+          typeof arg === "object" && arg !== null && (arg as { skipUntitled?: unknown }).skipUntitled === true
+            ? { skipUntitled: true }
+            : undefined,
+        ),
     },
   ]);
 }
