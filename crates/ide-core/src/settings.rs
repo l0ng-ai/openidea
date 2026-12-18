@@ -110,6 +110,8 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// The prompt shows the Optimize Prompt button left of Send.
+    pub optimize_prompt_button: bool,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
     pub dictation_button: bool,
     /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
@@ -220,6 +222,7 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            optimize_prompt_button: true,
             dictation_button: true,
             read_aloud_voice: String::new(),
             read_aloud_speed: ReadAloudSpeed::Normal,

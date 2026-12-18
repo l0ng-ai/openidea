@@ -2174,7 +2174,7 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
-          {(target || optimizing) && (
+          {settings.optimizePromptButton && (target || optimizing) && (
             <IconButton
               icon={optimizing ? "stop" : canUndoOptimize ? "undo" : "optimize-prompt"}
               title={
