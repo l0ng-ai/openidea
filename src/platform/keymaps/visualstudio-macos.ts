@@ -37,6 +37,7 @@ export const visualStudioMacos: Record<string, string[]> = {
   "debug.moveWatchUp": [],
   "debug.moveWatchDown": [],
   "debug.jumpToTypeSource": [],
+  "debug.markObject": [],
   "code.moveStatementDown": ["Ctrl+Alt+Shift+Down"],
   "code.moveStatementUp": ["Ctrl+Alt+Shift+Up"],
   "code.overrideMethods": [],

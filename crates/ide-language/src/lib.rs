@@ -20,6 +20,7 @@ mod registry;
 pub mod shader_languages;
 mod syntax;
 pub mod ui_toolkit;
+pub mod unity_asmdef;
 pub use markers::{arduino_sketch_root, is_arduino_sketch_dir, marked_root, project_spelling};
 pub use plugin_point::{PluginLanguages, ServerDecl, parse_server_declaration};
 pub use registry::{FileTypes, LanguageRegistry, wildcard_match};

@@ -978,7 +978,7 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 // --- library sources -----------------------------------------------------------------
 
-const libraryRoots = new Map<string, readonly string[]>();
+const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
 const libraryRootListeners = new Set<() => void>();
 
 export function onLibraryRootsChanged(listener: () => void): () => void {
@@ -988,22 +988,28 @@ export function onLibraryRootsChanged(listener: () => void): () => void {
 
 /**
  * Folders of library / SDK sources ("External Libraries") contributed by `owner`;
- * files below them open read-only, like IDEA's library sources. Replaces the
- * owner's previous roots; returns a disposer.
+ * files below them open read-only, like IDEA's library sources. `packages` are the ones
+ * among them that hold Java packages. Replaces the owner's previous roots; returns a disposer.
  */
-export function setLibraryRoots(owner: string, roots: readonly string[]): () => void {
-  libraryRoots.set(owner, roots);
+export function setLibraryRoots(owner: string, roots: readonly string[], packages: readonly string[] = []): () => void {
+  const entry = { roots, packages };
+  libraryRoots.set(owner, entry);
   notifyEach(libraryRootListeners, (l) => l(), "library roots");
   return () => {
-    if (libraryRoots.get(owner) !== roots) return;
+    if (libraryRoots.get(owner) !== entry) return;
     libraryRoots.delete(owner);
     notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
 }
 
+/** The library roots that hold Java packages: the JDK's sources, then the dependencies. */
+export function packageLibraryRoots(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.packages);
+}
+
 export function isLibraryPath(path: string): boolean {
   if (navigatedLibraryFiles.has(path)) return true;
-  for (const roots of libraryRoots.values())
+  for (const { roots } of libraryRoots.values())
     for (const r of roots) if (path === r || path.startsWith(r.endsWith("/") ? r : `${r}/`)) return true;
   return false;
 }

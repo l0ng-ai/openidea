@@ -147,6 +147,10 @@ describe("configuration types", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /\$PROJECT_DIR\$/ }));
     expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$PROJECT_DIR$/web" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /\$ModuleFileDir\$/ }));
+    expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$ModuleFileDir$/web" });
   });
 
   it("runs an Application with the chosen JRE and the classpath of the chosen module", () => {

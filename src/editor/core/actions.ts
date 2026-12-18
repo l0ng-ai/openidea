@@ -815,7 +815,10 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
       row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
       row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
     ],
-    { paths: [path], ...(slot ? selectedLineContext(view.state) : {}) },
+    {
+      paths: [path],
+      ...(slot ? { ...selectedLineContext(view.state), editorSelection: !view.state.selection.main.empty } : {}),
+    },
     slot
       ? [
           {

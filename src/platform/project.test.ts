@@ -3,6 +3,7 @@ import { getContext } from "./context";
 import { executeAction, isActionKeyEnabled, registerAction } from "./actions";
 import { commands } from "./ipc";
 import {
+  basename,
   dirname,
   openLightEdit,
   openLightEditUntitled,
@@ -196,6 +197,24 @@ describe("relativeDir", () => {
   });
   it("keeps the absolute directory outside the project", () => {
     expect(relativeDir("/p/app", "/other/x.ts")).toBe("/other");
+  });
+});
+
+describe("basename", () => {
+  it("splits POSIX paths on / only", () => {
+    expect(basename("/p/src/util.ts")).toBe("util.ts");
+    expect(basename("/p/a\\b.ts")).toBe("a\\b.ts");
+    expect(basename("README.md")).toBe("README.md");
+  });
+
+  it("splits Windows paths on \\ and /", () => {
+    expect(basename("C:\\p\\src\\util.ts")).toBe("util.ts");
+    expect(basename("C:/p/src/util.ts")).toBe("util.ts");
+    expect(basename("\\\\server\\share\\util.ts")).toBe("util.ts");
+  });
+
+  it("uses the virtual document name for virtual URIs", () => {
+    expect(basename("jdt://contents/x.jar/com/acme/CSV.class?=x")).toBe("CSV.class");
   });
 });
 

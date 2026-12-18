@@ -139,6 +139,15 @@ describe("findOutputLinks", () => {
     });
   });
 
+  it("Unity stack frames", () => {
+    expect(files("at Foo.Bar () [0x00000] in /path/File.cs:12")).toEqual([
+      { path: "/path/File.cs", line: 12, resolve: "path", text: "/path/File.cs:12" },
+    ]);
+    expect(files("Player.Update () (at Assets/Scripts/Player.cs:25)")).toEqual([
+      { path: "Assets/Scripts/Player.cs", line: 25, resolve: "path", text: "Assets/Scripts/Player.cs:25" },
+    ]);
+  });
+
   it("python tracebacks", () => {
     const [link] = files('  File "app/main.py", line 3, in <module>');
     expect(link).toEqual({ path: "app/main.py", line: 3, resolve: "path", text: 'File "app/main.py", line 3' });

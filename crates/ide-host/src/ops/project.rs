@@ -46,7 +46,7 @@ impl From<OpenedProject> for LightEditInfo {
 
 /// The name File › Rename Project… stored in the settings of the project at `root`, read from its
 /// own settings file alone (no merge or validation: this runs for window titles).
-fn own_name(root: &Path) -> Option<String> {
+pub fn own_name(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(ide_core::project_dir::path(root, "settings.toml")).ok()?;
     let value: toml::Value = toml::from_str(&text).ok()?;
     let name = value.get("general")?.get("projectName")?.as_str()?.trim();

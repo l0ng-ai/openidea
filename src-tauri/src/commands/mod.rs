@@ -278,6 +278,23 @@ mod tests {
         }
     }
 
+    /// What a window editing loose files gets beyond Restricted Mode's without trusting a file: a
+    /// plugin's page comes from its package and the tools are the IDE's own, never from the folder of
+    /// the file; language servers run there only for a trusted one.
+    #[test]
+    fn loose_files_allow_nothing_from_their_folder() {
+        let mut allowed: Vec<_> = super::declarations()
+            .iter()
+            .filter(|c| c.trust == super::TrustClass::OutsideProject)
+            .map(|c| c.name)
+            .collect();
+        allowed.sort_unstable();
+        assert_eq!(
+            allowed,
+            ["lsp_message_request_answer", "lsp_restart", "lsp_stop", "plugin_web_page", "tools_install", "tools_list"]
+        );
+    }
+
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the
     /// desktop declares, with the same trust class, so a browser window is gated like a desktop one.
     #[test]

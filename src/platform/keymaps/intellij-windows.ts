@@ -400,6 +400,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Ctrl+Alt+Shift+F8"],
   "debug.attachToProcess": ["Ctrl+Alt+F5"],
   "debug.setValue": ["F2"],
+  "debug.markObject": ["F11"],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],

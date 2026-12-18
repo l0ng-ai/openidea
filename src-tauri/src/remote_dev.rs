@@ -3074,7 +3074,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let trust = ide_host::trust::TrustStore::load(&tmp.path().join("config"), &tmp.path().join("data"));
         let c = connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app");
-        for class in [TrustClass::OutsideRestricted, TrustClass::Trusted] {
+        for class in [TrustClass::OutsideRestricted, TrustClass::OutsideProject, TrustClass::Trusted] {
             let error = c.authorize(&trust, class).unwrap_err();
             assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         }

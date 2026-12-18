@@ -1,3 +1,4 @@
+import { firstFileEditorCandidate } from "./editor";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
@@ -154,4 +155,37 @@ const NONE: FileDecoration = {};
 /** Reactive decoration for `path` (empty object when undecorated). */
 export function useFileDecoration(path: string): FileDecoration {
   return useFileDecorations(useShallow((s) => merged(path, s) ?? NONE));
+}
+
+interface DocumentLabel {
+  pluginId: string;
+  suffix: string;
+  setting: string;
+}
+
+export const useDocumentLabels = create<{ providers: Map<string, DocumentLabel> }>(() => ({ providers: new Map() }));
+
+export function registerDocumentLabel(editorId: string, rule: DocumentLabel) {
+  useDocumentLabels.setState((s) => ({ providers: new Map(s.providers).set(editorId, rule) }));
+  return () => {
+    const providers = new Map(useDocumentLabels.getState().providers);
+    if (providers.get(editorId) !== rule) return;
+    providers.delete(editorId);
+    useDocumentLabels.setState({ providers });
+  };
+}
+
+/** Presentation only. Keep the full path and icon for file operations and disambiguation. */
+export function documentLabel(
+  path: string,
+  name: string,
+  providers: Map<string, DocumentLabel>,
+  settings?: Record<string, Record<string, unknown>>,
+) {
+  for (const [editor, rule] of providers) {
+    if (name.length <= rule.suffix.length || !name.endsWith(rule.suffix)) continue;
+    if (settings?.[rule.pluginId]?.[rule.setting] === false || firstFileEditorCandidate(path) !== editor) continue;
+    return name.slice(0, -rule.suffix.length);
+  }
+  return name;
 }

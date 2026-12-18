@@ -25,11 +25,12 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'package(=ide-host) & binary(=integration)'
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Timing-bound tests a busy shared runner can push past their limit: a 500 ms script budget
-# and a write-cost ratio. A real regression fails every attempt.
+# Timing-bound tests a busy shared runner can push past their limit: a 500 ms script budget,
+# a write-cost ratio and a 2 s watcher batch. A real regression fails every attempt.
 [[profile.default.overrides]]
 filter = '''
 (package(=ide-http) & test(=substitutions_a_script_asks_for_count_against_the_memory_limit))
 | (package(=ide-workspace) & test(=history::tests::a_500_file_watcher_batch_costs_the_writes_not_an_fsync_per_blob))
+| (package(=ide-vfs) & test(=watch::pipeline_tests::a_batch_of_created_files_does_not_walk_the_cached_rules_once_per_file))
 '''
 retries = 2

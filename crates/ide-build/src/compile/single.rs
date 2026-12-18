@@ -428,20 +428,34 @@ fn classpaths(
         .collect::<IdeResult<_>>()?;
     // Maven's runtime scope leaves provided dependencies out, as an embedded servlet container
     // declared `provided` in a war project. The compile scope has them, so append what it adds.
+    // A failed compile probe must not cost the launch the classpath the runtime probe already
+    // resolved (#11244): the run still starts, only without the `provided` additions.
     if provided {
-        let probe = run_probe(root, targets, "compile", compile_first, cancel)?;
-        for (target, classpath) in targets.iter().zip(&mut classpaths) {
-            let mut entries: Vec<String> =
-                std::env::split_paths(classpath.as_str()).map(|p| p.to_string_lossy().into_owned()).collect();
-            let known = entries.len();
-            for entry in probe_entries(target, &probe)? {
-                if !entries.contains(&entry) {
-                    entries.push(entry);
+        let probe = run_probe(root, targets, "compile", compile_first, cancel);
+        if let Ok(probe) = probe {
+            for (target, classpath) in targets.iter().zip(&mut classpaths) {
+                let mut entries: Vec<String> =
+                    std::env::split_paths(classpath.as_str()).map(|p| p.to_string_lossy().into_owned()).collect();
+                let known = entries.len();
+                match probe_entries(target, &probe) {
+                    Ok(entries_from_probe) => {
+                        for entry in entries_from_probe {
+                            if !entries.contains(&entry) {
+                                entries.push(entry);
+                            }
+                        }
+                    }
+                    Err(error) => tracing::debug!(%error, "Cannot read the compile probe's classpath entries"),
+                }
+                if entries.len() > known {
+                    *classpath = join_classpath(entries);
                 }
             }
-            if entries.len() > known {
-                *classpath = join_classpath(entries);
-            }
+        } else {
+            tracing::debug!(
+                error = %probe.unwrap_err(),
+                "The compile probe for the provided dependencies failed; running without them"
+            );
         }
     }
     // Maven's runtime scope leaves system-scope dependencies out; its other scopes have them
@@ -1156,6 +1170,41 @@ done
         assert!(test_args.lines().any(|a| a == "-DincludeScope=test"), "{test_args}");
         let test_probe = test_args.lines().find_map(|a| a.strip_prefix("-Dmdep.outputFile=")).unwrap();
         assert_ne!(runtime_probe, test_probe);
+    }
+
+    /// A provided (compile) probe failure keeps the runtime classpath the runtime probe
+    /// resolved (#11244): a Spring Boot launch still runs on the dependencies the first
+    /// probe wrote, without the `provided` additions of the second one.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_provided_probe_keeps_the_resolved_runtime_classpath() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        fixture(root);
+        let script = root.join("mvnw");
+        fs::write(
+            &script,
+            probe_script(
+                "printf '%s\\n' \"$@\" >> args.txt\nif printf '%s\\n' \"$@\" | grep -q 'includeScope=compile'; then exit 1; fi\nmkdir -p app/target\nprintf '/repo/runtime.jar' > \"app/$probe\"\n",
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let model = crate::load(root, &root.join("cache"), None);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+
+        let classpath = module_classpath(root, &model, &root.join("app"), false, true, None, &cache, &cancel).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&classpath).collect();
+        assert!(paths.contains(&PathBuf::from("/repo/runtime.jar")), "{classpath}");
+        assert!(paths.contains(&root.join("lib/target/classes")), "{classpath}");
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
+        // Both probes ran; only the compile one failed.
+        assert_eq!(args.lines().filter(|a| a.ends_with(":build-classpath")).count(), 2, "{args}");
     }
 
     /// A Spring Boot launch keeps `provided` dependencies such as the embedded servlet container of a

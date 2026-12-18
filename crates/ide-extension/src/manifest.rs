@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.24.0";
+pub const ENGINE_VERSION: &str = "1.25.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -192,6 +192,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "build-synced",
     "java-classes-redefined",
     "agent-limits-changed",
+    "input-method-changed",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -500,6 +501,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "input-method-changed") {
+                self.needs_api(&format!("`{event}`"), 25)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "agent-limits-changed" | "diff-review-action"))
             {
@@ -1177,6 +1181,21 @@ mod net_ask_api_tests {
                 parsed.unwrap();
             } else {
                 assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn input_method_changed_requires_api_1_25() {
+        for engine in ["^1.24", "^1.25"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:input-method-changed\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.25" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.25"), "{engine}");
             }
         }
     }

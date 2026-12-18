@@ -687,6 +687,18 @@ describe("debugger actions (IDEA parity)", () => {
       blurDebugView("frames");
     }
   });
+
+  it("Mark Object dispatches to the focused Variables view while paused", async () => {
+    paused();
+    const markObject = vi.fn();
+    focusDebugView({ view: "variables", markObject });
+    try {
+      await executeAction("debug.markObject");
+      expect(markObject).toHaveBeenCalledTimes(1);
+    } finally {
+      blurDebugView("variables");
+    }
+  });
 });
 
 describe("View Memory", () => {

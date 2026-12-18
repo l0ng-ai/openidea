@@ -89,7 +89,12 @@ export {
   type LocalAppearanceKey,
   type LocalAppearanceOverride,
 } from "./localAppearance";
-import { GUTTER_ICON_GROUPS, type EffectiveAppearance, type LocalAppearanceOverride } from "./localAppearance";
+import {
+  colorPreviewBackground,
+  GUTTER_ICON_GROUPS,
+  type EffectiveAppearance,
+  type LocalAppearanceOverride,
+} from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
 import { languageInfo } from "./languages";
 
@@ -949,6 +954,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (prefs.appearance.methodSeparators)
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
+  if (prefs.appearance.colorPreviewBackground) out.push(colorPreviewBackground.of(true));
   const hidden = GUTTER_ICON_GROUPS.filter((grp) => !appearance.gutterIcons || !gutterIconGroupOn(prefs, grp.id));
   if (hidden.length)
     out.push(
