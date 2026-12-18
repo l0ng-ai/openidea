@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, hitSize, stubDesktop, test } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -294,7 +294,6 @@ test("agent conversations and New Task hide the tab bar until returning to the l
   await expect(tabs).toBeHidden();
   const copy = detail.getByRole("button", { name: "Copy Markdown", exact: true });
   await expect(copy).toBeVisible();
-  expect(await copy.evaluate((button: HTMLElement) => button.offsetWidth)).toBeGreaterThanOrEqual(36);
   await page.setViewportSize({ width: 320, height: 667 });
   await expect(detail).toBeInViewport({ ratio: 0.99 });
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
@@ -302,7 +301,7 @@ test("agent conversations and New Task hide the tab bar until returning to the l
   const replyActions = detail.getByRole("button", { name: "Reply Actions", exact: true });
   for (const button of [messageActions, copy, replyActions]) {
     await expect(button).toBeInViewport({ ratio: 1 });
-    const box = (await button.boundingBox())!;
+    const box = await hitSize(button);
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
   }
   await expect(detail.getByRole("button", { name: /Roll Back to Here|Quote Reply|View Trace/ })).toHaveCount(0);

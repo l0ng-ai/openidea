@@ -3439,7 +3439,8 @@
   .messageActions {
     --size-icon-button-small: 28px;
     align-items: center;
-    gap: var(--space-1);
+    /* Room for each button's 44px target (28px plus 8px on each side) without overlap. */
+    gap: var(--space-4);
     opacity: 1;
     pointer-events: auto;
   }

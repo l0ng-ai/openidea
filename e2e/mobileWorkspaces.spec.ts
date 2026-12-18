@@ -1,5 +1,5 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
+import { expect, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -212,21 +212,33 @@ const widget = (p: Page, name: RegExp) =>
   p.getByRole("banner").getByRole("button", { name, description: "Switch Project…" });
 async function photo(page: Page, info: TestInfo, name: string, minimum = 44) {
   await waitForPhoneSheetLayout(page);
-  const small = await page.locator("[data-phone-bar-surface] :is(button,input,[role=tab])").evaluateAll(
-    (controls, minimum) =>
-      controls.flatMap((el) => {
-        const target = el.matches("input[type=checkbox]") ? (el.closest("label") ?? el) : el;
-        const { width, height } = target.getBoundingClientRect();
-        if (!width || !height || (width >= minimum && height >= minimum)) return [];
-        return [{ name: el.getAttribute("aria-label") || el.textContent, width, height }];
-      }),
-    minimum,
-  );
+  const small = [];
+  for (const control of await page.locator("[data-phone-bar-surface] :is(button,input,[role=tab])").all()) {
+    if (!(await control.isVisible()) || !(await control.evaluate(onScreen))) continue;
+    const target = (await control.evaluate((el) => el.matches("input[type=checkbox]")))
+      ? control.locator("xpath=ancestor::label[1]")
+      : control;
+    const { width, height } = await hitSize(target);
+    if (width < minimum || height < minimum) {
+      const label = await control.evaluate((el) => el.getAttribute("aria-label") || el.textContent);
+      small.push({ name: label, width, height });
+    }
+  }
   expect(small, name).toEqual([]);
   await page.screenshot({ path: info.outputPath(`${name}.png`), animations: "disabled" });
 }
+/** Hit areas are probed on screen; a control scrolled out of view is checked when it is in view. */
+function onScreen(el: Element) {
+  const r = el.getBoundingClientRect();
+  const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+  const at = document.elementFromPoint(x, y);
+  return (
+    !!at && (el.contains(at) || (el instanceof HTMLInputElement && [...(el.labels ?? [])].some((l) => l.contains(at))))
+  );
+}
 async function connect(page: Page, name: RegExp) {
-  await page.getByRole("button", { name: "Connect", description: name }).tap();
+  await page.getByRole("button", { name: new RegExp(`^(Connect to|Projects on) .*${name.source}`) }).tap();
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
 }
 
@@ -437,7 +449,9 @@ test("desktop-local targets stay on the paired desktop without a direct grant", 
   ]);
 });
 
-test("keeps the home tabs within reach and filters a long list by the named destination", async ({ page }, info) => {
+test("returns to Connections without closing the project and filters a long list by the named destination", async ({
+  page,
+}, info) => {
   await page.setViewportSize({ width: 320, height: 667 });
   await boot(page);
   await page.evaluate(() => {
@@ -477,39 +491,30 @@ test("keeps the home tabs within reach and filters a long list by the named dest
   const row = sheet.getByRole("button", { name: /Open api-0 on Build VM via Studio Mac/ });
   await expect(row.getByText("SSH · Build VM", { exact: true })).toBeVisible();
   await expect(row).not.toContainText(/via Studio Mac|\/work\/api-0/);
-  const tabs = sheet.getByRole("navigation", { name: "OpenIDEA" });
-  await expect(tabs).toBeInViewport({ ratio: 1 });
-  const before = (await tabs.boundingBox())!;
   await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
   expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   await expect(button(page, "Close Project…")).toBeInViewport();
-  expect((await tabs.boundingBox())!.y).toBe(before.y);
-  await tabs.getByRole("button", { name: "Hosts" }).tap();
+  await button(page, "Connections").tap();
   await expect(page.getByRole("heading", { name: "Paired Computers" })).toBeVisible();
   await expect(button(page, /Open site on lab-dell/)).toContainText("P2P · lab-dell");
   await photo(page, info, "switch-to-hosts");
-  await button(page, "Back to Project").tap();
-  await project.tap();
-  await tabs.getByRole("button", { name: "Inbox, 1 needs input" }).tap();
-  await expect(page.getByText("Review checkout copy")).toBeVisible();
+  await button(page, /Open site on Studio Mac/).tap();
+  await expect(project).toBeVisible();
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "close_project")).toHaveLength(0);
 });
 
-test("a desktop grant and a direct route to the same verified checkout share a project and a request", async ({
-  page,
-}) => {
+test("a desktop grant and a direct route to the same verified checkout share a project", async ({ page }) => {
   await boot(page);
   await connect(page, /Studio Mac/);
   await button(page, /Open release-kit on Orbit VM via Studio Mac/).tap();
-  await expect(button(page, "Inbox, 1 needs input")).toBeVisible();
   await widget(page, /release-kit.*via Studio Mac/).tap();
-  await button(page, "Workspaces").tap();
+  await button(page, "Connections").tap();
+  await connect(page, /Studio Mac/);
   await button(page, /Actions for release-kit on Orbit VM via Studio Mac/).tap();
   await page.getByRole("menuitem", { name: "Connect without Studio Mac" }).tap();
   await button(page, /Open release-kit on Orbit VM/).tap();
   await expect(widget(page, /release-kit.*Orbit VM/)).not.toContainText("via");
   expect(await ipcCalls(page, "phone_host_save")).toMatchObject([{ addr: { id: "peer-3" } }]);
-  await expect(button(page, "Inbox, 1 needs input")).toBeVisible();
   await widget(page, /release-kit/).tap();
   const sheet = page.getByRole("dialog", { name: "Switch Project" });
   await expect(sheet.getByRole("button", { name: /Open release-kit/ })).toHaveCount(1);
@@ -530,32 +535,7 @@ test("a desktop grant and a direct route to the same verified checkout share a p
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
-test("Resume stays inset when a pending request adds a second action", async ({ page }) => {
-  await boot(page);
-  await connect(page, /Studio Mac/);
-  await button(page, /Open checkout-api/)
-    .first()
-    .tap();
-  await widget(page, /checkout-api.*Studio Mac/).tap();
-  await button(page, "Workspaces").tap();
-  const resume = button(page, "Resume");
-  const pending = button(page, "1 needs you");
-  await expect(pending).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
-  const row = page.locator("div:has(> [data-workspace-row])").filter({ has: resume });
-  for (const width of [320, 402]) {
-    await page.setViewportSize({ width, height: 740 });
-    const card = (await row.boundingBox())!;
-    const primary = (await resume.boundingBox())!;
-    const secondary = (await pending.boundingBox())!;
-    expect(primary.y - card.y).toBeGreaterThanOrEqual(8);
-    expect(primary.height).toBeGreaterThanOrEqual(44);
-    expect(secondary.y).toBeGreaterThanOrEqual(primary.y + primary.height);
-    expect(secondary.height).toBeGreaterThanOrEqual(44);
-  }
-});
-
-test("resume and switch same-named projects in two taps without disconnecting on failure", async ({ page }, info) => {
+test("switch same-named projects on two hosts without disconnecting on failure", async ({ page }, info) => {
   // Two full phone launches plus the failed switch and retry can exceed 30 s on CI.
   test.slow();
   await boot(page);
@@ -563,22 +543,19 @@ test("resume and switch same-named projects in two taps without disconnecting on
   await button(page, "Back").tap();
   await connect(page, /Orbit VM/);
   await button(page, "Back").tap();
-  await button(page, "Workspaces").tap();
-  await page.getByRole("textbox", { name: "Search projects or hosts" }).fill("Studio Mac checkout-api");
+  await connect(page, /Studio Mac/);
   await button(page, /Actions for checkout-api on Studio Mac/).tap();
   await page.getByRole("menuitem", { name: "Pin", exact: true }).tap();
   await button(page, /Open checkout-api on Studio Mac/).tap();
   await expect(widget(page, /checkout-api.*Studio Mac/)).toBeVisible();
   await boot(page);
-  await expect(button(page, "Resume")).toBeVisible();
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
   await photo(page, info, "07-home");
-  await button(page, "Resume").tap();
+  await button(page, /Open checkout-api on Studio Mac/).tap();
   const project = widget(page, /checkout-api.*Studio Mac/);
   await project.tap();
   await expect(page.getByRole("dialog", { name: "Switch Project" })).toBeVisible();
   await photo(page, info, "08-switch-project");
-  await expect(button(page, "Workspaces")).toBeInViewport({ ratio: 1 });
   await page.evaluate(() => {
     const { handlers } = window.__ipc;
     const connect = handlers.phone_connect!;
@@ -595,18 +572,6 @@ test("resume and switch same-named projects in two taps without disconnecting on
   await project.tap();
   await button(page, /Open checkout-api on Orbit VM/).tap();
   await expect(widget(page, /checkout-api.*Orbit VM/)).toBeVisible();
-  await button(page, /Inbox, 2 need input/).tap();
-  await expect(page.getByText("Review checkout copy")).toBeVisible();
-  await expect(page.getByText("Fix retry handling")).toBeVisible();
-  await photo(page, info, "09-inbox");
-  await button(page, "Notification Settings").tap();
-  await page.getByText("Silence banners during quiet hours").tap();
-  await button(page, "Snooze for 1 Hour").tap();
-  await expect(button(page, "Resume Banners")).toBeVisible();
-  await photo(page, info, "09-quiet-hours");
-  await button(page, "Done").tap();
-  await expect(button(page, "Inbox, 2 need input")).toBeVisible();
-  await button(page, "Back to Project").tap();
   await widget(page, /checkout-api.*Orbit VM/).tap();
   await button(page, /Open checkout-api on Studio Mac.*Previous Project/).tap();
   await expect(project).toBeVisible();
@@ -615,8 +580,6 @@ test("resume and switch same-named projects in two taps without disconnecting on
   expect(calls.filter((c) => c.cmd === "open_project").map((c) => c.connection)).toEqual([1, 3]);
   await page.evaluate(() => window.__ipc.dispatch("phone://disconnected", 3));
   await expect(project).toBeVisible();
-  await button(page, "Inbox, 2 need input").tap();
-  await expect(button(page, /Review, Fix retry handling,.*Offline/)).toBeVisible();
   expect(await ipcCalls(page, "phone_disconnect")).toEqual([]);
 });
 

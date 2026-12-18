@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { AgentEntry, AgentTask } from "../src/bindings";
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -243,7 +243,7 @@ for (const theme of ["light", "dark"] as const) {
     const card = detail.getByRole("region", { name: "Codex wants to run a command" });
     const allow = card.getByRole("button", { name: "Allow Once", exact: true });
     await expect(allow).toBeInViewport({ ratio: 1 });
-    expect((await allow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await hitSize(allow)).height).toBeGreaterThanOrEqual(44);
     await expect(card).toContainText("Orbit VM");
     await expect(card).toContainText("fix/retries");
     await expect(card).toContainText("/worktrees/retry");
@@ -281,7 +281,9 @@ for (const theme of ["light", "dark"] as const) {
     expect(await ipcCalls(page, "agent_prompt")).toEqual([]);
     expect(await ipcCalls(page, "agent_cancel")).toEqual([]);
     await page.getByRole("button", { name: "Back", exact: true }).tap();
-    await expect(page.getByText("0 need input", { exact: true })).toBeVisible();
+    // Both answered tasks run again: nothing is left waiting for input.
+    await expect(page.getByRole("button", { name: /Receipt wording.*Running/ })).toBeVisible();
+    await expect(page.getByText(/need(s)? input$/)).toHaveCount(0);
   });
 }
 
@@ -411,10 +413,7 @@ test("filter by provider, branch or attention; stop only the selected task and i
   await search.fill("");
   await page.getByRole("button", { name: /Archived 1/ }).tap();
   await expect(page.getByRole("button", { name: /Older task/ })).toBeVisible();
-  await page.evaluate(async () => {
-    const module = "/src/platform/phoneWorkspace.ts";
-    (await import(module)).useActiveWorkspace.setState({ target: "pending" });
-  });
+  await page.getByRole("button", { name: "Show only tasks that need input" }).tap();
   await expect(page.getByRole("listitem")).toHaveCount(2);
   await page.getByRole("button", { name: "Show only tasks that need input" }).tap();
   const row = page.getByRole("listitem").filter({ hasText: "Audit cart totals" });
@@ -425,7 +424,8 @@ test("filter by provider, branch or attention; stop only the selected task and i
   await row.getByRole("button", { name: "Task Actions" }).tap();
   const stop = page.getByRole("menuitem", { name: "Stop This Turn" });
   await expect(stop).toBeVisible();
-  expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await waitForPhoneSheetLayout(page);
+  expect((await hitSize(stop)).height).toBeGreaterThanOrEqual(44);
   await page.screenshot({ path: testInfo.outputPath("task-actions.png"), animations: "disabled" });
   await stop.tap();
   await expect.poll(() => ipcCalls(page, "agent_cancel")).toEqual([{ task: "totals", subagent: null }]);
@@ -471,13 +471,13 @@ test("a narrow phone keeps translated requests readable and the task picker keyb
   const detail = page.locator("[data-phone-detail]");
   const allow = detail.getByRole("button", { name: "允许一次", exact: true });
   await expect(allow).toBeInViewport({ ratio: 1 });
-  expect((await allow.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  expect((await hitSize(allow)).height).toBeGreaterThanOrEqual(48);
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath("translated-approval.png"), animations: "disabled" });
   await open.tap();
   const picker = page.getByRole("dialog", { name: "切换任务" });
   await expect(picker.getByRole("textbox", { name: "搜索任务" })).toBeVisible();
-  await expect(picker.getByRole("button", { name: /Receipt wording/ })).toContainText("问题");
+  await expect(picker.getByRole("button", { name: /Receipt wording/ })).toContainText("等待输入");
   await picker.getByRole("button", { name: /Receipt wording/ }).tap();
   await expect(detail.getByRole("button", { name: "发送答复" })).toBeInViewport({ ratio: 1 });
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);

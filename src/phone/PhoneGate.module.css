@@ -310,7 +310,8 @@
 .pathBar {
   padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border);
-  gap: var(--space-1);
+  /* Adjacent icon buttons keep separate fingertip targets. */
+  gap: var(--space-3);
 }
 .pathBar > :first-child {
   flex: 1;
