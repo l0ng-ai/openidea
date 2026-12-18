@@ -1892,6 +1892,23 @@ impl Project {
             || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
     }
 
+    /// Reports `changes` through the watcher covering each path, as if it had seen them: the
+    /// index, the language servers and open editors catch up with changes whose events the OS
+    /// dropped. Paths no watcher covers are left out.
+    pub(crate) fn report_disk_changes(&self, changes: &ide_index::DiskChanges) {
+        let content = self.content_watchers.lock();
+        let watchers: Vec<&Watcher> = std::iter::once(&*self.watcher).chain(content.iter().map(|(_, w)| w)).collect();
+        let owner = |path: &PathBuf| watchers.iter().position(|w| w.covers_file(path));
+        for (i, watcher) in watchers.iter().enumerate() {
+            let own =
+                |paths: &[PathBuf]| -> Vec<PathBuf> { paths.iter().filter(|p| owner(p) == Some(i)).cloned().collect() };
+            let (created, modified, removed) = (own(&changes.created), own(&changes.modified), own(&changes.removed));
+            if !(created.is_empty() && modified.is_empty() && removed.is_empty()) {
+                watcher.report(&created, &modified, &removed);
+            }
+        }
+    }
+
     fn is_covered_by_watchers_nonblocking(&self, path: &Path) -> bool {
         self.watcher.covers_file(path)
             || self.content_watchers.try_lock().is_some_and(|w| w.iter().any(|(_, w)| w.covers_file(path)))

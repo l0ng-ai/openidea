@@ -28,6 +28,11 @@ export interface ProjectFs {
   /** Whether both paths, on the project's machine, reach the same file; rejects when either is missing. */
   sameFile(a: string, b: string): Promise<boolean>;
   importLocal(from: string, to: string, upload?: LocalImport): Promise<string[]>;
+  /**
+   * Reload from Disk: reports what changed at or below `paths` without the file watcher seeing it,
+   * so the index and the language servers catch up.
+   */
+  refresh(paths: string[]): Promise<void>;
 }
 
 export const tauriFs: ProjectFs = {
@@ -52,6 +57,7 @@ export const tauriFs: ProjectFs = {
     notifyFileOperation({ kind: "created", paths: [to] });
   },
   sameFile: (a, b) => call(commands.fsSameFile(a, b)),
+  refresh: async (paths) => void (await call(commands.fsRefresh(paths))),
   importLocal: async (from, to, upload) => {
     if (!isRemoteWindow()) {
       await tauriFs.copy(from, to);
@@ -271,6 +277,9 @@ export class MemoryFs implements ProjectFs {
     }
     this.emit({ created: [to] });
   }
+
+  /** Changes are reported as they happen: nothing is ever missed. */
+  async refresh(_paths: string[]) {}
 
   async sameFile(a: string, b: string) {
     const [x, y] = [this.resolve(a), this.resolve(b)];
