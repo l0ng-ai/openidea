@@ -515,6 +515,7 @@
   "Add UTF-8 BOM": "添加 UTF-8 BOM",
   "Add Unique Key": "添加唯一键",
   "Add YouTrack Pattern": "添加 YouTrack 模式",
+  "Add a data source in the Database tool window first.": "请先在数据库工具窗口中添加数据源。",
   "Add a run configuration type, Docker connection or registry to the Services tool window": "向服务工具窗口添加运行配置类型、Docker 连接或注册表",
   "Add a scope to define it by a file pattern.": "添加一个范围，并用文件模式定义它。",
   "Add a space at line comment start": "在行注释开头添加空格",

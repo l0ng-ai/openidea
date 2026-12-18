@@ -222,6 +222,7 @@ db_disconnect                                trusted            project_host bin
 db_drop_database                             trusted            project_host bindings async
 db_dump_info                                 trusted            desktop      bindings async
 db_execute                                   trusted            project_host bindings async
+db_execute_file_stream                       trusted            project_host bindings async
 db_execute_stream                            trusted            project_host bindings async
 db_explain                                   trusted            project_host bindings async
 db_export_file                               always             desktop      bindings async
@@ -1180,7 +1181,7 @@ window_end_prompt                            always             desktop      bin
 window_flash_taskbar                         always             desktop      bindings sync
 window_group_cancel_close                    always             desktop      bindings sync
 window_group_close                           always             desktop      bindings sync
-window_group_close_tabs                      always             desktop      bindings sync
+window_group_close_tabs                      always             desktop      bindings async
 window_group_current                         always             desktop      bindings sync
 window_group_detach                          always             desktop      bindings async
 window_group_join                            always             desktop      bindings async

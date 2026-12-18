@@ -25,6 +25,7 @@ import {
   editorService,
   registerEditorDropHandler,
   registerEditorKind,
+  registerMenuGroup,
   registerOverlay,
   registerProjectViewRoot,
   registerServiceView,
@@ -377,6 +378,17 @@ export function activate(): () => void {
     installCellActions(),
     registerResultTabActions(),
     registerDatabaseTreeActions(),
+    registerMenuGroup({
+      id: "database.runSqlScript",
+      menus: ["projectView"],
+      order: 45,
+      items: (_menu, ctx) => {
+        if (ctx.paths.length !== 1 || ctx.dirs?.[0]) return [];
+        const path = ctx.paths[0]!;
+        if (!/\.(sql|ddl)$/i.test(path)) return [];
+        return [{ kind: "action", action: "db.runSqlScriptFile", arg: path, label: "Run SQL Script" }];
+      },
+    }),
     registerActions([
       {
         id: "db.pluginConnect",
