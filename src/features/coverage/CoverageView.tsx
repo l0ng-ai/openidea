@@ -9,7 +9,7 @@ import { editorService } from "@/workbench/contributions";
 import { ColumnDivider } from "./ColumnDivider";
 import { coverageColumns, readCoverageWidths, saveCoverageWidths } from "./columns";
 import { coverageTree, formatPercent, sortTree, type CoverageNode, type SortKey } from "./model";
-import { activeSuite, closeSuite, selectSuite, setCoverageVisible, useCoverage } from "./store";
+import { activeSuite, closeSuite, selectSuite, setCoverageVisible, setHideFullyCovered, useCoverage } from "./store";
 import styles from "./Coverage.module.css";
 
 export function CoverageTabs() {
@@ -38,6 +38,7 @@ export function CoverageTabs() {
 export function CoverageHeaderActions() {
   const visible = useCoverage((s) => s.visible);
   const hasSuite = useCoverage((s) => !!s.activeId);
+  const hideCovered = useCoverage((s) => s.hideFullyCovered);
   return (
     <>
       <IconButton icon="folder-open" size="small" action="coverage.importReport" />
@@ -48,6 +49,14 @@ export function CoverageHeaderActions() {
         title={visible ? "Hide Coverage" : "Show Coverage"}
         disabled={!hasSuite}
         onClick={() => setCoverageVisible(!visible)}
+      />
+      <IconButton
+        icon="filter"
+        size="small"
+        title="Hide Fully Covered Files"
+        pressed={hideCovered}
+        disabled={!hasSuite}
+        onClick={() => setHideFullyCovered(!hideCovered)}
       />
     </>
   );
@@ -74,6 +83,7 @@ export function CoverageView() {
   const tx = useTx();
   const suite = useCoverage((s) => activeSuite(s));
   const visible = useCoverage((s) => s.visible);
+  const hideCovered = useCoverage((s) => s.hideFullyCovered);
   const root = useProject((s) => s.project?.root ?? "");
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: "name", ascending: true });
   const [expanded, setExpanded] = useState<Set<string> | null>(null);
@@ -89,8 +99,8 @@ export function CoverageView() {
   useEffect(() => saveCoverageWidths(preferred), [preferred]);
 
   const roots = useMemo(
-    () => (suite ? sortTree(coverageTree(suite.data, root), sort.key, sort.ascending) : []),
-    [suite, root, sort],
+    () => (suite ? sortTree(coverageTree(suite.data, root, true, hideCovered), sort.key, sort.ascending) : []),
+    [suite, root, sort, hideCovered],
   );
   const effectiveExpanded = useMemo(
     () => expanded ?? new Set(roots.filter((n) => n.dir).map((n) => n.path)),
@@ -190,7 +200,13 @@ export function CoverageView() {
             {branches && <Metric covered={n.branchesCovered} total={n.branchesTotal} compact={widths.branches < 92} />}
           </span>
         )}
-        empty={<EmptyState title="The report covers no files" />}
+        empty={
+          <EmptyState
+            title={
+              hideCovered && suite.data.files.length ? "All files are fully covered" : "The report covers no files"
+            }
+          />
+        }
       />
     </div>
   );
