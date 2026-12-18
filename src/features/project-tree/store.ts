@@ -625,8 +625,17 @@ interface Expansion {
   cancel: () => void;
 }
 let activeExpansion: Expansion | undefined;
-const inflight = new Map<string, { promise: Promise<void>; batch?: ListingBatch; expansion?: Expansion }>();
 type ListingBatch = "reload" | "visible";
+interface InflightRead {
+  promise: Promise<void>;
+  batch?: ListingBatch;
+  expansion?: Expansion;
+  /** Set when `readDir` is called. A slot wait has not snapshotted the folder yet. */
+  started: boolean;
+  /** Forced reads that arrived after `readDir` started; they share one follow-up. */
+  reread: boolean;
+}
+const inflight = new Map<string, InflightRead>();
 /** Listings read by a batch and not applied yet; `reload` marks folders that were loaded when read. */
 const pending = new Map<
   string,
@@ -1272,6 +1281,8 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
   const gen = generation;
   const running = inflight.get(path);
   if (running) {
+    // A queued read has not called readDir, so it still lists the folder as it is now.
+    if (force && running.started) running.reread = true;
     if (running.expansion) {
       running.expansion = expansion;
       running.batch = batch;
@@ -1291,7 +1302,7 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
     }
   }
   const reload = listings.has(path);
-  const request = { promise: Promise.resolve(), batch, expansion };
+  const request: InflightRead = { promise: Promise.resolve(), batch, expansion, started: false, reread: false };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
   const timer = reload
     ? undefined
@@ -1300,7 +1311,11 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
       }, LISTING_LOADING_DELAY);
   request.promise = (async () => {
     try {
-      const read = () => (isCurrent() ? projectFs(root).readDir(path) : Promise.resolve(null));
+      const read = () => {
+        if (!isCurrent()) return Promise.resolve(null);
+        request.started = true;
+        return projectFs(root).readDir(path);
+      };
       const entries = await (batch === "reload" || expansion ? withReadSlot(read) : read());
       if (!entries || !isCurrent()) return;
       const recovered = get().unavailableRoots.has(path);
@@ -1355,6 +1370,8 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
           set({ slowListings: next });
         }
       }
+      // Callers share this promise, so reloadDirs flushes only after the fresh listing is stored.
+      if (request.reread && gen === generation) await load(path, true, request.batch, request.expansion);
     }
   })();
   inflight.set(path, request);
