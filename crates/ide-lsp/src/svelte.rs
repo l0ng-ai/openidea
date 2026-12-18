@@ -27,24 +27,27 @@ fn notification(uri: &str, text: Option<&str>) -> Value {
 }
 
 impl LspManager {
-    /// The running Svelte servers whose workspace holds `path`.
-    pub(crate) fn svelte_servers_for(&self, language: &LanguageId, path: &Path) -> Vec<Running> {
+    /// Sends a TypeScript or JavaScript file's text (`None`: read it from disk) to the running
+    /// Svelte servers whose workspace holds it. They know the file by its real path (`canonical`),
+    /// as TypeScript resolved it from a component's import.
+    pub(crate) fn notify_svelte_ts_or_js(&self, language: &LanguageId, canonical: &Path, text: Option<&str>) {
         if !is_ts_or_js(language) {
-            return Vec::new();
-        }
-        let servers: Vec<_> =
-            self.servers.lock().iter().filter(|s| s.name == SERVER && path.starts_with(&s.root)).cloned().collect();
-        servers.iter().filter_map(|s| s.running()).collect()
-    }
-
-    /// Sends a TypeScript or JavaScript file's text (`None`: read it from disk) to `servers`.
-    pub(crate) fn notify_svelte_ts_or_js(servers: &[Running], uri: &str, text: Option<&str>) {
-        if servers.is_empty() {
             return;
         }
-        let params = notification(uri, text);
-        for run in servers {
-            if let Err(e) = run.peer.notify(TS_OR_JS_CHANGED, params.clone()) {
+        let servers: Vec<_> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|s| s.name == SERVER && canonical.starts_with(&s.root))
+            .cloned()
+            .collect();
+        let running: Vec<Running> = servers.iter().filter_map(|s| s.running()).collect();
+        if running.is_empty() {
+            return;
+        }
+        let params = notification(&crate::uri::path_to_uri_string(canonical), text);
+        for run in running {
+            if let Err(e) = run.peer.notify(TS_OR_JS_CHANGED, &params) {
                 tracing::debug!("{SERVER}: {TS_OR_JS_CHANGED}: {e}");
             }
         }
