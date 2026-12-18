@@ -640,17 +640,84 @@ function excludesTest(args: readonly string[]): boolean {
   });
 }
 
+/**
+ * Gradle options whose value is the next argument and not a task: command-line options
+ * (`-x`/`--exclude-task` names a task, so it is not here) and the value options of the
+ * built-in tasks (`test --tests`, `tasks --group`, `wrapper --gradle-version`, …).
+ */
+const GRADLE_OPTIONS_WITH_VALUE = new Set([
+  "-b",
+  "--build-file",
+  "-c",
+  "--settings-file",
+  "-g",
+  "--gradle-user-home",
+  "-p",
+  "--project-dir",
+  "--project-cache-dir",
+  "-I",
+  "--init-script",
+  "-D",
+  "--system-prop",
+  "-P",
+  "--project-prop",
+  "-F",
+  "--dependency-verification",
+  "-M",
+  "--write-verification-metadata",
+  "--console",
+  "--warning-mode",
+  "--max-workers",
+  "--priority",
+  "--include-build",
+  "--update-locks",
+  "--configuration-cache-problems",
+  "--tests",
+  "--dependency",
+  "--configuration",
+  "--task",
+  "--type",
+  "--dsl",
+  "--package",
+  "--project-name",
+  "--test-framework",
+  "--gradle-version",
+  "--distribution-type",
+  "--gradle-distribution-url",
+  "--gradle-distribution-sha256-sum",
+  "--args",
+  "--jvm-version",
+  "--jvm-vendor",
+  "--group",
+  "--property",
+  "--variant",
+  "--java-version",
+  "--insecure-protocol",
+  "--network-timeout",
+]);
+
 export function gradleTaskConfig(
   model: GradleModel,
   project: GradleProject,
   tasks: readonly string[],
   options: GradleRunOptions,
 ): RunConfig {
-  const args = tasks.map((t) => (t.startsWith("-") || t.startsWith(":") ? t : gradleTaskPath(project, t)));
+  // The value of an option such as `--tests com.Foo` is not a task and keeps its text.
+  const args: string[] = [];
+  const names: string[] = [];
+  let value = false;
+  for (const t of tasks) {
+    if (value || t.startsWith("-")) {
+      args.push(t);
+      value = !value && GRADLE_OPTIONS_WITH_VALUE.has(t);
+    } else {
+      args.push(t.startsWith(":") ? t : gradleTaskPath(project, t));
+      names.push(t);
+    }
+  }
   if (options.offline && !args.includes("--offline")) args.push("--offline");
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
-  const names = tasks.filter((t) => !t.startsWith("-"));
   const android = model.projects.some((p) => p.android);
   const isTest = (t: string) =>
     /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));

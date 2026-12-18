@@ -544,6 +544,46 @@ describe("Gradle tree and runs", () => {
     ]);
   });
 
+  it("keeps option values of a typed task line unprefixed", () => {
+    const app = gradle.projects[1]!;
+    const run = (tasks: string[]) => gradleTaskConfig(gradle, app, tasks, { offline: false, skipTests: false });
+    // `--tests` filters test classes and `--console` takes a mode: neither value is a task.
+    const filtered = run(["test", "--tests", "com.example.FooTest"]);
+    expect(filtered.args).toEqual([":app:test", "--tests", "com.example.FooTest"]);
+    expect(filtered.name).toBe("app [test]");
+    expect(filtered.isTest).toBe(true);
+    expect(run(["build", "--console", "plain", "-P", "env=ci", "--max-workers", "2"]).args).toEqual([
+      ":app:build",
+      "--console",
+      "plain",
+      "-P",
+      "env=ci",
+      "--max-workers",
+      "2",
+    ]);
+    expect(run(["dependencyInsight", "--dependency", "guava", "--configuration", "runtimeClasspath"]).args).toEqual([
+      ":app:dependencyInsight",
+      "--dependency",
+      "guava",
+      "--configuration",
+      "runtimeClasspath",
+    ]);
+    // A value attached with `=` and a flag without a value leave the next task alone.
+    expect(run(["test", "--tests=com.Foo", "--fail-fast", "check"]).args).toEqual([
+      ":app:test",
+      "--tests=com.Foo",
+      "--fail-fast",
+      ":app:check",
+    ]);
+    // A value at the end of the line is not a task either.
+    expect(run(["build", "--tests"]).args).toEqual([":app:build", "--tests"]);
+    expect(run(["tasks", "--group", "build"]).args).toEqual([":app:tasks", "--group", "build"]);
+    // An option-like value is still the value: the task after it is prefixed.
+    expect(run(["-P", "--tests", "build"]).args).toEqual(["-P", "--tests", ":app:build"]);
+    // The program arguments of `run`.
+    expect(run(["run", "--args", "hello"]).args).toEqual([":app:run", "--args", "hello"]);
+  });
+
   it("runs an Android module's unit test task as a test run", () => {
     const android = { ...gradle, projects: gradle.projects.map((p, i) => ({ ...p, android: i === 1 })) };
     const isTest = (task: string, model = android) =>
