@@ -252,10 +252,12 @@ export function applyBuildEvents(
         break;
       case "step":
         state = { ...state, stepCwd: e.cwd };
-        pendingLines.push(...linesFromOutputText(`${e.command}\n`, "system", e.cwd));
+        for (const line of linesFromOutputText(`${e.command}\n`, "system", e.cwd)) pendingLines.push(line);
         break;
       case "output":
-        pendingLines.push(...linesFromOutputText(e.text, e.stderr ? "err" : "out", state.stepCwd ?? undefined));
+        // One push per line: a large chunk spread as arguments exceeds WebKit's argument limit.
+        for (const line of linesFromOutputText(e.text, e.stderr ? "err" : "out", state.stepCwd ?? undefined))
+          pendingLines.push(line);
         break;
       case "message":
         pendingMessages.push(e.message);
