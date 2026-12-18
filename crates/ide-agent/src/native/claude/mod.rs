@@ -350,6 +350,32 @@ fn internal(message: impl Into<String>) -> (i64, String, Option<Value>) {
     (codes::INTERNAL_ERROR, message.into(), None)
 }
 
+/// Kills a process started in [`Session::launch`] when the handshake fails before it is stored.
+struct LaunchGuard {
+    proc: Arc<Proc>,
+    kill: CancellationToken,
+    armed: bool,
+}
+
+impl LaunchGuard {
+    fn new(proc: Arc<Proc>, kill: CancellationToken) -> Self {
+        Self { proc, kill, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.kill.cancel();
+            self.proc.end();
+        }
+    }
+}
+
 impl Proc {
     fn send(&self, msg: &Value) -> bool {
         !self.gone.load(Ordering::Acquire) && self.tx.send(msg.to_string()).is_ok()
@@ -968,6 +994,7 @@ impl Session {
             next: AtomicU64::new(1),
             gone: AtomicBool::new(false),
         });
+        let mut guard = LaunchGuard::new(proc.clone(), io.kill.clone());
         let mut stdin = io.stdin;
         let kill = io.kill.clone();
         tokio::spawn(async move {
@@ -1021,6 +1048,7 @@ impl Session {
             Err(_) if !no_bypass && refused_root(&proc.output).await => {
                 tracing::info!("claude session {}: Claude Code runs as root; starting it without bypass mode", self.id);
                 shim.no_bypass.store(true, Ordering::Release);
+                drop(guard);
                 return Box::pin(self.launch(start)).await;
             }
             Err(e) => return Err(e),
@@ -1035,6 +1063,7 @@ impl Session {
             st.start = start;
             st.chosen.clone()
         };
+        guard.disarm();
         for (option, value) in chosen {
             if let Err(e) = self.apply(&proc, &option, &value).await {
                 tracing::warn!("claude session {}: setting {option} to {value}: {e}", self.id);
