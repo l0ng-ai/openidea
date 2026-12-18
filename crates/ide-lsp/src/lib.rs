@@ -507,6 +507,8 @@ pub struct LspManager {
     workspace_revision: std::sync::atomic::AtomicU64,
     /// Cached shared Unity project model, keyed by workspace revision and exclusions.
     asmdef_cache: Mutex<unity_asmdef::Cache>,
+    /// Lazy per-project Unity GUID-to-asset index for go-to-definition.
+    unity_guids: Arc<Mutex<unity::GuidIndex>>,
     /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
     asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
@@ -863,6 +865,7 @@ impl LspManager {
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             workspace_revision: Default::default(),
             asmdef_cache: Mutex::new(unity_asmdef::Cache::default()),
+            unity_guids: Arc::new(Mutex::new(unity::GuidIndex::default())),
             asmdef_diagnostics: Mutex::new(HashMap::new()),
             virtual_origins: Mutex::new(HashMap::new()),
             jdt_text_servers: Mutex::new(HashMap::new()),
@@ -2779,11 +2782,15 @@ impl LspManager {
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
+            let excludes = self.excludes_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
             if let Some(found) = unity::guid_navigation(
                 self.project_root.clone(),
+                self.unity_guids.clone(),
+                excludes,
                 &snap.path,
                 snap.text.as_str(),
                 snap.text.byte_offset(pos),
+                CancellationToken::new(),
             )
             .await
             {
@@ -4625,6 +4632,7 @@ impl LspManager {
     pub fn did_rename_files(&self, moves: &[(PathBuf, PathBuf)]) {
         if !moves.is_empty() {
             self.configuration_cache.lock().invalidate_paths();
+            self.unity_guids.lock().files_moved(&self.project_root, moves);
         }
         let moves: Vec<(PathBuf, PathBuf, bool)> =
             moves.iter().map(|(f, t)| (f.clone(), t.clone(), t.is_dir())).collect();
@@ -4675,6 +4683,12 @@ impl LspManager {
         self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
     }
 
+    /// Forgets the Unity GUID index after dropped watcher events or a rescan, so the next lookup
+    /// rebuilds it from the project folders.
+    pub fn watched_files_rescanned(&self) {
+        self.unity_guids.lock().invalidate();
+    }
+
     /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
     pub(crate) fn watched_files_changed_for(
         &self,
@@ -4709,6 +4723,11 @@ impl LspManager {
         if asmdefs_changed {
             self.bump_workspace_revision();
             self.refresh_asmdef_diagnostics();
+        }
+        {
+            let mut guids = self.unity_guids.lock();
+            guids.files_changed(&self.project_root, created, modified, removed, excluded_dirs);
+            guids.files_changed(&self.project_root, ignored_created, ignored_modified, ignored_removed, &[]);
         }
         if !created.is_empty()
             || !removed.is_empty()
