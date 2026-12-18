@@ -62,7 +62,7 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 
 ### Editor support in `pom.xml`
 
-`⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it.
+`⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it. On a `<module>` (or Maven 4 `<subproject>`), it opens that module's `pom.xml`.
 
 ### Maven settings
 
