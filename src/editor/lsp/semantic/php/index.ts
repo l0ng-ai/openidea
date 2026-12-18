@@ -13,6 +13,7 @@ const STYLE = {
   promotedProperty: "cm-sem-php-promoted-property",
   enumCase: "cm-sem-php-enum-case",
   classConstant: "cm-sem-php-class-constant",
+  classReference: "cm-sem-php-class-reference",
   cast: "cm-sem-php-cast",
   attributeBracket: "cm-sem-php-attribute-bracket",
   metadata: "cm-sem-annotation",
