@@ -650,14 +650,34 @@ describe("JSON value editor (#2333)", () => {
     expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Apply" })).toBeNull();
   });
 
-  it("opens JSON cells of a read-only grid in a read-only window, and nothing else", () => {
-    const cells = [json, "plain", null];
-    const columns = [...payload, { name: "note", type: "text" }, { name: "empty", type: "jsonb" }];
+  it("opens non-null cells of a read-only grid in a read-only viewer and ignores null cells", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const ddl = "CREATE TABLE analytics.events (\n  id UInt64\n) ENGINE = MergeTree";
+    const cells = [json, ddl, null];
+    const columns = [...payload, { name: "statement", type: "String" }, { name: "empty", type: "jsonb" }];
     render(<Grid columns={columns} rowCount={1} value={(_, c) => cells[c]!} />);
     const [jsonCell, textCell, nullCell] = screen.getAllByRole("gridcell");
-    fireEvent.doubleClick(textCell!);
+
     fireEvent.doubleClick(nullCell!);
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.doubleClick(textCell!);
+    const textDialog = within(screen.getByRole("dialog", { name: "Value of statement" }));
+    const textbox = textDialog.getByRole("textbox", { name: "Value of statement" }) as HTMLTextAreaElement;
+    expect(textbox.readOnly).toBe(true);
+    expect(textbox.value).toBe(ddl);
+    expect(textDialog.queryByRole("button", { name: "Apply" })).toBeNull();
+    fireEvent.click(textDialog.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith(ddl);
+    fireEvent.click(textDialog.getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("grid"));
+
+    fireEvent.mouseDown(textCell!, { button: 0 });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
+    expect(screen.getByRole("dialog", { name: "Value of statement" })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" }).at(-1)!);
 
     fireEvent.doubleClick(jsonCell!);
     const dialog = within(screen.getByRole("dialog"));
@@ -690,21 +710,24 @@ describe("JSON value editor (#2333)", () => {
     await waitFor(() => expect(view().state.doc.toString()).toBe(pretty));
   });
 
-  it("doesn't read a cut text value of a read-only grid, which has nothing to open", () => {
-    const loadFull = vi.fn(async () => ["x".repeat(5000)]);
+  it("reads a cut text value whole before showing it in a read-only grid", async () => {
+    let cell = "x".repeat(100);
+    const fullText = `${"CREATE TABLE demo (\n  id Int64\n)\n"}${"x".repeat(500)}`;
+    const loadFull = vi.fn(async () => [(cell = fullText)]);
     render(
       <Grid
-        columns={[{ name: "note", type: "text" }]}
+        columns={[{ name: "statement", type: "text" }]}
         rowCount={1}
-        value={() => "x".repeat(100)}
-        truncated={() => 5000}
+        value={() => cell}
+        truncated={() => (cell === fullText ? null : fullText.length)}
         loadFull={loadFull}
       />,
     );
     fireEvent.doubleClick(screen.getByRole("gridcell"));
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
-    expect(loadFull).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(loadFull).toHaveBeenCalledExactlyOnceWith([{ row: 0, col: 0 }]);
+    await waitFor(() =>
+      expect((screen.getByRole("textbox", { name: "Value of statement" }) as HTMLTextAreaElement).value).toBe(fullText),
+    );
   });
 
   it("treats blank text as invalid for typed JSON and restores the unchanged state when the original text is restored", () => {

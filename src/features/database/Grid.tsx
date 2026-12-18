@@ -535,8 +535,17 @@ export function Grid(props: GridProps) {
     void writeClipboardText(text);
   };
 
+  const closeDialog = () => {
+    setEditing(null);
+    scrollRef.current?.focus();
+  };
+
   const commit = () => {
     if (!editing) return;
+    if (editing.readOnly) {
+      closeDialog();
+      return;
+    }
     skipBlurCommit.current = true;
     const prev = value(editing.row, editing.col);
     // A textarea turns CRLF into LF; a value that used CRLF throughout keeps it.
@@ -559,17 +568,8 @@ export function Grid(props: GridProps) {
     scrollRef.current?.focus();
   };
 
-  /**
-   * `maximized` (⇧Enter): the multi-line editor, which multi-line and long values always use.
-   * A read-only grid opens JSON values only, in the value window.
-   */
-  /** A read-only grid opens JSON values only; a cut value counts when its column is JSON. */
-  const opensReadOnly = (row: number, col: number) => {
-    const type = columns[col]?.type ?? "";
-    if (props.truncated?.(row, col) != null) return isJsonColumn(type);
-    const cell = value(row, col);
-    return cell !== null && isJsonValue(type, cell);
-  };
+  /** A read-only grid opens non-null and cut values in a viewer dialog. */
+  const opensReadOnly = (row: number, col: number) => props.truncated?.(row, col) != null || value(row, col) !== null;
 
   const startEdit = (row: number, col: number, maximized = false) => {
     editLoad.current = null;
@@ -577,10 +577,10 @@ export function Grid(props: GridProps) {
     if (props.rowState?.(row) === "deleted") return;
     if (!editable && !opensReadOnly(row, col)) return;
     // A cut value is read whole first: editing its start would write that back.
-    if (props.truncated?.(row, col) != null) {
+    if (props.truncated?.(row, col) != null && props.loadFull) {
       const token = ++editLoadSeq.current;
       editLoad.current = { token, row };
-      void props.loadFull?.([{ row, col }]).then((full) => {
+      void props.loadFull([{ row, col }]).then((full) => {
         if (!full || editLoad.current?.token !== token) return;
         editLoad.current = null;
         openEditor(row, col, full[0]!, maximized);
@@ -598,10 +598,10 @@ export function Grid(props: GridProps) {
       rowState: liveRowState,
     } = liveEditRef.current;
     if (row < 0 || row >= liveRows || col < 0 || col >= liveCols.length || liveRowState?.(row) === "deleted") return;
+    if (!liveEditable && cell === null) return;
     const text = cell ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(liveCols[col]?.type ?? "", cell);
-    if (!liveEditable && (!json || cell === null)) return;
     setEditing({
       row,
       col,
@@ -943,6 +943,12 @@ export function Grid(props: GridProps) {
     window.addEventListener("mouseup", up);
   };
 
+  const dialogTitle = editing?.dialog
+    ? editing.readOnly
+      ? tx`Value of ${columns[editing.col]!.name}`
+      : tx`Edit ${columns[editing.col]!.name}`
+    : "";
+
   return (
     <div
       ref={scrollRef}
@@ -964,16 +970,13 @@ export function Grid(props: GridProps) {
     >
       {editing?.dialog && editing.json && (
         <JsonValueWindow
-          title={editing.readOnly ? tx`Value of ${columns[editing.col]!.name}` : tx`Edit ${columns[editing.col]!.name}`}
+          title={dialogTitle}
           readOnly={editing.readOnly}
           initial={jsonWindowChanged ? editing.text : initialJsonText(editing.text)}
           baseline={jsonWindowChanged ? (value(editing.row, editing.col) ?? "") : undefined}
           validate={isJsonColumn(columns[editing.col]!.type)}
           emptyIsNull={value(editing.row, editing.col) === null}
-          onClose={() => {
-            setEditing(null);
-            scrollRef.current?.focus();
-          }}
+          onClose={closeDialog}
           onApply={(text) => commitJsonWindow(text)}
           onSetNull={() => commitJsonWindow(null)}
         />
@@ -981,25 +984,33 @@ export function Grid(props: GridProps) {
       {editing?.dialog && !editing.json && (
         <Dialog
           open
-          title={tx`Edit ${columns[editing.col]!.name}`}
+          title={dialogTitle}
           width={720}
-          onClose={() => setEditing(null)}
-          buttons={[
-            { label: "Cancel", role: "cancel", onClick: () => setEditing(null) },
-            { label: "Apply", role: "default", onClick: commit },
-          ]}
+          onClose={closeDialog}
+          buttons={
+            editing.readOnly
+              ? [
+                  { label: "Copy", onClick: () => void writeClipboardText(editing.text) },
+                  { label: "Close", role: "cancel", onClick: closeDialog },
+                ]
+              : [
+                  { label: "Cancel", role: "cancel", onClick: closeDialog },
+                  { label: "Apply", role: "default", onClick: commit },
+                ]
+          }
         >
           <textarea
             className={styles.largeCellEditor}
-            aria-label={`Edit ${columns[editing.col]!.name}`}
+            aria-label={dialogTitle}
             value={editing.text}
+            readOnly={editing.readOnly}
             spellCheck={false}
             wrap="soft"
             onContextMenu={(e) => e.stopPropagation()}
-            onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+            onChange={editing.readOnly ? undefined : (e) => setEditing({ ...editing, text: e.target.value })}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              if (!editing.readOnly && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 commit();
               }
