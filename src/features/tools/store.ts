@@ -131,15 +131,16 @@ function forgetToolUpdates(names: readonly string[]) {
   }));
 }
 
-/** Publishes the found updates to this window's status bar. */
+/** Publishes the found updates and installability to this window's status bar. */
 export function publishToolUpdates(): () => void {
-  const publish = (updates: Readonly<Record<string, ToolUpdate>>) =>
+  const publish = (s: Pick<ToolsState, "updates" | "tools">) =>
     useToolUpdates.setState({
-      latest: Object.fromEntries(Object.values(updates).map((u) => [u.name, u.latest])),
+      latest: Object.fromEntries(Object.values(s.updates).map((u) => [u.name, u.latest])),
+      canInstall: Object.fromEntries(s.tools.map((t) => [t.name, t.canInstall])),
     });
-  publish(useTools.getState().updates);
+  publish(useTools.getState());
   return useTools.subscribe((s, prev) => {
-    if (s.updates !== prev.updates) publish(s.updates);
+    if (s.updates !== prev.updates || s.tools !== prev.tools) publish(s);
   });
 }
 

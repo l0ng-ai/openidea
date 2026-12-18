@@ -53,6 +53,7 @@ export function ServerStatus() {
   const canInstall = !!getAction("tools.install");
   const canConfigure = !!getAction("tools.languageServers");
   const latestVersions = useToolUpdates((s) => s.latest);
+  const installableTools = useToolUpdates((s) => s.canInstall);
   // Installed servers with a newer version; the same tool can back several servers.
   const updatable = canInstall ? servers.filter((s) => latestVersions[s.name]) : [];
   const label = currentSummary ? tx`Language servers: ${currentSummary.text}` : tx("Language servers");
@@ -139,7 +140,7 @@ export function ServerStatus() {
                               <T>Update</T>
                             </Button>
                           )}
-                          {s.status === "missing" && canInstall && (
+                          {s.status === "missing" && canInstall && installableTools[s.name] === true && (
                             <Button
                               size="small"
                               aria-label={tx`Install ${s.name}`}
