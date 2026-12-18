@@ -1650,10 +1650,10 @@ pub mod current {
 
     pub fn http_environment(path: Option<&str>) -> Option<String> {
         with(|s| {
-            if let Some(p) = path {
-                if let Some(v) = s.http_environments.get(p) {
-                    return Some(v.clone());
-                }
+            if let Some(p) = path
+                && let Some(v) = s.http_environments.get(p)
+            {
+                return Some(v.clone());
             }
             s.http_environments.get("").cloned()
         })
