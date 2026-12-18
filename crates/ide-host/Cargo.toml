@@ -40,6 +40,7 @@ ide-jvm-attach.workspace = true
 ide-jvm-inspect.workspace = true
 ide-streams.workspace = true
 ide-android.workspace = true
+ide-android-preview = { path = "../ide-android-preview" }
 ide-build.workspace = true
 ide-analysis.workspace = true
 ide-coverage.workspace = true

@@ -453,6 +453,35 @@ export const commands = {
 	 *  `adb connect` to `address` (skipped when empty). Returns what adb answered.
 	 */
 	androidPairWifi: (pairingAddress: string, code: string, address: string) => typedError<string[], IdeError>(__TAURI_INVOKE("android_pair_wifi", { pairingAddress, code, address })),
+	/**  Clears all cached Android layout preview PNGs and returns how many files/bytes were removed. */
+	androidPreviewClearCache: () => typedError<CacheStats, IdeError>(__TAURI_INVOKE("android_preview_clear_cache")),
+	/**
+	 *  Downloads an Eclipse Temurin JDK 21 matching the architecture required by Android Preview
+	 *  (strictly x64 on Windows ARM64, native architecture elsewhere). Cancel with `cancel_request(request)`.
+	 */
+	androidPreviewDownloadJdk: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_download_jdk", { request, onEvent })),
+	/**
+	 *  Downloads and verifies the pinned layoutlib preview engine (~188 MiB) into `<local_data>/android-preview/engine/<version>/`.
+	 * 
+	 *  Requires a trusted project (or Settings outside a restricted project); stops all running preview
+	 *  workers before modifying engine files on disk. Cancel with `cancel_request(request)`.
+	 */
+	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
+	/**
+	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
+	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 */
+	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
+	/**
+	 *  Renders an Android XML layout file or Compose `@Preview` function to a content-addressed PNG
+	 *  via the project's resident JVM worker.
+	 * 
+	 *  Requires a trusted project. Cancelling `request` immediately kills the worker process tree
+	 *  so the next render starts fresh.
+	 */
+	androidPreviewRender: (request: RequestId, req: AndroidPreviewRenderRequest) => typedError<AndroidPreviewRenderResult, IdeError>(__TAURI_INVOKE("android_preview_render", { request, req })),
+	/**  Read-only status of the Android preview engine, JDK 21+ availability, cache, and optional layout/Compose context. */
+	androidPreviewStatus: (filePath: string | null) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_status", { filePath })),
 	/**  Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial. */
 	androidRunTargets: () => typedError<AndroidRunTargets, IdeError>(__TAURI_INVOKE("android_run_targets")),
 	/**
@@ -6554,6 +6583,102 @@ export type AndroidModule = {
 	sourceRoots: string[],
 };
 
+/**  Whether a preview render request targets an Android XML layout or a Compose `@Preview` function. */
+export type AndroidPreviewKind = "xml" | "compose";
+
+/**  Request to scan compiled `.class` bytecode (via ASM in the Java worker) for Compose `@Preview` functions. */
+export type AndroidPreviewListRequest = {
+	filePath: string,
+	/**  When `true`, compiles the owning module/variant via Gradle before scanning `.class` outputs. */
+	compile?: boolean,
+};
+
+/**  Discovered Compose `@Preview` / Multipreview entries for a Kotlin file plus `ui-tooling` readiness. */
+export type AndroidPreviewListResult = {
+	previews: ComposePreviewItem[],
+	hasUiTooling: boolean,
+	modulePath: string | null,
+	variant: string | null,
+	compiled: boolean,
+};
+
+/**  Parameters for rendering an Android XML layout or Jetpack Compose `@Preview` to a cached PNG. */
+export type AndroidPreviewRenderRequest = {
+	filePath: string,
+	kind?: AndroidPreviewKind,
+	widthPx: number,
+	heightPx: number,
+	density: number,
+	night: boolean,
+	locale: string,
+	/**  Explicit theme (`@android:style/...` or `@style/...`); `None`, empty, or `"auto"` uses `AndroidManifest.xml`. */
+	theme: string | null,
+	apiLevel: number,
+	/**  Bypasses cache and resets the automatic restart breaker (used by manual Refresh). */
+	force?: boolean,
+	/**  Compose `@Preview` owning class FQCN (required when `kind == Compose`). */
+	fqcn?: string | null,
+	/**  Compose `@Preview` function name (required when `kind == Compose`). */
+	method?: string | null,
+	/**  Compose width in dp; `None` uses `wrap_content` + `RenderingMode.SHRINK`. */
+	widthDp?: number | null,
+	/**  Compose height in dp; `None` uses `wrap_content` + `RenderingMode.SHRINK`. */
+	heightDp?: number | null,
+	fontScale?: number | null,
+	showBackground?: boolean | null,
+	backgroundColor?: string | null,
+	showSystemUi?: boolean | null,
+	wallpaper?: number | null,
+	device?: string | null,
+	previewWrapperProvider?: string | null,
+	parameterProvider?: string | null,
+	parameterProviderIndex?: number | null,
+	/**  When `true` (Compose), runs Gradle `compile<Variant>Kotlin` + `process<Variant>Resources` first. */
+	compile?: boolean,
+};
+
+/**  Rendered PNG file path, cache/render version key, dimensions, and diagnostics. */
+export type AndroidPreviewRenderResult = {
+	pngPath: IpcPath,
+	version: string,
+	width: number,
+	height: number,
+	diagnostics: PreviewDiagnostic[],
+	cached: boolean,
+	resolvedTheme: string,
+	modulePath: string | null,
+	variant: string | null,
+	hasUiTooling: boolean | null,
+};
+
+/**  Snapshot of Android Preview readiness (engine, JDK 21+, cache, trust, and optional file context). */
+export type AndroidPreviewStatus = {
+	engineInstalled: boolean,
+	engineVersion: string,
+	engineDir: IpcPath,
+	estimatedDownloadBytes: number,
+	jdkReady: boolean,
+	jdkHome: IpcPath | null,
+	jdkMajor: number | null,
+	jdkArch: string | null,
+	jdkError: string | null,
+	minJava: number,
+	requiredArch: string,
+	windowsArm64: boolean,
+	cacheFiles: number,
+	cacheBytes: number,
+	workerRunning: boolean,
+	trusted: boolean,
+	defaultTheme: string | null,
+	resDirs: IpcPath[],
+	modulePath: string | null,
+	variant: string | null,
+	/**  Lightweight `.kt` check whether `file_path` contains a Compose `@Preview` or preview import. */
+	hasComposePreview: boolean,
+	/**  Cached `hasUiTooling` status from the module's last Gradle preview model extraction, if available. */
+	hasUiTooling: boolean | null,
+};
+
 /**
  *  What the run device chooser lists: the devices adb knows and the AVDs, each running
  *  AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
@@ -6586,7 +6711,7 @@ export type AndroidSdkStatus = {
 	installCommand: string | null,
 };
 
-/**  Android Studio's "Android SDK Location" and build variants. */
+/**  Android Studio's "Android SDK Location", build variants, and layout preview defaults. */
 export type AndroidSettings = {
 	/**
 	 *  Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
@@ -6599,6 +6724,10 @@ export type AndroidSettings = {
 	 *  module missing here uses its first `debug` variant.
 	 */
 	buildVariants?: { [key in string]: string },
+	/**  Default device preset id for Android Layout Preview (empty = `"pixel_8"`). */
+	previewDevice?: string,
+	/**  Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`). */
+	previewTheme?: string,
 };
 
 /**  A build variant: `freeDebug` is the `free` flavor built with the `debug` build type. */
@@ -7688,6 +7817,12 @@ export type CacheEntry = {
 	advanced: boolean,
 };
 
+/**  Summary of disk space held by the Android preview PNG cache. */
+export type CacheStats = {
+	files: number,
+	bytes: number,
+};
+
 /**
  *  What one function spent when called from another, as a call-graph profiler (cProfile)
  *  records it. Sampling profilers leave [`Profile::calls`] empty; their callers and callees
@@ -8534,6 +8669,38 @@ export type ComposeOp = "start" | "stop" | "restart" |
 export type ComposeOverride = {
 	ports: string[],
 	runOptions: string,
+};
+
+/**  One `@Preview` entry (or Multipreview expansion item) discovered by ASM bytecode scanning. */
+export type ComposePreviewItem = {
+	/**  Stable deterministic identifier (`<fqcn>#<method>#<index>`). */
+	id: string,
+	/**  Real JVM class FQCN (respecting `@file:JvmName` / `@file:JvmMultifileClass`). */
+	fqcn: string,
+	/**  Composable function name. */
+	method: string,
+	/**  Human-readable label shown in the preview selector (e.g. `GreetingLightDarkPreview — Dark`). */
+	displayName: string,
+	name?: string,
+	group?: string,
+	apiLevel?: number,
+	widthDp?: number | null,
+	heightDp?: number | null,
+	locale?: string,
+	fontScale?: number | null,
+	showSystemUi?: boolean,
+	showBackground?: boolean,
+	backgroundColor?: string | null,
+	uiMode?: number,
+	night?: boolean,
+	device?: string,
+	wallpaper?: number,
+	previewWrapperProvider?: string | null,
+	parameterProvider?: string | null,
+	parameterLimit?: number | null,
+	parameterCount?: number,
+	sourceFile?: string | null,
+	lineNumber?: number,
 };
 
 /**  Why `composer install` is due in a Composer project. */
@@ -17769,6 +17936,13 @@ export type PresentationAssistantSettings = {
 	position?: string,
 	/**  Also show the shortcut of the other platform's keymap (macOS ⇄ Windows/Linux). */
 	alternateKeymap?: boolean,
+};
+
+/**  Structured render diagnostic reported by the JVM worker (e.g. `MISSING_CLASS`). */
+export type PreviewDiagnostic = {
+	level: string,
+	code: string,
+	message: string,
 };
 
 export type ProblemSeverity = "info" | "warning" | "error" | 

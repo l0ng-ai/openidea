@@ -25,6 +25,7 @@ import { activate as coverage } from "./coverage";
 import { activate as colorPreview } from "./color-preview";
 import { activate as profiler } from "./profiler";
 import { activate as logcat } from "./logcat";
+import { activate as androidPreview } from "./android-preview";
 import { activate as buildTools } from "./build-tools";
 import { activate as build } from "./build";
 import { activate as templates } from "./templates";
@@ -92,6 +93,7 @@ const features: Array<[string, Activate]> = [
   ["color-preview", colorPreview],
   ["profiler", profiler],
   ["logcat", logcat],
+  ["android-preview", androidPreview],
   ["build-tools", buildTools],
   ["build", build],
   ["templates", templates],

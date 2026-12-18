@@ -4465,6 +4465,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-android-preview"
+version = "0.1.61"
+dependencies = [
+ "dunce",
+ "hex",
+ "ide-build",
+ "ide-core",
+ "ide-sdk",
+ "ide-tools",
+ "parking_lot 0.12.5",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "specta",
+ "tempfile",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "ide-build"
 version = "0.1.61"
 dependencies = [
@@ -4759,6 +4781,7 @@ dependencies = [
  "ide-ai",
  "ide-analysis",
  "ide-android",
+ "ide-android-preview",
  "ide-build",
  "ide-command",
  "ide-core",

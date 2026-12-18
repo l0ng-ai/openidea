@@ -684,6 +684,7 @@ impl Host {
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
+        project.android_preview.stop();
         project.notebooks.stop_admission();
         // Detach runs and terminals synchronously so a new project opened in the same window
         // never collides with them, then terminate them and shut down agents on the background thread.

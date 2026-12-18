@@ -703,6 +703,22 @@ pub fn sync_gradle_model(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    crate::compile::with_build_slot(
+        root,
+        cancel,
+        || progress(SyncProgress::step("Waiting for the running build of this project", None)),
+        || sync_gradle_model_locked(root, cache_dir, model, options, cancel, progress),
+    )
+}
+
+fn sync_gradle_model_locked(
+    root: &Path,
+    cache_dir: &Path,
+    model: &GradleModel,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(SyncProgress),
+) -> IdeResult<()> {
     let known_failing = isolated_projects_failed(root, cache_dir, model);
     let mut model = model.clone();
     let cache_dir = gradle::cache_dir(cache_dir, &model.dir);
