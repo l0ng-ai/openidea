@@ -389,13 +389,8 @@ fn wake_dormant_successor(app: &AppHandle, first: &str) -> Option<WebviewWindow>
             return app.get_webview_window(&current);
         }
         if !tried.insert(current.clone()) {
-            match next_untried_dormant(&state, &current, &tried) {
-                Some(next) => {
-                    current = next;
-                    continue;
-                }
-                None => return None,
-            }
+            current = next_untried_dormant(&state, &current, &tried)?;
+            continue;
         }
         match wake_dormant_in_place(app, &current, false, true) {
             Ok(Some(window)) => return Some(window),
@@ -419,17 +414,11 @@ fn wake_dormant_successor(app: &AppHandle, first: &str) -> Option<WebviewWindow>
                     Some(next_label) => return app.get_webview_window(&next_label),
                     None => {}
                 }
-                match next_untried_dormant_in(&group_members, &state, &tried) {
-                    Some(next) => current = next,
-                    None => return None,
-                }
+                current = next_untried_dormant_in(&group_members, &state, &tried)?;
             }
             Err(err) => {
                 tracing::warn!(label = %current, error = %err.message, "cannot wake dormant window");
-                match next_untried_dormant(&state, &current, &tried) {
-                    Some(next) => current = next,
-                    None => return None,
-                }
+                current = next_untried_dormant(&state, &current, &tried)?;
             }
         }
     }
