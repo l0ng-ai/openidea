@@ -2,8 +2,14 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { spanStyle } from "@/ui/ansi";
 import { ConsoleView } from "./ConsoleView";
 import { useConsole, useShowVariables } from "./store";
+
+vi.mock("@/ui/ansi", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/ui/ansi")>();
+  return { ...real, spanStyle: vi.fn(real.spanStyle) };
+});
 
 const KEY = "openidea.pythonConsole.showVariables";
 
@@ -100,6 +106,19 @@ describe("Show Variables", () => {
     await renderReloaded();
     expect(toggle()).toHaveAttribute("aria-pressed", "true");
     expect(variables()).toBeInTheDocument();
+  });
+
+  it("does not re-render output when variables or status change", async () => {
+    useConsole.setState({ status: "idle", output: [{ text: "hi\n" }], variables: [] });
+    await act(async () => void render(<ConsoleView />));
+    expect(spanStyle).toHaveBeenCalled();
+    vi.mocked(spanStyle).mockClear();
+    await act(async () => {
+      useConsole.setState({ status: "busy", variables: [{ name: "x", type: "int", value: "1" }] });
+    });
+    expect(spanStyle).not.toHaveBeenCalled();
+    expect(variables()).toBeInTheDocument();
+    expect(screen.getByRole("log", { name: "Python Console output" })).toHaveTextContent("hi");
   });
 
   it("treats an unknown stored value as shown", async () => {
