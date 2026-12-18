@@ -588,6 +588,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 text: prompt_text,
                 target_provider: None,
                 target_config: Vec::new(),
+                swarm: false,
                 files: existing.as_ref().map(|e| e.prompt.files.clone()).unwrap_or_default(),
                 images: existing.as_ref().map(|e| e.prompt.images.clone()).unwrap_or_default(),
             };

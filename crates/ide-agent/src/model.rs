@@ -558,6 +558,10 @@ pub struct AgentPrompt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub target_config: Vec<AgentConfigChoice>,
+    /// Promote this task to a swarm coordinator before dispatching this message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub swarm: bool,
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,

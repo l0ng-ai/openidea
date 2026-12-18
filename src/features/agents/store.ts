@@ -462,6 +462,7 @@ function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
           ? submitted
           : {
               ...current,
+              ...(current.swarm || submitted.swarm ? { swarm: true } : {}),
               ...prependImagePrompt(current, submitted),
               files: [
                 ...submitted.files,
@@ -2492,7 +2493,16 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const command = shellCommand(composer);
   if (command !== null) return runShell(task, composer, command);
   const started = generation;
-  const prompt = promptOf(task, composer);
+  const currentTask = useAgents.getState().tasks.get(task);
+  const canStartSwarm = !!currentTask && !currentTask.swarm && !currentTask.remote && !isRemoteWindow();
+  const typedSwarm = canStartSwarm ? stripSwarmCommand(composer.text) : null;
+  const swarm = canStartSwarm && ((composer.swarm ?? false) || typedSwarm !== null);
+  const sent =
+    typedSwarm !== null
+      ? { ...composer, text: typedSwarm, swarm: swarm || undefined }
+      : { ...composer, swarm: swarm || undefined };
+  if (typedSwarm !== null && !canSend(sent)) return;
+  const prompt = promptOf(task, sent);
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
   try {
@@ -2670,6 +2680,7 @@ export async function editQueued(task: string, queued: string): Promise<void> {
   updateComposer(task, {
     targetProvider: item.prompt.targetProvider ?? undefined,
     targetConfig: item.prompt.targetConfig,
+    swarm: item.prompt.swarm || undefined,
     text: item.prompt.text,
     files,
     images: item.prompt.images,

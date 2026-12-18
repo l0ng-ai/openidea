@@ -341,7 +341,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
   const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
   const mentions = useSwarmMentions(swarmOn);
-  const swarmAvailable = useSwarmAvailable();
+  const swarmAvailable = useSwarmAvailable(!remote);
   const setSwarm = (on: boolean) => {
     if (on && compareActive) clearCompareTargets();
     updateDraft({ swarm: on });
@@ -499,7 +499,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   agentName={provider?.name ?? tx("Agent")}
                   agentPicker={(phone) => (
                     <>
-                      {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                      {!remote && !phone && <SwarmToggle on={swarmOn} available={swarmAvailable} onChange={setSwarm} />}
                       <span
                         className={styles.agentPicker}
                         {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
@@ -524,7 +524,9 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                         provider={provider?.id}
                         onChange={(id) => updateDraft({ provider: id, config: {} })}
                       />
-                      {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                      {!remote && phone && (
+                        <SwarmToggle phone on={swarmOn} available={swarmAvailable} onChange={setSwarm} />
+                      )}
                     </>
                   )}
                   config={config}
