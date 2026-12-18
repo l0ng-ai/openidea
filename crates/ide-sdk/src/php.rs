@@ -576,11 +576,8 @@ mod tests {
         assert_eq!(composer_install_with_settings(&module_file, root, &s), None);
 
         // An outdated lock reports the configured project root, not the nested module.
-        std::fs::write(
-            local.join("composer.lock"),
-            r#"{"packages":[{"name":"monolog/monolog","version":"3.1.0"}]}"#,
-        )
-        .unwrap();
+        std::fs::write(local.join("composer.lock"), r#"{"packages":[{"name":"monolog/monolog","version":"3.1.0"}]}"#)
+            .unwrap();
         assert_eq!(
             composer_install_with_settings(&module_file, root, &s),
             Some((local.clone(), ComposerInstall::Outdated))
