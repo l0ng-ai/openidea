@@ -355,7 +355,7 @@ impl Host {
             let root = root.to_path_buf();
             let data_dir = self.local_data_dir.clone();
             let config_dir = self.config_dir.clone();
-            let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
+            let caches = self.local_data_dir.join("cache");
             let sink = sink.clone();
             let formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
@@ -376,6 +376,7 @@ impl Host {
                     .unwrap_or_else(|| settings.effective());
                 let window_root: &Path = if loose { server_root } else { &root };
                 let root = member.as_deref().unwrap_or(window_root);
+                let build_cache = caches.join(project_key(window_root)).join("build");
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
                     configure_vue_release(&mut effective, root, &data_dir);
                 }
@@ -497,10 +498,11 @@ impl Host {
                         &bundles,
                         lombok.jar(),
                     );
-                    if generated_workspace && server_root != window_root {
-                        // The same build can be selected from a containing window and from a
-                        // window opened directly on it. They must not lock the same Eclipse
-                        // metadata directory while keeping independent editor buffers.
+                    if generated_workspace && (loose || server_root != window_root) {
+                        // The same build can be selected from a containing window, from a window
+                        // opened directly on it and from one editing its files without a project.
+                        // They must not lock the same Eclipse metadata directory while keeping
+                        // independent editor buffers.
                         scope_java_workspace(cfg, window_root);
                     }
                     let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))

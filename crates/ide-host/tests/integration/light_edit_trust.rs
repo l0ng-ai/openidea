@@ -327,10 +327,141 @@ async fn a_symlink_is_trusted_with_its_target() {
     assert!(!f.trusted(&link));
     std::fs::remove_file(&link).unwrap();
     assert!(!f.trusted(&link), "a file that is gone");
-    // A linked folder is the same folder.
-    let alias = f.base.join("alias");
-    std::os::unix::fs::symlink(trusted.parent().unwrap(), &alias).unwrap();
-    assert!(f.trusted(&alias.join("page.html")));
+    f.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_folder_does_not_lend_its_trust_to_the_tools_around_the_link() {
+    let f = Fixture::new();
+    let docs = f.base.join("trusted/docs");
+    write(&docs.join("page.html"), "<p>real</p>\n");
+    f.trust(&docs.join("page.html"), true, true).await;
+    // `loose/` brings its own tools and links to the trusted folder.
+    let alias = f.dir.join("docs");
+    std::os::unix::fs::symlink(&docs, &alias).unwrap();
+    let doc = f.open(&alias.join("page.html")).await;
+    f.refused(doc).await;
+    let untitled = ops::doc::doc_open_untitled(&f.host, "main", None).await.unwrap();
+    ops::doc::doc_save_as(&f.host, "main", untitled.id, alias.join("new.html")).await.unwrap();
+    f.refused(untitled.id).await;
+    // Nor does a detour through the trusted folder.
+    assert!(!f.trusted(&docs.join("../../loose/docs/page.html")));
+    f.nothing_ran(&f.dir).await;
+
+    // Trusting the folder as it is open covers the files in it, and nothing next to the link.
+    f.trust(&alias.join("page.html"), true, true).await;
+    assert!(f.allowed(doc) && f.allowed(untitled.id));
+    assert!(!f.trusted(&f.file("page.html")));
+    ops::project::project_trust_remove_location(&f.host, alias.clone()).await.unwrap();
+    f.refused(doc).await;
+    assert!(f.trusted(&docs.join("page.html")), "the folder itself keeps its trust");
+    f.host.shutdown().await;
+}
+
+/// macOS's `/tmp` and `/var` are links: a file opened through them needs no second decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn links_in_the_root_folder_are_the_systems() {
+    let f = Fixture::new();
+    let page = f.file("page.html");
+    f.trust(&page, true, false).await;
+    for link in std::fs::read_dir("/").unwrap().flatten().map(|e| e.path()) {
+        if let Ok(real) = dunce::canonicalize(&link)
+            && link.is_symlink()
+            && real.parent().is_some()
+            && let Ok(rest) = page.strip_prefix(&real)
+        {
+            assert!(f.trusted(&link.join(rest)), "{}", link.join(rest).display());
+        }
+    }
+    f.host.shutdown().await;
+}
+
+/// The launch arguments and the first configuration each fake jdtls got, by its folder.
+const FAKE_JDTLS: &str = r#"#!/usr/bin/env node
+const fs = require("fs");
+fs.appendFileSync(__filename + ".log", JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }) + "\n");
+process.stdin.on("data", (d) => fs.appendFileSync(__filename + ".log", String(d).replace(/\r?\n/g, " ") + "\n"));
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loose_java_file_shares_no_workspace_or_build_settings_with_other_folders() {
+    let f = Fixture::new();
+    let (first, second) = (f.base.join("first"), f.base.join("second"));
+    for dir in [&first, &second] {
+        write(&dir.join("Main.java"), "class Main {}\n");
+    }
+    let jdtls = f.base.join("bin/jdtls");
+    write(&jdtls, FAKE_JDTLS);
+    std::fs::set_permissions(&jdtls, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let set = |key: &str, value| f.host.global_settings.set(SettingsScope::Global, key, value).unwrap();
+    set("languageServers.jdtls.command", serde_json::json!(jdtls));
+    for server in ["java-analyzer", "kmp-lsp"] {
+        set(&format!("languageServers.{server}.enabled"), serde_json::json!(false));
+    }
+    // The first file's folder has its own Maven settings: offline.
+    let light = f.host.open_light("main", &first.join("Main.java")).unwrap();
+    ide_build::save_maven_offline(&light.build_cache_dir(), true).unwrap();
+    for dir in [&first, &second] {
+        f.open(&dir.join("Main.java")).await;
+        f.trust(&dir.join("Main.java"), true, false).await;
+    }
+    f.host.set_project_trust(&second, true, false).await.unwrap();
+    f.host.open_project("project", &second).unwrap();
+    ops::doc::doc_open(&f.host, "project", second.join("Main.java")).await.unwrap();
+
+    let log = || std::fs::read_to_string(f.base.join("bin/jdtls.log")).unwrap_or_default();
+    let launches = || -> Vec<(PathBuf, String)> {
+        log()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|l| {
+                let args = l["args"].as_array()?;
+                let data = args.iter().position(|a| a == "-data")?;
+                Some((l["cwd"].as_str()?.into(), args[data + 1].as_str()?.to_owned()))
+            })
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while launches().len() < 3 || log().matches("\"initialize\"").count() < 3 {
+        assert!(Instant::now() < deadline, "{}", log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let of_second: Vec<String> = launches().into_iter().filter(|(cwd, _)| *cwd == second).map(|(_, d)| d).collect();
+    assert_eq!(of_second.len(), 2);
+    assert_ne!(of_second[0], of_second[1], "two jdtls would lock one Eclipse workspace");
+    // Only the first folder's server is told to stay offline.
+    assert_eq!(log().matches(r#""offline":{"enabled":true}"#).count(), 1);
+    assert_eq!(log().matches(r#""offline":{"enabled":false}"#).count(), 2);
+    f.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugins_take_the_folder_of_the_trusted_file_for_its_project() {
+    let _providers = common::editor_providers_guard();
+    let f = Fixture::new();
+    let second = f.base.join("second/a.txt");
+    write(&second, "value\nnext\nend");
+    let plugins = Arc::new(
+        ide_host::plugins::PluginHost::new(
+            f.base.join("plugins"),
+            Arc::new(|_: Option<&str>, _| {}),
+            ide_plugin::Limits {
+                edit_soft: Duration::from_secs(3),
+                edit_hard: Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/language-features");
+    plugins.install_from_dir(&fixture, &ide_host::plugins::Consent::all()).unwrap();
+    ide_host::plugins::set_editor_providers(Some(&plugins));
+    f.open(&f.file("page.html")).await;
+    let doc = f.open(&second).await;
+    f.trust(&second, true, false).await;
+    let links = ops::lsp::lsp_document_links(&f.host, "main", doc).await;
+    ide_host::plugins::set_editor_providers(None);
+    assert_eq!(links.unwrap()[0].path.as_ref().unwrap().0, f.base.join("second/next.txt"));
     f.host.shutdown().await;
 }
 

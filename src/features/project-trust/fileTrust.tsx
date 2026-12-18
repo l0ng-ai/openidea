@@ -85,7 +85,7 @@ function FileTrustDialog() {
           label={
             <span className={styles.folderLabel}>
               <span className={styles.folderPrefix}>
-                <T>Trust all files in</T>
+                <T>Trust all files and projects in</T>
               </span>{" "}
               <PathLine path={path ? dirname(path) : ""} />
             </span>
@@ -104,6 +104,14 @@ function FileTrustDialog() {
         <p className={styles.restrictedPreview}>
           <T>If you don't trust the source, stay in Restricted Mode, where you can still view and edit the file.</T>
         </p>
+        {folder && (
+          <p role="status">
+            <T>
+              Projects in this folder, now and later, will open trusted without asking, also if you restricted it
+              before.
+            </T>
+          </p>
+        )}
       </div>
     </Dialog>
   );

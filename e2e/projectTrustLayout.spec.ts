@@ -98,7 +98,7 @@ test("a file opened on its own asks from its banner, by keyboard and in a narrow
   await expect(banner.getByRole("button", { name: "Trust File…" })).toBeFocused();
 
   await page.keyboard.press("Enter");
-  await dialog.getByRole("checkbox", { name: /Trust all files in/ }).check();
+  await dialog.getByRole("checkbox", { name: /Trust all files and projects in/ }).check();
   await dialog.getByRole("button", { name: "Trust Folder", exact: true }).click();
   await expect(banner).toBeHidden();
   expect(await ipcCalls(page, "file_trust_set")).toEqual([{ path: file, trusted: true, folder: true }]);

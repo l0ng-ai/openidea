@@ -78,12 +78,13 @@ it("asks before trusting the file, with the safe choice focused", async () => {
 it("trusts the whole folder when that is checked, and forgets the check afterwards", async () => {
   show();
   fireEvent.click(await screen.findByRole("button", { name: "Trust File…" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: /Trust all files in/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Trust all files and projects in/ }));
   expect(screen.queryByRole("button", { name: "Trust File" })).toBeNull();
+  expect(screen.getByText(/^Projects in this folder, now and later, will open trusted/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Trust Folder" }));
   await waitFor(() => expect(set).toHaveBeenCalledWith(PAGE, true, true));
   fireEvent.click(screen.getByRole("button", { name: "Trust File…" }));
-  expect(await screen.findByRole("checkbox", { name: /Trust all files in/ })).not.toBeChecked();
+  expect(await screen.findByRole("checkbox", { name: /Trust all files and projects in/ })).not.toBeChecked();
 });
 
 it("opens the folder of the banner's own file as a project", async () => {

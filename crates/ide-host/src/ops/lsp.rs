@@ -587,7 +587,7 @@ pub async fn lsp_hover_append(
     }
     let language = project.documents.language(doc)?;
     let invocation = ide_plugin::Invocation {
-        workspace_root: Some(project.root.clone()),
+        workspace_root: Some(project.tool_root(&path)),
         client: Some(window.to_owned()),
         ..Default::default()
     };
@@ -2058,9 +2058,10 @@ pub async fn lsp_code_actions(
         Some((plugins, d)) => plugin_call(move || plugins.provide_code_actions(&d, range)).await.unwrap_or_default(),
         None => Vec::new(),
     };
+    let path = project.documents.identity(doc)?.0;
     let plugin_actions: Vec<CodeAction> = plugin_actions
         .into_iter()
-        .map(|(plugin, a)| plugin_code_action_in(&plugin, &plugin_edit_roots(&project), a))
+        .map(|(plugin, a)| plugin_code_action_in(&plugin, &plugin_edit_roots(&project, &path), a))
         .filter(|a| {
             only.is_empty()
                 || a.kind.as_ref().is_some_and(|k| only.iter().any(|o| k == o || k.starts_with(&format!("{o}."))))
@@ -2146,9 +2147,13 @@ async fn ruff_organize_imports(
     }))
 }
 
-/// Where a plugin's code action may change or open files: the project root and its content
-/// roots (a group's members, extra Project Structure folders), never git's own files.
-fn plugin_edit_roots(project: &crate::Project) -> Vec<std::path::PathBuf> {
+/// Where a plugin's code action on the file at `path` may change or open files: the project root
+/// and its content roots (a group's members, extra Project Structure folders), or a loose file's
+/// own folder; never git's own files.
+fn plugin_edit_roots(project: &crate::Project, path: &Path) -> Vec<std::path::PathBuf> {
+    if project.light {
+        return vec![project.tool_root(path)];
+    }
     std::iter::once(project.root.clone()).chain(project.content_roots()).collect()
 }
 
@@ -2257,9 +2262,10 @@ async fn resolve_action(host: &Host, window: &str, doc: DocId, action: CodeActio
     };
     let plugin = r.plugin.clone();
     let invocation = ide_plugin::Invocation { client: Some(window.to_owned()), ..Default::default() };
+    let path = d.path.clone();
     let resolved = blocking(move || plugins.resolve_code_action(&plugin, &d, pending, invocation)).await?;
     let project = host.project(window)?;
-    let roots = plugin_edit_roots(&project);
+    let roots = plugin_edit_roots(&project, &path);
     Ok(plugin_code_action_in(&r.plugin, &roots, ide_plugin::CodeAction { data: None, ..resolved }))
 }
 
@@ -2767,7 +2773,7 @@ pub async fn lsp_rename(
                     let name_clone = new_name.clone();
                     let invocation = ide_plugin::Invocation {
                         client: Some(window.to_owned()),
-                        workspace_root: Some(project.root.clone()),
+                        workspace_root: Some(project.tool_root(&d.path)),
                         ..Default::default()
                     };
                     let plugin_answers =
@@ -2775,7 +2781,8 @@ pub async fn lsp_rename(
                             .await
                             .unwrap_or_default();
                     let mut plugin_renamed = Renamed::default();
-                    if merge_plugin_rename(&project, &mut plugin_renamed, plugin_answers)? {
+                    let path = project.documents.identity(doc)?.0;
+                    if merge_plugin_rename(&project, &path, &mut plugin_renamed, plugin_answers)? {
                         let plugin_docs = project.clone();
                         let cancel_post = cancel.clone();
                         return blocking(move || {
@@ -2811,7 +2818,7 @@ pub async fn lsp_rename(
             let name_clone = new_name.clone();
             let invocation = ide_plugin::Invocation {
                 client: Some(window.to_owned()),
-                workspace_root: Some(project.root.clone()),
+                workspace_root: Some(project.tool_root(&d.path)),
                 ..Default::default()
             };
             plugin_call(move || plugins.provide_rename(&d, pos, &name_clone, invocation, &cancel_ref))
@@ -2830,7 +2837,8 @@ pub async fn lsp_rename(
             if let Some(symbol) = &symbol {
                 merge_indexed_rename(&mut renamed, symbol, &new_name, &project.documents);
             }
-            merge_plugin_rename(&project, &mut renamed, plugin_answers)?;
+            let path = project.documents.identity(doc)?.0;
+            merge_plugin_rename(&project, &path, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
@@ -2882,11 +2890,12 @@ async fn indexed_code_identifier(
 
 fn merge_plugin_rename(
     project: &crate::Project,
+    path: &Path,
     renamed: &mut Renamed,
     answers: Vec<(String, crate::plugins::RenameEdits)>,
 ) -> IdeResult<bool> {
     use ide_core::FileEdit;
-    let roots = plugin_edit_roots(project);
+    let roots = plugin_edit_roots(project, path);
     let had_existing = !renamed.edit.files.is_empty();
     let mut added = false;
     for (_plugin, files) in answers {
@@ -3180,7 +3189,7 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::DocumentLinks) else {
         return server;
     };
-    let root = host.project(window)?.root.clone();
+    let root = host.project(window)?.tool_root(&d.path);
     let items = plugin_call(move || plugins.language_document_links(&d)).await.unwrap_or_default();
     let mut out = provider_server(server)?;
     out.extend(items.into_iter().filter_map(|i| {
@@ -3414,7 +3423,7 @@ pub async fn lsp_execute_command(host: &Host, window: &str, doc: DocId, command:
         let snap = project.documents.snapshot(doc)?;
         let invocation = ide_plugin::Invocation {
             client: Some(window.into()),
-            workspace_root: Some(project.root.clone()),
+            workspace_root: Some(project.tool_root(&snap.path)),
             editor: Some(ide_plugin::EditorContext {
                 path: snap.path.0.clone(),
                 language: snap.language.0,
@@ -3456,7 +3465,7 @@ async fn run_plugin_server_command(
     };
     let invocation = ide_plugin::Invocation {
         client: Some(window.into()),
-        workspace_root: Some(project.root.clone()),
+        workspace_root: Some(project.tool_root(&snap.path)),
         editor: Some(ide_plugin::EditorContext {
             path: snap.path.0.clone(),
             language: snap.language.0,
@@ -3570,7 +3579,7 @@ pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> I
     let project = host.project(window)?;
     let snap = project.documents.snapshot(doc)?;
     let generation = project.lsp.injection_generation();
-    let root = project.root.clone();
+    let root = project.tool_root(&snap.path);
     blocking(move || {
         let d = ProviderDocument {
             path: snap.path.0,
@@ -3623,7 +3632,7 @@ pub struct PluginGutterActions {
 pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
     let project = host.project(window)?;
     let snap = project.documents.snapshot(doc)?;
-    let root = project.root.clone();
+    let root = project.tool_root(&snap.path);
     blocking(move || {
         let d = ProviderDocument {
             path: snap.path.0,
@@ -3673,6 +3682,28 @@ pub fn plugin_formatters() -> IdeResult<Vec<crate::plugins::language_features::F
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn plugins_edit_next_to_a_loose_file_not_next_to_the_windows_first_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let host = crate::Host::new(crate::HostConfig::for_test(&base.join("app")));
+        for dir in ["first", "second"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+            std::fs::write(base.join(dir).join("a.txt"), "x\n").unwrap();
+        }
+        let light = host.open_light("main", &base.join("first/a.txt")).unwrap();
+        assert_eq!(super::plugin_edit_roots(&light, &base.join("second/a.txt")), [base.join("second")]);
+        let mut renamed = super::Renamed::default();
+        let edit = ide_core::TextEdit { range: super::Range::default(), new_text: "y".into() };
+        let answers = vec![("p".to_owned(), vec![(base.join("second/b.txt"), vec![edit])])];
+        std::fs::write(base.join("second/b.txt"), "x\n").unwrap();
+        assert!(super::merge_plugin_rename(&light, &base.join("second/a.txt"), &mut renamed, answers.clone()).unwrap());
+        assert!(super::merge_plugin_rename(&light, &base.join("first/a.txt"), &mut renamed, answers).is_err());
+        let project = host.open_project("main", &base.join("first")).unwrap();
+        assert!(super::plugin_edit_roots(&project, &base.join("second/a.txt")).contains(&base.join("first")));
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn disk_class_name_comes_from_bytecode() {
         let dir = tempfile::tempdir().unwrap();

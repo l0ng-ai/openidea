@@ -227,14 +227,14 @@ impl TrustStore {
     /// in a trusted project or location. The folder nearest to the file decides, so a restricted
     /// project inside a trusted location isn't covered.
     pub fn file_trusted(&self, path: &Path) -> bool {
-        let (Ok(files), Ok(decisions)) = (file_identity(path), self.decisions()) else { return false };
+        let (Ok(files), Ok(decisions)) = (trust_identity(path), self.decisions()) else { return false };
         files.iter().all(|file| covers_file(&decisions, file))
     }
 
     /// Records or removes the trust in loose file `path`; `folder` trusts its folder instead, as a
     /// trusted location.
     pub fn decide_file(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
-        let files = match file_identity(path) {
+        let files = match trust_identity(path) {
             Ok(files) => files,
             // A file that is gone is still listed, and can be taken off the list.
             Err(_) if !trusted => vec![path.to_path_buf()],
@@ -248,10 +248,13 @@ impl TrustStore {
             if !files[0].is_file() {
                 return Err(IdeError::invalid(format!("{} is not a file", path.display())));
             }
-            if folder && let Some(parent) = files[0].parent() {
-                next.restricted.retain(|p| p != parent);
-                if !next.locations.iter().any(|p| p == parent) {
-                    next.locations.push(parent.to_path_buf());
+            if folder && let Some(parent) = path.parent() {
+                let folders = trust_identity(parent)?;
+                next.restricted.retain(|p| !folders.contains(p));
+                for folder in folders {
+                    if !next.locations.contains(&folder) {
+                        next.locations.push(folder);
+                    }
                 }
             }
             for file in files {
@@ -290,18 +293,30 @@ impl TrustStore {
     }
 }
 
-/// What has to be trusted to trust loose file `path`: the file itself and, when `path` is a symlink,
-/// the link too, because tools look for their configuration next to the path that is open.
-fn file_identity(path: &Path) -> IdeResult<Vec<PathBuf>> {
-    let name = path.file_name().filter(|_| path.is_absolute()).ok_or_else(|| IdeError::invalid("not a file path"))?;
-    let mut files = Vec::new();
-    if std::fs::symlink_metadata(path)?.is_symlink()
-        && let Some(parent) = path.parent()
-    {
-        files.push(dunce::canonicalize(parent)?.join(name));
+/// What has to be trusted to trust `path`: where it really is and, when a symlink leads there, the
+/// path as it is open too, because tools look for their configuration in the folders of that path.
+/// Links in the root folder (macOS's `/tmp`, `/var`) are the system's and don't count.
+fn trust_identity(path: &Path) -> IdeResult<Vec<PathBuf>> {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(IdeError::invalid("not a full path"));
     }
-    files.push(dunce::canonicalize(path)?);
-    Ok(files)
+    let real = dunce::canonicalize(path)?;
+    let mut opened = PathBuf::new();
+    let mut linked = false;
+    for part in path.components() {
+        opened.push(part);
+        if !std::fs::symlink_metadata(&opened)?.is_symlink() {
+            continue;
+        }
+        // On Windows any user may add to the root folder.
+        if cfg!(unix) && opened.parent().is_some_and(|dir| dir.parent().is_none()) {
+            opened = dunce::canonicalize(&opened)?;
+        } else {
+            linked = true;
+        }
+    }
+    Ok(if linked { vec![opened, real] } else { vec![real] })
 }
 
 fn covers_file(decisions: &TrustDecisions, file: &Path) -> bool {

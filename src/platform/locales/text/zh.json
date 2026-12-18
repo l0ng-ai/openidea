@@ -3875,7 +3875,7 @@
   "Trust File": "信任文件",
   "Trust File?": "信任文件？",
   "Trust File…": "信任文件…",
-  "Trust all files in": "信任此文件夹中的所有文件：",
+  "Trust all files and projects in": "信任此文件夹中的所有文件和项目：",
   "Trusted files": "受信任的文件",
 
   "ESLint": "ESLint",
@@ -8517,6 +8517,7 @@
   "Project from Version Control…": "来自版本控制的项目…",
   "Project information": "项目信息",
   "Project interpreter": "项目解释器",
+  "Projects in this folder, now and later, will open trusted without asking, also if you restricted it before.": "此文件夹中现有和以后新增的项目都将直接以受信任状态打开，不再询问，即使您之前限制过该文件夹。",
   "Project is in Restricted Mode": "项目处于受限模式",
   "Project is in Restricted Mode. Trust the project to enable execution.": "项目处于受限模式。信任项目后可启用执行功能。",
   "Project language level": "项目语言级别",
