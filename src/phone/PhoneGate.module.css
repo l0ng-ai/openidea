@@ -63,8 +63,7 @@
   min-width: 0;
   text-align: center;
 }
-.barText h1,
-.toolTitle {
+.barText h1 {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
@@ -74,24 +73,18 @@
 .barText span,
 .barText h1,
 .widget strong,
-.widget small,
-.hostFooter span {
+.widget small {
   display: block;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.barText span,
-.hostFooter {
+.barText span {
   font-size: var(--fs-small);
   color: var(--fg-secondary);
 }
 .bar .actions {
   min-width: var(--phone-hit, 44px);
-}
-.toolTitle {
-  padding: var(--space-3);
-  border-bottom: 1px solid var(--border);
 }
 .panel {
   flex: 1;
@@ -294,7 +287,6 @@
   padding-inline-start: calc(2 * var(--space-4));
 }
 .pathBar,
-.hostFooter,
 .actions,
 .recovery,
 .disconnected,
@@ -323,20 +315,6 @@
 .pathBar > :first-child {
   flex: 1;
   min-width: 0;
-}
-.hostFooter {
-  border-top: 1px solid var(--border);
-  padding: var(--space-1) var(--space-3);
-}
-.hostFooter .latency {
-  flex: none;
-}
-.hostFooter button {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-inline-start: auto;
-  font-size: var(--fs-small);
 }
 .sectionTitle {
   margin: 0;
@@ -394,8 +372,7 @@
   gap: var(--space-2);
   margin-inline-end: auto;
 }
-.widget,
-.bell {
+.widget {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -429,23 +406,6 @@
   contain: inline-size;
   font-size: var(--fs-small);
   color: var(--fg-secondary);
-}
-.bell {
-  flex: none;
-  position: relative;
-  width: var(--phone-hit, 44px);
-  justify-content: center;
-}
-.bell > span {
-  position: absolute;
-  inset-block-start: var(--space-1);
-  inset-inline-end: 0;
-  background: var(--accent);
-  color: var(--fg-on-accent);
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-popup);
-  font-size: var(--fs-tiny);
-  font-weight: 600;
 }
 :global(html[data-phone-scanning]),
 :global(html[data-phone-scanning]) body,

@@ -28,8 +28,7 @@
   margin: 0 auto 0 0;
 }
 .brand button:last-child,
-.buttons button,
-.row .resume {
+.buttons button {
   flex-shrink: 1;
   min-height: var(--h-button);
   height: auto;
@@ -101,21 +100,6 @@
 .section span {
   font-weight: 400;
 }
-.age {
-  margin-left: auto;
-  font-size: calc(var(--fs-tiny) + 1px);
-}
-.status {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  border-top: 1px solid var(--border);
-  padding: var(--space-2) var(--space-3);
-  min-height: 36px;
-  font-size: calc(var(--fs-tiny) + 1px);
-  color: var(--fg-secondary);
-  --icon-color: currentColor;
-}
 
 .row {
   display: flex;
@@ -140,13 +124,6 @@
   gap: var(--space-3);
   text-align: start;
   border-radius: inherit;
-}
-.open:has(+ .shortcuts) {
-  padding-inline-end: var(--space-1);
-}
-.selected .open:has(+ .shortcuts) {
-  gap: var(--space-2);
-  padding-inline-end: var(--space-2);
 }
 .open .avatar {
   width: 32px;
@@ -252,35 +229,10 @@
   color: var(--fg-strong);
   font-weight: 520;
 }
-.shortcuts {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  max-width: 32%;
-}
 .rowActions {
   flex: none;
   display: flex;
   align-items: center;
-}
-.row .resume {
-  padding-inline: var(--space-2);
-}
-/* Balance the space below the pending label inside its full-height touch target. */
-.resume:not(:only-child) {
-  margin-block-start: var(--space-3);
-}
-.row .connect {
-  padding-inline: var(--space-3);
-  max-width: 32%;
-}
-.pending {
-  color: var(--link);
-  min-width: var(--h-button);
-  min-height: var(--h-button);
-  font-size: var(--fs-small);
-  font-weight: 500;
-  overflow-wrap: anywhere;
 }
 .row :disabled {
   opacity: 0.6;
@@ -340,9 +292,6 @@
   height: 32px;
   font-size: 13px;
 }
-.children .pending {
-  color: var(--fg-secondary);
-}
 
 .sheet,
 .details {
@@ -377,18 +326,6 @@
 }
 .sheet [data-dialog-titlebar] > [aria-hidden] {
   display: none;
-}
-/* The tab bar already includes the home indicator inset. */
-.sheet[data-phone-sheet]:has(> [data-dialog-footer]) {
-  padding-bottom: 0;
-}
-.sheet[data-phone-sheet] > [data-dialog-footer] {
-  border-top: 1px solid var(--border-popup);
-  padding: 0;
-}
-.sheet [data-dialog-footer] .nav {
-  width: 100%;
-  background: var(--bg-frame);
 }
 .description {
   padding: var(--space-2) var(--space-3);
@@ -535,7 +472,7 @@
 :is(.open, .host, .command):not(:disabled):active {
   background: var(--bg-tree-hover);
 }
-:is(.nav button, .open, .host, .command, .pending, .sheet button, .details button):focus-visible {
+:is(.open, .host, .command, .sheet button, .details button):focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }

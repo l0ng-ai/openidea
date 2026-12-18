@@ -1,4 +1,3 @@
-import { resolveInboxRequest } from "@/phone/inbox";
 import { usePhoneRecovery } from "@/phone/session";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { call, commands, isErrorKind } from "@/platform/ipc";
@@ -70,12 +69,6 @@ export async function reviewRequest(
       index ?? list.findLastIndex((e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request));
     const entry = list[at];
     if (!entry || (entry.type !== "permission" && entry.type !== "question") || !sameRequest(entry, request)) {
-      if (
-        !list.some(
-          (e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request) && e.chosen == null,
-        )
-      )
-        resolveInboxRequest(workspace, { task, request }, index);
       return { state: "expired" };
     }
     key = receiptKey({ ...target, index: at });
@@ -91,7 +84,6 @@ export async function reviewRequest(
     if (answer.chosen != null) {
       const confirmed = unconfirmed(key);
       mark(key, false);
-      resolveInboxRequest(workspace, { task, request }, at);
       return { state: confirmed ? "confirmed" : "answered", entry: answer };
     }
     if (unconfirmed(key)) return { state: "waiting" };
@@ -129,7 +121,6 @@ export async function reviewRequest(
   } catch (error) {
     if (current() && isErrorKind(error, "notFound")) {
       mark(key, false);
-      resolveInboxRequest(workspace, { task, request }, index);
       return { state: "expired" };
     }
     return unavailable();

@@ -491,16 +491,14 @@ export function MobileShell() {
           >
             <Icon name="search" size={20} />
           </button>
-          {phone?.inbox ?? (
-            <button
-              type="button"
-              className={styles.iconButton}
-              aria-label={tx("Settings")}
-              onClick={() => void executeAction("file.settings")}
-            >
-              <Icon name="settings" size={20} />
-            </button>
-          )}
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={tx("Settings")}
+            onClick={() => void executeAction("file.settings")}
+          >
+            <Icon name="settings" size={20} />
+          </button>
         </header>
       )}
       {phone && [...banners.values()].map(({ id, component: Banner }) => <Banner key={id} />)}

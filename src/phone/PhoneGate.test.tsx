@@ -369,7 +369,8 @@ it.each(["offline", "disconnected", "resume", "host"])(
     expect(usePhoneRecovery.getState().current).toBeNull();
     expect(useProject.getState().project).toBe(data);
     expect(sessionStorage.getItem("openidea.phone.project")).toBe("/work/app");
-    expect(phoneDisconnect).toHaveBeenCalledOnce();
+    // Losing only the remote behind a desktop keeps the phone's link to that desktop.
+    expect(phoneDisconnect).toHaveBeenCalledTimes(loss === "host" ? 0 : 1);
     expect(open).toHaveBeenCalledTimes(2);
     expect(phoneConnect).toHaveBeenCalledTimes(2);
     expect(reopenOnPhone).toHaveBeenLastCalledWith(expect.objectContaining({ host: loss === "host" }), "/work/app");

@@ -22,7 +22,6 @@ export function HostProjects({
   onPin,
   onRemove,
   onClose,
-  pending,
 }: {
   host: PhoneHost;
   session: PhoneSession;
@@ -31,13 +30,12 @@ export function HostProjects({
   via?: string;
   onBack: () => void;
   onRefresh: () => void;
-  onOpen: (w: Workspace, target?: "pending") => void;
+  onOpen: (w: Workspace) => void;
   onAllow: (w: Workspace) => void;
   onFolder: () => void;
   onPin: (w: Workspace) => void;
   onRemove: (w: Workspace) => void;
   onClose: (w: Workspace) => void;
-  pending: (key: string) => number;
 }) {
   const t = useTx();
   const [query, setQuery] = useState("");
@@ -110,8 +108,6 @@ export function HostProjects({
                         workspace={w}
                         {...names.row(w)}
                         onOpen={() => onOpen(w)}
-                        pending={pending(w.key)}
-                        onPending={() => onOpen(w, "pending")}
                         onPin={() => onPin(w)}
                         onRemove={() => onRemove(w)}
                         onAllow={canAllow ? () => onAllow(w) : undefined}

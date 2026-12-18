@@ -102,11 +102,9 @@ async function openAgents(page: Page, theme: "light" | "dark" = "light", initial
   await page.evaluate(
     async ({ theme, tasks, entries, root, initialRequest }) => {
       const workspace = "/src/platform/phoneWorkspace.ts";
-      const inbox = "/src/phone/inbox.ts";
       const themeModule = "/src/workbench/theme.ts";
       const storeModule = "/src/features/agents/store.ts";
       const { useActiveWorkspace } = await import(workspace);
-      const { usePhoneInbox } = await import(inbox);
       const { connect, updateComposer } = await import(storeModule);
       (await import(themeModule)).previewTheme(theme);
       useActiveWorkspace.setState({
@@ -130,26 +128,6 @@ async function openAgents(page: Page, theme: "light" | "dark" = "light", initial
               target: { task: "retry", request: { type: "permission", id: 8 } },
             }
           : {}),
-      });
-      usePhoneInbox.setState({
-        items: [
-          {
-            workspaceKey: "orbit:acme",
-            task: "retry",
-            title: "Fix retry handling",
-            request: { type: "permission", id: 7 },
-            index: 2,
-          },
-          {
-            workspaceKey: "orbit:acme",
-            task: "receipt",
-            title: "Receipt wording",
-            request: { type: "question", id: "label" },
-            question: true,
-            index: 2,
-          },
-          { workspaceKey: "studio:acme", task: "retry", title: "Another host", request: { type: "permission", id: 7 } },
-        ].map((item) => ({ ...item, kind: "input", updated: 1, read: false })),
       });
       const { handlers } = window.__ipc;
       let channel: unknown;
@@ -288,7 +266,6 @@ for (const theme of ["light", "dark"] as const) {
     await page.screenshot({ path: testInfo.outputPath("06-question.png"), animations: "disabled" });
     await submit.tap();
     await expect(detail.getByText("Answer received on Orbit VM")).toBeVisible();
-    await expect(detail.getByRole("button", { name: "Inbox" })).toHaveAccessibleDescription("1 needs input");
     expect(await ipcCalls(page, "agent_answer_question")).toEqual([
       {
         task: "receipt",
@@ -300,7 +277,6 @@ for (const theme of ["light", "dark"] as const) {
     await expect(input).toContainText("Check gift cards before rounding.");
     await expect(detail.getByText("cart.ts")).toBeVisible();
     await expect(detail.getByText("Check tax next.")).toBeVisible();
-    await expect(detail.getByRole("button", { name: "Inbox" })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("07-return.png"), animations: "disabled" });
     expect(await ipcCalls(page, "agent_prompt")).toEqual([]);
     expect(await ipcCalls(page, "agent_cancel")).toEqual([]);
@@ -393,20 +369,6 @@ for (const when of ["during review", "while offline"]) {
     expect(await ipcCalls(page, "agent_respond")).toEqual([]);
   });
 }
-
-test("muting a task only silences its banner; both decisions remain in the switcher", async ({ page }) => {
-  await openAgents(page);
-  const receipt = page.getByRole("listitem").filter({ hasText: "Receipt wording" });
-  await receipt.getByRole("button", { name: "Task Actions" }).tap();
-  await page.getByRole("menuitem", { name: "Mute Banners" }).tap();
-  await expect(page.getByText("2 need input", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
-  await expect(page.locator("[data-phone-detail]")).toContainText("1 other task needs input");
-  await page.getByRole("button", { name: "Switch", exact: true }).tap();
-  const picker = page.getByRole("dialog", { name: "Switch Task" });
-  await expect(picker.getByRole("button", { name: /Fix retry handling/ })).toBeVisible();
-  await expect(picker.getByRole("button", { name: /Receipt wording/ })).toBeVisible();
-});
 
 test("a lost acknowledgement never resends, including after leaving and re-opening the task", async ({ page }) => {
   await openAgents(page);

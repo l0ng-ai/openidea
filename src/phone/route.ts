@@ -80,7 +80,7 @@ export function detachPhoneRoute() {
   setRemoteUserFonts(false);
 }
 
-/** Never tear down a different host's Inbox channel when one session goes offline. */
+/** Never tear down a different host's connection when one session goes offline. */
 export function phoneDisconnect(session: PhoneSession | null = foreground) {
   if (foreground === session) detachPhoneRoute();
   if (!session) return cancelPhoneConnect();
@@ -102,7 +102,6 @@ export async function invokeOn<T>(
   session: PhoneSession,
   cmd: string,
   args?: InvokeArgs,
-  observer = false,
   options?: InvokeOptions,
 ): Promise<T> {
   if (!isPairedDesktop(session)) {
@@ -114,11 +113,11 @@ export async function invokeOn<T>(
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => {
-    if (observer || session === usePairedHost.getState()) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
+    if (session === usePairedHost.getState()) channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
   };
   const result = await invokeRuntime<string>(
     "remote_invoke",
-    { connection: session.connection, view: session.view ?? 0, cmd, args: json, onChannel, observer },
+    { connection: session.connection, view: session.view ?? 0, cmd, args: json, onChannel },
     options,
   );
   return JSON.parse(result);
@@ -126,7 +125,7 @@ export async function invokeOn<T>(
 
 async function desktopInvoke(session: PhoneSession, cmd: string, args?: InvokeArgs, options?: InvokeOptions) {
   if (session !== usePairedHost.getState()) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
-  const result = await invokeOn(session, cmd, args, false, options);
+  const result = await invokeOn(session, cmd, args, options);
   if (session !== usePairedHost.getState()) throw { kind: "cancelled", message: tx("Server disconnected"), data: null };
   return result;
 }
@@ -228,8 +227,8 @@ export const phoneConnect = (desktop: string, start = false) =>
 export const cancelPhoneConnect = () => invokeRuntime<null>("phone_cancel_connect");
 export const phoneForget = (desktop: string, revoke: boolean) =>
   invokeRuntime<boolean>("phone_forget", { desktop, revoke });
-export function releaseChannels(session: PhoneSession, observer: boolean) {
-  const feed = !observer && workbenchFeeds.get(session);
+export function releaseChannels(session: PhoneSession) {
+  const feed = workbenchFeeds.get(session);
   if (feed) {
     workbenchFeeds.delete(session);
     void feed.ready
@@ -239,7 +238,6 @@ export function releaseChannels(session: PhoneSession, observer: boolean) {
   return invokeRuntime<null>("phone_release_channels", {
     connection: session.connection,
     view: session.view ?? 0,
-    observer,
   });
 }
 

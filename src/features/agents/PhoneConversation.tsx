@@ -9,9 +9,7 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
-import { useShallow } from "zustand/react/shallow";
 import type { AgentChange, AgentEntry, AgentTask } from "@/bindings";
-import { allowsInboxBanner, pendingCount, usePhoneInbox } from "@/phone/inbox";
 import { usePhoneRecovery } from "@/phone/session";
 import { useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
@@ -110,18 +108,15 @@ export function CoordinatorLink({ task }: { task: AgentTask }) {
   );
 }
 
-/** A quiet, in-flow summary instead of a second Inbox or a popup over the input. */
+const needingInput = (tasks: ReadonlyMap<string, AgentTask>) =>
+  [...tasks.values()].filter((t) => t.status === "needsInput").length;
+
+/** A quiet, in-flow summary instead of a popup over the input. */
 function SwitchNotice({ id }: { id: string }) {
   const tx = useTx();
-  const { workspace, pick, returned } = useContext(PhoneSession)!;
-  const other = usePhoneInbox(
-    useShallow((s) =>
-      s.items.filter(
-        (i) => i.workspaceKey === workspace.key && i.task !== id && i.kind === "input" && allowsInboxBanner(i),
-      ),
-    ),
-  );
-  const cleared = usePhoneInbox((s) => returned && !pendingCount(s.items, workspace.key));
+  const { pick, returned } = useContext(PhoneSession)!;
+  const count = useAgents((s) => [...s.tasks.values()].filter((t) => t.id !== id && t.status === "needsInput").length);
+  const cleared = useAgents((s) => returned && !needingInput(s.tasks));
   if (cleared)
     return (
       <div className={clsx(styles.notice, styles.done)}>
@@ -131,24 +126,11 @@ function SwitchNotice({ id }: { id: string }) {
         </div>
       </div>
     );
-  if (!other.length) return null;
-  const count = new Set(other.map((i) => i.task)).size;
-  const questions = other.filter((i) => i.question || i.request?.type === "question").length;
-  const approvals = other.length - questions;
+  if (!count) return null;
   return (
     <div className={styles.notice}>
       <Icon name="warning" size={16} />
-      <div role="status">
-        {count === 1 ? tx("1 other task needs input") : tx`${count} other tasks need input`}
-        <small>
-          {[
-            approvals && (approvals === 1 ? tx("1 approval") : tx`${approvals} approvals`),
-            questions && (questions === 1 ? tx("1 question") : tx`${questions} questions`),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </small>
-      </div>
+      <div role="status">{count === 1 ? tx("1 other task needs input") : tx`${count} other tasks need input`}</div>
       <Button variant="ghost" aria-haspopup="dialog" onClick={pick}>
         Switch
       </Button>
@@ -211,22 +193,13 @@ interface DecisionProps extends Scope {
 
 export function PhoneDecisions(props: DecisionProps) {
   const { task, entries } = props;
-  const { workspace, target } = useContext(PhoneSession)!;
-  const item = usePhoneInbox((s) =>
-    s.items.find(
-      (i) =>
-        i.workspaceKey === workspace.key &&
-        i.kind === "input" &&
-        i.task === task.id &&
-        (!target?.request || sameRequest(i.request, target.request)),
-    ),
-  );
-  const requested = target?.request ?? item?.request ?? entries?.find(isOpenRequest);
+  const { target } = useContext(PhoneSession)!;
+  const requested = target?.request ?? entries?.find(isOpenRequest);
   // The host resolving a request must never put another request's Allow button under the same finger.
   const [request, setRequest] = useState<Request | null>(requested ?? null);
   if (!request && requested) setRequest(requested);
   if (!request) return <SwitchNotice id={task.id} />;
-  return <RequestPanel {...props} request={request} initialIndex={item?.index} />;
+  return <RequestPanel {...props} request={request} />;
 }
 
 function RequestPanel({
@@ -236,15 +209,13 @@ function RequestPanel({
   changes,
   drafts,
   request,
-  initialIndex,
 }: DecisionProps & {
   request: Request;
-  initialIndex?: number;
 }) {
   const tx = useTx();
   const { workspace, select, returnTo } = useContext(PhoneSession)!;
   const { host, cwd, branch, remote } = execution(task, useSwarm(task.swarm?.swarmId), workspace, head);
-  const items = usePhoneInbox((s) => s.items);
+  const cleared = useAgents((s) => !needingInput(s.tasks));
   const shown = usePaneShown();
   const online = useSyncExternalStore(networkChanged, () => navigator.onLine !== false);
   const recovering = usePhoneRecovery((s) => s.current !== null);
@@ -257,7 +228,7 @@ function RequestPanel({
       task: task.id,
       workspace: workspace.key,
       request,
-      index: initialIndex ?? (relative >= 0 ? relative + offset : undefined),
+      index: relative >= 0 ? relative + offset : undefined,
     };
   });
   const [review, setReview] = useState<Review>({ state: "checking" });
@@ -312,14 +283,7 @@ function RequestPanel({
     setReview({ state: "checking" });
     await check({ entry: review.entry, index: review.index, value });
   };
-  const tasks = useAgents((s) => s.tasks);
-  const next = items.find(
-    (i) =>
-      i.kind === "input" &&
-      i.workspaceKey === workspace.key &&
-      (i.task !== task.id || !sameRequest(i.request, request)) &&
-      tasks.has(i.task),
-  );
+  const next = useAgents((s) => [...s.tasks.values()].find((t) => t.id !== task.id && t.status === "needsInput"));
   const scope = (
     <div className={styles.scope}>
       {remote && <RemoteKindTag kind="ssh" label="SSH" />}
@@ -385,7 +349,7 @@ function RequestPanel({
                   <T>Your reply won’t be sent again. Check its status after reconnecting.</T>
                 </small>
               )}
-              {settled && !pendingCount(items, workspace.key) && (
+              {settled && cleared && (
                 <small>
                   <T>No pending requests in this project.</T>
                 </small>
@@ -404,8 +368,8 @@ function RequestPanel({
             </Button>
           )}
           {settled && next && (
-            <Button variant="primary" onClick={() => select(next)}>
-              {tx`Next: ${next.title || tasks.get(next.task)?.title}`}
+            <Button variant="primary" onClick={() => select({ task: next.id })}>
+              {tx`Next: ${next.title}`}
             </Button>
           )}
         </>

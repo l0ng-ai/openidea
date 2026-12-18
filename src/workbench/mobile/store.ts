@@ -16,7 +16,6 @@ export type MobilePage = "agents" | "editor" | "git" | "database" | "more" | `to
 
 export const PhoneControls = createContext<{
   project: ReactNode;
-  inbox?: ReactNode;
   notices: ReactNode;
   covered: boolean;
 } | null>(null);

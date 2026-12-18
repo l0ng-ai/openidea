@@ -1,6 +1,6 @@
 # OpenIDEA Mobile
 
-The phone runs the shared workbench against a running desktop or a standalone `openidea-server`. Files, agent processes and terminals stay on the chosen machine. No OpenIDEA account is required. See [Connect from a phone](../docs/en/guide/remote/mobile.mdx) ([中文](../docs/zh/guide/remote/mobile.mdx)) for setup, switching, the agent Inbox and revocation.
+The phone runs the shared workbench against a running desktop or a standalone `openidea-server`. Files, agent processes and terminals stay on the chosen machine. No OpenIDEA account is required. See [Connect from a phone](../docs/en/guide/remote/mobile.mdx) ([中文](../docs/zh/guide/remote/mobile.mdx)) for setup, switching, agent requests and revocation.
 
 **Add Connection** supports five paths. The first hop to a desktop app is always P2P (iroh).
 
@@ -20,7 +20,7 @@ To pair directly with a remote host, open its SSH or P2P project on the desktop.
 
 **Through a Desktop** keeps both hops explicit and the computer's keys on the computer. Keep the desktop app running to share live edits or open its WSL and Dev Container projects. For SSH and P2P remotes, **Connect without** that computer requests a separate direct P2P grant for the phone. Keep the server running to reconnect independently.
 
-Cold launch loads cached workspaces, not network connections. Each opened project has a scoped backend window. Switching parks the previous window and releases its foreground streams while a separate subscription follows agent decisions. The Inbox uses compact task and request metadata on current hosts, with the original agent APIs for older hosts. It does not provide push delivery while the OS suspends the app.
+Cold launch loads cached workspaces, not network connections. Each opened project has a scoped backend window. Switching parks the previous window and releases its streams, so switching back reuses it.
 
 ## Android
 

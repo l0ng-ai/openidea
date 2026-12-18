@@ -228,7 +228,7 @@ it("rejects a late response even after reconnecting to the same machine", async 
   expect(backend.invoke).toHaveBeenCalledTimes(2);
 });
 
-it("unsubscribes a parked conversation after registration without detaching its reopened view or Inbox", async () => {
+it("unsubscribes a parked conversation after registration without detaching its reopened view", async () => {
   const first = {
     id: "one",
     desktop: "Studio",
@@ -244,7 +244,7 @@ it("unsubscribes a parked conversation after registration without detaching its 
   let finish!: (value: string) => void;
   backend.invoke.mockReturnValueOnce(new Promise<string>((resolve) => (finish = resolve)));
   const old = backend.install.mock.lastCall![0]("agent_subscribe", { subscriber: "main" });
-  await releaseChannels(first, false);
+  await releaseChannels(first);
   routeToDesktop({ ...first });
   await backend.install.mock.lastCall![0]("agent_subscribe", { subscriber: "main" });
   expect(backend.invoke).toHaveBeenCalledTimes(3);

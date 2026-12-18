@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import type { AgentInboxId } from "@/bindings";
 import type { RecentProject } from "./ipc";
 
 export interface PhoneHost {
@@ -32,16 +31,19 @@ export interface Workspace extends RecentProject {
   synced: number;
 }
 
+/** A permission or question in an agent task's conversation. */
+export type TaskRequest = { type: "permission"; id: number } | { type: "question"; id: string };
+
 export interface TaskTarget {
   task: string;
-  request?: AgentInboxId;
+  request?: TaskRequest;
 }
 
 interface ActiveWorkspace {
   current: Workspace | null;
   previous: Workspace | null;
   viewingTask: string | null;
-  target: TaskTarget | "pending" | null;
+  target: TaskTarget | null;
 }
 
 export const useActiveWorkspace = create<ActiveWorkspace>(() => ({

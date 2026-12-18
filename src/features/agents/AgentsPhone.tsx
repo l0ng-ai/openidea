@@ -82,12 +82,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
       if (!active || useActiveWorkspace.getState().target !== target) return;
       useActiveWorkspace.setState({ target: null });
       setOrigin(viewingTask ? { task: viewingTask } : homeOpen ? "home" : previous ? "workspace" : null);
-      if (target === "pending") {
-        setPendingOnly(true);
-        setPicker(false);
-        setSelected(null);
-        closeInline();
-      } else select(target);
+      select(target);
     });
     return () => {
       active = false;

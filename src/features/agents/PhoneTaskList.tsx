@@ -3,7 +3,6 @@ import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
 import { Sheet, WorkspaceActions, navigateRows } from "@/phone/WorkspaceViews";
-import { muteKey, pendingCount, toggleTaskMute, usePhoneInbox, type InboxItem } from "@/phone/inbox";
 import { tx, useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import {
@@ -39,23 +38,11 @@ function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }
   const task = useAgents((s) => s.tasks.get(id));
   const provider = useAgents((s) => s.providers.find((p) => p.id === task?.provider)?.name ?? task?.provider);
   const workspace = useActiveWorkspace((s) => s.current);
-  const muted = usePhoneInbox((s) => !!workspace && s.mutedTasks.includes(muteKey(workspace.key, id)));
   const swarm = useSwarm(task?.swarm?.swarmId);
   useEffect(() => () => opener.focus({ preventScroll: true }), [opener]);
   if (!task) return null;
   const { remote, host, branch } = execution(task, swarm, workspace);
-  const actions: MenuItem[] = [];
-  if (workspace)
-    actions.push({
-      id: "mute",
-      label: muted ? "Unmute Banners" : "Mute Banners",
-      icon: "bell",
-      run: () => toggleTaskMute(workspace.key, id),
-    });
-  actions.push(
-    { kind: "separator" },
-    { id: "changes", label: "Show Changes", icon: "diff", run: () => openTaskChanges(id) },
-  );
+  const actions: MenuItem[] = [{ id: "changes", label: "Show Changes", icon: "diff", run: () => openTaskChanges(id) }];
   if (!remote)
     actions.push({
       kind: "action",
@@ -142,7 +129,6 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const error = useAgents((s) => s.error);
   const project = useProject((s) => s.project);
   const workspace = useActiveWorkspace((s) => s.current);
-  const items = usePhoneInbox((s) => s.items);
   const picker = !!current;
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
@@ -152,13 +138,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     query,
     head ?? workspace?.branch ?? null,
   );
-  const pending = new Map<string, InboxItem>();
-  for (const item of items) {
-    if (item.workspaceKey === workspace?.key && item.kind === "input" && !pending.has(item.task))
-      pending.set(item.task, item);
-  }
-  const needsInput = (task: AgentTask) =>
-    task.status === "needsInput" || (task.status !== "archived" && pending.has(task.id));
+  const needsInput = (task: AgentTask) => task.status === "needsInput";
   const memberNeedsInput = (id: string) => swarmMembers.byCoordinator.get(id)?.some(needsInput);
   const source: Section[] = [
     { key: "pinned", label: tx("Pinned"), tasks: pinned },
@@ -179,7 +159,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   }
   const list = useHeldSections(sections.filter((s) => s.tasks.length));
   const active = [...tasks.values()].filter((t) => t.status !== "archived" && !swarmMembers.nested.has(t.id));
-  const count = workspace ? pendingCount(items, workspace.key) : needs.tasks.length;
+  const count = needs.tasks.length;
   const running = active.filter((task: AgentTask & TaskListState) => {
     const status = task.swarmStatus ?? task.status;
     return status === "running" || status === "starting";
@@ -276,7 +256,6 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
                       ? { count: members.length, expanded: open, toggle: () => toggle(row.id, !open) }
                       : undefined
                   }
-                  pending={pending.get(row.id)}
                   onSelect={onSelect}
                   actions={picker ? undefined : (opener) => setMenu({ id: row.id, opener })}
                   open={menu?.id === row.id}
@@ -337,7 +316,6 @@ function TaskRow({
   current,
   member,
   team,
-  pending,
   onSelect,
   actions,
   open,
@@ -351,7 +329,6 @@ function TaskRow({
   current?: string | null;
   member: boolean;
   team?: { count: number; expanded: boolean; toggle: () => void };
-  pending?: InboxItem;
   onSelect: ListProps["onSelect"];
   actions?: (opener: HTMLButtonElement) => void;
   open: boolean;
@@ -363,10 +340,9 @@ function TaskRow({
     const composer = s.composers.get(task.id);
     return !!composer && canSend(composer);
   });
-  const cached = useAgents((s) =>
-    pending || task.status !== "needsInput" ? undefined : s.entries.get(task.id)?.findLast(isOpenRequest),
+  const request = useAgents((s) =>
+    task.status !== "needsInput" ? undefined : s.entries.get(task.id)?.findLast(isOpenRequest),
   );
-  const request = pending?.request ?? cached;
   const swarm = useSwarm(task.swarm?.swarmId);
   const { branch, host, remote } = execution(task, swarm, workspace, head);
   const status =
@@ -419,7 +395,7 @@ function TaskRow({
                 <TaskStatusMark task={task.id} />
               </span>
             )}
-            {request ? (pending?.question ? tx("Question") : requestLabel(request)) : draft ? tx("Draft") : tx(status)}
+            {request ? requestLabel(request) : draft ? tx("Draft") : tx(status)}
           </span>
           {request && draft && (
             <span>

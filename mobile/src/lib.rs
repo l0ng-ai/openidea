@@ -106,7 +106,6 @@ struct Stream {
     channel: Channel<ChannelFrame>,
     id: u64,
     view: u32,
-    observer: bool,
 }
 
 type Channels = Arc<Mutex<HashMap<u64, Stream>>>;
@@ -773,11 +772,11 @@ async fn phone_forget(app: AppHandle, phone: State<'_, Phone>, desktop: String, 
     Ok(revoked)
 }
 
-/// Discard the old workbench callbacks on switch without losing the Inbox subscription.
+/// Discard the old workbench callbacks on switch.
 #[tauri::command]
-fn phone_release_channels(phone: State<'_, Phone>, connection: u64, view: u32, observer: bool) {
+fn phone_release_channels(phone: State<'_, Phone>, connection: u64, view: u32) {
     if let Some(c) = phone.connection(connection) {
-        c.channels.lock().retain(|_, stream| stream.view != view || stream.observer != observer);
+        c.channels.lock().retain(|_, stream| stream.view != view);
     }
 }
 
@@ -789,7 +788,6 @@ async fn remote_invoke(
     cmd: String,
     args: String,
     on_channel: Channel<ChannelFrame>,
-    observer: bool,
 ) -> Result<String, Value> {
     let c = phone
         .connection(connection)
@@ -801,7 +799,7 @@ async fn remote_invoke(
         for v in map.values_mut() {
             if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
                 let own = c.next_channel.fetch_add(1, Ordering::Relaxed);
-                c.channels.lock().insert(own, Stream { channel: on_channel.clone(), id, view, observer });
+                c.channels.lock().insert(own, Stream { channel: on_channel.clone(), id, view });
                 allocated.push(own);
                 *v = json!({ "$channel": own });
             }

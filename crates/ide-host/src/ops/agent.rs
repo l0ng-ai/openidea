@@ -112,53 +112,6 @@ fn subscriber_key(host: &Host, window: &str, subscriber: &str) -> String {
     if subscriber == owner { subscriber.to_owned() } else { format!("{owner}/{subscriber}") }
 }
 
-mod mobile_inbox;
-pub use mobile_inbox::{AgentInboxEvent, AgentInboxRequest, AgentInboxTask};
-
-/// Follow decisions and status without streaming conversations from every parked project.
-#[command(trust = always)]
-pub async fn agent_inbox_subscribe(
-    host: &std::sync::Arc<Host>,
-    window: &str,
-    on_event: Channel<AgentInboxEvent>,
-    subscriber: String,
-) -> IdeResult<Vec<AgentInboxTask>> {
-    let host = host.clone();
-    let window = window.to_owned();
-    blocking(move || {
-        let project = host.project(&window)?;
-        let root = project.root.clone();
-        // Tasks the Inbox leaves out: none of their events reach the phone either.
-        let hidden = std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new()));
-        let hiding = hidden.clone();
-        let channel = Channel::new(move |event| {
-            if let Some(update) = AgentInboxEvent::project(event, &root, &mut hiding.lock()) {
-                let _ = on_event.send(update);
-            }
-        });
-        let tasks = agent_subscribe(&host, &window, channel, subscriber)?;
-        let mut hidden = hidden.lock();
-        Ok(tasks
-            .into_iter()
-            .filter_map(|task| {
-                let id = task.id.clone();
-                let visible = AgentInboxTask::project(task, &project.root);
-                if visible.is_none() {
-                    hidden.insert(id);
-                }
-                visible
-            })
-            .collect())
-    })
-    .await
-}
-
-/// Absolute entry indices let the phone reconcile changes that overtake this read.
-#[command(trust = always)]
-pub async fn agent_inbox_requests(host: &Host, window: &str, task: String) -> IdeResult<Vec<(u32, AgentInboxRequest)>> {
-    host.automations.route_entries(host, window, task, None, mobile_inbox::requests).await
-}
-
 /// Reads or updates the project's pins, groups and manual task order.
 #[command(trust = always)]
 pub async fn agent_organize(
@@ -3971,8 +3924,6 @@ ide_command::domain!(
     agent_grouped_changes,
     agent_hermes_profiles,
     agent_import_session,
-    agent_inbox_requests,
-    agent_inbox_subscribe,
     agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,

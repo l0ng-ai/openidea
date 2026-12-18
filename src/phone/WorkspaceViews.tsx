@@ -37,17 +37,15 @@ import styles from "./WorkspaceViews.module.css";
 interface HomeProps {
   hosts: readonly PhoneHost[];
   workspaces: readonly Workspace[];
-  onOpen: (w: Workspace, target?: "pending") => void;
+  onOpen: (w: Workspace) => void;
   onPin: (w: Workspace) => void;
   onRemove: (w: Workspace) => void;
   onAdd: () => void;
   onConnect: (host: PhoneHost) => void;
   onForget: (host: PhoneHost) => void;
   onRename: (host: PhoneHost, name: string) => void;
-  onAlerts: (host: PhoneHost) => void;
   onAllow: (w: Workspace) => void;
   onFolder: (host: PhoneHost) => void;
-  pending: (key?: string) => number;
 }
 
 function subscribeOnline(update: () => void) {
@@ -177,17 +175,7 @@ export function Transport({ kind }: { kind: RemoteTarget["kind"] }) {
   return <RemoteKindTag kind={kind} label={transportName(kind)} />;
 }
 
-export function Sheet({
-  title,
-  onDismiss,
-  children,
-  footer,
-}: {
-  title: string;
-  onDismiss: () => void;
-  children: ReactNode;
-  footer?: ReactNode;
-}) {
+export function Sheet({ title, onDismiss, children }: { title: string; onDismiss: () => void; children: ReactNode }) {
   return (
     <Dialog
       open
@@ -196,7 +184,6 @@ export function Sheet({
       blockWorkbenchShortcuts
       title={title}
       buttons={[{ label: "Close", role: "cancel" }]}
-      footer={footer}
       onClose={onDismiss}
       className={styles.sheet}
     >
@@ -301,13 +288,10 @@ interface RowProps {
   onOpen: () => void;
   onClose?: () => void;
   disabled?: boolean;
-  pending?: number;
-  onPending?: () => void;
   onPin?: () => void;
   onRemove?: () => void;
   onAllow?: () => void;
   selected?: boolean;
-  resume?: boolean;
   detail?: string;
 }
 
@@ -326,9 +310,7 @@ function ProjectButton({
   onOpen,
   disabled,
   selected,
-  resume,
   detail,
-  pending,
   location = locationOf(w),
   routeLabel = workspaceLabel(w),
   showPath = false,
@@ -341,14 +323,14 @@ function ProjectButton({
   const path = `${location}:${w.displayPath}`;
   const status = w.missing ? t("Unavailable") : detail;
   const branch = mode === "picker" || w.via ? null : w.branch;
-  const action = resume ? t`Resume ${w.name} on ${location}` : t`Open ${w.name} on ${location}`;
+  const action = t`Open ${w.name} on ${location}`;
   return (
     <button
       id={id}
       type="button"
       className={clsx(styles.open, mode !== "home" && styles.compact, mode === "host" && styles.nested)}
       data-workspace-row=""
-      aria-current={selected && !resume ? true : undefined}
+      aria-current={selected ? true : undefined}
       aria-label={[action, w.displayPath, transportName(kind), w.branch, status, marker].filter(Boolean).join(" · ")}
       title={path}
       disabled={disabled || w.missing}
@@ -360,11 +342,6 @@ function ProjectButton({
           <span className={styles.projectName} title={w.name}>
             {w.name}
           </span>
-          {mode === "host" && !!pending && (
-            <Badge dot tone="warning">
-              {t("Needs Input")}
-            </Badge>
-          )}
         </span>
         {(mode !== "host" || w.via) && (
           <span className={styles.location} title={routeLabel}>
@@ -401,30 +378,11 @@ function ProjectButton({
   );
 }
 
-function Pending({
-  pending = 0,
-  onPending,
-  disabled,
-  rowId,
-}: Pick<RowProps, "pending" | "onPending" | "disabled"> & { rowId: string }) {
-  if (!pending) return null;
-  const label = pending === 1 ? tx("1 needs you") : tx`${pending} need you`;
-  return onPending ? (
-    <button type="button" className={styles.pending} aria-describedby={rowId} onClick={onPending} disabled={disabled}>
-      {label}
-    </button>
-  ) : (
-    <span className={styles.marker}>{label}</span>
-  );
-}
-
 export function ProjectRow(props: RowProps & { location?: string; nested?: boolean }) {
   const {
     workspace: w,
     selected,
     disabled,
-    resume,
-    pending,
     nested,
     location = locationOf(w),
     onClose,
@@ -441,22 +399,6 @@ export function ProjectRow(props: RowProps & { location?: string; nested?: boole
   return (
     <div className={clsx(styles.row, selected && styles.selected)}>
       <ProjectButton {...props} id={id} mode={nested ? "host" : "home"} />
-      {(resume || !!pending) && (
-        <div className={styles.shortcuts}>
-          {resume && (
-            <Button
-              variant="primary"
-              className={styles.resume}
-              aria-describedby={id}
-              disabled={disabled || w.missing}
-              onClick={props.onOpen}
-            >
-              Resume
-            </Button>
-          )}
-          <Pending {...props} rowId={id} disabled={disabled || w.missing} />
-        </div>
-      )}
       {(onClose || items.length > 0) && (
         <div className={styles.rowActions}>
           {onClose && (
@@ -676,15 +618,7 @@ function HostGroup({
       {visible.length > 0 && (
         <div className={styles.children}>
           {visible.map((w) => (
-            <ProjectRow
-              key={w.key}
-              workspace={w}
-              nested
-              {...names.row(w)}
-              pending={actions.pending(w.key)}
-              onOpen={() => actions.onOpen(w)}
-              onPending={() => actions.onOpen(w, "pending")}
-            />
+            <ProjectRow key={w.key} workspace={w} nested {...names.row(w)} onOpen={() => actions.onOpen(w)} />
           ))}
         </div>
       )}

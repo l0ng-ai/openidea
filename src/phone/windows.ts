@@ -2,7 +2,6 @@ import { nextRequestId, type ProjectInfo } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useMobileShell } from "@/workbench/mobile/store";
 import { routeEntry, workspaceIdentity, type Catalog } from "./catalog";
-import { followWorkspace } from "./inbox";
 import { invokeOn, releaseChannels, reopenOnPhone, type PhoneSession } from "./route";
 import { useActiveWorkspace, type Workspace } from "@/platform/phoneWorkspace";
 
@@ -13,7 +12,6 @@ export interface PhoneWindow {
   identity?: string;
   navigation: ReturnType<typeof useMobileShell.getState>;
   task?: string;
-  stop?: () => void;
 }
 
 export const sameRoute = (a: Workspace, b: Workspace) => a.hostId === b.hostId && a.path === b.path;
@@ -22,20 +20,8 @@ export function isWindow(w: PhoneWindow, connection: number, view: number | null
   return w.session.connection === connection && (view === null || view === w.session.view);
 }
 
-function release(session: PhoneSession, observer: boolean) {
-  void releaseChannels(session, observer).catch((error: unknown) =>
-    console.warn("Cannot release phone channels", error),
-  );
-}
-
-function observe(view: PhoneWindow) {
-  const { workspace, session } = view;
-  if (!session.commands.includes("agent_subscribe")) return;
-  const stop = followWorkspace(workspace, (cmd, args) => invokeOn(session, cmd, args, true), session.commands);
-  view.stop = () => {
-    stop();
-    release(session, true);
-  };
+function release(session: PhoneSession) {
+  void releaseChannels(session).catch((error: unknown) => console.warn("Cannot release phone channels", error));
 }
 
 export async function detachView(session: PhoneSession) {
@@ -92,7 +78,7 @@ export class PhoneWindows {
     if (!previous) return;
     previous.navigation = useMobileShell.getState();
     previous.task = useActiveWorkspace.getState().viewingTask ?? undefined;
-    release(previous.session, false);
+    release(previous.session);
     this.current = undefined;
   }
 
@@ -100,19 +86,16 @@ export class PhoneWindows {
     const existing = this.live.get(view.workspace.key);
     if (existing !== view) {
       if (existing) {
-        existing.stop?.();
         this.discard(existing.session);
         view.navigation = existing.navigation;
         view.task = existing.task;
       }
       this.live.set(view.workspace.key, view);
-      observe(view);
     }
     this.current = view;
   }
 
   remove(view: PhoneWindow) {
-    view.stop?.();
     if (this.current === view) this.current = undefined;
     if (this.live.get(view.workspace.key) === view) this.live.delete(view.workspace.key);
   }

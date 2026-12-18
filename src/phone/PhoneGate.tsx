@@ -27,8 +27,6 @@ import {
 } from "./catalog";
 import { AddConnection, FolderBrowser, PhoneBrand, ThroughDesktop } from "./connections";
 import { HostProjects } from "./HostProjects";
-import { forgetInboxHost, forgetInboxWorkspace, moveInboxWorkspace, pendingCount, usePhoneInbox } from "./inbox";
-import { PhoneInbox, PhoneInboxBanner } from "./PhoneInbox";
 import { forgetPhoneProject, onPhoneProjectsChanged, registerPhoneOpener, rememberPhoneProject } from "./project";
 import { recoverPhone } from "./recovery";
 import {
@@ -72,14 +70,8 @@ type HostScreen = {
   offline?: boolean;
   paths?: string[];
 };
-type Screen =
-  | { kind: "loading" }
-  | { kind: "home" }
-  | { kind: "add"; through?: boolean }
-  | { kind: "alerts"; host: PhoneHost }
-  | HostScreen;
+type Screen = { kind: "loading" } | { kind: "home" } | { kind: "add"; through?: boolean } | HostScreen;
 
-type Target = TaskTarget | "pending";
 type Operation = { message: string; retry: () => void; host?: PhoneHost; error?: string; initializing?: boolean };
 type PhoneEvent = { connection: number; view: number | null; event: IdeEvent };
 
@@ -109,8 +101,6 @@ export function PhoneGate({
   const gate = useRef<HTMLDivElement>(null);
   const current = useActiveWorkspace((s) => s.current);
   const previous = useActiveWorkspace((s) => s.previous);
-  const items = usePhoneInbox((s) => s.items);
-  const pending = (key?: string) => pendingCount(items, key);
   const workspaces = useMemo(() => visibleProjects(catalog), [catalog]);
   const showing = visible || covered;
 
@@ -239,7 +229,7 @@ export function PhoneGate({
     }
   };
 
-  function focus(target?: Target) {
+  function focus(target?: TaskTarget) {
     if (target) {
       useActiveWorkspace.setState({ target });
       setMobilePage("agents");
@@ -248,7 +238,7 @@ export function PhoneGate({
   }
 
   /** The old workbench remains mounted and routed until a distinct backend window has opened successfully. */
-  async function open(w: Workspace, target?: Target): Promise<boolean> {
+  async function open(w: Workspace, target?: TaskTarget): Promise<boolean> {
     const old = windows.current;
     if (old && sameRoute(w, old.workspace) && !usePhoneRecovery.getState().current) {
       focus(target);
@@ -313,7 +303,6 @@ export function PhoneGate({
       await onOpened(project);
       // A newer open that started meanwhile treats this window as the current one: keep it live.
       if (windows.current !== candidate) return false;
-      if (w.key !== workspace.key && !split) moveInboxWorkspace(w.key, workspace);
       windows.activate(candidate);
       committed = true;
       let saved = history.current;
@@ -324,8 +313,7 @@ export function PhoneGate({
             sameRoute(entry, old.workspace) ? { ...entry, page: old.navigation.page } : entry,
           ),
         };
-      const nextCatalog = update(rememberOpen(saved, workspace, page));
-      if (split && !nextCatalog.entries.some((entry) => entry.key === w.key)) forgetInboxWorkspace(w.key);
+      update(rememberOpen(saved, workspace, page));
       if (id !== attempt.current) return false;
       setScreen({ kind: "home" });
       focus(target ?? (page === "agents" && candidate.task ? { task: candidate.task } : undefined));
@@ -437,7 +425,6 @@ export function PhoneGate({
       if (active) clearCurrent();
       for (const view of windows.live.values()) if (view.workspace.hostId === host.id) windows.remove(view);
       if (useActiveWorkspace.getState().previous?.hostId === host.id) useActiveWorkspace.setState({ previous: null });
-      forgetInboxHost(host.id);
       const next = update(forgetHost(history.current, host.id));
       if (result.checked && !acknowledged) setWarning(tx`Access revocation was not confirmed. ${how}`);
       if (next.hosts.length) home();
@@ -457,7 +444,6 @@ export function PhoneGate({
       ...c,
       entries: c.entries.map((e) => (e.key !== w.key ? e : { ...e, pinned: !remove && !w.pinned, hidden: remove })),
     });
-    if (remove && !windows.live.has(w.key)) forgetInboxWorkspace(w.key);
   };
   const rename = (host: PhoneHost, name: string) => {
     updateNames(renameHost(history.current, host, name));
@@ -502,13 +488,12 @@ export function PhoneGate({
         if (parked !== active && parked.session.connection === active.session.connection) windows.remove(parked);
       }
     }
-    active.stop?.();
     recovery.current = recoverPhone(
       active.session,
       active.workspace.path,
       (restored) => {
         windows.live.delete(active.workspace.key);
-        windows.activate({ ...active, session: restored, stop: undefined });
+        windows.activate({ ...active, session: restored });
         void syncStatus().catch(report);
       },
       () => {
@@ -550,12 +535,7 @@ export function PhoneGate({
     } catch (e) {
       report(e);
     }
-    const { hosts, entries } = update(withHosts(initial, status));
-    if (entries.length < initial.entries.length) {
-      // A retired route may share an Inbox with a still-supported route to the same project.
-      const retained = new Set(entries.map((entry) => entry.key));
-      for (const entry of initial.entries) if (!retained.has(entry.key)) forgetInboxWorkspace(entry.key);
-    }
+    const { hosts } = update(withHosts(initial, status));
     forgetPhoneProject();
     setScreen(hosts.length ? { kind: "home" } : { kind: "add" });
   });
@@ -733,7 +713,6 @@ export function PhoneGate({
     };
   }, [showing, operation?.initializing]);
 
-  const entries = catalog.entries.filter((e) => !e.hidden || windows.live.has(e.key));
   const picking =
     screen.kind === "projects" || screen.kind === "via"
       ? catalog.entries.filter((e) => e.hostId === screen.host.id)
@@ -800,7 +779,7 @@ export function PhoneGate({
       </button>
     );
   }, [current, picker, relayed, t]);
-  const notices = !showing && (notice ?? <PhoneInboxBanner workspaces={entries} onOpen={open} />);
+  const notices = !showing && notice;
   return (
     <>
       {showing && (
@@ -822,12 +801,7 @@ export function PhoneGate({
                 onAllow={grant}
                 onAdd={() => setScreen({ kind: "add" })}
                 onRename={rename}
-                onAlerts={(host) => setScreen({ kind: "alerts", host })}
-                pending={pending}
               />
-            )}
-            {screen.kind === "alerts" && (
-              <PhoneInbox workspaces={entries} onOpen={open} onBack={() => home()} settingsHost={screen.host} />
             )}
             {screen.kind === "add" && (
               <AddConnection
@@ -853,7 +827,6 @@ export function PhoneGate({
                 onPin={(w) => changeEntry(w)}
                 onRemove={(w) => changeEntry(w, true)}
                 onClose={(w) => void close(w, screen.session)}
-                pending={pending}
               />
             )}
             {screen.kind === "via" && (
