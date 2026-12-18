@@ -4249,6 +4249,7 @@
   "Output path": "Output path",
   "Output result to": "Output result to",
   "Output result to:": "Output result to:",
+  "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.": "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.",
   "Output: {channel}": "Output: {channel}",
   "Overall Error Rate": "Overall Error Rate",
   "Overlays": "Overlays",
