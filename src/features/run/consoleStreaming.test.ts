@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AppendedFind, DEFAULT_FIND_OPTIONS, findInCutLines, type FindOptions } from "@/ui/consoleFind";
+import { AppendedFind, DEFAULT_FIND_OPTIONS, findInCutLines, MAX_MATCHES, type FindOptions } from "@/ui/consoleFind";
 import { ConsoleModel, type ChunkKind, type ConsoleLine } from "./console";
 import { FoldedRows, foldRows } from "./ConsoleView";
 
@@ -31,7 +31,7 @@ const QUERIES: [string, Partial<FindOptions>][] = [
 ];
 
 describe("console under streamed output", () => {
-  it("folds and finds incrementally exactly as over the whole buffer", () => {
+  it("folds and finds incrementally exactly as over the whole buffer, from the top and from a line in view", () => {
     for (let seed = 1; seed <= 12; seed++) {
       const rnd = random(seed);
       const pick = <T>(items: readonly T[]) => items[Math.floor(rnd() * items.length)]!;
@@ -41,7 +41,12 @@ describe("console under streamed output", () => {
         query,
         options: { ...DEFAULT_FIND_OPTIONS, ...options },
         find: new AppendedFind(cut),
+        // From a line in view, over the model's array and over copies like the Debug console's store makes.
+        anchored: new AppendedFind(cut),
+        copied: new AppendedFind(cut),
       }));
+      const anchor = 40;
+      let copy: ConsoleLine[] = [];
       let expanded: ReadonlySet<number> = new Set();
       for (let step = 0; step < 200; step++) {
         let text = "";
@@ -64,12 +69,38 @@ describe("console under streamed output", () => {
         expect(folded.rows(model.lines, PATTERNS, expanded), context).toStrictEqual(
           foldRows(model.lines, PATTERNS, expanded),
         );
+        // A new array each step, keeping the earlier rows but a copy of the last, unless output was trimmed.
+        const lines = model.lines;
+        copy =
+          copy.length && copy[0]!.id === lines[0]?.id && lines.length >= copy.length
+            ? [...copy.slice(0, -1), ...lines.slice(copy.length - 1).map((line) => ({ ...line }))]
+            : lines.map((line) => ({ ...line }));
         // Compared as JSON: a deep equality over thousands of matches per step is too slow.
-        for (const { query, options, find } of finders)
-          expect(JSON.stringify(find.find(model.lines, query, options)), `${context}, ${query}`).toBe(
-            JSON.stringify(findInCutLines(model.lines, cut, query, options)),
+        for (const { query, options, find, anchored, copied } of finders) {
+          expect(JSON.stringify(find.find(lines, query, options)), `${context}, ${query}`).toBe(
+            JSON.stringify(findInCutLines(lines, cut, query, options)),
           );
+          const near = anchored.find(lines, query, options, anchor);
+          // Over copies the same as over the array changed in place.
+          expect(JSON.stringify(copied.find(copy, query, options, anchor)), `${context}, ${query} copied`).toBe(
+            JSON.stringify(near),
+          );
+          const all = findInCutLines(lines, cut, query, options, MAX_MATCHES);
+          if (!all.overflow) {
+            // Under the cap: every match, as a new search finds them.
+            expect(JSON.stringify(near), `${context}, ${query} @${anchor}`).toBe(JSON.stringify(all));
+          } else {
+            // Past it: as many as the cap allows, in order.
+            expect(near.overflow, `${context}, ${query} @${anchor}`).toBe(true);
+            expect(near.matches.length).toBeLessThanOrEqual(MAX_MATCHES);
+            const ordered = near.matches.every((m, i) => {
+              const prev = near.matches[i - 1];
+              return !prev || prev.line < m.line || (prev.line === m.line && prev.start < m.start);
+            });
+            expect(ordered, `${context}, ${query} @${anchor} in order`).toBe(true);
+          }
+        }
       }
     }
-  });
+  }, 30_000);
 });

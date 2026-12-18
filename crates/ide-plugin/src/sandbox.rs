@@ -1,7 +1,7 @@
 //! Capability checks for host functions that touch the file system.
 
-use ide_core::real_path::reaches_git_dir;
 pub use ide_core::real_path::resolve_real;
+use ide_core::real_path::{reaches_git_dir, strip_real_prefix};
 use ide_extension::Capability;
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -122,7 +122,7 @@ pub fn resolve_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
         return Err(format!("{path}: access outside the project root is not allowed"));
     };
     let real = dunce::canonicalize(&joined).map_err(|_| format!("{path}: no such file"))?;
-    if !real.starts_with(&root) {
+    if strip_real_prefix(&real, &root).is_none() {
         return Err(format!("{path}: access outside the project root is not allowed"));
     }
     Ok(real)
@@ -220,7 +220,7 @@ pub fn inside_root(root: &Path, path: &str) -> Result<bool, String> {
     let Some((root, joined)) = joined_path(root, path)? else {
         return Ok(false);
     };
-    Ok(resolve_real(&joined).starts_with(&root))
+    Ok(strip_real_prefix(&resolve_real(&joined), &root).is_some())
 }
 
 /// [`inside_root`] over several roots, as [`resolve_in_roots`] does: a path is
@@ -260,7 +260,7 @@ pub(crate) fn innermost_root(roots: Vec<PathBuf>, path: &Path) -> Option<PathBuf
     let real = resolve_real(path);
     roots
         .into_iter()
-        .filter(|(_, root)| real.starts_with(root))
+        .filter(|(_, root)| strip_real_prefix(&real, root).is_some())
         .map(|(root, _)| root)
         .max_by_key(|root| root.components().count())
 }
@@ -299,7 +299,7 @@ pub fn resolve_new_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
     let mut real = dunce::canonicalize(existing).map_err(|e| format!("{path}: {e}"))?;
     real.extend(missing.into_iter().rev());
     real.push(name);
-    if !real.starts_with(&root) {
+    if strip_real_prefix(&real, &root).is_none() {
         return Err(outside());
     }
     if reaches_git_dir(&root, &real) {
@@ -315,7 +315,7 @@ pub fn resolve_writable_in_root(root: &Path, path: &str) -> Result<PathBuf, Stri
         return Err(format!("{path}: access outside the project root is not allowed"));
     };
     let real = resolve_write_target(&joined, 40).map_err(|e| format!("{path}: {e}"))?;
-    if !real.starts_with(&root) {
+    if strip_real_prefix(&real, &root).is_none() {
         return Err(format!("{path}: access outside the project root is not allowed"));
     }
     if reaches_git_dir(&root, &real) {
@@ -615,6 +615,121 @@ mod tests {
                     resolve_writable(std::slice::from_ref(&write), path.to_str().unwrap()).unwrap(),
                     plain.join("new.txt")
                 );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    mod long_project_paths {
+        use super::*;
+        use std::os::windows::ffi::OsStrExt;
+
+        fn long_relative(root: &Path, name: &str) -> String {
+            let mut path = root.join("archive");
+            while path.as_os_str().encode_wide().count() <= 270 {
+                path.push("cached-record-0123456789");
+            }
+            path.push(name);
+            path.strip_prefix(root).unwrap().to_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn newly_written_long_files_remain_readable_and_writable() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let root = dunce::canonicalize(root).unwrap();
+            let verbatim = std::fs::canonicalize(&root).unwrap();
+            let relative = long_relative(&root, "record.json");
+            let destination = resolve_writable_in_root(&root, &relative).unwrap();
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::write(&destination, "archive record").unwrap();
+            let expected = dunce::canonicalize(&destination).unwrap();
+
+            for project in [&root, &verbatim] {
+                for path in [relative.as_str(), destination.to_str().unwrap(), expected.to_str().unwrap()] {
+                    assert_eq!(resolve_in_root(project, path).unwrap(), expected);
+                    assert_eq!(resolve_writable_in_root(project, path).unwrap(), expected);
+                    assert_eq!(resolve_new_in_root(project, path).unwrap(), expected);
+                    assert!(inside_root(project, path).unwrap());
+                }
+                let missing = destination.with_file_name("missing.json");
+                let missing_relative = missing.strip_prefix(&root).unwrap().to_str().unwrap();
+                let expected_missing = expected.with_file_name("missing.json");
+                assert_eq!(resolve_writable_in_root(project, missing_relative).unwrap(), expected_missing);
+                assert_eq!(resolve_new_in_root(project, missing_relative).unwrap(), expected_missing);
+                assert!(inside_root(project, missing_relative).unwrap());
+                assert!(resolve_in_root(project, missing_relative).unwrap_err().ends_with("no such file"));
+                assert_eq!(
+                    innermost_root(vec![tmp.path().to_path_buf(), project.to_path_buf()], &destination),
+                    Some(project.to_path_buf())
+                );
+            }
+            assert_eq!(std::fs::read_to_string(expected).unwrap(), "archive record");
+        }
+
+        #[test]
+        fn long_paths_outside_the_root_are_still_refused() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("project");
+            let outside = tmp.path().join("project-other");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            let relative = long_relative(&outside, "outside.json");
+            let file = outside.join(&relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "outside sentinel").unwrap();
+            let canonical = dunce::canonicalize(&file).unwrap();
+            let relative_escape = format!("../project-other/{relative}");
+
+            for path in [relative_escape.as_str(), file.to_str().unwrap(), canonical.to_str().unwrap()] {
+                assert!(resolve_in_root(&root, path).is_err());
+                assert!(resolve_writable_in_root(&root, path).is_err());
+                assert!(resolve_new_in_root(&root, path).is_err());
+                assert!(!inside_root(&root, path).unwrap());
+            }
+            let missing = file.with_file_name("missing.json");
+            assert!(resolve_writable_in_root(&root, missing.to_str().unwrap()).is_err());
+            assert!(resolve_new_in_root(&root, missing.to_str().unwrap()).is_err());
+            assert!(!inside_root(&root, missing.to_str().unwrap()).unwrap());
+            assert!(innermost_root(vec![root], &canonical).is_none());
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "outside sentinel");
+        }
+
+        #[test]
+        fn long_git_paths_remain_protected_after_root_validation() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let relative = format!(".git/{}", long_relative(&root.join(".git"), "config"));
+            let file = root.join(&relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "git sentinel").unwrap();
+            let canonical = dunce::canonicalize(&file).unwrap();
+
+            for path in [relative.as_str(), file.to_str().unwrap(), canonical.to_str().unwrap()] {
+                assert!(resolve_in_root(&root, path).is_ok());
+                assert!(resolve_writable_in_root(&root, path).unwrap_err().contains("writing git's own files"));
+                assert!(resolve_new_in_root(&root, path).unwrap_err().contains("writing git's own files"));
+            }
+            assert!(reaches_git_dir(&dunce::canonicalize(&root).unwrap(), &canonical));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "git sentinel");
+        }
+
+        #[test]
+        fn already_verbatim_project_roots_keep_their_return_paths() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join(long_relative(tmp.path(), "project"));
+            std::fs::create_dir_all(&root).unwrap();
+            let verbatim = dunce::canonicalize(&root).unwrap();
+            let file = root.join("record.json");
+            let destination = resolve_writable_in_root(&root, "record.json").unwrap();
+            std::fs::write(destination, "record").unwrap();
+            let expected = dunce::canonicalize(&file).unwrap();
+            for project in [&root, &verbatim] {
+                assert_eq!(resolve_in_root(project, "record.json").unwrap(), expected);
+                assert_eq!(resolve_writable_in_root(project, "record.json").unwrap(), expected);
+                assert!(inside_root(project, "record.json").unwrap());
             }
         }
     }

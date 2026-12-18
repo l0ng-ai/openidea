@@ -64,11 +64,13 @@ fn entry(entry: &str) -> (bool, &str) {
     (on, id.strip_prefix('?').unwrap_or(id).trim())
 }
 
-/// The `-P` and `-D` options of the `.mvn/maven.config` Maven reads before every run.
+/// The `-P`, `-D` and `-s` options of the `.mvn/maven.config` Maven reads before every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MavenConfig {
     profiles: Vec<String>,
     properties: HashMap<String, String>,
+    /// `-s` / `--settings`: the user `settings.xml`, as written.
+    settings: Option<String>,
 }
 
 impl MavenConfig {
@@ -84,6 +86,19 @@ impl MavenConfig {
         std::fs::read_to_string(file).map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
+    /// The existing user `settings.xml` that `-s` in the `maven.config` at `file` names:
+    /// absolute, or relative to the build's base directory (the folder holding `.mvn`), as
+    /// IDEA reads it.
+    pub(crate) fn user_settings(&self, file: &Path) -> Option<PathBuf> {
+        let path = Path::new(self.settings.as_deref()?);
+        let path = if path.is_absolute() { path.to_path_buf() } else { file.parent()?.parent()?.join(path) };
+        path.is_file().then_some(path)
+    }
+
+    pub(super) fn apply_properties(&self, props: &mut HashMap<String, String>) {
+        props.extend(self.properties.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+
     /// Since Maven 3.9 each line is one argument (`-P a` and `-P` followed by `a` both work);
     /// lines starting with `#` are comments.
     fn parse(text: &str) -> Self {
@@ -96,6 +111,9 @@ impl MavenConfig {
                 // `-Dname` alone sets it to `true`, as on the command line.
                 let (name, value) = value.split_once('=').unwrap_or((value, "true"));
                 config.properties.insert(name.trim().to_owned(), value.to_owned());
+            } else if let Some(value) = option_value(arg, "-s", "--settings", &mut args) {
+                // Maven reads the first one.
+                config.settings.get_or_insert_with(|| value.to_owned());
             }
         }
         config
@@ -233,7 +251,7 @@ impl Env<'_> {
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), system_property(k)?)))
             .collect();
-        props.extend(self.config.properties.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
         props.insert("project.basedir".into(), basedir.clone());

@@ -97,9 +97,16 @@ const join = (a: string, b: string) => (a ? `${a.replace(/\/$/, "")}/${b}` : b);
 /**
  * The files of `suite` as a directory tree relative to `root` (files elsewhere
  * under their absolute directories); single-child directory chains are compacted
- * (`src/main/java/com/x`) and every directory sums its files.
+ * (`src/main/java/com/x`) and every directory sums its files. `hideFullyCovered` (IDEA's Hide Fully Covered
+ * Classes) leaves out files whose lines and branches are all covered or that have nothing to cover, and the
+ * directories left empty; directories still sum all their files.
  */
-export function coverageTree(suite: CoverageSuite, root: string, compactDirs = true): CoverageNode[] {
+export function coverageTree(
+  suite: CoverageSuite,
+  root: string,
+  compactDirs = true,
+  hideFullyCovered = false,
+): CoverageNode[] {
   const top: CoverageNode = {
     path: root,
     name: "",
@@ -162,8 +169,15 @@ export function coverageTree(suite: CoverageSuite, root: string, compactDirs = t
     }
     return { ...cur, children: cur.children.map(compact) };
   };
+  const uncovered = (nodes: CoverageNode[]): CoverageNode[] =>
+    nodes.flatMap((n) => {
+      if (!n.dir) return n.linesCovered < n.linesTotal || n.branchesCovered < n.branchesTotal ? [n] : [];
+      const children = uncovered(n.children);
+      return children.length ? [{ ...n, children }] : [];
+    });
   sum(top);
-  return compactDirs ? top.children.map(compact) : top.children;
+  const shown = hideFullyCovered ? uncovered(top.children) : top.children;
+  return compactDirs ? shown.map(compact) : shown;
 }
 
 export type SortKey = "name" | "lines" | "branches";

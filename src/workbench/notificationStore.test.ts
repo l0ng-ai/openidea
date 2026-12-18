@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useProject } from "@/platform/project";
 import { notify, useNotifications } from "./notificationStore";
 
 const { showSystemNotification } = vi.hoisted(() => ({
@@ -90,5 +91,73 @@ describe("system toast coalescing", () => {
     notify({ level: "warning", title: "Cannot reload sbt projects" });
     vi.advanceTimersByTime(3000);
     expect(showSystemNotification.mock.calls[1]).toEqual(["Cannot reload sbt projects", "1 more notification"]);
+  });
+});
+
+describe("notification sound lifecycle", () => {
+  it("closes the AudioContext after a notification chime and recreates it on the next chime", () => {
+    const close = vi.fn(async () => {});
+    const start = vi.fn();
+    const stop = vi.fn();
+    let created = 0;
+
+    class StubAudioContext {
+      state: AudioContextState = "running";
+      currentTime = 0;
+      destination = {};
+      close = close;
+      constructor() {
+        created += 1;
+      }
+      createOscillator() {
+        return {
+          frequency: { value: 0 },
+          onended: null as (() => void) | null,
+          connect: (node: unknown) => node,
+          disconnect: vi.fn(),
+          start,
+          stop,
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: (node: unknown) => node,
+          disconnect: vi.fn(),
+        };
+      }
+    }
+
+    vi.stubGlobal("AudioContext", StubAudioContext);
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const prevSettings = useProject.getState().settings;
+    const base = prevSettings ?? ({} as NonNullable<typeof prevSettings>);
+    useProject.setState({
+      settings: {
+        ...base,
+        notifications: { ...(base.notifications ?? {}), balloons: true, sound: true },
+      } as NonNullable<typeof prevSettings>,
+    });
+
+    try {
+      notify({ level: "info", title: "Build finished", system: false });
+      expect(created).toBe(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1000);
+      expect(close).toHaveBeenCalledTimes(1);
+
+      notify({ level: "info", title: "Tests passed", system: false });
+      expect(created).toBe(2);
+      expect(start).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(1000);
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      hasFocusSpy.mockRestore();
+      useProject.setState({ settings: prevSettings });
+      vi.unstubAllGlobals();
+    }
   });
 });

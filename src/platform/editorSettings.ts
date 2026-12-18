@@ -208,6 +208,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     multipleRows: false,
     oneRowOverflow: "scroll",
     pinnedSeparateRow: false,
+    smallLabels: false,
     showFileIcon: true,
     showExtension: true,
     showDirectoryForNonUnique: true,

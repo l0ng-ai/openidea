@@ -66,6 +66,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => ({
 }));
 
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 
 beforeEach(() => {
   runtime.loaded = true;
@@ -200,6 +201,16 @@ describe("New Terminal Tab in Editor", () => {
     expect(runtime.startCli.mock.invocationCallOrder[0]).toBeLessThan(editor.openInput.mock.invocationCallOrder[0]!);
     expect(editor.openInput).toHaveBeenCalledExactlyOnceWith(input, { focus: true });
     expect(toolWindows.show).not.toHaveBeenCalled();
+  });
+
+  it("names it after the host in a remote window", async () => {
+    useRemote.setState({ session: { host: "devbox", os: "linux", root: "/repo", commands: [] } as never });
+    try {
+      await openNewTerminalInEditor();
+    } finally {
+      useRemote.setState({ session: null });
+    }
+    expect(runtime.nextTabName).toHaveBeenCalledWith([], "devbox");
   });
 
   it("uses an explicit directory when passed and does nothing without a project or directory", async () => {

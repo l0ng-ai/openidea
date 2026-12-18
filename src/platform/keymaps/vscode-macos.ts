@@ -424,6 +424,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": [],
   "debug.attachToProcess": [],
   "debug.setValue": ["F2"],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
   "debug.jumpToSource": [],
   "debug.evaluate": [],
   "debug.rerun": [],
@@ -522,6 +524,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Compare Directories has no VS Code counterpart.
   "diff.dirs.synchronizeAll": [],
   "diff.dirs.showDiff": [],
+  "analysis.duplicates.showDiff": [],
   // HTTP Client / Database console: run the request or statement at the caret.
   "http.runRequest": ["Meta+Enter"],
   "graphql.runQuery": ["Meta+Enter"],

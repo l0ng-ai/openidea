@@ -192,6 +192,45 @@ describe("findOutputLinks", () => {
     });
   });
 
+  it.each([
+    ["error at ", "src/组件/App.tsx", ":12:5", 12, 5],
+    ["", "/home/me/проект/main.go", ":3", 3, undefined],
+    ["    at ", "C:\\Users\\José\\app\\index.js", ":7:1", 7, 1],
+    ["in ", "~/项目/a.py", ":3", 3, undefined],
+    ["", "docs/说明.md", ":8", 8, undefined],
+    ["", "src/コンポーネント/Button.tsx", "(4,2)", 4, 2],
+    ["", "/srv/हिंदी/main.go", ":1", 1, undefined],
+    ["", "src/𠮷野家/a.ts", ":1:1", 1, 1],
+    ["错误：", "src/组件/App.tsx", ":3", 3, undefined],
+  ] as const)("keeps non-ASCII names after a separator: %s%s%s", (prefix, path, suffix, line, col) => {
+    expect(files(prefix + path + suffix + " failed")).toMatchObject([{ path, line, col, text: path + suffix }]);
+  });
+
+  it("keeps CJK text written against a relative path out of it", () => {
+    expect(files("在src/a.ts:3行")).toMatchObject([{ path: "src/a.ts", line: 3 }]);
+    expect(files("ファイルsrc/main.ts:10でエラー")).toMatchObject([{ path: "src/main.ts", line: 10 }]);
+    expect(files("见src/组件/App.tsx(2,1)")).toMatchObject([{ path: "src/组件/App.tsx", line: 2, col: 1 }]);
+  });
+
+  it("resolves JVM frames of classes with non-ASCII names", () => {
+    expect(files("\tat com.acme.订单.OrderService.run(OrderService.java:5)")).toEqual([
+      {
+        path: "com/acme/订单/OrderService.java",
+        line: 5,
+        resolve: "name",
+        className: "com.acme.订单.OrderService",
+        text: "OrderService.java:5",
+      },
+    ]);
+    expect(files("错误在com.acme.Foo.bar(Foo.java:3)")[0]).toMatchObject({
+      path: "com/acme/Foo.java",
+      className: "com.acme.Foo",
+    });
+    expect(files("\tat com.acme.Заказ.оформить(Заказ.kt:9)")).toEqual([
+      { path: "com/acme/Заказ.kt", line: 9, resolve: "name", className: "com.acme.Заказ", text: "Заказ.kt:9" },
+    ]);
+  });
+
   it("maven diagnostics [ERROR] path:[line,col]", () => {
     expect(files("[ERROR] /p/src/main/java/a/A.java:[12,5] cannot find symbol")[0]).toEqual({
       path: "/p/src/main/java/a/A.java",

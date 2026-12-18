@@ -1257,6 +1257,15 @@ export function activate(): () => void {
         run: () => testTree.toggleSelectFirstFailed?.(),
       },
       {
+        id: "run.toggleNavigateWithSingleClick",
+        title: "Navigate with Single Click",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => testTree.toggleNavigateOnClick !== null,
+        toggled: () => testTree.navigateOnClick === true,
+        run: () => testTree.toggleNavigateOnClick?.(),
+      },
+      {
         id: "run.reloadConfigs",
         title: "Reload Run Configurations",
         category: "Run",

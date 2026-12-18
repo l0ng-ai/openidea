@@ -19,10 +19,11 @@ import {
 } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { BuildTitleItem } from "./BuildTitleItem";
-import { BuildView } from "./BuildView";
+import { BuildHeaderActions, BuildView, useBuildFilters } from "./BuildView";
 import { activate } from "./index";
 import {
   appendOutput,
+  fileChildren,
   findNode,
   finishSummary,
   firstError,
@@ -66,6 +67,42 @@ describe("build model", () => {
     expect(first.message.range?.start.line).toBe(9);
     expect(findNode(messages, first.key)).toEqual(first);
     expect(firstError([warn("/p/B.java", 3)])).toBeUndefined();
+  });
+
+  it("leaves warnings and warning-only files out without Show Warnings, keeping the keys", () => {
+    const info: BuildMessage = { ...err(null, 0, "using JDK 21"), severity: "info" };
+    const messages = [
+      warn("/p/B.java", 3),
+      { ...err(null, 0, "deprecated API"), severity: "warning" as const },
+      info,
+      err("/p/A.java", 9),
+      warn("/p/A.java", 2),
+    ];
+    const all = rootChildren(messages);
+    const errorsOnly = rootChildren(messages, false);
+    expect(all.map((c) => (c.kind === "file" ? c.path : c.kind === "message" && c.message.severity))).toEqual([
+      "/p/A.java",
+      "/p/B.java",
+      "warning",
+      "info",
+    ]);
+    expect(errorsOnly.map((c) => (c.kind === "file" ? c.path : c.kind === "message" && c.message.severity))).toEqual([
+      "/p/A.java",
+      "info",
+    ]);
+    expect(errorsOnly.at(-1)!.key).toBe(all.at(-1)!.key);
+    const a = errorsOnly[0]!;
+    if (a.kind !== "file") throw new Error("expected a file node");
+    const shown = fileChildren(a, false);
+    expect(shown.map((n) => n.kind === "message" && n.message.severity)).toEqual(["error"]);
+    // The error keeps the key it has with warnings shown (and that the store selects on failure).
+    expect(shown[0]!.key).toBe(firstError(messages)!.key);
+    expect(fileChildren(a).map((n) => n.key)).toContain(shown[0]!.key);
+    const warningKey = fileChildren(a)[0]!.key;
+    expect(findNode(messages, warningKey)).toBeDefined();
+    expect(findNode(messages, warningKey, false)).toBeUndefined();
+    expect(findNode(messages, all[1]!.key, false)).toBeUndefined();
+    expect(rootChildren([warn("/p/B.java", 3)], false)).toEqual([]);
   });
 
   it("formats IDEA's finish summaries", () => {
@@ -233,6 +270,7 @@ describe("build feature", () => {
 
   afterEach(() => {
     dispose();
+    useBuildFilters.setState({ showWarnings: true });
     setBuildBackend(null);
     useProject.setState({ project: null, settings: null });
     setContext("projectOpen", false);
@@ -842,6 +880,49 @@ describe("build feature", () => {
     expect(screen.getByRole("document", { name: "Build message" })).toHaveTextContent("deprecated");
     fireEvent.keyDown(screen.getByRole("tree"), { key: "F4" });
     expect(openFile).toHaveBeenCalledWith("/p/src/B.java", expect.objectContaining({ focus: true }));
+  });
+
+  it("hides warnings from the tree with Show Warnings off and remembers it", async () => {
+    const messages = [err("/p/src/A.java", 11, "first problem"), warn("/p/src/A.java", 3), warn("/p/src/B.java", 2)];
+    const run = startBuild("build");
+    await act(async () => {});
+    await act(async () => {
+      fake.resolve(result(messages, false));
+      await run;
+    });
+    render(
+      <>
+        <BuildHeaderActions />
+        <BuildView />
+      </>,
+    );
+    const toggle = screen.getByRole("button", { name: "Show Warnings" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.mouseDown(screen.getAllByText("deprecated").at(-1)!);
+    expect(screen.getByRole("document", { name: "Build message" })).toHaveTextContent("deprecated");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("deprecated")).not.toBeInTheDocument();
+    expect(screen.queryByText("B.java")).not.toBeInTheDocument();
+    expect(screen.getByText("first problem")).toBeInTheDocument();
+    // The hidden warning no longer shows its text; the build's console does.
+    expect(screen.queryByRole("document", { name: "Build message" })).not.toBeInTheDocument();
+    expect(screen.getByRole("log", { name: "Build output" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "F4" });
+    expect(openFile).not.toHaveBeenCalledWith("/p/src/B.java", expect.anything());
+    expect(JSON.parse(localStorage.getItem("openidea.build.treeFilters")!)).toEqual({ showWarnings: false });
+    // F4 on a file opens its first shown message, not the hidden warning above it.
+    fireEvent.mouseDown(screen.getByText("A.java"));
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "F4" });
+    expect(openFile).toHaveBeenLastCalledWith(
+      "/p/src/A.java",
+      expect.objectContaining({ selection: { line: 11, col: 4 } }),
+    );
+
+    fireEvent.click(toggle);
+    expect(screen.getByText("B.java")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("openidea.build.treeFilters")!)).toEqual({ showWarnings: true });
   });
 
   it("builds the module of the given file and can be stopped", async () => {

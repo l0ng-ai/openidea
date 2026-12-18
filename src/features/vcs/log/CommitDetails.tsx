@@ -34,7 +34,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { DIFF_KIND, diffInput } from "../diffInput";
+import { DIFF_KIND, diffInput, onDiffWindowInput } from "../diffInput";
 import { useDiffSource } from "../diffSource";
 import { buildFileTree, dirKeys, type FileTreeNode } from "../fileTree";
 import styles from "../GitLog.module.css";
@@ -326,8 +326,8 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     }, PREVIEW_DELAY);
   };
 
-  // Follow only this pane's exact diff (path AND revisions); another commit or
-  // Compare with Local must not move its selection. Never take focus from F7.
+  // Follow only this pane's exact diff (path AND revisions), in an editor tab or a diff window;
+  // another commit or Compare with Local must not move its selection. Never take focus from F7.
   const isOnlySelected = useEffectEvent((key: string) => selectedKeys.size === 1 && selectedKeys.has(key));
   useEffect(() => {
     if (!active) return;
@@ -349,7 +349,12 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
       setDiffToReveal({ key });
     };
     followDiff(editor?.activeInput?.() ?? null);
-    return editor?.onActiveInputChange?.(followDiff);
+    const offWindow = onDiffWindowInput(followDiff);
+    const offEditor = editor?.onActiveInputChange?.(followDiff);
+    return () => {
+      offWindow();
+      offEditor?.();
+    };
   }, [active, ordered, allDirs, changeTreePath]);
 
   // Tree.reveal needs the expanded rows to have rendered. Suppress the reverse

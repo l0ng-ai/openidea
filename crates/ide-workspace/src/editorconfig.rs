@@ -156,17 +156,48 @@ fn expand_ranges(glob: &str) -> String {
     out
 }
 
+/// Rewrites a `**` that is not a whole path segment of its alternative (`lib/**.js`,
+/// `a**z.c`) into `{*,*/**/*}`: in EditorConfig it matches any string, `/` included,
+/// while globset reads it as `*`. Escapes and `[...]` classes are copied as they are.
+fn cross_separators(glob: &str) -> String {
+    let mut out = String::with_capacity(glob.len());
+    let mut chars = glob.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(c);
+            out.extend(chars.next());
+        } else if c == '[' {
+            out.push(c);
+            out.extend(chars.next_if_eq(&']'));
+            for c in chars.by_ref() {
+                out.push(c);
+                if c == ']' {
+                    break;
+                }
+            }
+        } else if c == '*' && chars.peek() == Some(&'*') {
+            while chars.next_if_eq(&'*').is_some() {}
+            let whole = matches!(out.chars().last(), None | Some('/' | '{' | ','))
+                && matches!(chars.peek(), None | Some('/' | ',' | '}'));
+            out.push_str(if whole { "**" } else { "{*,*/**/*}" });
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn compile_glob(glob: &str) -> Option<GlobMatcher> {
     let glob = expand_ranges(glob.trim());
     // Without a `/` the pattern matches the file name at any depth.
-    let pattern = if !glob.contains('/') {
+    let pattern = cross_separators(&if !glob.contains('/') {
         format!("**/{glob}")
     } else if let Some(stripped) = glob.strip_prefix('/') {
         stripped.to_owned()
     } else {
         // `a/b.txt` is anchored to the .editorconfig directory as well.
         glob.clone()
-    };
+    });
     match GlobBuilder::new(&pattern).literal_separator(true).backslash_escape(true).build() {
         Ok(g) => Some(g.compile_matcher()),
         Err(e) => {
@@ -355,6 +386,36 @@ mod tests {
         assert!(m("f[ab].txt", "fa.txt") && !m("f[!ab].txt", "fa.txt") && m("f[!ab].txt", "fc.txt"));
         assert!(m("v{1..12}.md", "v10.md") && !m("v{1..12}.md", "v13.md"));
         assert!(m("?.c", "a.c") && !m("?.c", "ab.c"));
+    }
+
+    /// `**` matches any string, `/` included, also inside a path segment (the spec's
+    /// `[lib/**.js]` example; editorconfig-core's star_star tests).
+    #[test]
+    fn double_star_inside_a_segment_crosses_directories() {
+        let m = |g: &str, p: &str| compile_glob(g).unwrap().is_match(p);
+        for p in ["lib/a.js", "lib/x/a.js", "lib/x/y/a.js"] {
+            assert!(m("lib/**.js", p), "lib/**.js ~ {p}");
+        }
+        assert!(!m("lib/**.js", "src/lib/a.js") && !m("lib/**.js", "lib/a.ts"));
+        for p in ["a/z.c", "amnz.c", "am/nz.c", "a/mnz.c", "amn/z.c", "a/mn/z.c", "x/a/mn/z.c"] {
+            assert!(m("a**z.c", p), "a**z.c ~ {p}");
+        }
+        assert!(!m("a**z.c", "a/z.cx") && !m("a**z.c", "ba/z.c"));
+        for p in ["b/z.c", "b/mnz.c", "b/mn/z.c"] {
+            assert!(m("b/**z.c", p), "b/**z.c ~ {p}");
+        }
+        assert!(!m("b/**z.c", "bmnz.c"));
+        for p in ["c/z.c", "cmn/z.c", "c/mn/z.c"] {
+            assert!(m("c**/z.c", p), "c**/z.c ~ {p}");
+        }
+        assert!(m("{lib,test}/**.js", "test/x/a.js") && m("src/**_test.go", "src/pkg/a_test.go"));
+        // A whole-segment `**` and an escaped star keep their meaning.
+        assert!(m("d/**/z.c", "d/z.c") && m("d/**/z.c", "d/x/y/z.c"));
+        assert!(m(r"e\**.c", "e*x.c") && !m(r"e\**.c", "e*x/y.c"));
+        assert!(m("f/***.c", "f/x/y.c") && m("src/{**/,}x.js", "src/x.js") && m("src/{**/,}x.js", "src/a/x.js"));
+        // Stars in a character class are literal.
+        assert!(m("[**].c", "*.c") && !m("[**].c", "{.c") && !m("[**].c", ",.c"));
+        assert!(compile_glob("a[**").is_none(), "an unclosed class stays invalid");
     }
 
     #[test]

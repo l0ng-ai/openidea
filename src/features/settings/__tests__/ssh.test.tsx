@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SSH_CONFIG, type SshAuthValid } from "@/platform/remoteSettings";
@@ -10,7 +10,13 @@ import { SettingsFooter } from "../dialog/SettingsDialog";
 import { preloadBuiltinPage } from "../pages/lazyPage";
 import { SSH_PAGES } from "../pages/ssh";
 
-const mocks = vi.hoisted(() => ({ store: vi.fn(), test: vi.fn(), needsSecret: vi.fn(), trust: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  store: vi.fn(),
+  test: vi.fn(),
+  needsSecret: vi.fn(),
+  trust: vi.fn(),
+  list: vi.fn(),
+}));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
@@ -22,6 +28,7 @@ vi.mock("@/platform/ipc", async (original) => {
       sshTest: mocks.test,
       sshNeedsSecret: mocks.needsSecret,
       sshTrustHost: mocks.trust,
+      remoteList: mocks.list,
     },
   };
 });
@@ -49,8 +56,16 @@ afterEach(() => {
   useProject.setState(savedProject, true);
 });
 
-function mount(auth: SshAuthValid = "password", saveSecret = false) {
-  const config = { ...DEFAULT_SSH_CONFIG, id: "ssh-test", name: "Test host", host: "127.0.0.1", auth, saveSecret };
+function mount(auth: SshAuthValid = "password", saveSecret = false, startDirectory = "") {
+  const config = {
+    ...DEFAULT_SSH_CONFIG,
+    id: "ssh-test",
+    name: "Test host",
+    host: "127.0.0.1",
+    auth,
+    saveSecret,
+    startDirectory,
+  };
   const settings = validateSettings({ ssh: { configs: [config] } });
   useProject.setState({ settings, project: null });
   openSettings("tools.sshConfigurations");
@@ -284,5 +299,108 @@ describe("SSH configuration credentials", () => {
     await user.click(await screen.findByRole("option", { name: "Password" }));
     expect(screen.getByLabelText("Password")).toHaveValue("");
     expect(mocks.store).not.toHaveBeenCalled();
+  });
+});
+
+describe("SSH configuration start directory", () => {
+  const dir = (path: string) => ({
+    name: path.split("/").at(-1)!,
+    path,
+    isDir: true,
+    isSymlink: false,
+    size: 0,
+    mtime: null,
+  });
+  const browse = () => screen.getByRole("button", { name: "Browse" });
+
+  it("fills Start directory with a folder picked on the server", async () => {
+    mocks.list.mockResolvedValue({
+      status: "ok",
+      data: [dir("/srv/app"), { ...dir("/srv/notes.txt"), isDir: false }, dir("/srv/logs")],
+    });
+    mount("openSsh", false, "/srv");
+    fireEvent.click(browse());
+    const folders = await screen.findByRole("listbox", { name: "Remote folders" });
+    expect(mocks.list).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh-test" }, "/srv");
+    expect([...folders.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual(["app", "logs"]);
+    fireEvent.click(screen.getByRole("option", { name: "logs" }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(screen.queryByRole("listbox", { name: "Remote folders" })).toBeNull();
+    expect(screen.getByLabelText("Start directory")).toHaveValue("/srv/logs");
+  });
+
+  it("starts browsing in the home directory when the field is empty", async () => {
+    mocks.list.mockResolvedValue({ status: "ok", data: [dir("/home/me/src")] });
+    mount("openSsh");
+    fireEvent.click(browse());
+    await screen.findByRole("option", { name: "src" });
+    expect(mocks.list).toHaveBeenCalledWith({ kind: "sftp", ssh: "ssh-test" }, "~");
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(screen.getByLabelText("Start directory")).toHaveValue("/home/me");
+  });
+
+  it("shows a failed connection and leaves the field unchanged", async () => {
+    mocks.list.mockResolvedValue({ status: "error", error: { kind: "io", message: "Connection refused" } });
+    mount("openSsh", false, "/srv");
+    fireEvent.click(browse());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Connection refused");
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Start directory")).toHaveValue("/srv");
+  });
+
+  it.each([
+    ["host", "Host", "10.0.0.2"],
+    ["user", "User name", "deploy"],
+  ])("waits for Apply after the %s changes", async (_, label, value) => {
+    mount("openSsh");
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    expect(browse()).toBeDisabled();
+    expect(browse()).toHaveAttribute("data-tooltip", "Apply the changes first.");
+    const deps = { backend: false, set: vi.fn(), setSecret: vi.fn(), reload: async () => {} };
+    await act(async () => expect(await applySettings(deps)).toBe(true));
+    expect(browse()).toBeEnabled();
+    expect(browse()).toHaveAttribute("data-tooltip", "Browse…");
+  });
+
+  it("waits for Apply after a password is typed or Save password changes", () => {
+    mount("password");
+    enterSecret();
+    expect(browse()).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "" } });
+    expect(browse()).toBeEnabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Save password" }));
+    expect(browse()).toBeDisabled();
+  });
+
+  it.each([false, true])("keeps a password entered while browsing with save=%s", async (save) => {
+    mocks.list
+      .mockResolvedValueOnce({ status: "error", error: { kind: "permissionDenied", message: "SSH password required" } })
+      .mockResolvedValue({ status: "ok", data: [dir("/srv/app")] });
+    mount("password", save, "/srv");
+    fireEvent.click(browse());
+    const chooser = await screen.findByRole("dialog", { name: "Choose Remote Folder" });
+    fireEvent.change(within(chooser).getByLabelText("Password or passphrase"), { target: { value: typed } });
+    fireEvent.click(within(chooser).getByRole("button", { name: "Connect" }));
+    await within(chooser).findByRole("option", { name: "app" });
+    expectStored(save);
+  });
+
+  it("stays available while only the name or start directory changes", () => {
+    mount("openSsh");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed" } });
+    fireEvent.change(screen.getByLabelText("Start directory"), { target: { value: "/opt" } });
+    expect(browse()).toBeEnabled();
+  });
+
+  it("is unavailable for an unsaved copy and without a host", () => {
+    mount("openSsh");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(browse()).toBeDisabled();
+    fireEvent.mouseDown(screen.getByText("Test host", { exact: true }));
+    expect(browse()).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: " " } });
+    expect(browse()).toBeDisabled();
+    expect(mocks.list).not.toHaveBeenCalled();
   });
 });

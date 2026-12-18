@@ -21,6 +21,16 @@
   --tree-inset-end: 8px;
   clip-path: inset(0 8px 0 0);
 }
+/* The vertical overlay scrollbar paints over the rows' right edge, so a long file
+   name's last characters land under it and are clipped away. Pull the label's and
+   the detail's ellipsis back from the row's edge instead of padding the row: the
+   row keeps its full width, so layouts that align rows against columns outside the
+   tree (the coverage view's header, per example) stay aligned, and the reservation
+   only bites when the text actually runs to the edge. */
+.tree[data-scrollbar-shown] .label,
+.tree[data-scrollbar-shown] .detail {
+  margin-right: 12px;
+}
 .tree::-webkit-scrollbar {
   width: 10px;
   height: 10px;

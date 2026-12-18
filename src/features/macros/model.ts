@@ -143,6 +143,14 @@ export function deleteMacro(name: string) {
   persist();
 }
 
+/** Edit Macros: removes one recorded step of a saved macro. */
+export function deleteMacroStep(name: string, index: number) {
+  useMacros.setState((s) => ({
+    saved: s.saved.map((m) => (m.name === name ? { ...m, steps: m.steps.filter((_, i) => i !== index) } : m)),
+  }));
+  persist();
+}
+
 function describeArg(arg: MacroArg): string {
   if (Array.isArray(arg)) return arg.join(", ");
   if (typeof arg === "object") return typeof arg.path === "string" ? arg.path : JSON.stringify(arg);

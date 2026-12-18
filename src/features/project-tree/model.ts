@@ -7,6 +7,7 @@ import type { FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import type { MenuItem } from "@/ui/Menu";
 import {
   ancestorsWithin,
   insideAnyOf,
@@ -83,6 +84,8 @@ export interface ProjectNode {
   virtualFolderId?: string;
   /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
   menuPath?: string;
+  /** A group node: its own context menu (a project's Dependencies). */
+  menuItems?: MenuItem[];
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
@@ -381,6 +384,8 @@ export interface ExtraRoot {
   leaf?: boolean;
   /** A group node: the file whose context-menu groups the node shows. */
   menuPath?: string;
+  /** A group node: its own context menu. */
+  menuItems?: MenuItem[];
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -637,6 +642,7 @@ export function withExtraRoots(
       note: extra.note,
       group: true,
       menuPath: extra.menuPath,
+      menuItems: extra.menuItems,
       readOnly: true,
     };
     out.byKey.set(key, node);

@@ -16,6 +16,7 @@ import {
   basename,
   confirmLeaveProject,
   dirname,
+  markStartupLaunchedProject,
   openLightEdit,
   openLightEditUntitled,
   openProject,
@@ -381,6 +382,9 @@ async function consumePendingLaunch(): Promise<void> {
       await openCliDiff(diff).catch((e) => openFailed(diff.right, e));
     }
     if (launch.project) {
+      // The launch opened this window's project: an explicit launch wins over the last
+      // session's windows (startupLaunchedProject, read by the window-group restore).
+      markStartupLaunchedProject();
       await openInEditor(files, positions);
     } else if (files.length) await openFilesHere(files, positions);
     else if (launch.remote) {

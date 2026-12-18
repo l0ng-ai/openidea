@@ -116,6 +116,36 @@ describe("coverage tree", () => {
     expect(byBranches.map((n) => n.name)).toEqual(["a", "b.rs"]);
   });
 
+  it("hides fully covered files and the directories left empty, keeping directory sums", () => {
+    const tree = coverageTree(
+      suite([
+        ...data.files,
+        file("/p/src/c.rs", 2, 2, [1, 2]),
+        file("/p/src/empty.rs", 0, 0),
+        file("/p/done/d.rs", 4, 4, [2, 2]),
+      ]),
+      "/p",
+      true,
+      true,
+    );
+    expect(tree.map((n) => n.name)).toEqual(["src"]);
+    const src = tree[0]!;
+    expect(src.children.map((n) => n.name)).toEqual(["a", "c.rs"]);
+    expect(src.children[0]!.children.map((n) => n.name)).toEqual(["x.rs", "y.rs"]);
+    expect([src.linesCovered, src.linesTotal, src.branchesCovered, src.branchesTotal]).toEqual([10, 13, 2, 4]);
+    expect(coverageTree(suite([file("/p/a.rs", 1, 1)]), "/p", true, true)).toEqual([]);
+    expect(coverageTree(suite([]), "/p", true, true)).toEqual([]);
+  });
+
+  it("compacts the directory chains that hiding fully covered files leaves", () => {
+    const files = suite([file("/p/src/a/x.rs", 1, 2), file("/p/src/b.rs", 3, 3)]);
+    expect(coverageTree(files, "/p").map((n) => n.name)).toEqual(["src"]);
+    const [chain] = coverageTree(files, "/p", true, true);
+    expect([chain!.name, chain!.path]).toEqual(["src/a", "/p/src/a"]);
+    expect(chain!.children.map((n) => n.name)).toEqual(["x.rs"]);
+    expect([chain!.linesCovered, chain!.linesTotal]).toEqual([1, 2]);
+  });
+
   it("badges every directory and file of the project tree", () => {
     const badges = coverageBadges(coverageTree(data, "/p", false));
     expect(badges.get("/p/src")).toBe("72% lines");

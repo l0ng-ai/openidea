@@ -62,12 +62,12 @@ impl PluginWorkspace for HostWorkspace {
         let project = host.project(client).map_err(failed)?;
         project.require_trust().map_err(failed)?;
         let plugins = host.plugin_host().ok_or(HostError::Cancelled)?;
-        let detected = plugins
-            .run_detection()
-            .detect(&project.root)
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| HostError::NotFound("no owned run configuration with this id".into()))?;
+        let mut detected = plugins.run_detection().detect(&project.root).into_iter().find(|c| c.id == id);
+        if detected.is_none() && !plugins.on_plugin_thread(plugin) {
+            plugins.refresh_plugin_run_configurations(plugin, &project.root);
+            detected = plugins.run_detection().detect(&project.root).into_iter().find(|c| c.id == id);
+        }
+        let detected = detected.ok_or_else(|| HostError::NotFound("no owned run configuration with this id".into()))?;
         let mut config = ide_run::load_user_configs(&project.root)
             .map_err(failed)?
             .into_iter()

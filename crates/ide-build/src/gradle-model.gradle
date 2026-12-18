@@ -83,9 +83,20 @@ def androidModel = { Project p ->
     m
 }
 
+// Every task of a project, creating each one: a task that cannot be created is left out, not an error.
+def realizedTasks = { Project p ->
+    p.tasks.names.collect { name -> try { p.tasks.findByName(name) } catch (Throwable ignored) { null } }.findAll { it != null }
+}
+
 def describe = { Project p ->
     def m = [path: identity(p), dir: canon(p.projectDir), buildDir: canon(p.layout.buildDirectory.get().asFile)]
-    if (p.gradle.parent != null) m.build = identity(p.rootProject)
+    if (p.gradle.parent != null) {
+        m.build = identity(p.rootProject)
+        // `tasks --all` lists the root build's tasks only. buildSrc's cannot run from the root build.
+        if (!m.build.endsWith(':buildSrc')) m.tasks = realizedTasks(p).collect {
+            [name: it.name, group: it.group?.toLowerCase(Locale.ROOT) ?: 'other', description: it.description ?: null]
+        }
+    }
     m.resolvableConfigurations = p.configurations.findAll { it.canBeResolved }.collect { it.name }.sort()
     // Gradle 4.x has it as a convention property, not an extension.
     def sets = p.extensions.findByName('sourceSets') ?: p.findProperty('sourceSets')
