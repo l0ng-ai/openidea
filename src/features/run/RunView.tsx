@@ -51,6 +51,7 @@ import {
   pinSession,
 } from "./store";
 import { toggleAutoRerun } from "./autoRerun";
+import { runWithExecutor } from "./executors";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { formatDuration, frameworkFor, nodeOutput } from "./testing";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
@@ -69,7 +70,13 @@ import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
-import { SERVICES_WINDOW, parsePluginLogFiles, pluginOwnerFromConfig } from "@/workbench/contributions";
+import {
+  SERVICES_WINDOW,
+  parsePluginLogFiles,
+  pluginOwnerFromConfig,
+  runExecutors,
+  useRunExecutors,
+} from "@/workbench/contributions";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
 import { TomcatSessionPanel } from "./TomcatSessionPanel";
 
@@ -171,6 +178,12 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const cwd = runDirectory(session.config.cwd);
   const container = containerTarget(session.config);
   const baseConfig = useRun(() => baseConfigOf(session));
+  // IDEA's test tree offers the configuration's other executors (Run with Coverage, Profile…).
+  const executorMap = useRunExecutors((s) => s.executors);
+  const testExecutors = useMemo(
+    () => runExecutors(executorMap).filter((e) => e.supports(baseConfig)),
+    [executorMap, baseConfig],
+  );
   // Test results mutate in place; their version refreshes the selection.
   const failedSelection = useMemo(
     () => (running ? [] : rerunFailedConfigs(baseConfig, failedTests(session.id))),
@@ -522,7 +535,15 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 canUpdateSnapshots={(ids) => canUpdateSnapshots(session.id, ids)}
                 onUpdateSnapshots={(ids) => void updateSnapshots(session.id, ids)}
                 canRunTests={(ids) => canRunSelectedTests(session.id, ids)}
-                onRunTests={(ids, debug) => void runSelectedTests(session.id, ids, debug)}
+                executors={testExecutors}
+                onRunTests={(ids, debug, executor) =>
+                  void runSelectedTests(
+                    session.id,
+                    ids,
+                    debug,
+                    executor ? (config, base) => runWithExecutor(config, executor, base) : undefined,
+                  )
+                }
                 rerunAutomatically={
                   frameworkFor(session.config) === "js"
                     ? { on: !!session.watching && running, toggle: () => toggleRerunAutomatically(session.id) }

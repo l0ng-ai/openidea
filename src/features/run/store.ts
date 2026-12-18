@@ -2024,12 +2024,14 @@ export async function rerunFailed(sessionId: string): Promise<boolean> {
 
 /**
  * Run / Debug the tests selected in a session's test tree (IDEA: a temporary
- * configuration for them). False when the framework can't filter tests.
+ * configuration for them), or hand that configuration and the session's original one to
+ * `launch` (Run with Coverage, Profile…). False when the framework can't filter tests.
  */
 export async function runSelectedTests(
   sessionId: string,
   nodeIds: readonly string[],
   debug: boolean,
+  launch?: (config: RunConfig, base: RunConfig) => Promise<void>,
 ): Promise<boolean> {
   const session = getSession(sessionId);
   const tests = runtimes.get(sessionId)?.tests;
@@ -2052,7 +2054,10 @@ export async function runSelectedTests(
             ...next,
             id: `context:tests:${base.id}:${index}:${paths.map((p) => p.join("/")).join("|")}`,
           });
-    if (debug) {
+    if (launch) {
+      // oxlint-disable-next-line no-await-in-loop -- derived tests launch in order to keep tab order and shared run state consistent
+      await launch(config, base);
+    } else if (debug) {
       // oxlint-disable-next-line no-await-in-loop -- derived tests launch in order to keep tab order and shared run state consistent
       await executeAction("run.debugConfig", config);
     } else {
