@@ -535,6 +535,10 @@
 .tabsHidden {
   display: none;
 }
+/* Use small font for labels: IDEA's small font (UI font size minus 2px, at least 11px), never above the tab font. */
+.smallLabels {
+  --tab-label-font-size: min(var(--fs-chrome), max(var(--fs-tiny), 11px));
+}
 .tabRows {
   flex: none;
   display: flex;

@@ -11102,6 +11102,8 @@ export type EditorTabsSettings = {
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
 	pinnedSeparateRow?: boolean,
+	/**  Tab titles in the small UI font. */
+	smallLabels?: boolean,
 	showFileIcon?: boolean,
 	showExtension?: boolean,
 	showDirectoryForNonUnique?: boolean,

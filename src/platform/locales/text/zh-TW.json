@@ -9702,6 +9702,7 @@
   "Shows the javap output of the compiled class at the caret": "顯示游標處已編譯類別的 javap 輸出",
   "{name} is not compiled yet": "{name} 尚未編譯",
   "{name} changed since it was compiled": "{name} 在編譯後已變更",
+  "Use small font for labels": "標籤使用小字型",
   "Focus on Subtree": "聚焦子樹",
   "Reset Focus": "重設聚焦",
   "Focused on {name}": "已聚焦到 {name}"
