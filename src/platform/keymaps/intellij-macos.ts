@@ -406,6 +406,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Meta+Alt+Shift+F8"],
   "debug.attachToProcess": ["Alt+Shift+F5"],
   "debug.setValue": ["F2"],
+  "debug.markObject": ["F3"],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],

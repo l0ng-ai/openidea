@@ -3,6 +3,8 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { DebugSessionId, Variable } from "@/bindings";
 import { showHint } from "@/editor/lsp/hint";
+import { clearObjectMarks, markObject } from "../objectMarks";
+import { useDebug, type DebugSession } from "../state";
 import { VALUE_TREE_MIN_HEIGHT, VALUE_TREE_MIN_WIDTH, VALUE_TREE_SIZE_KEY, valueHint } from "../editor/valueTooltip";
 
 vi.mock("../ui/ValueHintTree", () => ({
@@ -166,5 +168,19 @@ describe("value hint", () => {
     });
     card = document.querySelector<HTMLElement>(".cm-lsp-hint [data-resize]")!.parentElement!;
     expect([card.style.width, card.style.height]).toEqual([`${VALUE_TREE_MIN_WIDTH}px`, `${VALUE_TREE_MIN_HEIGHT}px`]);
+  });
+
+  it("shows a marked object's label beside its identity in the value tooltip", () => {
+    try {
+      useDebug.setState({
+        sessions: { [session]: { id: session, adapter: "java-debug", parent: null, status: "paused" } as DebugSession },
+      });
+      markObject(session, "12", "order");
+      showHint(view, () => valueHint(view, "order", order, session), { pos: 0 });
+      expect(document.querySelector(".cm-lsp-hint")?.textContent).toBe("order = {Order@12} [order]");
+    } finally {
+      clearObjectMarks();
+      useDebug.setState({ sessions: {} });
+    }
   });
 });

@@ -1277,6 +1277,15 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.setValue?.(),
     },
     {
+      id: "debug.markObject",
+      title: "Mark Object…",
+      category: "Debug",
+      icon: "tag",
+      keyWhen: "debugVariablesFocus",
+      when: paused,
+      run: () => focusedDebugView()?.markObject?.(),
+    },
+    {
       // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
       id: "debug.moveWatchUp",
       title: "Move Watch Up",

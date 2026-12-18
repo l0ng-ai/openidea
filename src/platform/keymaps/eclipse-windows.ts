@@ -173,6 +173,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "debug.moveWatchUp": [],
   "debug.moveWatchDown": [],
   "debug.jumpToTypeSource": [],
+  "debug.markObject": ["Shift+Ctrl+F11"],
   "editor.matchBrace": ["Shift+Ctrl+P"],
   "run.rerunFailed": ["Alt+Shift+G"],
   "vcs.shelf.rename": ["Alt+Shift+R"],
