@@ -9320,6 +9320,7 @@
   "Replace in file": "在文件中替换",
   "Replace in {path}:{line}": "在 {path}:{line} 中替换",
   "Replace preview": "替换预览",
+  "Replace quotes": "替换引号",
   "Replace template": "替换模板",
   "Replace the contents of {target} with the schema of {name}?": "要用 {name} 的架构替换 {target} 的内容吗？",
   "Replace the existing plugin directory": "替换已存在的插件目录",
