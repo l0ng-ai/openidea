@@ -220,8 +220,8 @@ describe("scriptMenuItems", () => {
   it("runs an undetected script in a terminal so the script can prompt", async () => {
     const run = vi.spyOn(actions, "executeAction").mockResolvedValue(undefined as never);
     const items = await scriptMenuItems({ name: "new", line: 0 }, "/project/package.json", "{}");
-    const item = items.find((entry) => "run" in entry)!;
-    item.run!();
+    const item = items.find((entry) => "run" in entry) as MenuItem & { run: () => void };
+    item.run();
     await vi.waitFor(() =>
       expect(run).toHaveBeenCalledWith(
         "run.runConfig",
