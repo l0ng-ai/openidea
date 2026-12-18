@@ -115,15 +115,23 @@ export interface LensTarget {
   endLine: number;
 }
 
-/** Servers name callbacks and anonymous functions (`<function>`, `map() callback`); they have no usages. */
-const anonymous = (name: string) => /^<.*>$/.test(name) || / callback$/.test(name);
+/**
+ * Names servers give unnamed functions (`<function>`, `map() callback`); they have no usages.
+ * svelte-language-server names a `<function>` by its text instead, cut to 50 characters
+ * (`(node) => {…`, `async ({ formElement, …`), so there a function named other than by an
+ * identifier is one.
+ */
+const anonymous = ({ name, kind }: OutlineItem, language: string) =>
+  language === "svelte" && kind === "function"
+    ? !/^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u.test(name)
+    : /^<.*>$| callback$/.test(name);
 
 /** Declarations worth a usages lens, in document order. Exported for tests. */
-export function lensTargets(items: readonly OutlineItem[]): LensTarget[] {
+export function lensTargets(items: readonly OutlineItem[], language: string): LensTarget[] {
   const out: LensTarget[] = [];
   const walk = (list: readonly OutlineItem[]) => {
     for (const it of list) {
-      if (LENS_KINDS.has(it.kind) && !anonymous(it.name))
+      if (LENS_KINDS.has(it.kind) && !anonymous(it, language))
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
@@ -454,7 +462,7 @@ class UsagesLensPlugin {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
         if (!wanted()) return;
-        this.outline = { doc: text, items, targets: lensTargets(items) };
+        this.outline = { doc: text, items, targets: lensTargets(items, doc.language) };
       }
       const { from, to } = view.viewport;
       const firstLine = Math.max(0, text.lineAt(from).number - 1 - MARGIN_LINES);
