@@ -770,14 +770,20 @@
   color: var(--fg-secondary);
 }
 .phoneModel {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: var(--phone-hit, 44px);
+  min-height: 36px;
   padding-inline: var(--space-1);
   color: var(--fg-strong);
   border-radius: var(--radius-control);
   font-size: var(--fs-ui);
+}
+.phoneModel::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 .phoneModel > span {
   overflow: hidden;

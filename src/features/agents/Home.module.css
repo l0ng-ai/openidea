@@ -214,8 +214,10 @@
   }
   .where button,
   .inner > button,
-  .create button,
   .shared button {
-    min-height: var(--phone-hit, 44px);
+    min-height: 36px;
+  }
+  .create button {
+    min-height: 40px;
   }
 }

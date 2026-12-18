@@ -84,6 +84,10 @@
   padding-inline-end: var(--space-1);
   border-bottom: 1px solid var(--border);
 }
+.toolbar {
+  min-height: 44px;
+  padding-block: var(--space-1);
+}
 .toolbar h2 {
   margin: 0;
   color: var(--fg-strong);
@@ -104,7 +108,7 @@
 .listBar .search {
   flex: 1;
   min-width: 0;
-  min-height: var(--phone-hit, 44px);
+  min-height: 36px;
 }
 .list {
   flex: 1;
@@ -330,8 +334,20 @@
 .center button,
 .listBar button,
 button.hit {
-  min-height: var(--phone-hit, 44px);
-  min-width: var(--phone-hit, 44px);
+  position: relative;
+  min-height: 34px;
+  min-width: 34px;
+}
+.review button::after,
+.notice button::after,
+.coordinator button::after,
+.toolbar button::after,
+.center button::after,
+.listBar button::after,
+button.hit::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
 }
 .review > button {
   height: auto;

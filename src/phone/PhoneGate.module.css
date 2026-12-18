@@ -1,9 +1,14 @@
-.gate,
-.notice,
-.recovery {
+.gate {
   --h-button: var(--phone-hit, 44px);
   --h-field: var(--phone-hit, 44px);
   --toolbar-icon-button-size: var(--phone-hit, 44px);
+  --fs-ui: var(--fs-input-large);
+  --fs-small: 13px;
+  font-size: var(--fs-ui);
+}
+.notice,
+.recovery {
+  --h-button: 34px;
   --fs-ui: var(--fs-input-large);
   --fs-small: 13px;
   font-size: var(--fs-ui);
@@ -374,7 +379,14 @@
 }
 .notice button,
 .recovery button {
-  min-height: var(--phone-hit, 44px);
+  position: relative;
+  min-height: 34px;
+}
+.notice button::after,
+.recovery button::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
 }
 .recovery > span {
   display: flex;
