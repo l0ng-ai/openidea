@@ -21,6 +21,7 @@ import { lastPhoneProject } from "./project";
 import { invokeOn, phoneConnect, phoneStatus, reopenOnPhone, type PhoneSession } from "./route";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { PhoneControls } from "@/workbench/mobile/store";
+import { useApplyTheme } from "@/workbench/theme";
 import { mountWindowRoot } from "../windowBoot";
 
 vi.mock("../windowBoot", () => ({ mountWindowRoot: vi.fn() }));
@@ -41,6 +42,7 @@ vi.mock("@tauri-apps/api/event", async (original) => ({
 }));
 
 function Workbench() {
+  useApplyTheme();
   const controls = useContext(PhoneControls)!;
   return (
     <>
@@ -238,4 +240,44 @@ it("drops retired desktop SSH routes and never resumes a relay from a direct ser
     [studio.id, remote],
     [direct.id, path],
   ]);
+});
+
+it("keeps the light theme across connection switches and cold relaunch while the OS prefers dark", async () => {
+  const light = { ...data, settings: { appearance: { theme: "light" } } as never };
+  const catalog = rememberOpen(emptyCatalog(), projectAt(studio, path));
+  catalog.entries.push(projectAt(orbit, path));
+  saveCatalog(catalog);
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [studio], hosts: [orbit], connected: false });
+  vi.mocked(phoneConnect).mockImplementation(async (id) => session(id));
+  vi.mocked(reopenOnPhone).mockResolvedValue(light);
+  vi.mocked(invokeOn).mockImplementation((_session, cmd) =>
+    cmd === "recent_projects" ? new Promise(() => {}) : Promise.resolve(light),
+  );
+  bootPhone();
+  const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
+  const first = render(<App />);
+  // Fresh install with no saved startup theme follows the OS dark preference.
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
+  await screen.findByLabelText("Draft");
+  expect(document.documentElement.dataset.theme).toBe("light");
+  await switchToOrbit();
+  await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("two"));
+  expect(document.documentElement.dataset.theme).toBe("light");
+  await act(async () => {
+    await executeAction("phone.previousWorkspace");
+  });
+  await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("one"));
+  expect(document.documentElement.dataset.theme).toBe("light");
+
+  // Simulate closing and reopening the app: public/boot.js restores the saved light theme
+  // from localStorage before bootPhone() runs, and the home screen must keep it.
+  first.unmount();
+  useProject.setState({ project: null, settings: null });
+  useActiveWorkspace.setState(useActiveWorkspace.getInitialState(), true);
+  bootPhone();
+  const Relaunched = vi.mocked(mountWindowRoot).mock.lastCall![0];
+  render(<Relaunched />);
+  await screen.findByRole("button", { name: /Open app on Studio/ });
+  expect(document.documentElement.dataset.theme).toBe("light");
 });
