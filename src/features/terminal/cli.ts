@@ -16,7 +16,7 @@ import {
 } from "@/workbench/contributions";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Badge } from "@/ui";
 import { loadTerminalRuntime } from "./loader";
@@ -148,6 +148,16 @@ export async function moveTerminalToEditor(id?: string, target?: EditorDropTarge
   });
 }
 
+/**
+ * Settings › Terminal › Default Tab name. "Local" would name a shell on this computer, so a remote
+ * window's shells take the host's name instead (as the status bar names it), unless they run here.
+ */
+export function defaultTabBase(desktop = false): string {
+  const configured = workflowSettings().terminal.tabName;
+  const host = desktop ? null : useRemote.getState().session?.host;
+  return configured === "Local" && host ? host : configured;
+}
+
 function nextCliTabName(rt: Awaited<ReturnType<typeof loadTerminalRuntime>>, base?: string): string {
   const openNames =
     maybeEditorService()
@@ -155,7 +165,7 @@ function nextCliTabName(rt: Awaited<ReturnType<typeof loadTerminalRuntime>>, bas
       .flatMap((t) => (t.input.kind === CLI_KIND ? [cliData(t.input)?.name ?? t.title] : [])) ?? [];
   return rt.nextTabName(
     [...rt.useTerminals.getState().tabs.map((t) => t.name), ...openNames],
-    base ?? workflowSettings().terminal.tabName,
+    base ?? defaultTabBase(),
   );
 }
 
