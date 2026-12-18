@@ -2497,3 +2497,168 @@ async fn java_analyzer_resolves_project_structure_libraries() {
     retry("library removed", Duration::from_secs(60), || definition(false)).await;
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
+
+/// Applies `edits` (ASCII text, so UTF-16 columns are bytes) to `text`.
+fn apply_ascii_edits(text: &str, edits: &[ide_core::TextEdit]) -> String {
+    let offset =
+        |p: Pos| text.split_inclusive('\n').take(p.line as usize).map(str::len).sum::<usize>() + p.col as usize;
+    let mut edits = edits.to_vec();
+    edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+    let mut out = text.to_owned();
+    for e in edits {
+        out.replace_range(offset(e.range.start)..offset(e.range.end), &e.new_text);
+    }
+    out
+}
+
+/// Moving files in a Svelte project: svelte-language-server updates the imports in Svelte files
+/// and of Svelte files, vtsls those in TypeScript files, each once. Set `OPENIDEA_TEST_NPM_TOOLS`
+/// to a dir with `npm i svelte-language-server @vtsls/language-server`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires svelte-language-server and @vtsls/language-server (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn svelte_file_moves_update_imports_in_svelte_files() {
+    use ide_core::{CancellationToken, FileEdit, TextEdit};
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let node = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
+    std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
+        .unwrap();
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("util.ts"), "export const value: number = 1;\n").unwrap();
+    std::fs::write(src.join("Button.svelte"), "<button>ok</button>\n").unwrap();
+    let app = src.join("App.svelte");
+    let app_text = "<script lang=\"ts\">\n  import Button from './Button.svelte';\n  import { value } from './util';\n</script>\n\n<Button />\n<p>{value}</p>\n";
+    std::fs::write(&app, app_text).unwrap();
+    let main = src.join("main.ts");
+    let main_text =
+        "import { value } from './util';\nimport App from './App.svelte';\nexport const all = [value, App];\n";
+    std::fs::write(&main, main_text).unwrap();
+
+    // Started with node: the npm shims need `node` on the launcher's `PATH`.
+    let registry = LanguageRegistry::load(None).unwrap();
+    let mut svelte = registry.get(&LanguageId::new("svelte")).unwrap();
+    svelte.language_servers.retain(|s| s.name == "svelte-language-server");
+    svelte.language_servers[0].command = node.clone();
+    svelte.language_servers[0]
+        .args
+        .insert(0, tools.join("node_modules/svelte-language-server/bin/server.js").to_string_lossy().into_owned());
+    let mut typescript = registry.get(&LanguageId::new("typescript")).unwrap();
+    typescript.language_servers.retain(|s| s.name == "vtsls");
+    typescript.language_servers[0].command = node;
+    typescript.language_servers[0]
+        .args
+        .insert(0, tools.join("node_modules/@vtsls/language-server/bin/vtsls.js").to_string_lossy().into_owned());
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![svelte, typescript]));
+    let app_doc = DocId::next();
+    mgr.did_open(app_doc, &app, &LanguageId::new("svelte"), 1, app_text);
+    let main_doc = DocId::next();
+    mgr.did_open(main_doc, &main, &LanguageId::new("typescript"), 1, main_text);
+    // Both servers have loaded the project: `value` resolves in each file.
+    for (doc, pos) in [(app_doc, Pos::new(6, 5)), (main_doc, Pos::new(2, 21))] {
+        retry("hover on value", Duration::from_secs(90), || {
+            let mgr = mgr.clone();
+            async move {
+                let hover = mgr.hover(doc, pos, Default::default()).await.ok().flatten()?;
+                hover.contents.value.contains("value: number").then_some(())
+            }
+        })
+        .await;
+    }
+    let edits_of = |edit: &ide_core::WorkspaceEdit, path: &Path| -> Vec<TextEdit> {
+        edit.files
+            .iter()
+            .filter_map(|f| match f {
+                FileEdit::Edit { path: p, edits, .. } if p.to_path_buf() == path => Some(edits.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+
+    // Makes a move as the IDE does: the edits at the old paths, then the move, then the news.
+    let mut version = 1;
+    let mut texts =
+        std::collections::HashMap::from([(app.clone(), app_text.to_owned()), (main.clone(), main_text.to_owned())]);
+    let mut docs = std::collections::HashMap::from([(app.clone(), app_doc), (main.clone(), main_doc)]);
+    let mut perform = |edit: &ide_core::WorkspaceEdit, from: &Path, to: &Path| {
+        version += 1;
+        for (path, text) in texts.iter_mut() {
+            let edits = edits_of(edit, path);
+            if edits.is_empty() {
+                continue;
+            }
+            let new = apply_ascii_edits(text, &edits);
+            let end = Pos::new(text.matches('\n').count() as u32, text.rsplit('\n').next().unwrap().len() as u32);
+            let whole = AppliedChange { range: Range::new(Pos::new(0, 0), end), text: new.clone() };
+            mgr.did_change(docs[path], version, &[whole], &|| new.clone());
+            std::fs::write(path, &new).unwrap();
+            *text = new;
+        }
+        std::fs::rename(from, to).unwrap();
+        if let Some(doc) = docs.remove(from) {
+            let text = texts.remove(from).unwrap();
+            mgr.did_close(doc);
+            let moved = DocId::next();
+            mgr.did_open(moved, to, &LanguageId::new("svelte"), 1, &text);
+            docs.insert(to.to_path_buf(), moved);
+            texts.insert(to.to_path_buf(), text);
+        }
+        mgr.did_rename_files(&[(from.to_path_buf(), to.to_path_buf())]);
+        mgr.watched_files_changed(&[to.to_path_buf()], &[], &[from.to_path_buf()], &[]);
+        texts.clone()
+    };
+
+    // A TypeScript file: vtsls updates main.ts, the Svelte server App.svelte, each once.
+    let lib = src.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let (from, to) = (src.join("util.ts"), lib.join("util.ts"));
+    let moved = mgr.will_rename_files(&[(from.clone(), to.clone())], CancellationToken::new()).await.unwrap();
+    assert_eq!(edits_of(&moved.edit, &main).len(), 1, "{moved:?}");
+    let texts = perform(&moved.edit, &from, &to);
+    assert!(texts[&app].contains("import { value } from './lib/util';"), "{}", texts[&app]);
+    assert!(texts[&main].starts_with("import { value } from './lib/util';\n"), "{}", texts[&main]);
+    retry("hover on value after moving util.ts", Duration::from_secs(30), || {
+        let mgr = mgr.clone();
+        async move {
+            let hover = mgr.hover(app_doc, Pos::new(6, 5), Default::default()).await.ok().flatten()?;
+            hover.contents.value.contains("value: number").then_some(())
+        }
+    })
+    .await;
+
+    // A Svelte file: the Svelte server updates its importers, Svelte or TypeScript, and its own
+    // imports, at the path it has before the move.
+    let (from, to) = (app.clone(), lib.join("App.svelte"));
+    let moved = mgr.will_rename_files(&[(from.clone(), to.clone())], CancellationToken::new()).await.unwrap();
+    assert!(edits_of(&moved.edit, &to).is_empty(), "{moved:?}");
+    let texts = perform(&moved.edit, &from, &to);
+    assert!(texts[&main].contains("import App from './lib/App.svelte';"), "{}", texts[&main]);
+    let app_text = &texts[&to];
+    assert!(app_text.contains("import Button from '../Button.svelte';"), "{app_text}");
+    assert!(app_text.contains("import { value } from './util';"), "{app_text}");
+
+    // Its project follows the moves (the requests left it as it was): the imports resolve.
+    let app_doc = docs[&to];
+    let button = src.join("Button.svelte");
+    retry("definition of the Button import after the moves", Duration::from_secs(30), || {
+        let mgr = mgr.clone();
+        let button = button.clone();
+        async move {
+            let found = mgr.goto(app_doc, Pos::new(1, 26), GotoKind::Definition).await.ok()?;
+            found.iter().any(|l| l.path.to_path_buf() == button).then_some(())
+        }
+    })
+    .await;
+    retry("hover on value after the moves", Duration::from_secs(30), || {
+        let mgr = mgr.clone();
+        async move {
+            let hover = mgr.hover(app_doc, Pos::new(6, 5), Default::default()).await.ok().flatten()?;
+            hover.contents.value.contains("value: number").then_some(())
+        }
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
