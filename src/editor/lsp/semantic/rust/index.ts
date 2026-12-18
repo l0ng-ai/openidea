@@ -35,6 +35,13 @@ const rustSemantics: LanguageSemantics = {
     // `#[derive(Debug, Error)]`: a standard derive names its trait, another one its macro.
     if (type === "derive")
       classes.push(modifiers.includes("defaultLibrary") ? "cm-sem-rust-trait" : "cm-sem-rust-macro");
+    // rust-analyzer's own types for const items and const generic parameters: RustRover's Constant,
+    // also for an associated const, which comes with the `static` modifier.
+    if (type === "const" || type === "constParameter") {
+      classes.unshift("cm-sem-constant");
+      const isStatic = classes.indexOf("cm-sem-static");
+      if (isStatic >= 0) classes.splice(isStatic, 1);
+    }
     if (type === "comment" && modifiers.includes("documentation")) classes.push("cm-sem-rust-doc-comment");
     // A variable named in a format string lies inside the string literal: without a colour of its
     // own it would show the string's.
