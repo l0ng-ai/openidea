@@ -295,6 +295,14 @@ export function setDraftOption(id: string, value: string) {
 export const composerDraft = (key: string) =>
   taskWindowDraft(key) ?? useAgents.getState().composers.get(key) ?? emptyDraft();
 
+/** Images exist only in memory (storage omits them), so reloading the page would lose them. */
+export function hasUnsentImages(): boolean {
+  const { composers, stashes, queuedEdits } = useAgents.getState();
+  const edits = [...queuedEdits.values()];
+  const drafts = [...composers.values(), ...stashes, ...edits.flatMap((edit) => [edit.stashed, edit.original.prompt])];
+  return drafts.some((draft) => !!draft?.images?.length);
+}
+
 export function updateComposer(key: string, patch: Partial<ComposerDraft>) {
   if (patch.text !== undefined || patch.images !== undefined) {
     const draft = composerDraft(key);
@@ -1229,7 +1237,12 @@ function onEvent(e: AgentEvent) {
       tasks.delete(e.id);
       const composers = new Map(s.composers);
       composers.delete(e.id);
+      // The comparison's shared composer can't be reopened once its last attempt is gone.
+      const batch = s.tasks.get(e.id)?.batch?.id;
+      const gone = batch && ![...tasks.values()].some((t) => t.batch?.id === batch) ? [compareKey(batch)] : [];
+      for (const key of gone) composers.delete(key);
       saveComposerDraftsImmediate(composers);
+      announceRemoved([e.id, ...gone]);
       const queuedEdits = new Map(s.queuedEdits);
       queuedEdits.delete(e.id);
       const unread = new Set(s.unread);
@@ -2261,6 +2274,32 @@ function remember(text: string) {
 export function trackPromptHistory(): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.key === draftStorageKey(HISTORY_KEY)) useAgents.setState({ history: load<string[]>(e.key, []) });
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+/** Written when a task is deleted, so a window showing another project drops that task's drafts too. */
+const REMOVED_KEY = "openidea.agents.removed.v1";
+
+function announceRemoved(keys: string[]) {
+  try {
+    localStorage.setItem(REMOVED_KEY, JSON.stringify({ keys, at: Date.now() }));
+  } catch {
+    // Storage unavailable: other windows keep the drafts until they reload.
+  }
+}
+
+/** Drops the drafts of tasks another window deleted; their ids are unique across projects. */
+export function trackRemovedElsewhere(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== REMOVED_KEY || !e.newValue) return;
+    const { keys } = JSON.parse(e.newValue) as { keys: string[] };
+    const owned = (key: string) => keys.some((k) => key === k || key.startsWith(`edit:${k}:`));
+    useAgents.setState((s) => {
+      if (![...s.composers.keys()].some(owned)) return s;
+      return { composers: new Map([...s.composers].filter(([key]) => !owned(key))) };
+    });
   };
   window.addEventListener("storage", onStorage);
   return () => window.removeEventListener("storage", onStorage);

@@ -1039,11 +1039,17 @@ describe("installHibernationGuard", () => {
       expect(blockedCalls()).toEqual([false, true, false, true, false, true, false, true]);
       clearContext("unsavedAutomationPrompt");
       expect(blockedCalls()).toEqual([false, true, false, true, false, true, false, true, false]);
+
+      setContext("unsentAgentImages", true);
+      expect(blockedCalls().slice(-1)).toEqual([true]);
+      clearContext("unsentAgentImages");
+      expect(blockedCalls().slice(-1)).toEqual([false]);
     } finally {
       dispose();
       dirtyDocuments.mockReturnValue([]);
       dirtyCustomDocuments.mockReturnValue(0);
       clearContext("unsavedAutomationPrompt");
+      clearContext("unsentAgentImages");
     }
   });
 
