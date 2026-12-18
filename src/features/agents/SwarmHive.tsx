@@ -3,6 +3,8 @@ import type { SwarmMember, SwarmPost } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { T } from "@/ui";
 import { SwarmAvatar } from "./SwarmAvatar";
+import { useAgents } from "./store";
+import { stateOfMember } from "./swarm";
 import { workThreads, type TrackedItem } from "./swarmWork";
 import styles from "./Swarm.module.css";
 
@@ -46,7 +48,19 @@ export function SwarmHive({
   onThread: (name: string) => void;
 }) {
   const tx = useTx();
+  const tasks = useAgents((s) => s.tasks);
   const arrow = useId().replace(/[^\w-]/g, "") + "-wait";
+  const memberByName = new Map(members.map((m) => [m.name, m]));
+  const cellClass = (c: { owners: string[]; done: number; work: TrackedItem[] }) => {
+    const states = c.owners
+      .map((name) => memberByName.get(name))
+      .filter((m): m is SwarmMember => Boolean(m))
+      .map((m) => stateOfMember(m, tasks));
+    if (states.some((s) => s === "needsInput" || s === "failed" || s === "limited")) return styles.hexAlert;
+    if (tracked && c.work.length > 0 && c.done === c.work.length) return styles.hexDone;
+    if (states.some((s) => s === "working" || s === "starting")) return styles.hexWorking;
+    return styles.hex;
+  };
   const tracked = items.length > 0;
   const groups = tracked
     ? workThreads(items).map((g) => ({ ...g, key: "thread:" + g.name, brief: 0 }))
@@ -101,7 +115,7 @@ export function SwarmHive({
           <polygon
             key={c.key}
             transform={`translate(${points[i]!.x} ${points[i]!.y})`}
-            className={tracked && c.done === c.work.length ? styles.hexDone : styles.hex}
+            className={cellClass(c)}
             points="-89,0 -44.5,-77 44.5,-77 89,0 44.5,77 -44.5,77"
           />
         ))}

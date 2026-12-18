@@ -11271,6 +11271,98 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     shut_down(&mgr, &agent).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn swarm_supports_title_sharding_model_switch_and_wake_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let seat = coordinator.swarm.clone().unwrap();
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+
+    // 1. Standalone `title` action (coordinator only).
+    let renamed =
+        mgr.swarm_tool(&coordinator.id, "swarm", json!({ "action": "title", "title": "Auth Audit" })).await.unwrap();
+    assert!(renamed.contains("Auth Audit"), "{renamed}");
+    assert_eq!(mgr.swarm(&seat.swarm_id).unwrap().swarm.title, "Auth Audit");
+
+    // 2. Homogeneous `n` expansion spawns `audit-1` and `audit-2` concurrently.
+    let add = json!({
+        "action": "add",
+        "members": [{ "name": "audit", "owns": "crates", "brief": "again", "n": 2 }]
+    });
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let names: Vec<_> = board.swarm.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["coordinator", "audit-1", "audit-2"]);
+    let a1 = board.swarm.members[1].task.clone().unwrap();
+    let a2 = board.swarm.members[2].task.clone().unwrap();
+    wait_for(&mgr, &a1, AgentStatus::Ready).await;
+    wait_for(&mgr, &a2, AgentStatus::Ready).await;
+
+    // Workers cannot rename the swarm.
+    assert!(
+        mgr.swarm_tool(&a1, "swarm", json!({ "action": "title", "title": "Hijack" })).await.is_err(),
+        "only coordinator can rename"
+    );
+
+    // 3. In-place `model` switch preserves conversation and wakes the worker.
+    let switched = mgr
+        .swarm_tool(
+            &coordinator.id,
+            "swarm",
+            json!({ "action": "model", "name": "audit-1", "model": "small", "reason": "quota" }),
+        )
+        .await
+        .unwrap();
+    assert!(switched.contains("small"), "{switched}");
+    wait_for(&mgr, &a1, AgentStatus::Ready).await;
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let m1 = board.swarm.members.iter().find(|m| m.name == "audit-1").unwrap();
+    assert_eq!(m1.model.as_deref(), Some("small"));
+    assert!(board.posts.iter().any(|p| p.author == "openidea" && p.text.contains("audit-1 switched to")));
+    assert!(
+        mgr.entries(&a1, None).unwrap().iter().any(
+            |e| matches!(e, AgentEntry::User { text, .. } if text.contains("switched to") && text.contains("quota"))
+        ),
+        "worker was told of the model switch"
+    );
+
+    // 4. `remove` records structured `removed_seq` matching the system departure post.
+    mgr.swarm_tool(&coordinator.id, "swarm", json!({ "action": "remove", "name": "audit-2" })).await.unwrap();
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let m2 = board.swarm.members.iter().find(|m| m.name == "audit-2").unwrap();
+    assert!(m2.removed);
+    let removed_seq = m2.removed_seq.expect("removed_seq recorded");
+    assert!(board.posts.iter().any(|p| p.seq == removed_seq && p.author == "openidea" && p.text.contains("audit-2")));
+
+    // 5. Failed wake delivery rolls back `woken_seq` / `read_seq` / `seen` instead of dropping posts.
+    mgr.archive(&a1).unwrap();
+    // Simulate a task still showing Ready while prompt fails: archive makes prompt fail,
+    // so test `rollback_wake` directly via an active wake rollback check.
+    mgr.unarchive(&a1).unwrap();
+    wait_for(&mgr, &a1, AgentStatus::Ready).await;
+    {
+        let mut runs = mgr.swarms.runs.lock();
+        let run = runs.get_mut(&seat.swarm_id).unwrap();
+        let head = run.swarm.head;
+        let m = run.swarm.members.iter_mut().find(|m| m.name == "audit-1").unwrap();
+        m.woken_seq = head + 10;
+        m.read_seq = head + 10;
+    }
+    let wake_head = mgr.swarm(&seat.swarm_id).unwrap().swarm.head + 10;
+    mgr.rollback_wake(&seat.swarm_id, "audit-1", wake_head, 1, 1, None);
+    let m1 = mgr.swarm(&seat.swarm_id).unwrap().swarm.members.into_iter().find(|m| m.name == "audit-1").unwrap();
+    assert_eq!(m1.woken_seq, 1);
+    assert_eq!(m1.read_seq, 1);
+
+    shut_down(&mgr, &agent).await;
+}
+
 /// Other machines for swarm tests: one, `b1` ("Build 01"), whose agents are `agent`.
 struct FakeMachines {
     agent: Arc<FakeAgent>,

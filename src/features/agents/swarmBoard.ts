@@ -16,7 +16,7 @@ function departures(posts: readonly SwarmPost[]) {
 function recipient(mention: string, member: SwarmMember, seq: number, removed: ReadonlyMap<string, number>) {
   if (mention === member.name) return true;
   const joined = member.briefSeq ?? 0;
-  const left = removed.get(member.name);
+  const left = member.removedSeq ?? removed.get(member.name);
   if (seq < joined || (left != null && left >= joined && seq > left)) return false;
   if (member.removed && left == null) return false;
   return mention === "all" || member.name.replace(/-\d+$/, "") === mention;
