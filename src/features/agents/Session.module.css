@@ -201,8 +201,8 @@
   overscroll-behavior-y: none;
   overflow-anchor: none;
   /* Keep the navigation gutter stable when Jump to Latest appears. */
-  padding: var(--space-3);
-  padding-right: calc(var(--space-3) + var(--nav-size));
+  padding: var(--agent-chat-stream-padding);
+  padding-right: calc(var(--agent-chat-stream-padding) + var(--nav-size));
   /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
      scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
      selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
@@ -251,10 +251,10 @@
    universal adjacent-sibling rule makes Chromium restyle whole sibling subtrees on every
    DOM insertion anywhere in the window, which costs every editor scroll frame. */
 .stream > :where(:not(:first-child)) {
-  margin-top: var(--space-3);
+  margin-top: var(--agent-chat-row-gap);
 }
 .stream > [data-process] + [data-process] {
-  margin-top: var(--space-2);
+  margin-top: var(--agent-chat-process-gap);
 }
 .stream:focus {
   outline: none;
@@ -503,7 +503,7 @@
   justify-content: flex-start;
   gap: var(--space-2);
   min-height: var(--h-control-small);
-  margin-bottom: calc(var(--space-2) / 2);
+  margin-bottom: var(--agent-chat-head-gap);
 }
 .messageTime {
   -webkit-user-select: none;
@@ -561,7 +561,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-1);
+  gap: var(--agent-chat-agent-gap);
 }
 .swarmReplyLink {
   margin-top: var(--space-1);
@@ -575,7 +575,7 @@
   margin-bottom: 0;
 }
 :where(.conversationRow[data-author]) > :nth-child(2) {
-  margin-top: calc(var(--space-2) / 2);
+  margin-top: var(--agent-chat-head-gap);
 }
 .conversationRow > .process,
 .conversationRow > .permissionLine {
@@ -693,11 +693,11 @@
 .user {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 10px;
+  padding: var(--agent-chat-bubble-padding-y) var(--agent-chat-bubble-padding-x);
   border-radius: var(--radius-tab);
   background: var(--bg-hover);
   color: var(--fg);
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -751,11 +751,11 @@
 }
 
 .markdown {
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }
 .markdown :global(p) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global(p:last-child) {
   margin-bottom: 0;
@@ -782,8 +782,8 @@
     2px 0 0 var(--md-code-bg);
 }
 .markdown :global(pre) {
-  margin: 0 0 8px;
-  padding: 8px 10px;
+  margin: 0 0 var(--agent-chat-block-gap);
+  padding: var(--agent-chat-code-padding-y) var(--agent-chat-code-padding-x);
   border-radius: var(--radius-small);
   background: var(--md-code-bg);
   overflow: auto;
@@ -797,7 +797,7 @@
 }
 .codeBlock {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .codeBlock > :global(pre) {
   margin: 0;
@@ -855,7 +855,7 @@
 /* Keep the source copyable beside an error and after the diagram hides the code. */
 .markdown :global([data-mermaid]) {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global([data-mermaid] > pre) {
   margin: 0;
@@ -902,7 +902,7 @@
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   padding-left: var(--md-list-indent);
   list-style: none;
 }
@@ -916,6 +916,9 @@
    leaving a broken stripe down the gutter when a list is selected. */
 .markdown :global(li) {
   position: relative;
+}
+.markdown :global(li + li) {
+  margin-top: var(--agent-chat-list-gap);
 }
 .markdown :global(li)::before {
   position: absolute;
@@ -942,7 +945,7 @@
 }
 .markdown :global(table) {
   display: block;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   overflow: auto;
   border-collapse: collapse;
 }
@@ -959,7 +962,7 @@
 .markdown :global(h4),
 .markdown :global(h5),
 .markdown :global(h6) {
-  margin: 12px 0 6px;
+  margin: calc(var(--agent-chat-block-gap) * 1.5) 0 calc(var(--agent-chat-block-gap) * 0.75);
   color: var(--fg-strong);
   font-size: 1em;
   font-weight: 600;
@@ -970,13 +973,13 @@
   font-size: calc(var(--fs-input-large) + var(--agent-font-zoom, 0px));
 }
 .markdown :global(blockquote) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   padding: 0 10px;
   border-left: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .markdown :global(hr) {
-  margin: 8px 0;
+  margin: var(--agent-chat-block-gap) 0;
   border: 0;
   border-top: 1px solid var(--border);
 }
@@ -3042,7 +3045,7 @@
   overflow: hidden;
 }
 .conversationRow > .process + .toolCard {
-  margin-top: var(--space-2);
+  margin-top: var(--agent-chat-process-gap);
 }
 .toolCardFailed {
   border-style: dashed;
@@ -3390,10 +3393,11 @@
   }
   .markdown,
   .user {
-    line-height: 1.55;
+    line-height: var(--agent-chat-line-height-phone);
   }
   .markdown :global(li + li) {
-    margin-top: var(--space-1);
+    /* Phone lists already had a gap at the default; larger message spacing adds to it. */
+    margin-top: calc(var(--space-1) + var(--agent-chat-list-gap));
   }
   .markdown :global(:not(pre) > code) {
     font-size: var(--agent-fs-code, var(--fs-code));
