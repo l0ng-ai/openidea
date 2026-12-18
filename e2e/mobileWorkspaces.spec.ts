@@ -1,5 +1,5 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { expect, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
+import { expect, finger, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -492,8 +492,9 @@ test("returns to Connections without closing the project and filters a long list
   await expect(button(page, "Close Project…")).toBeInViewport();
   await button(page, "Connections").tap();
   await expect(page.getByRole("heading", { name: "Paired Computers" })).toBeVisible();
-  await expect(button(page, /Open site on lab-dell/)).toContainText("P2P · lab-dell");
   await photo(page, info, "switch-to-hosts");
+  await connect(page, /Studio Mac/);
+  await expect(button(page, /Open site on lab-dell/)).toContainText("P2P · lab-dell");
   await button(page, /Open site on Studio Mac/).tap();
   await expect(project).toBeVisible();
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "close_project")).toHaveLength(0);
@@ -547,6 +548,7 @@ test("switch same-named projects on two hosts without disconnecting on failure",
   await boot(page);
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
   await photo(page, info, "07-home");
+  await connect(page, /Studio Mac/);
   await button(page, /Open checkout-api on Studio Mac/).tap();
   const project = widget(page, /checkout-api.*Studio Mac/);
   await project.tap();
@@ -579,20 +581,71 @@ test("switch same-named projects on two hosts without disconnecting on failure",
   expect(await ipcCalls(page, "phone_disconnect")).toEqual([]);
 });
 
-test("forgetting an offline server is a cancellable local operation", async ({ page }, info) => {
+for (const scheme of ["light", "dark"] as const) {
+  test(`swiping a connection reveals Delete without connecting or deleting (${scheme})`, async ({
+    page,
+    browserName,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await boot(page);
+    await button(page, "Host details for Home PC").tap();
+    await page.getByLabel("Display name on this phone").fill("Studio Mac");
+    await button(page, "Save").tap();
+    const touch = browserName === "chromium" ? await finger(page) : null;
+    const swipe = async (name: string) => {
+      const box = (await button(page, `Connect to ${name}`).boundingBox())!;
+      const y = box.y + box.height / 2;
+      if (touch) {
+        await touch.down(250, y);
+        for (let x = 230; x >= 90; x -= 20) await touch.move(x, y);
+        await touch.up();
+      } else {
+        // Playwright's mobile WebKit has no touch drag. Scroll to the same native snap point.
+        await page.getByLabel(`Delete connection to ${name}`).evaluate((el) => el.scrollIntoView({ inline: "end" }));
+      }
+      return y;
+    };
+    const peer = "Studio Mac · peer-2";
+    const remove = button(page, `Delete connection to ${peer}`);
+    await expect(remove).toHaveCount(0);
+    const y = await swipe(peer);
+    await expect(remove).toBeInViewport({ ratio: 1 });
+    await photo(page, info, `11-swipe-${scheme}`);
+    await page.touchscreen.tap(110, y);
+    await expect(remove).toHaveCount(0);
+    await page.setViewportSize({ width: 320, height: 667 });
+    await swipe("Lab VM");
+    await expect(button(page, "Delete connection to Lab VM")).toBeInViewport({ ratio: 1 });
+    await swipe(peer);
+    await expect(button(page, "Delete connection to Lab VM")).toHaveCount(0);
+    await expect(remove).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTitle(peer, { exact: true })).toBeInViewport({ ratio: 1 });
+    await remove.tap();
+    await expect(page.getByRole("dialog", { name: `Delete connection to ${peer}?` })).toBeVisible();
+    await photo(page, info, `12-confirm-${scheme}`);
+    expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
+    await button(page, "Delete").tap();
+    await expect(button(page, "Connect to Studio Mac")).toBeVisible();
+    await photo(page, info, `13-removed-${scheme}`);
+    expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-2", revoke: false }]);
+    expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
+  });
+}
+
+test("deleting an offline server is a cancellable local operation", async ({ page }, info) => {
   await boot(page, "empty");
   await page.context().setOffline(true);
   const forget = async () => {
     await button(page, "Host details for Orbit VM").tap();
-    await button(page, "Forget on This Phone…").tap();
+    await button(page, "Delete Connection…").tap();
     await expect(page.getByText(/To revoke access separately/)).toBeVisible();
   };
   await forget();
   await photo(page, info, "10-offline-forget");
   await button(page, "Cancel").tap();
   expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
-  await button(page, "Forget on This Phone…").tap();
-  await button(page, "Forget").tap();
+  await button(page, "Delete Connection…").tap();
+  await button(page, "Delete").tap();
   await expect(page.getByText("Where is your work?")).toBeVisible();
   expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3", revoke: false }]);
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);

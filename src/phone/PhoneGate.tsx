@@ -55,6 +55,7 @@ import {
 } from "@/platform/phoneWorkspace";
 import {
   badgeLocation,
+  hostLabels,
   transportName,
   transportOf,
   WorkspaceHome,
@@ -390,6 +391,7 @@ export function PhoneGate({
   };
   const forget = async (host: PhoneHost) => {
     const current = windows.current;
+    const label = hostLabels(history.current.hosts).get(host.id) ?? host.name;
     const revoke = host.host && host.transport === "iroh" && host.connected && navigator.onLine;
     const how =
       host.transport === "ssh"
@@ -398,12 +400,14 @@ export function PhoneGate({
           ? tx("To revoke access separately, run openidea-server devices revoke on the server.")
           : tx("Remove this phone in Mobile Pairing on the desktop to revoke access.");
     const result = await ask({
-      title: tx`Forget ${host.name} on this phone?`,
+      title: tx`Delete connection to ${label}?`,
       presentation: "message",
       icon: "warning",
       body: (
         <>
-          {tx("Remove the saved connection, projects and pins from this phone. Files on the host won’t be deleted.")}
+          {tx(
+            "This removes the connection, its project history and its pins from this phone. Files on the host won’t be deleted.",
+          )}
           <br />
           <br />
           {how}
@@ -412,7 +416,7 @@ export function PhoneGate({
       checkbox: revoke ? tx("Also ask the server to revoke this phone") : undefined,
       buttons: [
         { id: "cancel", label: tx("Cancel"), primary: true },
-        { id: "forget", label: tx("Forget") },
+        { id: "forget", label: tx("Delete") },
       ],
     });
     if (result.button !== "forget" || windows.current !== current) return;
@@ -725,7 +729,7 @@ export function PhoneGate({
         <div className={styles.actions}>
           {operation.host && showing && (
             <Button variant="ghost" onClick={() => operation.host && void forget(operation.host)}>
-              <T>Forget on This Phone…</T>
+              <T>Delete Connection…</T>
             </Button>
           )}
           <Button onClick={visible ? () => setOperation(undefined) : workbench}>
