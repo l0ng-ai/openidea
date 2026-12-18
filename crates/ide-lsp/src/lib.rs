@@ -46,6 +46,7 @@ mod source_actions;
 mod spring_aop;
 mod spring_beans;
 mod spring_events;
+mod svelte;
 mod switch_source_header;
 mod tcp;
 mod text;
@@ -2251,6 +2252,9 @@ impl LspManager {
                 tracing::debug!("{}: didChange: {e}", server.name);
             }
         }
+        // svelte-language-server reads TypeScript and JavaScript files from disk otherwise.
+        let svelte = self.svelte_servers_for(&d.language, &d.path);
+        Self::notify_svelte_ts_or_js(&svelte, d.uri.as_str(), Some(text.as_str()));
         let compose_changed = if d.language.as_str() == "yaml" && !compose::is_named_compose_file(&d.path) {
             let now = compose::is_compose_content(text.as_str());
             let changed = std::mem::replace(&mut d.compose_detected, now) != now;
@@ -2410,6 +2414,9 @@ impl LspManager {
             self.served.lock().remove(&d.path);
             self.revision_versions.lock().remove(&d.path);
             self.clear_asmdef_diagnostics(&d.path);
+            // Unsaved text it was sent goes with the file's last document: it reads the file again.
+            let svelte = self.svelte_servers_for(&d.language, &d.path);
+            Self::notify_svelte_ts_or_js(&svelte, d.uri.as_str(), None);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());

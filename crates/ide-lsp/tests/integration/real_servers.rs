@@ -2497,3 +2497,68 @@ async fn java_analyzer_resolves_project_structure_libraries() {
     retry("library removed", Duration::from_secs(60), || definition(false)).await;
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
+
+/// svelte-language-server reads the project's TS/JS files itself; an unsaved edit to one
+/// reaches it only through `$/onDidChangeTsOrJsFile`, so a component's types follow the
+/// editor. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i svelte-language-server`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires svelte-language-server (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn svelte_component_follows_unsaved_typescript_edits() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
+    std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
+        .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let util = root.join("src/util.ts");
+    let util_text = "export const value: number = 1;\n";
+    std::fs::write(&util, util_text).unwrap();
+    let app = root.join("src/App.svelte");
+    let app_text = "<script lang=\"ts\">\n  import { value } from './util';\n  const shown = value;\n  const total: number = value;\n</script>\n\n<p>{shown}{total}</p>\n";
+    std::fs::write(&app, app_text).unwrap();
+
+    let mut server = npm_server(&tools, "svelte-language-server", "svelteserver", None);
+    // The npm shim needs `node` on the launcher's `PATH`: start the script with node itself.
+    server.command = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
+    server
+        .args
+        .insert(0, tools.join("node_modules/svelte-language-server/bin/server.js").to_string_lossy().into_owned());
+    let svelte = lang("svelte", "svelte", server);
+    let mut typescript = lang("typescript", "ts", npm_server(&tools, "unused", "unused", None));
+    typescript.language_servers.clear();
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![svelte, typescript]));
+    let app_doc = DocId::next();
+    mgr.did_open(app_doc, &app, &LanguageId::new("svelte"), 1, app_text);
+    let util_doc = DocId::next();
+    mgr.did_open(util_doc, &util, &LanguageId::new("typescript"), 1, util_text);
+    // `shown` in `const shown = value;`.
+    let pos = Pos::new(2, 9);
+    let hover = |ty: &'static str| {
+        let mgr = mgr.clone();
+        async move {
+            let hover = mgr.hover(app_doc, pos, Default::default()).await.ok().flatten()?;
+            hover.contents.value.contains(&format!("const shown: {ty}")).then_some(())
+        }
+    };
+    retry("hover before the edit", Duration::from_secs(90), || hover("number")).await;
+
+    // `number = 1` → `string = "a"`, not saved.
+    mgr.did_change(
+        util_doc,
+        2,
+        &[AppliedChange { range: Range::new(Pos::new(0, 20), Pos::new(0, 30)), text: "string = \"a\"".into() }],
+        &|| unreachable!(),
+    );
+    retry("hover after the edit", Duration::from_secs(20), || hover("string")).await;
+    // The server asks for its diagnostics again: `total` no longer type-checks.
+    retry("diagnostics after the edit", Duration::from_secs(20), || {
+        let found = events.lock().iter().any(|e| {
+            matches!(e, IdeEvent::Diagnostics { path, items, .. }
+                if path == &app && items.iter().any(|d| d.message.contains("not assignable to type 'number'")))
+        });
+        async move { found.then_some(()) }
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
