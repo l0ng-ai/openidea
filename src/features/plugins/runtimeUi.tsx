@@ -49,7 +49,7 @@ import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } f
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
-import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { callDesktop, isTauri, onIdeEvent, type InputMethodState } from "@/platform/ipc";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
@@ -452,6 +452,8 @@ const POST_INTERVAL_MS = 500;
 const CARET_FLUSH_MS = 120;
 /** The caret is at rest after this long; conversation loads wait for it. */
 const CARET_SETTLE_MS = 600;
+/** How often the focused window's OS input state is sampled while a plugin watches it. */
+const INPUT_METHOD_POLL_MS = 250;
 
 let wanted = new Set<EventKind>();
 let queue: WorkbenchEvent[] = [];
@@ -459,6 +461,10 @@ let postTimer: ReturnType<typeof setTimeout> | null = null;
 let postDue = 0;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCaret: { editor: TextEditorHandle; project: ProjectInfo | null; doc: number; path: string } | null = null;
+let inputMethodTimer: ReturnType<typeof setInterval> | null = null;
+let inputMethodRead = false;
+let inputMethodAnnounce = false;
+let inputMethodState: InputMethodState | null = null;
 
 function invalidateCaret() {
   if (settleTimer) clearTimeout(settleTimer);
@@ -501,6 +507,7 @@ export function refreshEventKinds() {
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
       postProjectTreeExpanded(projectViewExpanded());
+      syncInputMethodWatch(true);
     })
     .catch(() => {});
 }
@@ -514,8 +521,13 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
-  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
+  // Vim mode and OS input-method consumers (e.g. IMEs) also need to react
+  // before the next keystroke.
+  if (
+    event.kind === "projectTreeExpanded" ||
+    event.kind === "inputModeChanged" ||
+    event.kind === "inputMethodChanged"
+  ) {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -540,6 +552,57 @@ function post(event: WorkbenchEvent) {
 function postProjectTreeExpanded(paths: readonly string[]) {
   if (!wanted.has("project-tree-expanded") || !paths.length) return;
   post({ kind: "projectTreeExpanded", value: [...paths] });
+}
+
+function sameInputMethod(a: InputMethodState | null, b: InputMethodState): boolean {
+  return a !== null && a.language === b.language && a.hkl === b.hkl && a.ime_open === b.ime_open;
+}
+
+function stopInputMethodWatch() {
+  if (inputMethodTimer) clearInterval(inputMethodTimer);
+  inputMethodTimer = null;
+  inputMethodAnnounce = false;
+  inputMethodState = null;
+}
+
+async function pollInputMethod() {
+  if (inputMethodRead) return;
+  inputMethodRead = true;
+  const announce = inputMethodAnnounce;
+  inputMethodAnnounce = false;
+  try {
+    const state = await callDesktop<InputMethodState>("input_method_state", {});
+    if (!inputMethodTimer) return;
+    const changed = !sameInputMethod(inputMethodState, state);
+    inputMethodState = state;
+    // The desktop command reports the focused window's layout and IME state; Windows
+    // only. Post every transition, plus the current state once for a new subscriber.
+    if ((changed || announce) && wanted.has("input-method-changed")) {
+      post({
+        kind: "inputMethodChanged",
+        value: { language: state.language, hkl: state.hkl, imeOpen: state.ime_open },
+      });
+    }
+  } catch {
+    // Not available on this platform (non-Windows) or the window is gone: stop until
+    // the wanted kinds change again instead of polling a failing command.
+    stopInputMethodWatch();
+  } finally {
+    inputMethodRead = false;
+  }
+}
+
+/** Samples the OS input state while any plugin wants `input-method-changed`. */
+function syncInputMethodWatch(announce = false) {
+  if (!wanted.has("input-method-changed") || !isTauri()) {
+    stopInputMethodWatch();
+    return;
+  }
+  if (announce) inputMethodAnnounce = true;
+  if (!inputMethodTimer) {
+    inputMethodTimer = setInterval(() => void pollInputMethod(), INPUT_METHOD_POLL_MS);
+  }
+  void pollInputMethod();
 }
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
@@ -613,6 +676,7 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;
     invalidateCaret();

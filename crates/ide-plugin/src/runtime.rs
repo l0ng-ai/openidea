@@ -73,7 +73,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.24";
+pub const API_VERSION: &str = "1.25";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -1380,6 +1380,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::InputModeChanged(mode) => wit_events::Event::Other(wit_types::Extension {
             kind: "input-mode-changed".into(),
             data: serde_json::to_string(&mode).expect("mode serializes"),
+        }),
+        WorkbenchEvent::InputMethodChanged(state) => wit_events::Event::Other(wit_types::Extension {
+            kind: "input-method-changed".into(),
+            data: serde_json::to_string(&state).expect("input method state serializes"),
         }),
         WorkbenchEvent::CaretMoved(caret) => wit_events::Event::Other(wit_types::Extension {
             kind: "caret-moved".into(),
@@ -3802,13 +3806,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.24.0" (instance $types
+            (import "openidea:plugin/types@1.25.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.24.0" (instance
+            (import "openidea:plugin/views@1.25.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

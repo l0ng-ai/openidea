@@ -230,6 +230,9 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    /// The OS keyboard layout or IME open state changed (API 1.25):
+    /// JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
+    InputMethodChanged,
     RunStarted,
     RunOutput,
     RunExited,
@@ -267,12 +270,13 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
+        Self::InputMethodChanged,
         Self::RunStarted,
         Self::RunOutput,
         Self::RunExited,
@@ -305,6 +309,7 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
@@ -339,7 +344,9 @@ impl EventKind {
     /// manifest declares).
     pub fn capability(self) -> Option<ide_extension::Capability> {
         match self {
-            Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
+            Self::ActionPerformed | Self::InputModeChanged | Self::InputMethodChanged => {
+                Some(ide_extension::Capability::InputEvents)
+            }
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
             Self::AgentLimitsChanged => Some(ide_extension::Capability::AgentsLimits),
             Self::Scheduled
@@ -513,6 +520,18 @@ pub struct AgentLimitsChangedEvent {
     pub provider: String,
 }
 
+/// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodChangedEvent {
+    /// `CN` while a Chinese layout's IME is open, `EN` otherwise.
+    pub language: String,
+    /// Active keyboard layout, as 8 hex digits of its Win32 HKL value.
+    pub hkl: String,
+    /// Whether the IME is open.
+    pub ime_open: bool,
+}
+
 /// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -540,6 +559,8 @@ pub enum WorkbenchEvent {
     /// Ids of extension points the receiving plugin declares whose contributions changed.
     ExtensionsChanged(Vec<String>),
     InputModeChanged(InputMode),
+    /// The OS keyboard layout or IME open state changed (API 1.25).
+    InputMethodChanged(InputMethodChangedEvent),
     FileOpened(String),
     FileSaved(String),
     FilesChanged(FilesChanged),
@@ -585,6 +606,7 @@ impl WorkbenchEvent {
             Self::SettingsChanged(_) => EventKind::SettingsChanged,
             Self::ExtensionsChanged(_) => EventKind::ExtensionsChanged,
             Self::InputModeChanged(_) => EventKind::InputModeChanged,
+            Self::InputMethodChanged(_) => EventKind::InputMethodChanged,
             Self::FileOpened(_) => EventKind::FileOpened,
             Self::FileSaved(_) => EventKind::FileSaved,
             Self::FilesChanged(_) => EventKind::FilesChanged,
