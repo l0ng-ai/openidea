@@ -39,8 +39,8 @@ const CATALOG_FRESH_FOR: Duration = Duration::from_secs(15 * 60);
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
 const TITLE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(20) };
-const TITLE_SYSTEM_PROMPT: &str = "Name this coding task for a sidebar list. Reply with only a short, specific title \
-    (3 to 6 words, sentence case) in the language the user writes in. Preserve product names, code symbols, and \
+const TITLE_SYSTEM_PROMPT: &str = "Name this task for a sidebar list. Reply with only a short, specific title \
+    (3 to 6 words, sentence case) in the language the user writes in. Preserve product names, technical terms, and \
     identifiers. Drop filler like \"help with\" or \"question about\". No quotes, markdown, or trailing punctuation.";
 
 /// How a Copilot headless failure should fall back to `copilot --acp`.
