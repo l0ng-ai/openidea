@@ -20,7 +20,9 @@ To pair directly with a remote host, open its SSH or P2P project on the desktop.
 
 **Through a Desktop** keeps both hops explicit and the computer's keys on the computer. Keep the desktop app running to share live edits or open its WSL and Dev Container projects. For SSH and P2P remotes, **Connect without** that computer requests a separate direct P2P grant for the phone. Keep the server running to reconnect independently.
 
-Cold launch loads cached workspaces, not network connections. Each opened project has a scoped backend window. Switching parks the previous window and releases its streams, so switching back reuses it.
+Cold launch loads cached workspaces without opening a project session. Each opened project has a scoped backend window. Switching parks the previous window and releases its streams, so switching back reuses it.
+
+Pairing suggests an editable name based on the phone's persistent public endpoint ID. **Delete** queues a self-unpair for that specific P2P pairing in the same write that removes it from the picker. A pending request retries without starting a workbench session, including after restart. The host checks the authenticated endpoint and pairing ID, not the display name. Direct server grants and SSH keys aren't revoked by deleting a desktop connection on the phone.
 
 ## Android
 

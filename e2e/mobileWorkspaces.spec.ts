@@ -70,7 +70,7 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
     h.phone_connect = ({ desktop }) => connect(Number(String(desktop).slice(5)));
     h.phone_pair_preview = ({ code }) => {
       if (code === "bad") throw { kind: "invalidInput" };
-      return host(code === "desktop" ? 2 : 3);
+      return { ...host(code === "desktop" ? 2 : 3), deviceName: "Blue Heron · iPhone" };
     };
     h.phone_pair = ({ code }) => {
       if (code === "expired") throw { kind: "permissionDenied" };
@@ -94,7 +94,9 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
       const id = Number(String(desktop).slice(5));
       saved.delete(id);
       connected.delete(id);
-      return false;
+      if (!navigator.onLine)
+        window.__ipc.dispatch("phone://unpair", { status: "pending", name: names[id - 1], server: id >= 3 });
+      return null;
     };
     h.phone_release_channels = h.phone_cancel_connect = () => null;
     h["plugin:barcode-scanner|check_permissions"] = () => "denied";
@@ -159,7 +161,7 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
           projects.delete(window);
           return answer(null);
         case "mobile_host_allow":
-          return answer({ name: "orbit", addr: { id: "peer-3" } });
+          return answer({ name: "orbit", addr: { id: "peer-3" }, pairingId: "grant-3" });
         case "agent_subscribe":
           return answer([
             {
@@ -273,7 +275,17 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByRole("alert")).toContainText("expired");
     await input.fill("fresh");
     await button(page, "Continue").tap();
+    await photo(page, info, `pair-review-${scheme}`);
+    const device = page.getByRole("textbox", { name: "Device name" });
+    await expect(device).toHaveValue("Blue Heron · iPhone");
+    await device.fill("  ");
+    await expect(button(page, "Pair")).toBeDisabled();
+    await device.fill("  Studio iPhone  ");
     await button(page, "Pair").tap();
+    expect(await ipcCalls(page, "phone_pair")).toEqual([
+      { code: "expired", deviceName: "Blue Heron · iPhone" },
+      { code: "fresh", deviceName: "Studio iPhone" },
+    ]);
     await expect(page.getByText("No recent projects on Orbit VM")).toBeVisible();
     await button(page, "Open Folder").tap();
     await expect(page.getByText("file", { exact: true })).toHaveCount(0);
@@ -308,7 +320,7 @@ test("a changed SSH host key blocks the server; a desktop pairs only over P2P", 
   await expect(page.getByText("P2P", { exact: true })).toBeVisible();
   await button(page, "Pair").tap();
   await expect(page.getByText("No recent projects on Home PC")).toBeVisible();
-  expect(await ipcCalls(page, "phone_pair")).toEqual([{ code: "desktop" }]);
+  expect(await ipcCalls(page, "phone_pair")).toEqual([{ code: "desktop", deviceName: "Blue Heron · iPhone" }]);
   expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([]);
 });
 
@@ -511,7 +523,7 @@ test("a desktop grant and a direct route to the same verified checkout share a p
   await page.getByRole("menuitem", { name: "Connect without Studio Mac" }).tap();
   await button(page, /Open release-kit on Orbit VM/).tap();
   await expect(widget(page, /release-kit.*Orbit VM/)).not.toContainText("via");
-  expect(await ipcCalls(page, "phone_host_save")).toMatchObject([{ addr: { id: "peer-3" } }]);
+  expect(await ipcCalls(page, "phone_host_save")).toMatchObject([{ addr: { id: "peer-3" }, pairingId: "grant-3" }]);
   await widget(page, /release-kit/).tap();
   const sheet = page.getByRole("dialog", { name: "Switch Project" });
   await expect(sheet.getByRole("button", { name: /Open release-kit/ })).toHaveCount(1);
@@ -621,13 +633,16 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(remove).toBeInViewport({ ratio: 1 });
     await expect(page.getByTitle(peer, { exact: true })).toBeInViewport({ ratio: 1 });
     await remove.tap();
-    await expect(page.getByRole("dialog", { name: `Delete connection to ${peer}?` })).toBeVisible();
     await photo(page, info, `12-confirm-${scheme}`);
+    const prompt = page.getByRole("dialog", { name: "Delete connection?" });
+    await expect(prompt.getByText(peer, { exact: true })).toBeVisible();
+    await expect(prompt.getByText(/unpair this phone/)).toBeVisible();
+    await expect(prompt.getByRole("checkbox")).toHaveCount(0);
     expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
     await button(page, "Delete").tap();
     await expect(button(page, "Connect to Studio Mac")).toBeVisible();
     await photo(page, info, `13-removed-${scheme}`);
-    expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-2", revoke: false }]);
+    expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-2" }]);
     expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
   });
 }
@@ -638,7 +653,7 @@ test("deleting an offline server is a cancellable local operation", async ({ pag
   const forget = async () => {
     await button(page, "Host details for Orbit VM").tap();
     await button(page, "Delete Connection…").tap();
-    await expect(page.getByText(/To revoke access separately/)).toBeVisible();
+    await expect(page.getByText(/unpair this phone/)).toBeVisible();
   };
   await forget();
   await photo(page, info, "10-offline-forget");
@@ -647,6 +662,28 @@ test("deleting an offline server is a cancellable local operation", async ({ pag
   await button(page, "Delete Connection…").tap();
   await button(page, "Delete").tap();
   await expect(page.getByText("Where is your work?")).toBeVisible();
-  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3", revoke: false }]);
+  await expect(page.getByRole("status")).toContainText("Unpairing will finish");
+  await photo(page, info, "11-unpair-pending");
+  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3" }]);
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
+});
+
+test("a connected P2P server unpairs without an opt-in and reports an unconfirmed removal", async ({ page }) => {
+  await boot(page);
+  await connect(page, /Orbit VM/);
+  await button(page, "Back").tap();
+  await button(page, "Host details for Orbit VM").tap();
+  await button(page, "Delete Connection…").tap();
+  const dialog = page.getByRole("dialog", { name: "Delete connection?" });
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Delete" }).tap();
+  await expect(button(page, "Host details for Orbit VM")).toHaveCount(0);
+  await expect(button(page, "Connect to Studio Mac")).toBeVisible();
+  await page.evaluate(() => {
+    window.__ipc.dispatch("phone://unpair", { status: "manual", name: "Orbit VM", server: true });
+  });
+  await expect(page.getByRole("alert")).toContainText("Unpairing with Orbit VM was not confirmed");
+  await expect(page.getByRole("alert")).toContainText("openidea-server devices revoke");
+  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3" }]);
 });

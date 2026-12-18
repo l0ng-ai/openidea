@@ -26,7 +26,9 @@ For an SSH or P2P remote, choose **Connect without** that computer in the projec
 - **Desktop:** In OpenIDEA on the computer, choose **Tools › Pair Mobile Device…**.
 - **Server:** If the desktop has an SSH or P2P project open, click its host in the status bar and choose **Pair Mobile Device with ‹host›…**. This pairs the phone directly with the host, not the desktop. You can also start `openidea-server --serve` and leave it running. In a second terminal on the same machine, run `openidea-server pair` as the same user. Start the server again after a reboot.
 
-Scan the QR code or paste the one-time code into **Pairing code**. Review the destination before tapping **Pair**. If the code expires, request a new one. Treat the code as private: pairing grants access to projects, terminals and agents.
+Scan the QR code or paste the one-time code into **Pairing code**. Review the destination and **Device name** before tapping **Pair**. The suggested name, such as **Blue Heron · iPhone**, stays the same for this app installation. You can change it for this host. The name helps identify the phone; it isn't used to authorize access.
+
+If the code expires, request a new one. Treat the code as private: pairing grants access to projects, terminals and agents.
 
 [P2P](/en/guide/remote/p2p) is encrypted end to end. **Direct** and **Relay** describe how iroh reaches the endpoint. A network relay is different from **via** a desktop, which names a computer that must stay online.
 
@@ -62,7 +64,11 @@ The pairing dialog lists each phone by the name it supplied when pairing. When n
 
 On the home screen, swipe left on a paired computer or direct connection and tap **Delete**, or open **⋮ › Delete Connection…**. If several connections share a name, check the short ID before confirming. This removes the connection and its saved project list and pins from this phone, even offline. It doesn't delete files on the host.
 
-Deleting a connection doesn't automatically revoke access. A connected direct P2P server can also be asked to revoke access. If revocation isn't confirmed, or the phone is lost:
+For P2P connections, **Delete** also unpairs this phone from the selected computer or server. If the host is unreachable, OpenIDEA saves the request and retries while the app is running, including after you reopen it. Access remains authorized on the host until it processes the request. Pairing again with a new code protects the new pairing from an earlier deletion.
+
+Deleting a desktop connection on the phone keeps direct server connections, including those granted through **Connect without**. Deleting an SSH connection removes only the saved profile, not the authorized key.
+
+If the host runs an older version, unpairing isn't confirmed, or the phone is lost:
 
 - On the desktop, remove the phone in **Settings › Tools › Mobile Pairing**.
 - On a server, use **Revoke Access** in the same remote host pairing dialog, or run `openidea-server devices list`, then `openidea-server devices revoke <id>`.

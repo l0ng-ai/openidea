@@ -220,13 +220,13 @@ export const phoneLink = () =>
     : Promise.resolve(null);
 export const phoneStatus = () => invokeRuntime<PhoneStatus>("phone_status");
 export const previewPairing = (code: string) =>
-  invokeRuntime<{ name: string; id: string }>("phone_pair_preview", { code });
-export const phonePair = (code: string) => invokeRuntime<PhoneSession>("phone_pair", { code });
+  invokeRuntime<{ name: string; id: string; deviceName: string }>("phone_pair_preview", { code });
+export const phonePair = (code: string, deviceName: string) =>
+  invokeRuntime<PhoneSession>("phone_pair", { code, deviceName });
 export const phoneConnect = (desktop: string, start = false) =>
   invokeRuntime<PhoneSession>("phone_connect", { desktop, start });
 export const cancelPhoneConnect = () => invokeRuntime<null>("phone_cancel_connect");
-export const phoneForget = (desktop: string, revoke: boolean) =>
-  invokeRuntime<boolean>("phone_forget", { desktop, revoke });
+export const phoneForget = (desktop: string) => invokeRuntime<null>("phone_forget", { desktop });
 export function releaseChannels(session: PhoneSession) {
   const feed = workbenchFeeds.get(session);
   if (feed) {
@@ -246,8 +246,14 @@ export function releaseChannels(session: PhoneSession) {
  * saves the host. Grants from identically named desktop configurations stay separate.
  */
 export async function allowHost(session: PhoneSession, location: string, label: string): Promise<string> {
-  const host = await invokeOn<{ name: string; addr: unknown }>(session, "mobile_host_allow", { location });
-  return invokeRuntime<string>("phone_host_save", { name: label || host.name, addr: host.addr });
+  const host = await invokeOn<{ name: string; addr: unknown; pairingId?: string }>(session, "mobile_host_allow", {
+    location,
+  });
+  return invokeRuntime<string>("phone_host_save", {
+    name: label || host.name,
+    addr: host.addr,
+    pairingId: host.pairingId,
+  });
 }
 
 /** Closes project `location` in every desktop window that shows it, once the phone has confirmed. */
