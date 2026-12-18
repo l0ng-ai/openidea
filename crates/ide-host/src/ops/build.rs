@@ -2043,12 +2043,7 @@ pub(crate) fn structure_inputs(
 /// The project's file encoding as javac names it.
 fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
     let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
-    let label = defaults.project_encoding_for(root).label.to_owned();
-    match encoding_rs::Encoding::for_label(label.as_bytes()).map_or("UTF-8", |e| e.name()) {
-        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
-        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
-        name => name.to_owned(),
-    }
+    super::java::javac_charset(defaults.project_encoding_for(root).label)
 }
 
 fn cmake_plan(
@@ -3626,5 +3621,31 @@ mod structure_encoding_tests {
         assert_eq!(project_javac_encoding(root, &settings), "GBK");
         settings.editor.encodings.project = "windows-1252".into();
         assert_eq!(project_javac_encoding(root, &settings), "windows-1252");
+    }
+
+    #[test]
+    fn jbuild_fallback_encoding_uses_path_mapping_then_project_encoding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let legacy_src = root.join("legacy/src/main/java");
+        let modern_src = root.join("modern/src/main/java");
+        std::fs::create_dir_all(&legacy_src).unwrap();
+        std::fs::create_dir_all(&modern_src).unwrap();
+
+        let mut settings = Settings::default();
+        settings.editor.encodings.global = "big5".into();
+        assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &modern_src), "UTF-8");
+
+        settings.editor.encodings.project = "gbk".into();
+        assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &modern_src), "GBK");
+        // Paths outside `root` still use project encoding, not the outside-project global fallback.
+        assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, Path::new("/elsewhere/src")), "GBK");
+
+        settings.editor.encodings.mappings.insert("legacy".into(), "gb18030".into());
+        assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &legacy_src), "gb18030");
+        assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &modern_src), "GBK");
+
+        settings.editor.encodings.mappings.insert("legacy/src/main/java".into(), "utf-16le".into());
+        assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &legacy_src), "UTF-16");
     }
 }
