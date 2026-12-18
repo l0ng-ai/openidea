@@ -57,6 +57,22 @@ html[data-os="windows"] {
   --space-3: 12px;
   --space-4: 16px;
   --agent-conversation-width: 900px;
+  /* Conversation layout (agents): the gaps between messages and inside them, and the line
+     height of message text. Themes may override them (plugins/themes.md); these are the
+     built-in values. */
+  --agent-chat-line-height: 1.4;
+  --agent-chat-line-height-phone: 1.55;
+  --agent-chat-stream-padding: var(--space-3);
+  --agent-chat-row-gap: var(--space-3);
+  --agent-chat-process-gap: var(--space-2);
+  --agent-chat-block-gap: 8px;
+  --agent-chat-list-gap: 0px;
+  --agent-chat-head-gap: calc(var(--space-2) / 2);
+  --agent-chat-agent-gap: var(--space-1);
+  --agent-chat-bubble-padding-y: 6px;
+  --agent-chat-bubble-padding-x: 10px;
+  --agent-chat-code-padding-y: 8px;
+  --agent-chat-code-padding-x: 10px;
   --splash-logo-size: 56px;
   --splash-bar-width: 120px;
   --splash-bar-height: 2px;

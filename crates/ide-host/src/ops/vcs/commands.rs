@@ -249,6 +249,14 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub unavailable: bool,
+    /// Monotonic token advancing when this repository's refs, HEAD, or branch config change.
+    #[serde(default)]
+    #[specta(optional)]
+    pub refs_version: Option<u64>,
+    /// Whether this Git repository has at least one tag, so tag lists can load lazily on expand.
+    #[serde(default)]
+    #[specta(optional)]
+    pub has_tags: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -679,6 +687,8 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         has_remotes: None,
         resolved_conflicts: Vec::new(),
         unavailable: true,
+        refs_version: None,
+        has_tags: None,
     }
 }
 
@@ -744,6 +754,10 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     .collect();
                 let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
                 let shallow = r.is_shallow().unwrap_or(false);
+                let (refs_version, has_tags) = match r.refs_state() {
+                    Ok((version, has_tags)) => (Some(version), Some(has_tags)),
+                    Err(_) => (None, None),
+                };
                 if r.is_stale() {
                     return unavailable_vcs_root(r.root());
                 }
@@ -766,6 +780,8 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     has_remotes,
                     resolved_conflicts,
                     unavailable: false,
+                    refs_version,
+                    has_tags,
                 }
             })
             .collect();
@@ -1138,6 +1154,28 @@ pub async fn vcs_log_refs(
 ) -> IdeResult<std::collections::BTreeMap<String, String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
     blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_refs())).await
+}
+
+/// Monotonic version advancing when `repo`'s refs, HEAD, or branch/shallow config change.
+#[command(trust = always)]
+pub async fn vcs_refs_version(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Option<u64>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.refs_state().map(|(v, _)| Some(v)))).await
+}
+
+/// Ref decoration labels for only the requested commit ids (omits commits with no refs).
+#[command(trust = always)]
+pub async fn vcs_commit_refs(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    ids: Vec<String>,
+) -> IdeResult<BTreeMap<String, Vec<String>>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || {
+        project.with_git_log_or_default(repo.as_deref(), |r| Ok(r.commit_refs(&ids)?.into_iter().collect()))
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -3885,6 +3923,8 @@ ide_command::domain!(
     vcs_log_details_batch,
     vcs_invalidate_log_signatures,
     vcs_log_refs,
+    vcs_refs_version,
+    vcs_commit_refs,
     vcs_log_users,
     vcs_merge,
     vcs_merge_affected_files,

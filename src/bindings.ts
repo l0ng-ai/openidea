@@ -3310,6 +3310,8 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("vcs_commit_file_change", { repo, commit, path })),
 	vcsCommitFiles: (repo: string | null, commit: string) => typedError<ChangedFile[], IdeError>(__TAURI_INVOKE("vcs_commit_files", { repo, commit })),
 	vcsCommitLargeFiles: (repo: string, paths: string[], options: CommitOptions_Deserialize, limit: number, request: RequestId) => typedError<LargeCommitFile[], IdeError>(__TAURI_INVOKE("vcs_commit_large_files", { repo, paths, options, limit, request })),
+	/**  Ref decoration labels for only the requested commit ids (omits commits with no refs). */
+	vcsCommitRefs: (repo: string | null, ids: string[]) => typedError<{ [key in string]: string[] }, IdeError>(__TAURI_INVOKE("vcs_commit_refs", { repo, ids })),
 	vcsCommitSelectionChanges: (repo: string | null, commits: string[], request: RequestId) => typedError<RevisionChange[], IdeError>(__TAURI_INVOKE("vcs_commit_selection_changes", { repo, commits, request })),
 	/**  Combined changes of several commits, `commits` oldest first. */
 	vcsCommitsChanges: (repo: string | null, commits: string[]) => typedError<RevisionChange[], IdeError>(__TAURI_INVOKE("vcs_commits_changes", { repo, commits })),
@@ -3470,6 +3472,8 @@ export const commands = {
 	 *  knew them; a repository that is only unreachable stays and comes back by itself.
 	 */
 	vcsRefreshRoots: () => typedError<null, IdeError>(__TAURI_INVOKE("vcs_refresh_roots")),
+	/**  Monotonic version advancing when `repo`'s refs, HEAD, or branch/shallow config change. */
+	vcsRefsVersion: (repo: string | null) => typedError<number | null, IdeError>(__TAURI_INVOKE("vcs_refs_version", { repo })),
 	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),
@@ -3649,6 +3653,8 @@ export const commands = {
 	windowGroupCloseTabs: (keep: string, labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_close_tabs", { keep, labels })),
 	windowGroupCurrent: () => typedError<WindowTab_Serialize[], IdeError>(__TAURI_INVOKE("window_group_current")),
 	windowGroupDetach: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_detach", { label })),
+	/**  Hibernates project tab `label`: closes its window and keeps the tab as a dormant one. */
+	windowGroupHibernate: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_hibernate", { label })),
 	/**
 	 *  Adds window `label` to this window's group as a new project tab and selects it. Unlike
 	 *  [`window_group_merge`], unrelated windows keep their own group.
@@ -3658,6 +3664,8 @@ export const commands = {
 	windowGroupReorder: (labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_reorder", { labels })),
 	windowGroupRestore: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_restore")),
 	windowGroupSelect: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_select", { label })),
+	/**  This window has unsaved page state or an open dialog, so idle hibernation must skip its tab. */
+	windowGroupSetHibernationBlocked: (blocked: boolean) => __TAURI_INVOKE<void>("window_group_set_hibernation_blocked", { blocked }),
 	/**  Whether this window is in native full screen (on macOS, also a tab of a fullscreen group). */
 	windowIsFullscreen: () => __TAURI_INVOKE<boolean>("window_is_fullscreen"),
 	/**  Opens an empty (welcome) window; returns its label. */
@@ -12094,6 +12102,9 @@ export type GeneralSettings = {
 	/**  Save all files after `idle_seconds` without input. */
 	saveOnIdle?: boolean,
 	idleSeconds?: number,
+	/**  Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`. */
+	hibernateInactiveTabs?: boolean,
+	hibernateInactiveTabsMinutes?: number,
 	dateFormat?: DateFormatSettings,
 	/**
 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,
@@ -22773,6 +22784,10 @@ export type VcsRoot = {
 	resolvedConflicts?: IpcPath[],
 	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
 	unavailable?: boolean,
+	/**  Monotonic token advancing when this repository's refs, HEAD, or branch config change. */
+	refsVersion?: number | null,
+	/**  Whether this Git repository has at least one tag, so tag lists can load lazily on expand. */
+	hasTags?: boolean | null,
 };
 
 /**  Version Control (main page) and its sub-pages. */

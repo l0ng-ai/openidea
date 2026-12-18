@@ -60,6 +60,7 @@ import {
   backToAutomation,
   closeAutomationDialog,
   confirmDiscardAutomationPrompt,
+  hasUnsavedAutomationPrompt,
   openAutomationDialog,
   openAutomationPrompt,
   openAutomations,
@@ -136,6 +137,16 @@ function trackAgentButtonSetting(): () => void {
   };
 }
 
+function trackAutomationPromptDirty(): () => void {
+  const sync = () => setContext("unsavedAutomationPrompt", hasUnsavedAutomationPrompt());
+  sync();
+  const off = useAutomations.subscribe(sync);
+  return () => {
+    off();
+    clearContext("unsavedAutomationPrompt");
+  };
+}
+
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
@@ -152,6 +163,7 @@ export function activate(): () => void {
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
+    trackAutomationPromptDirty(),
     trackPromptHistory(),
     trackNetworkOnline(),
     onPhoneReconnect({
