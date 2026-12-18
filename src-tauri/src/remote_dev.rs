@@ -706,6 +706,12 @@ impl Handler for ClientHandler {
                 }
                 Err(e) => tracing::warn!("remote channel: {e}"),
             },
+            // The server no longer sends on it: drop the receiver, and with it the window's callback.
+            ide_host::rpc::CHANNEL_END => {
+                if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                    self.channels.lock().remove(&id);
+                }
+            }
             _ => {}
         }
     }

@@ -1,6 +1,14 @@
 import { Channel } from "@tauri-apps/api/core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { call, commands, type ChannelFrame, type ExecutionEvent, type ProjectInfo, type Settings } from "./ipc";
+import {
+  call,
+  commands,
+  type ChannelFrame,
+  type ExecutionEvent,
+  type ProjectInfo,
+  type SearchEvent,
+  type Settings,
+} from "./ipc";
 import { useProject } from "./project";
 import { disableRemote, enableRemote, useRemote } from "./remote";
 import { encodeArgs, remoteRouting } from "./remote";
@@ -57,6 +65,45 @@ describe("remote invoke", () => {
       ).toBeNull();
       expect(unregisterCallback).toHaveBeenCalledExactlyOnceWith(channel.id);
       expect(progress).toHaveBeenCalledExactlyOnceWith(done);
+    } finally {
+      disableRemote();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("releases the unused local callback of any routed channel", async () => {
+    let next = 1;
+    const unregisterCallback = vi.fn();
+    const done: SearchEvent = {
+      type: "done",
+      summary: { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 1 },
+    };
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      transformCallback: () => next++,
+      unregisterCallback,
+      async invoke(_: string, call: { cmd: string; args: string; onChannel: Channel<ChannelFrame> }) {
+        expect(call.cmd).toBe("search_start");
+        const { onEvent } = JSON.parse(call.args) as { onEvent: { $channel: number } };
+        call.onChannel.onmessage({ id: onEvent.$channel, data: JSON.stringify(done) });
+        return "null";
+      },
+    });
+    enableRemote({
+      target: { kind: "wsl", distro: "Ubuntu" },
+      root: "/remote",
+      host: "Ubuntu",
+      os: "linux",
+      commands: ["search_start"],
+    });
+    const events = vi.fn();
+    const channel = new Channel<SearchEvent>(events);
+    const query = { pattern: "x", isRegex: false, caseSensitive: false, wholeWord: false, include: [], exclude: [] };
+    try {
+      expect(
+        await call(commands.searchStart(1, { ...query, scope: { kind: "project" }, maxMatches: 0 }, channel)),
+      ).toBeNull();
+      expect(unregisterCallback).toHaveBeenCalledExactlyOnceWith(channel.id);
+      expect(events).toHaveBeenCalledExactlyOnceWith(done);
     } finally {
       disableRemote();
       vi.unstubAllGlobals();
