@@ -2476,3 +2476,168 @@ fn compile_dependencies_unlocks_independent_modules_in_parallel() {
     assert_eq!(dependents[4], vec![5]);
     assert!(dependents[5].is_empty());
 }
+
+#[test]
+fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
+    let Some(java_home) = std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| h.join("bin").is_dir()) else {
+        eprintln!("skipped: needs JAVA_HOME");
+        return;
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "base/src/main/java/demo/Base.java",
+        "package demo; public class Base { @Deprecated public static int old() { return 1; } public static int v() { return 1; } }\n",
+    );
+    write(
+        root,
+        "util/src/main/java/demo/Util.java",
+        "package demo; public class Util { @Deprecated public static int old() { return 2; } public static int u() { return 2; } }\n",
+    );
+    write(
+        root,
+        "left/src/main/java/demo/Left.java",
+        "package demo; public class Left { public static int v() { return Base.old() + 10; } }\n",
+    );
+    write(
+        root,
+        "right/src/main/java/demo/Right.java",
+        "package demo; public class Right { public static int v() { return Base.v() + Util.old() + 20; } }\n",
+    );
+    write(
+        root,
+        "extra/src/main/java/demo/Extra.java",
+        "package demo; public class Extra { public static class Inner { public static int v() { return 30; } } }\n",
+    );
+    write(
+        root,
+        "app/src/main/java/demo/App.java",
+        "package demo; public class App { public static int total() { return Left.v() + Right.v() + Extra.Inner.v(); } }\n",
+    );
+    write(
+        root,
+        "app/src/test/java/demo/AppTest.java",
+        "package demo; public class AppTest { public static int check() { return App.total(); } }\n",
+    );
+
+    let run = |label: &str, workers: usize| {
+        let out_root = root.join(format!("out-{label}"));
+        let cache = root.join(format!("cache-{label}"));
+        let state_dir = cache.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let make_project = |name: &str, deps: &[&str], with_test: bool| {
+            let dir = root.join(name);
+            let cp: Vec<PathBuf> = deps.iter().map(|d| out_root.join(d).join("classes")).collect();
+            let compiler =
+                Some(CompilerConfig { compiler_args: vec!["-Xlint:deprecation".into()], ..Default::default() });
+            ProjectModel {
+                group_id: "demo".into(),
+                artifact_id: name.into(),
+                dir: dir.clone(),
+                main: SourceSet {
+                    source_roots: vec![dir.join("src/main/java")],
+                    output: out_root.join(name).join("classes"),
+                    classpath: cp.clone(),
+                    compiler: compiler.clone(),
+                    ..Default::default()
+                },
+                test: SourceSet {
+                    source_roots: if with_test { vec![dir.join("src/test/java")] } else { Vec::new() },
+                    output: out_root.join(name).join("test-classes"),
+                    classpath: cp,
+                    compiler: if with_test { compiler } else { None },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        };
+
+        let base = make_project("base", &[], false);
+        let util = make_project("util", &[], false);
+        let left = make_project("left", &["base"], false);
+        let right = make_project("right", &["base", "util"], false);
+        let extra = make_project("extra", &[], false);
+        let app = make_project("app", &["base", "util", "left", "right", "extra"], true);
+
+        let projects: Vec<(&ProjectModel, bool)> = vec![
+            (&base, false),
+            (&util, false),
+            (&left, false),
+            (&right, false),
+            (&extra, false),
+            (&app, false),
+            (&app, true),
+        ];
+        let mut outputs = HashMap::new();
+        for &(project, test) in &projects {
+            outputs.insert(project.set(test).output.clone(), state_path(&state_dir, project, test, "compile"));
+        }
+
+        let service = JavaBuildService::default();
+        let build_model = BuildModel::default();
+        let maven_project = maven::MavenProject::default();
+        let jdk = |_release: Option<u32>| Some(java_home.clone());
+        let build = JavaBuild {
+            root,
+            model: &build_model,
+            cache: &cache,
+            jar: Path::new(JAR),
+            jar_version: "test",
+            local_repo: None,
+            ignored_maven_compile_goals: &[],
+            javac_heap_mb: None,
+            service: &service,
+            jdk: &jdk,
+        };
+        let force = BTreeSet::new();
+        let cancel = CancellationToken::new();
+        let mut messages = Vec::new();
+        let mut written_classes = Vec::new();
+        let failed = build
+            .compile_projects_with_workers(
+                Reactor::Maven(&maven_project),
+                &state_dir,
+                &projects,
+                &outputs,
+                &force,
+                workers,
+                &cancel,
+                &|_| {},
+                &mut messages,
+                &mut written_classes,
+            )
+            .unwrap();
+        assert!(!failed, "{label} build failed: {messages:?}");
+
+        let rel_written: Vec<PathBuf> =
+            written_classes.iter().map(|p| p.strip_prefix(&out_root).unwrap().to_path_buf()).collect();
+        let mut class_bytes: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+        fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(base, &path, out);
+                } else if path.extension().is_some_and(|e| e == "class") {
+                    let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                    out.insert(rel, fs::read(&path).unwrap());
+                }
+            }
+        }
+        collect(&out_root, &out_root, &mut class_bytes);
+        let msg_summary: Vec<_> = messages.into_iter().map(|m| (m.severity, m.path, m.range, m.text)).collect();
+        service.servers.shutdown();
+        (rel_written, msg_summary, class_bytes)
+    };
+
+    let (seq_written, seq_msgs, seq_classes) = run("seq", 1);
+    let (par_written, par_msgs, par_classes) = run("par", 4);
+
+    assert_eq!(seq_classes.len(), 8, "expected 8 compiled .class files (including Extra$Inner)");
+    assert_eq!(par_written, seq_written, "written_classes must match in order");
+    assert_eq!(par_msgs, seq_msgs, "diagnostics must match in order");
+    assert!(seq_msgs.len() >= 2, "expected deprecation warnings from both left and right: {seq_msgs:?}");
+    assert_eq!(par_classes, seq_classes, "compiled .class files must be byte-for-byte identical");
+}

@@ -1679,8 +1679,36 @@ impl JavaBuild<'_> {
         messages: &mut Vec<BuildMessage>,
         written_classes: &mut Vec<PathBuf>,
     ) -> IdeResult<bool> {
+        self.compile_projects_with_workers(
+            top,
+            dir,
+            projects,
+            outputs,
+            force,
+            compile_workers(projects.len()),
+            cancel,
+            on_event,
+            messages,
+            written_classes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_projects_with_workers(
+        &self,
+        top: Reactor<'_>,
+        dir: &Path,
+        projects: &[(&ProjectModel, bool)],
+        outputs: &HashMap<PathBuf, PathBuf>,
+        force: &BTreeSet<PathBuf>,
+        workers: usize,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        messages: &mut Vec<BuildMessage>,
+        written_classes: &mut Vec<PathBuf>,
+    ) -> IdeResult<bool> {
         let total = projects.len();
-        let workers = compile_workers(total);
+        let workers = workers.min(total);
         if workers <= 1 {
             for (i, (project, tests)) in projects.iter().enumerate() {
                 on_event(BuildEvent::Progress {
@@ -2064,34 +2092,30 @@ fn compile_workers(projects_len: usize) -> usize {
 fn compile_dependencies(projects: &[(&ProjectModel, bool)]) -> (Vec<usize>, Vec<Vec<usize>>) {
     let mut by_output: HashMap<&Path, usize> = HashMap::with_capacity(projects.len());
     let mut by_dir_main: HashMap<&Path, usize> = HashMap::new();
-    for (idx, (project, test)) in projects.iter().enumerate() {
-        by_output.entry(project.set(*test).output.as_path()).or_insert(idx);
-        if !*test {
-            by_dir_main.entry(project.dir.as_path()).or_insert(idx);
-        }
-    }
     let mut remaining_deps = vec![0usize; projects.len()];
     let mut dependents = vec![Vec::new(); projects.len()];
     for (idx, (project, test)) in projects.iter().enumerate() {
         let mut deps = BTreeSet::new();
-        if *test
-            && let Some(&main_idx) = by_dir_main.get(project.dir.as_path())
-            && main_idx < idx
-        {
+        if *test && let Some(&main_idx) = by_dir_main.get(project.dir.as_path()) {
             deps.insert(main_idx);
         }
         let set = project.set(*test);
+        if let Some(&prev_idx) = by_output.get(set.output.as_path()) {
+            deps.insert(prev_idx);
+        }
         let processors = set.compiler.iter().flat_map(|c| c.processor_path.iter().flatten());
         for entry in set.classpath.iter().chain(&set.runtime_classpath).chain(processors) {
-            if let Some(&dep_idx) = by_output.get(entry.as_path())
-                && dep_idx < idx
-            {
+            if let Some(&dep_idx) = by_output.get(entry.as_path()) {
                 deps.insert(dep_idx);
             }
         }
         remaining_deps[idx] = deps.len();
         for dep in deps {
             dependents[dep].push(idx);
+        }
+        by_output.insert(set.output.as_path(), idx);
+        if !*test {
+            by_dir_main.insert(project.dir.as_path(), idx);
         }
     }
     (remaining_deps, dependents)

@@ -899,7 +899,7 @@
   "Applies to": "适用于",
   "Applies to all projects.": "适用于所有项目。",
   "Applies to editor tabs and tool window buttons": "适用于编辑器标签页和工具窗口按钮",
-  "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 1024 MB.": "仅用于 IDE 内置的 javac 编译服务。项目和全局都留空时，沿用 .mvn/jvm.config 的堆上限，未配置时默认使用 1024 MB。",
+  "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.": "仅用于 IDE 内置的 javac 编译服务。项目和全局都留空时，沿用 .mvn/jvm.config 的堆上限，未配置时默认使用 2048 MB。",
   "Apply": "应用",
   "Apply All Non-Conflicting Changes": "应用所有非冲突更改",
   "Apply Layout": "应用布局",
