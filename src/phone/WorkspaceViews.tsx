@@ -459,7 +459,7 @@ export function ProjectRow(props: RowProps & { location?: string; nested?: boole
         </div>
       )}
       {(onClose || items.length > 0) && (
-        <div className={styles.shortcuts}>
+        <div className={styles.rowActions}>
           {onClose && (
             <IconButton
               icon="close"

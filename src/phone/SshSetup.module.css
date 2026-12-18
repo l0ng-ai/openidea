@@ -50,7 +50,8 @@
 }
 .form .link {
   align-self: flex-start;
-  padding-inline: 0;
+  padding-inline: var(--space-2);
+  margin-inline-start: calc(-1 * var(--space-2));
   color: var(--link);
   --icon-color: currentColor;
 }

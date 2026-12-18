@@ -261,6 +261,11 @@
   flex-direction: column;
   max-width: 32%;
 }
+.rowActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
 .row .resume {
   padding-inline: var(--space-2);
 }
