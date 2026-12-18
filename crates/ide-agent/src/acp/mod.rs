@@ -83,7 +83,16 @@ fn client_capabilities() -> Value {
         "session": session_capabilities(),
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
-        "_meta": { "parameterizedModelPicker": true },
+        // Junie (JetBrains Air) omits the `model` configOption from `session/new` unless
+        // the client advertises JetBrains Air model-list capabilities.
+        "_meta": {
+            "parameterizedModelPicker": true,
+            "jetbrains": {
+                "air": {
+                    "capabilities": ["modelList", "knownModels", "providerModels"],
+                },
+            },
+        },
     })
 }
 
