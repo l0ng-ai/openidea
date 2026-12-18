@@ -1294,6 +1294,15 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.moveWatch?.(1),
     },
     {
+      // Shift+F4 in IDEA's Variables view, where it takes Edit Source in New Window's shortcut.
+      id: "debug.jumpToTypeSource",
+      title: "Jump to Type Source",
+      category: "Debug",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.jumpToTypeSource?.(),
+    },
+    {
       id: "debug.jumpToSource",
       title: "Jump to Source",
       category: "Debug",

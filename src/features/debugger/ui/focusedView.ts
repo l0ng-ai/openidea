@@ -9,6 +9,7 @@ export interface DebugViewCommands {
   view: "frames" | "variables";
   setValue?: () => void;
   jumpToSource?: () => void;
+  jumpToTypeSource?: () => void;
   /** Move Watch Up (-1) / Down (1) on the selected watch. */
   moveWatch?: (delta: -1 | 1) => void;
   /** What Evaluate Expression (⌥F8) opens with: the selected value's expression, if it has one. */

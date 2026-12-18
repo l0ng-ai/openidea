@@ -164,6 +164,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "code.moveLineUp": [],
   "debug.moveWatchUp": [],
   "debug.moveWatchDown": [],
+  "debug.jumpToTypeSource": [],
   "code.cyclicExpandWord": ["Ctrl+."],
   "code.cyclicExpandWordBackward": [],
   "refactor.safeDelete": [],

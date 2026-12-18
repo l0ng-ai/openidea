@@ -81,6 +81,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
+const jumpToTypeSource = vi.hoisted(() => vi.fn(async (_typeName: string) => true));
+vi.mock("../memory/jumpToClass", async (orig) => ({
+  ...(await orig<typeof import("../memory/jumpToClass")>()),
+  jumpToTypeSource,
+}));
+
 const confirmTerminate = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/workbench/confirmTerminate", () => ({ confirmTerminate }));
 
@@ -619,6 +625,62 @@ describe("variables the adapter computes after the stop", () => {
       blurDebugView("variables");
       useDebug.setState({ watches: [] });
     }
+  });
+
+  describe("Jump to Type Source", () => {
+    const labels = (text: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      act(() => hideContextMenu());
+      return items;
+    };
+    const typeSourceItem = (text: string) =>
+      labels(text).find((i) => "label" in i && i.label === "Jump to Type Source") as
+        | { run: () => void; shortcut?: string }
+        | undefined;
+
+    it("opens the type of an object value from its menu, as IDEA's Variables view does", async () => {
+      adapterData.rows = true;
+      try {
+        // New frames: the frame's locals are memoized per stack.
+        setup({ ...session, frames: [...session.frames] });
+        await screen.findByText("rows");
+        const item = typeSourceItem("rows")!;
+        expect(item).toBeTruthy();
+        expect(item.shortcut).toBe("⇧F4");
+        expect(
+          labels("rows")
+            .map((i) => ("label" in i ? i.label : "|"))
+            .slice(-3),
+        ).toEqual(["|", "Jump to Source", "Jump to Type Source"]);
+        act(() => item.run());
+        expect(jumpToTypeSource).toHaveBeenLastCalledWith("list");
+        // A primitive or a null has no type to open.
+        expect(typeSourceItem("count")).toBeUndefined();
+        expect(typeSourceItem("label")).toBeUndefined();
+      } finally {
+        adapterData.rows = false;
+      }
+    });
+
+    it("opens the selected value's type from the focused Variables view (Shift+F4)", async () => {
+      adapterData.rows = true;
+      try {
+        jumpToTypeSource.mockClear();
+        setup({ ...session, frames: [...session.frames] });
+        const row = (await screen.findByText("rows")).closest("[role=treeitem]")! as HTMLElement;
+        fireEvent.mouseDown(row, { button: 0 });
+        fireEvent.focusIn(row);
+        act(() => focusedDebugView()!.jumpToTypeSource!());
+        expect(jumpToTypeSource).toHaveBeenCalledWith("list");
+        jumpToTypeSource.mockClear();
+        fireEvent.mouseDown(screen.getByText("count").closest("[role=treeitem]")!, { button: 0 });
+        act(() => focusedDebugView()!.jumpToTypeSource!());
+        expect(jumpToTypeSource).not.toHaveBeenCalled();
+      } finally {
+        adapterData.rows = false;
+      }
+    });
   });
 
   describe("Compare Value with Clipboard", () => {

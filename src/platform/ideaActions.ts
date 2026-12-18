@@ -269,6 +269,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ViewBreakpoints: "debug.viewBreakpoints",
   "XDebugger.AttachToProcess": "debug.attachToProcess",
   "XDebugger.MoveWatchUp": "debug.moveWatchUp",
+  "XDebugger.JumpToTypeSource": "debug.jumpToTypeSource",
   "XDebugger.MoveWatchDown": "debug.moveWatchDown",
   FindNext: "find.next",
   FindPrevious: "find.previous",
