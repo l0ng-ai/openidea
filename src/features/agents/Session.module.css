@@ -231,6 +231,11 @@
      40 crossings. */
   will-change: transform;
 }
+/* The one-line working row has no 2048px crossings to guard against, and in its own layer
+   WebKit left old frames of the elapsed time painted under the new ones (#11337). */
+.stream > .working {
+  will-change: auto;
+}
 .stream > svg {
   display: block;
 }
@@ -1547,6 +1552,8 @@
   align-items: center;
   gap: var(--space-2);
   color: var(--fg-muted);
+  /* The elapsed time ticks every second: fixed-width digits keep the row from reflowing. */
+  font-variant-numeric: tabular-nums;
 }
 
 .retrying {
