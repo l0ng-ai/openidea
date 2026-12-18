@@ -501,6 +501,20 @@ pub async fn maven_local_repository(
     .await
 }
 
+/// Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
+/// User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
+/// The file may not exist yet.
+#[command(trust = always)]
+pub async fn maven_user_settings_file(host: &Host, window: &str) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let settings = project.settings.effective();
+    blocking(move || {
+        Ok(user_settings_file(&root, &settings.languages.java.maven).map(|p| ide_core::ipc_path::to_ipc(&p)))
+    })
+    .await
+}
+
 /// The Maven installation `home` names: a path to `bin`, `bin/mvn(.cmd|.bat)` or `mvn`
 /// itself is reduced to the installation root. Either separator is accepted, so a Windows
 /// path is reduced on any host.
@@ -3551,6 +3565,7 @@ ide_command::domain!(
     maven_local_repository,
     maven_managed_declarations,
     maven_spring_starters,
+    maven_user_settings_file,
     sbt_link_projects,
     sbt_sync,
     sbt_unlink_projects,

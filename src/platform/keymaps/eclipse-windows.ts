@@ -169,6 +169,8 @@ export const eclipseWindows: Record<string, string[]> = {
   "navigate.navigationBar": ["Alt+Home"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
   "editor.matchBrace": ["Shift+Ctrl+P"],
   "run.rerunFailed": ["Alt+Shift+G"],
   "vcs.shelf.rename": ["Alt+Shift+R"],

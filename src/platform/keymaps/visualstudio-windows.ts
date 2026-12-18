@@ -33,6 +33,8 @@ export const visualStudioWindows: Record<string, string[]> = {
   "code.insertLiveTemplate": ["Ctrl+K X", "Ctrl+K Ctrl+X", "Ctrl+E L", "Ctrl+E Ctrl+L"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
   "code.moveStatementDown": ["Ctrl+Alt+Shift+Down"],
   "code.moveStatementUp": ["Ctrl+Alt+Shift+Up"],
   "code.optimizeImports": ["Ctrl+R G", "Ctrl+R Ctrl+G", "Ctrl+Alt+O"],

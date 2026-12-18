@@ -12,6 +12,7 @@ describe("remoteHosting", () => {
     ["git@ssh.github.com:o/r.git", "GitHub", "github"],
     ["ssh://git@gitlab.example.com:2222/group/sub/r.git", "GitLab", "gitlab"],
     ["git@git.example.com:group/r.git", "git.example.com", "gitlab"],
+    ["https://git.example.com:8443/group/r.git", "git.example.com", "gitlab"],
   ])("%s → %s", (url, name, kind) => {
     expect(remoteHosting(url)).toEqual({ name, kind });
   });
@@ -39,6 +40,12 @@ describe("fileWebUrl", () => {
       "https://gitlab.example.com/group/sub/r/-/blob/abc123/docs/%E4%B8%AD%E6%96%87.md#L1",
     );
     expect(fileWebUrl("git@gitlab.com:g/r.git", "main", "", { dir: true })).toBe("https://gitlab.com/g/r/-/tree/main");
+  });
+
+  it("opens a self-hosted server on the port of its https remote", () => {
+    expect(fileWebUrl("https://gitlab.example.com:8443/group/r.git", "main", "a.ts", { line: 2 })).toBe(
+      "https://gitlab.example.com:8443/group/r/-/blob/main/a.ts#L3",
+    );
   });
 
   it("uses GitCode's GitHub-style routes, without GitLab's /-/", () => {

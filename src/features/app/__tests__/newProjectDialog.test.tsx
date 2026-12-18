@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useRemote } from "@/platform/remote";
 import type { Field, GeneratorInfo } from "@/bindings";
 import { NewProjectDialog, NewProjectOverlay, showNewProject } from "../NewProject";
 
@@ -8,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   taken: vi.fn(),
   create: vi.fn(),
   open: vi.fn(),
+  remote: vi.fn(),
+  pick: vi.fn(),
   detect: vi.fn(),
   tauri: false,
   xcodeIcon: vi.fn(),
@@ -123,6 +126,14 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
+vi.mock("@/workbench/projectWindow", async (original) => ({
+  ...(await original<typeof import("@/workbench/projectWindow")>()),
+  openRemoteProject: mocks.remote,
+}));
+vi.mock("@/platform/choosePath", async (original) => ({
+  ...(await original<typeof import("@/platform/choosePath")>()),
+  choosePath: mocks.pick,
+}));
 vi.mock("../windows", async (original) => ({
   ...(await original<typeof import("../windows")>()),
   openProjectWithPolicy: mocks.open,
@@ -147,6 +158,39 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it("creates and opens an empty project on the connected WSL host without changing the local location", async () => {
+    const target = { kind: "wsl" as const, distro: "Debian" };
+    const root = "/home/test/work/current";
+    const previous = useRemote.getState().session;
+    useRemote.setState({ session: { target, root, os: "linux", host: "Debian", commands: ["scaffold_create"] } });
+    localStorage.setItem("openidea.newProject.location", "C:/Work");
+    mocks.tauri = true;
+    mocks.xcodeIcon.mockResolvedValue("data:image/png;base64,AAAA");
+    mocks.pick.mockResolvedValue("/tmp/work");
+    mocks.create.mockImplementation(() => ok("/tmp/work/untitled2"));
+    try {
+      render(<NewProjectDialog onClose={() => {}} />);
+      expect(await screen.findByLabelText("Location:")).toHaveValue("/home/test/work");
+      fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "C:/Work" } });
+      expect(createButton()).toBeDisabled();
+      fireEvent.click(await screen.findByRole("button", { name: "Browse…" }));
+      await waitFor(() => expect(screen.getByLabelText("Location:")).toHaveValue("/tmp/work"));
+      await waitFor(() => expect(nameInput()).toHaveValue("untitled2"));
+      fireEvent.click(createButton());
+      await waitFor(() => expect(mocks.remote).toHaveBeenCalledWith(target, "/tmp/work/untitled2"));
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({ generator: "empty", location: "/tmp/work" }),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(mocks.open).not.toHaveBeenCalled();
+      expect(localStorage.getItem("openidea.newProject.location")).toBe("C:/Work");
+    } finally {
+      mocks.tauri = false;
+      useRemote.setState({ session: previous });
+    }
   });
 
   it("creates a module inside the current project without opening another project or initializing Git", async () => {

@@ -517,7 +517,7 @@ impl Shared {
                 source => source.read(scope?.1).await,
             }
         };
-        let update = tokio::time::timeout(Duration::from_secs(10), request)
+        let update = tokio::time::timeout(Duration::from_secs(20), request)
             .await
             .ok()
             .flatten()

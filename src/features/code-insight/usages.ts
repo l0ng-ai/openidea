@@ -154,15 +154,16 @@ const MAX_TABS = 8;
 
 const OPTIONS_KEY = "openidea.usages.view.v1";
 
-export const useUsagesOptions = create<{ preview: boolean; openInNewTab: boolean }>(() => {
+export const useUsagesOptions = create<{ preview: boolean; autoscroll: boolean; openInNewTab: boolean }>(() => {
   try {
     return {
       preview: true,
+      autoscroll: false,
       openInNewTab: false,
       ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}"),
     };
   } catch {
-    return { preview: true, openInNewTab: false };
+    return { preview: true, autoscroll: false, openInNewTab: false };
   }
 });
 

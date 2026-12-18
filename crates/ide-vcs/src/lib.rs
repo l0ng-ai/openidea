@@ -1298,10 +1298,11 @@ impl Repo {
         if paths.is_empty() {
             return status::status_paths(self, &[]);
         }
-        let rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
+        let mut rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
         if rel.is_empty() {
             return Ok(Vec::new());
         }
+        self.include_index_spellings(&mut rel);
         status::status_paths(self, &rel)
     }
     pub fn branch_info(&self) -> IdeResult<BranchInfo> {

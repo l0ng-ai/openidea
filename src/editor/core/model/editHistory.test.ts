@@ -42,4 +42,13 @@ describe("EditHistory (Last Edit Location)", () => {
     h.removePath("/b.ts");
     expect(h.back(null)).toEqual(at("/a.ts", 1));
   });
+
+  it("keeps the places of a renamed file at its new path", () => {
+    const h = new EditHistory();
+    h.record(at("/a.ts", 1));
+    h.record(at("/b.ts", 7, 2));
+    h.movePaths((path) => (path === "/b.ts" ? "/c.ts" : path));
+    expect(h.back(null)).toEqual(at("/c.ts", 7, 2));
+    expect(h.back(at("/c.ts", 7))).toEqual(at("/a.ts", 1));
+  });
 });

@@ -402,6 +402,10 @@ fn push_scripts(
         let runner = scripts[script].as_str().and_then(script_test_runner);
         if is_test_script(script) || runner.is_some() {
             c = c.test();
+        } else {
+            // npm scripts prompt and read keys like a shell command: run them on a PTY (TERM set), so an
+            // interactive script asks instead of erroring on a pipe stdin. Test scripts keep pipes for reporting.
+            c.extras.emulate_terminal = true;
         }
         if let Some(runner) = runner {
             c.extras.test_runner = Some(runner.to_owned());

@@ -49,9 +49,9 @@ import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
 import {
   activeList,
-  addList,
   flushChangelists,
   moveFiles,
+  moveFilesToNamedList,
   relOf,
   updateChangelists,
   useChangelists,
@@ -153,7 +153,8 @@ export async function copyChangesAsPatch(selection?: PatchSelection) {
     tx("Create patch"),
     async () => {
       const source = localPatchSource(origin, new Set(origin.files.map((file) => file.path)), false);
-      const patch = await call(commands.vcsCreatePatch(origin.staging ? null : currentRepoRoot(), source, null));
+      const { repo, base } = origin.staging ? { repo: null, base: null } : changesPatchTarget(origin.files);
+      const patch = await call(commands.vcsCreatePatch(repo, source, base));
       if (!patch) {
         noPatchChanges();
         return false;
@@ -257,6 +258,18 @@ function commonPatchBase(roots: readonly string[], project: string): string {
   return project;
 }
 
+const patchRoots = (files: readonly FileStatus[], roots: readonly string[]) => [
+  ...new Set(files.flatMap((f) => repoOf(f.path, roots) ?? [])),
+];
+
+/** Each file from its own repository, joined at their common directory, as Create Patch… does by default. */
+function changesPatchTarget(files: readonly FileStatus[]): { repo: string | null; base: string | null } {
+  const { root, roots } = useVcs.getState();
+  const repos = patchRoots(files, roots);
+  if (!repos.length) return { repo: currentRepoRoot(), base: null };
+  return { repo: null, base: ipcPath(commonPatchBase(repos, root ?? repos[0]!)) };
+}
+
 const PATCH_ENCODINGS = ENCODING_CHOICES.map(([value, label]) => ({ value, label, verbatim: true }));
 
 function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: () => void }) {
@@ -291,7 +304,10 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const [pending, setPending] = useState(false);
   const selectedRoots =
     origin.kind === "changes"
-      ? [...new Set(origin.files.filter((f) => selected.has(f.path)).flatMap((f) => repoOf(f.path, roots) ?? []))]
+      ? patchRoots(
+          origin.files.filter((f) => selected.has(f.path)),
+          roots,
+        )
       : [];
   const defaultBase =
     origin.kind === "shelf"
@@ -637,13 +653,9 @@ async function assignPatchChangelist(
     .filter((file) => groupOf(file) === "changes" || groupOf(file) === "conflicts")
     .map((file) => relOf(file.path));
   if (!rels.length) return;
-  updateChangelists((state) => {
-    if ("id" in target) return moveFiles(state, rels, target.id);
-    const existing = state.lists.find((list) => list.name.toLowerCase() === target.name.toLowerCase());
-    if (existing) return moveFiles(state, rels, existing.id);
-    const created = addList(state, target.name);
-    return moveFiles(created.state, rels, created.id);
-  });
+  updateChangelists((state) =>
+    "id" in target ? moveFiles(state, rels, target.id) : moveFilesToNamedList(state, rels, target.name),
+  );
   await flushChangelists();
 }
 

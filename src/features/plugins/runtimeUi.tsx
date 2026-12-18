@@ -790,7 +790,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeAction(e.id, e.arg);
+      await executeActionOrThrow(e.id, e.arg);
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {

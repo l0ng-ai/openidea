@@ -15,6 +15,7 @@ import { registerNativeFolderMenu } from "./nativeFolders";
 import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
+import { onFilesMoved } from "@/platform/fileOps";
 import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
@@ -36,6 +37,7 @@ import { clearLibraryProbeCache } from "./addLibrary";
 import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
+import { moveMarkedFolders } from "./markDirectory";
 import { gradleModuleGroups } from "./moduleGroups";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { NewPopupHost } from "./NewPopup";
@@ -410,6 +412,7 @@ export function activate(): () => void {
     }),
     onIdeEvent("excludedDirsChanged", (e) => void reloadLoadedDirs(e.dirs)),
     onIdeEvent("projectRootsChanged", () => void reloadArchiveDirs()),
+    onFilesMoved(moveMarkedFolders),
   ];
   return () => {
     disposers.reverse().forEach((d) => d());

@@ -35,7 +35,14 @@ import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
-import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
+import {
+  FILES_DRAG,
+  hideContextMenu,
+  registerDropTarget,
+  setFileIconTheme,
+  useContextMenuStore,
+  type MenuItem,
+} from "@/ui";
 import { loadOutline } from "./store";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 
@@ -2152,6 +2159,54 @@ it("reveals a .NET Dependencies leaf in ProjectView for a csharp: decompiled URI
     });
     expect(openFile).not.toHaveBeenCalled();
   } finally {
+    disposeRoot();
+  }
+});
+
+it("shows a group node's own menu items (a .NET project's Dependencies) and no menu for a group without them", async () => {
+  fs = new MemoryFs({ "/w/acme/App/App.csproj": "<Project />" }, ROOT);
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const manage: MenuItem = { kind: "action", action: "dotnet.managePackages", arg: "/w/acme/App/App.csproj" };
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetProject:/w/acme/App/App.csproj",
+    label: "App",
+    icon: "project-dotnet",
+    path: "/w/acme/App",
+    menuPath: "/w/acme/App/App.csproj",
+    beforeProject: true,
+    children: [
+      {
+        id: "dependencies",
+        label: "Dependencies",
+        icon: "library",
+        menuItems: [manage],
+        children: [
+          {
+            id: "packages",
+            label: "Packages",
+            icon: "package",
+            children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("App"));
+    fireEvent.doubleClick(row("App"));
+    await waitFor(() => expect(rows()).toContain("Dependencies"));
+    fireEvent.contextMenu(row("Dependencies"));
+    expect(useContextMenuStore.getState().menu?.items).toEqual([manage]);
+    act(() => hideContextMenu());
+
+    fireEvent.doubleClick(row("Dependencies"));
+    await waitFor(() => expect(rows()).toContain("Packages"));
+    fireEvent.contextMenu(row("Packages"));
+    expect(useContextMenuStore.getState().menu).toBeNull();
+  } finally {
+    act(() => hideContextMenu());
     disposeRoot();
   }
 });

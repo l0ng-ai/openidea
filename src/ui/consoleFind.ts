@@ -46,12 +46,16 @@ function wholeWord(text: string, start: number, end: number): boolean {
   return !WORD_CHAR.test(charAround(text, start - 1)) && !WORD_CHAR.test(charAround(text, end));
 }
 
-/** All matches of `query` in `lines`, in document order. */
+/**
+ * The matches of `query` in `lines`, in document order: the first `limit` of them, or with `backward`
+ * the last `limit` (those nearest the end).
+ */
 export function findInLines(
   lines: readonly { id: number; text: string }[],
   query: string,
   options: FindOptions,
   limit = MAX_MATCHES,
+  backward = false,
 ): FindResult {
   if (!query) return { matches: [], overflow: false, invalid: false };
   const source = options.regex ? query : query.replace(REGEX_SPECIALS, "\\$&");
@@ -61,12 +65,13 @@ export function findInLines(
   } catch {
     return { matches: [], overflow: false, invalid: true };
   }
-  const matches: ConsoleMatch[] = [];
-  for (let line = 0; line < lines.length; line++) {
+  /** Up to `cap` matches in one line, in order. */
+  const inLine = (line: number, cap: number): ConsoleMatch[] => {
     const { id, text } = lines[line]!;
+    const out: ConsoleMatch[] = [];
     re.lastIndex = 0;
     let found: RegExpExecArray | null;
-    while ((found = re.exec(text))) {
+    while (out.length < cap && (found = re.exec(text))) {
       const start = found.index;
       const end = start + found[0].length;
       // Empty matches (e.g. `x*`) would otherwise loop forever. Step a whole code point: with the `u` flag a
@@ -76,11 +81,35 @@ export function findInLines(
         continue;
       }
       if (options.wholeWord && !wholeWord(text, start, end)) continue;
-      if (matches.length >= limit) return { matches, overflow: true, invalid: false };
-      matches.push({ line, lineId: id, start, end });
+      out.push({ line, lineId: id, start, end });
     }
+    return out;
+  };
+  if (!backward) {
+    const matches: ConsoleMatch[] = [];
+    for (let line = 0; line < lines.length; line++) {
+      const found = inLine(line, limit + 1 - matches.length);
+      if (matches.length + found.length > limit) {
+        matches.push(...found.slice(0, limit - matches.length));
+        return { matches, overflow: true, invalid: false };
+      }
+      matches.push(...found);
+    }
+    return { matches, overflow: false, invalid: false };
   }
-  return { matches, overflow: false, invalid: false };
+  // Line by line from the end; a line's own matches still come in order, so keep its last ones.
+  const chunks: ConsoleMatch[][] = [];
+  let count = 0;
+  for (let line = lines.length - 1; line >= 0; line--) {
+    const found = inLine(line, Infinity);
+    if (count + found.length > limit) {
+      chunks.push(found.slice(found.length - (limit - count)));
+      return { matches: chunks.reverse().flat(), overflow: true, invalid: false };
+    }
+    chunks.push(found);
+    count += found.length;
+  }
+  return { matches: chunks.reverse().flat(), overflow: false, invalid: false };
 }
 
 /**
@@ -94,6 +123,7 @@ export function findInCutLines<T extends { id: number; text: string }>(
   query: string,
   options: FindOptions,
   limit = MAX_MATCHES,
+  backward = false,
 ): FindResult {
   const joined: { id: number; text: string }[] = [];
   const firstRow: number[] = [];
@@ -105,7 +135,7 @@ export function findInCutLines<T extends { id: number; text: string }>(
       firstRow.push(i);
     }
   });
-  const res = findInLines(joined, query, options, limit);
+  const res = findInLines(joined, query, options, limit, backward);
   const matches = res.matches.map((m) => {
     let row = firstRow[m.line]!;
     let offset = 0;
@@ -116,10 +146,18 @@ export function findInCutLines<T extends { id: number; text: string }>(
 }
 
 /**
- * `findInCutLines` kept up to date as a console's output streams in. `ConsoleModel` only appends
- * rows, changes its last one and drops rows from the front, so a call searches again only from the
- * line the last row is on; anything else (trimmed or cleared output, a new query) searches all.
- * One match past the cap is kept, so overflow is known without searching the earlier rows again.
+ * `findInCutLines` kept up to date as a console's output streams in, collected around `anchor`.
+ *
+ * A new search (another query, options or anchor) collects from the line at `anchor` (the top of
+ * the viewport) to the end, then, while under the cap, the matches nearest above it; the first
+ * keystroke of a common letter thus finds the output in view instead of the first 2 000 matches at
+ * the top of the buffer.
+ *
+ * Output only grows at the end: rows are appended, the last one changes, rows drop from the front.
+ * The Run console's `ConsoleModel` changes one array in place; the Debug console's store copies it,
+ * keeping every row object but the last. Either way a call searches again only from the line the
+ * previous last row is on, unless the first row is another (trimmed or cleared output). One match
+ * past the cap is kept, so overflow is known without searching the earlier rows again.
  */
 export class AppendedFind<T extends { id: number; text: string }> {
   private last: {
@@ -128,37 +166,71 @@ export class AppendedFind<T extends { id: number; text: string }> {
     length: number;
     query: string;
     options: FindOptions;
+    anchor: number;
     matches: ConsoleMatch[];
+    /** The matches above the anchor stop short of the top: the match past the cap is the first one. */
+    aboveCut: boolean;
   } | null = null;
 
   constructor(private readonly continues: (row: T) => boolean) {}
 
-  find(rows: readonly T[], query: string, options: FindOptions): FindResult {
+  find(rows: readonly T[], query: string, options: FindOptions, anchor = 0): FindResult {
     const last = this.last;
     let matches: ConsoleMatch[] = [];
-    let from = 0;
     let invalid = false;
+    let aboveCut = false;
+    let resumed = false;
     if (
       last &&
-      last.rows === rows &&
       last.first === rows[0] &&
       rows.length >= last.length &&
+      // The rows before the last one are the same ones (a copied array keeps them).
+      (last.length < 2 || rows[last.length - 2] === last.rows[last.length - 2]) &&
       last.query === query &&
-      last.options === options
+      last.options === options &&
+      last.anchor === anchor
     ) {
-      from = Math.max(0, last.length - 1);
+      let from = Math.max(0, last.length - 1);
       while (from > 0 && this.continues(rows[from - 1]!)) from--;
       matches = last.matches.filter((m) => m.line < from);
+      if (matches.length <= MAX_MATCHES) invalid = this.collect(matches, rows, from, query, options);
+      aboveCut = last.aboveCut;
+      // Fewer matches than the cap now (a last line overwritten after `\r`), but some above were never kept.
+      resumed = !(aboveCut && matches.length <= MAX_MATCHES);
     }
-    if (matches.length <= MAX_MATCHES) {
-      const res = findInCutLines(rows.slice(from), this.continues, query, options, MAX_MATCHES + 1 - matches.length);
-      invalid = res.invalid;
-      for (const m of res.matches) matches.push({ ...m, line: m.line + from });
+    if (!resumed) {
+      matches = [];
+      let from = Math.min(Math.max(anchor, 0), rows.length);
+      while (from > 0 && this.continues(rows[from - 1]!)) from--;
+      invalid = this.collect(matches, rows, from, query, options);
+      aboveCut = false;
+      if (!invalid && matches.length <= MAX_MATCHES && from > 0) {
+        const above = findInCutLines(
+          rows.slice(0, from),
+          this.continues,
+          query,
+          options,
+          MAX_MATCHES + 1 - matches.length,
+          true,
+        );
+        matches = [...above.matches, ...matches];
+        aboveCut = above.overflow || matches.length > MAX_MATCHES;
+      }
     }
-    this.last = { rows, first: rows[0], length: rows.length, query, options, matches };
-    return matches.length > MAX_MATCHES
-      ? { matches: matches.slice(0, MAX_MATCHES), overflow: true, invalid: false }
-      : { matches, overflow: false, invalid };
+    this.last = { rows, first: rows[0], length: rows.length, query, options, anchor, matches, aboveCut };
+    if (matches.length <= MAX_MATCHES) return { matches, overflow: false, invalid };
+    return {
+      matches: aboveCut ? matches.slice(1) : matches.slice(0, MAX_MATCHES),
+      overflow: true,
+      invalid: false,
+    };
+  }
+
+  /** Appends the matches from row `from` on, up to one past the cap; returns whether the query is invalid. */
+  private collect(matches: ConsoleMatch[], rows: readonly T[], from: number, query: string, options: FindOptions) {
+    const res = findInCutLines(rows.slice(from), this.continues, query, options, MAX_MATCHES + 1 - matches.length);
+    for (const m of res.matches) matches.push({ ...m, line: m.line + from });
+    return res.invalid;
   }
 }
 

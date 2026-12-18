@@ -12,7 +12,7 @@ import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform
 import { workflowSettings } from "@/platform/workflowSettings";
 import { maybeEditorService, toolWindowService } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { CLI_KIND, cliData } from "./cli";
+import { CLI_KIND, cliData, defaultTabBase } from "./cli";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
 import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
@@ -251,14 +251,14 @@ function tabOfSession(key: string): TerminalTab | undefined {
   return useTerminals.getState().tabs.find((t) => t.session === key);
 }
 
-function defaultTabName(base?: string): Pick<TerminalTab, "name" | "generatedName"> {
-  const configured = workflowSettings().terminal.tabName;
+function defaultTabName(base?: string, desktop = false): Pick<TerminalTab, "name" | "generatedName"> {
+  const name = base ?? defaultTabBase(desktop);
   return {
     name: nextTabName(
       useTerminals.getState().tabs.map((t) => t.name),
-      base ?? configured,
+      name,
     ),
-    generatedName: base === undefined && configured === "Local",
+    generatedName: base === undefined && name === "Local",
   };
 }
 
@@ -268,7 +268,7 @@ export function newTab(cwd: string, name?: string, command?: SessionOptions["com
   const { tabs, layout, activeTab } = useTerminals.getState();
   const tab: TerminalTab = {
     id: `t${seq}`,
-    ...defaultTabName(name),
+    ...defaultTabName(name, command?.desktopPty),
     customName: null,
     shell: command?.shell ? command.program : null,
     session: session.key,
