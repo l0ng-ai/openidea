@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const STATUS_DEFAULT_LIMIT: usize = 100;
 
 pub fn tools() -> Vec<Tool> {
-    vec![get_repositories(), git_status(), git_diff(), set_log_filter()]
+    vec![get_repositories(), git_status(), git_diff(), set_git_log_filter()]
 }
 
 /// `path` with symbolic links resolved (macOS `/var` is `/private/var`), as given when it
@@ -397,10 +397,13 @@ fn git_diff() -> Tool {
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
 }
 
-fn set_log_filter() -> Tool {
+fn set_git_log_filter() -> Tool {
     Tool::new(
-        "set_log_filter",
-        "Sets the Git Log's filters of the project's Log view, one full value per filter, like the filter bar: `branches` replaces the Branch filter (an empty list shows every branch); `paths` replaces the Paths filter — repository roots or file and directory paths (an empty list clears it). A filter that is not passed keeps its value; at least one must be passed. The Log reloads at once and remembers the choice with the project. Needs the project open in a window.",
+        "set_git_log_filter",
+        "Sets the Git Log's Branch and Paths filters of the project's Log view: it changes which commits the Log panel shows (its Branch / Paths chips) and remembers the choice with the project. It does not return history. \
+         Use it whenever the user wants to change, narrow or clear what the Git Log shows — \"filter the git log to these branches\", \"只看这几个分支\", \"筛选分支\", \"把 log 筛成 ...\", \"remove a repository from the paths filter\". \
+         To read, print, analyse or export history, keep using shell git (`git log`, `git branch`) or the read tools: this tool only sets the view filter and answers with the value it applied. Running git while the user asked to change the filter leaves the panel unchanged — that is the mismatch this description guards against. \
+         `branches` replaces the Branch filter and `paths` replaces the Paths filter (repository roots or file and directory paths); each argument is a full value — omitted keeps it, an empty list clears it; pass at least one. Needs the project open in a window.",
         |call| async move {
             call.needs_window()?;
             let branches = list_arg(&call, "branches")?;

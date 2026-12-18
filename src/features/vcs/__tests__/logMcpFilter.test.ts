@@ -35,7 +35,7 @@ afterEach(() => {
   dispose = undefined;
 });
 
-describe("the set_log_filter backend event", () => {
+describe("the set_git_log_filter backend event", () => {
   it("replaces the Branch filter and leaves the other filters alone", () => {
     emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: ["main", "origin/main"] });
     expect(useGitLog.getState().filters.branches).toEqual(["main", "origin/main"]);

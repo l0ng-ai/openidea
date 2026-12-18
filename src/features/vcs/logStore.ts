@@ -723,7 +723,7 @@ export function installGitLog(): () => void {
       void reloadLog({ preserve: true });
     }
   });
-  // The MCP `set_log_filter` tool: one full value per filter, like the filter bar's chips.
+  // The MCP `set_git_log_filter` tool: one full value per filter, like the filter bar's chips.
   const offLogFilter = onIdeEvent("vcsLogFilterChanged", (e) => {
     if (e.root !== useVcs.getState().root) return;
     if (e.branches) setLogBranches(e.branches);
