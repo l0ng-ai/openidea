@@ -270,8 +270,11 @@ function changedPaths(arg: unknown): string[] {
 }
 
 function unstagedRollbackFiles(arg: unknown) {
-  if (!stagingAreaOn()) return [];
-  const paths = argPaths(arg) ?? (commitWindowFocused() ? useCommit.getState().unstagedSelection : []);
+  const explicit = argPaths(arg);
+  // Unstaged Changes rows exist under View Options › Group By Staging State without the
+  // staging area, and their menu action names its paths (#11265).
+  if (!stagingAreaOn() && !(useCommit.getState().groupByStaging && explicit?.length)) return [];
+  const paths = explicit ?? (commitWindowFocused() ? useCommit.getState().unstagedSelection : []);
   return [...new Set(paths)].flatMap((path) => {
     const file = statusOf(path);
     return file && canRestoreUnstaged(file) ? [file] : [];
@@ -899,13 +902,21 @@ export function registerVcsActions(): () => void {
         // nothing rollbackable (unversioned files, stale paths), the checked changes are
         // instead — as IDEA's toolbar Rollback acts on the checked changes there.
         const focused = commitWindowFocused();
-        if (focused && stagingAreaOn() && !explicit?.length) {
-          const { unstagedSelection, selection } = useCommit.getState();
-          // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
-          const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
-          if (others.length) return showRollbackDialog(rollbackCandidates(others));
-          void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
-          return;
+        if (focused && !explicit?.length) {
+          const { unstagedSelection, selection, groupByStaging } = useCommit.getState();
+          if (stagingAreaOn()) {
+            // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
+            const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
+            if (others.length) return showRollbackDialog(rollbackCandidates(others));
+            void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
+            return;
+          }
+          // Grouping by staging state without the staging area still tells an Unstaged Changes
+          // row from a Staged Changes one: roll back only its working side (#11265).
+          if (groupByStaging && unstagedSelection.length) {
+            void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
+            return;
+          }
         }
         const sel = useCommit.getState().selection;
         const fromSel = focused && sel.length ? rollbackCandidates(sel) : null;

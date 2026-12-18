@@ -507,6 +507,8 @@ pub struct LspManager {
     workspace_revision: std::sync::atomic::AtomicU64,
     /// Cached shared Unity project model, keyed by workspace revision and exclusions.
     asmdef_cache: Mutex<unity_asmdef::Cache>,
+    /// Lazy per-project Unity GUID-to-asset index for go-to-definition.
+    unity_guids: Arc<Mutex<unity::GuidIndex>>,
     /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
     asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
@@ -863,6 +865,7 @@ impl LspManager {
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             workspace_revision: Default::default(),
             asmdef_cache: Mutex::new(unity_asmdef::Cache::default()),
+            unity_guids: Arc::new(Mutex::new(unity::GuidIndex::default())),
             asmdef_diagnostics: Mutex::new(HashMap::new()),
             virtual_origins: Mutex::new(HashMap::new()),
             jdt_text_servers: Mutex::new(HashMap::new()),
@@ -2779,11 +2782,15 @@ impl LspManager {
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
+            let excludes = self.excludes_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
             if let Some(found) = unity::guid_navigation(
                 self.project_root.clone(),
+                self.unity_guids.clone(),
+                excludes,
                 &snap.path,
                 snap.text.as_str(),
                 snap.text.byte_offset(pos),
+                CancellationToken::new(),
             )
             .await
             {
@@ -4625,6 +4632,7 @@ impl LspManager {
     pub fn did_rename_files(&self, moves: &[(PathBuf, PathBuf)]) {
         if !moves.is_empty() {
             self.configuration_cache.lock().invalidate_paths();
+            self.unity_guids.lock().files_moved(&self.project_root, moves);
         }
         let moves: Vec<(PathBuf, PathBuf, bool)> =
             moves.iter().map(|(f, t)| (f.clone(), t.clone(), t.is_dir())).collect();
@@ -4675,6 +4683,12 @@ impl LspManager {
         self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
     }
 
+    /// Forgets the Unity GUID index after dropped watcher events or a rescan, so the next lookup
+    /// rebuilds it from the project folders.
+    pub fn watched_files_rescanned(&self) {
+        self.unity_guids.lock().invalidate();
+    }
+
     /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
     pub(crate) fn watched_files_changed_for(
         &self,
@@ -4709,6 +4723,11 @@ impl LspManager {
         if asmdefs_changed {
             self.bump_workspace_revision();
             self.refresh_asmdef_diagnostics();
+        }
+        {
+            let mut guids = self.unity_guids.lock();
+            guids.files_changed(&self.project_root, created, modified, removed, excluded_dirs);
+            guids.files_changed(&self.project_root, ignored_created, ignored_modified, ignored_removed, &[]);
         }
         if !created.is_empty()
             || !removed.is_empty()
@@ -4769,7 +4788,7 @@ impl LspManager {
                 .filter(|(p, change)| *change != Change::Deleted || !ignored_deletions.contains(p));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
-            let mut projects: Vec<PathBuf>;
+            let projects: Vec<PathBuf>;
             let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
@@ -4820,38 +4839,71 @@ impl LspManager {
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
                 // Roslyn built its project model when the server started, so a source file
                 // created outside the editor stays outside it (#9159): its declaration is
-                // unresolved until the analyzer restarts. The projects above the file are
-                // reported as changed, which has Roslyn reload them with the file. The same
-                // open/canonical filter as above keeps a restored or atomic-replace copy of
-                // an open document from reloading the project behind the editor's back.
+                // unresolved until the analyzer restarts. The project owning the file (or the
+                // projects above it when ownership is unclear) is reported as changed, which has
+                // Roslyn reload it with the file. The same open/canonical filter as above keeps a
+                // restored or atomic-replace copy of an open document from reloading the project
+                // behind the editor's back.
                 let languages = s.languages();
                 // Each directory once: a checkout creates many files under the same folders.
-                let dirs: std::collections::BTreeSet<&Path> = created
+                let created_sources: Vec<&PathBuf> = created
                     .iter()
                     .filter(|p| {
                         roots.iter().any(|root| p.starts_with(root))
                             && languages.contains(&self.languages.detect(p, None))
                             && send(p, Change::Created)
                     })
+                    .collect();
+                let dirs: std::collections::BTreeSet<&Path> = created_sources
+                    .iter()
                     .flat_map(|p| {
                         p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
                     })
                     .collect();
-                projects = dirs
+                let dir_projects: HashMap<&Path, Vec<PathBuf>> = dirs
                     .into_iter()
-                    .filter_map(|dir| std::fs::read_dir(dir).ok())
-                    .flatten()
-                    .filter_map(|entry| entry.ok().map(|e| e.path()))
-                    .filter(|path| {
-                        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                            ["csproj", "fsproj", "vbproj"]
-                                .iter()
-                                .any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
-                        }) && path.is_file()
+                    .map(|dir| {
+                        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                            .filter(|path| roslyn::is_project_file(path))
+                            .collect();
+                        found.sort();
+                        found.dedup();
+                        (dir, found)
                     })
                     .collect();
-                projects.sort();
-                projects.dedup();
+                let mut seen: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+                for path in created_sources {
+                    let mut candidates: Vec<PathBuf> = Vec::new();
+                    for dir in path.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
+                    {
+                        if let Some(found) = dir_projects.get(dir) {
+                            candidates.extend(found.iter().cloned());
+                        }
+                    }
+                    candidates.sort();
+                    candidates.dedup();
+                    if candidates.is_empty() {
+                        continue;
+                    }
+                    let unity_root = self.asmdef_project_root(path);
+                    let owner = if ide_unity::is_project(&unity_root) {
+                        let model = self.asmdef_model(path);
+                        unity::owning_project(&unity_root, path, &candidates, &model)
+                            .filter(|owner| candidates.contains(owner))
+                    } else {
+                        None
+                    };
+                    if let Some(owner) = owner {
+                        seen.insert(owner);
+                    } else {
+                        seen.extend(candidates);
+                    }
+                }
+                projects = seen.into_iter().collect();
                 let new: Vec<(&PathBuf, Change)> = projects
                     .iter()
                     .map(|p| (p, Change::Changed))

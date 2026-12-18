@@ -102,6 +102,7 @@ export const hermesAgentId = (profile: string) => (profile === "default" ? "herm
 /** Providers whose logo is another provider's: legacy and ACP-adapter ids of the same agent. */
 const ICON_ALIASES: Record<string, string> = {
   "claude-acp": "claude",
+  codebuddy: "codebuddy-code",
   "codex-acp": "codex",
   "kimi-code": "kimi",
   "opencode-v2": "opencode",

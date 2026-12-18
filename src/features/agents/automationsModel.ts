@@ -785,6 +785,14 @@ export async function confirmDiscardAutomationPrompt(): Promise<boolean> {
   return button === "discard";
 }
 
+/** Whether the Automation dialog or prompt editor has unsaved prompt changes; no prompts or side effects. */
+export function hasUnsavedAutomationPrompt(): boolean {
+  const { dialog, draftPrompt, promptEditor } = useAutomations.getState();
+  return (
+    dialog.open && promptEditor !== "inline" && draftPrompt !== (dialog.editing?.prompt.text ?? dialog.prefillPrompt)
+  );
+}
+
 export function closeAutomationDialog(): void {
   useAutomations.setState((s) => ({
     dialog: { ...s.dialog, open: false },

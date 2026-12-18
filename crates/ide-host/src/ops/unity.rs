@@ -1,7 +1,10 @@
 //! The running Unity Editor. It is reached from the project host, where Unity runs too.
 use crate::Host;
 use ide_command::command;
-use ide_core::event::{UnityEditorState, UnityPipelineState, UnityRecompileResult, UnityTestMode, UnityTestRun};
+use ide_core::event::{
+    UnityEditorState, UnityPipelineState, UnityRecompileResult, UnityScreenshot, UnityScreenshotView, UnityTestMode,
+    UnityTestRun,
+};
 use ide_core::{FileEdit, IdeError, IdeResult, RequestId, WorkspaceEdit};
 use ide_workspace::unity::{
     self,
@@ -60,6 +63,22 @@ pub async fn unity_run_tests(
     result
 }
 
+/// Captures the running Unity Editor's Game or Scene view as a PNG in IDE-managed temporary
+/// storage outside the project. Cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn unity_capture_screenshot(
+    host: &Host,
+    window: &str,
+    view: UnityScreenshotView,
+    request: RequestId,
+) -> IdeResult<UnityScreenshot> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = super::blocking(move || project.unity_pipeline.capture_screenshot_with_cancel(view, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
 /// Adds the OpenIDEA package to the Unity project's manifest, or raises its version. Unity installs
 /// it when it next has the focus. Returns the status before the edit, or `installed` for a no-op.
 #[command(trust = trusted)]
@@ -112,5 +131,6 @@ ide_command::domain!(
     unity_project_model,
     unity_pipeline_state,
     unity_recompile_scripts,
+    unity_capture_screenshot,
     unity_run_tests
 );

@@ -18,6 +18,10 @@ export interface DotnetProject {
   frameworkReferences?: string[];
   /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
   analyzers?: string[];
+  /** Names in the project folder that hold its file items: item files, and folders with items inside. */
+  itemNames?: string[];
+  /** File items from outside the project folder, under the name a solution shows them by (`Link`). */
+  linkedItems?: Array<{ path: string; link: string }>;
   packages: Array<{ id: string; version: string }>;
   test: boolean;
   runner: DotnetRunner;
@@ -265,6 +269,42 @@ export async function runnerMode(dir: string): Promise<DotnetRunner> {
   return "vstest";
 }
 
+/** The item types a solution shows as a project's files, as Rider and Visual Studio do. */
+const FILE_ITEMS = [
+  "Compile",
+  "Content",
+  "None",
+  "EmbeddedResource",
+  "AdditionalFiles",
+  "Page",
+  "Resource",
+  "ApplicationDefinition",
+  "Folder",
+];
+
+/** A project's file items: the names in its folder that hold them, and the ones linked from elsewhere. */
+export function projectItems(
+  project: string,
+  items: Record<string, Array<Record<string, string>>>,
+): Required<Pick<DotnetProject, "itemNames" | "linkedItems">> {
+  const folder = dirname(project);
+  const names = new Map<string, string>();
+  const linked = new Map<string, { path: string; link: string }>();
+  for (const type of FILE_ITEMS)
+    for (const item of items[type] ?? []) {
+      if (!item.Identity || item.Visible?.toLowerCase() === "false") continue;
+      const path = dotnetAbsolutePath(folder, item.Identity).replace(/\/+$/, "");
+      const link = item.Link?.replace(/\\/g, "/");
+      if (link || !path.startsWith(`${folder}/`)) {
+        linked.set(path, { path, link: link || path.slice(path.lastIndexOf("/") + 1) });
+        continue;
+      }
+      const name = path.slice(folder.length + 1).split("/")[0]!;
+      if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    }
+  return { itemNames: [...names.values()], linkedItems: [...linked.values()] };
+}
+
 export async function evaluateProject(
   path: string,
   configuration = "Debug",
@@ -280,7 +320,7 @@ export async function evaluateProject(
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
         "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile,OutputType",
-        "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
+        `-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer,${FILE_ITEMS.join(",")}`,
       ],
       dirname(path),
       signal,
@@ -319,6 +359,7 @@ export async function evaluateProject(
     references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
     analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
+    ...projectItems(path, data.Items ?? {}),
     packages,
     test:
       p.IsTestProject === "true" ||
@@ -336,7 +377,19 @@ export async function evaluateProject(
   };
 }
 
-export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promise<DotnetWorkspace> {
+/** MSBuild evaluations run side by side: one at a time, a solution of 100 projects took half a minute. */
+const EVALUATION_CONCURRENCY = 4;
+
+/**
+ * The solutions and projects under `root`, each project evaluated with MSBuild. `onSolutions` gets
+ * the solutions as soon as their files are read, before any evaluation: their structure (folders,
+ * project files) needs none, so the Solution pane can show it while the projects are evaluated.
+ */
+export async function dotnetWorkspace(
+  root: string,
+  signal?: AbortSignal,
+  onSolutions?: (solutions: DotnetSolution[]) => void,
+): Promise<DotnetWorkspace> {
   const paths = new Set<string>();
   const solutions: DotnetSolution[] = [];
   const queue = [root];
@@ -363,20 +416,61 @@ export async function dotnetWorkspace(root: string, signal?: AbortSignal): Promi
       }
     }
   }
-  const projects: DotnetProject[] = [];
-  const errors: string[] = [];
-  for (const path of paths) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- `paths` grows with discovered references; cancellation and error order stay intact
-      const project = await evaluateProject(path, "Debug", "", signal);
-      projects.push(project);
-      project.references.forEach((reference) => paths.add(reference));
-    } catch (e) {
-      signal?.throwIfAborted();
-      errors.push(`${path}: ${String(e)}`);
-    }
-  }
-  return { projects, solutions, errors };
+  if (solutions.length) onSolutions?.(solutions);
+  // Results keep the discovery order of `paths`, which grows with the references found.
+  const results = new Map<string, DotnetProject | string>();
+  const toEvaluate = [...paths];
+  let next = 0;
+  // A pool: each finished evaluation may queue references, and frees its slot for them; done when
+  // the queue is drained and nothing runs. An abort rejects and starts nothing more.
+  await new Promise<void>((resolve, reject) => {
+    let running = 0;
+    let stopped = false;
+    const pump = () => {
+      if (stopped) return;
+      if (signal?.aborted) {
+        stopped = true;
+        signal.removeEventListener("abort", pump);
+        reject(signal.reason);
+        return;
+      }
+      while (running < EVALUATION_CONCURRENCY && next < toEvaluate.length) {
+        const path = toEvaluate[next++]!;
+        running++;
+        void evaluateProject(path, "Debug", "", signal)
+          .then(
+            (project) => {
+              results.set(path, project);
+              for (const reference of project.references)
+                if (!paths.has(reference)) {
+                  paths.add(reference);
+                  toEvaluate.push(reference);
+                }
+            },
+            (e: unknown) => {
+              results.set(path, `${path}: ${String(e)}`);
+            },
+          )
+          .finally(() => {
+            running--;
+            pump();
+          });
+      }
+      if (!running) {
+        stopped = true;
+        signal?.removeEventListener("abort", pump);
+        resolve();
+      }
+    };
+    signal?.addEventListener("abort", pump);
+    pump();
+  });
+  const ordered = [...paths].map((path) => results.get(path)!);
+  return {
+    projects: ordered.filter((r): r is DotnetProject => typeof r !== "string"),
+    solutions,
+    errors: ordered.filter((r): r is string => typeof r === "string"),
+  };
 }
 
 export function dotnetTestArgs(

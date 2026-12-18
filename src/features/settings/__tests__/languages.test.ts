@@ -152,10 +152,15 @@ describe("languages settings", () => {
       languageLevel: "",
       includePaths: [],
       stubs: [],
+      composerJson: "",
       phpstanConfig: "",
       pintConfig: "",
       formatter: "auto",
     });
+    expect(validateLanguages({ php: { composerJson: " www/local/composer.json " } }).php.composerJson).toBe(
+      "www/local/composer.json",
+    );
+    expect(validateLanguages({ php: { composerJson: 3 } }).php.composerJson).toBe("");
     expect(validateLanguages({ php: { phpstanConfig: " build/phpstan.neon " } }).php.phpstanConfig).toBe(
       "build/phpstan.neon",
     );

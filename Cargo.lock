@@ -5006,6 +5006,7 @@ dependencies = [
  "ide-jsonrpc",
  "ide-jvm-inspect",
  "ide-language",
+ "ide-notebook",
  "ide-sdk",
  "ide-text",
  "ide-unity",
@@ -5473,6 +5474,7 @@ dependencies = [
 name = "ide-workspace"
 version = "0.1.61"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "dunce",
  "encoding_rs",

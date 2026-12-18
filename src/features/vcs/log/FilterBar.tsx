@@ -100,13 +100,12 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const scope = useContext(LogIdContext);
   const shown = useGitLog((s) => s.shownLog);
   const active = !scope || scope === shown;
-  const logGeneration = useGitLog((s) => s.generation);
   const filters = useGitLog((s) => s.filters);
   const comparingBranches = useGitLog((s) => s.cherryHighlight?.unmatched === null);
   const commits = useGitLog((s) => s.commits);
   const selectedBranches = useVcs((s) => s.branches);
   const [branches, setBranches] = useState(selectedBranches);
-  const version = useVcs((s) => s.version);
+  const refsVersion = useVcs((s) => s.refsVersion);
   const root = useVcs((s) => s.root);
   // A Subversion log is searched by message or revision number (`123`, `r123`).
   const svn = useVcsKind() === "subversion";
@@ -122,7 +121,10 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const bookmarks = useGitLog((s) => s.bookmarks);
   const showBranches = useLogOptions((s) => s.showBranches);
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
+  const [text, setText] = useState(filters.text);
+  const [branchAnchor, setBranchAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
+    if (!branchAnchor) return;
     let live = true;
     const roots = filters.repositories?.length ? filters.repositories : repositories;
     void branchesByRepo(roots)
@@ -140,9 +142,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     return () => {
       live = false;
     };
-  }, [repositories, filters.repositories, version, logGeneration]);
-  const [text, setText] = useState(filters.text);
-  const [branchAnchor, setBranchAnchor] = useState<HTMLElement | null>(null);
+  }, [branchAnchor, repositories, filters.repositories, refsVersion]);
   const [pathEditor, setPathEditor] = useState<{ roots: string[]; initial: string[] } | null>(null);
   const [pathsTrigger, setPathsTrigger] = useState<HTMLButtonElement | null>(null);
   const [overflowTrigger, setOverflowTrigger] = useState<HTMLButtonElement | null>(null);

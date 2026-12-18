@@ -6,10 +6,12 @@
 //! reloads; clients reconnect by reading the descriptor again.
 
 use super::console::{self, CONSOLE_DIAGNOSTICS_SOURCE, ConsolePoll, ConsoleTracker};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use ide_core::error::ErrorKind;
 use ide_core::event::{
-    UnityPipelineState, UnityPlayMode, UnityRecompileResult, UnityTestCase, UnityTestLocation, UnityTestMode,
-    UnityTestOutcome, UnityTestRun, UnityTestRunStatus, UnityTestSummary,
+    UnityPipelineState, UnityPlayMode, UnityRecompileResult, UnityScreenshot, UnityScreenshotView, UnityTestCase,
+    UnityTestLocation, UnityTestMode, UnityTestOutcome, UnityTestRun, UnityTestRunStatus, UnityTestSummary,
 };
 use ide_core::{CancellationToken, Diagnostic, IdeError, IdeEvent, IdeResult, Pos, Range, Severity, SharedSink};
 use parking_lot::{Condvar, Mutex};
@@ -29,13 +31,20 @@ pub const DESCRIPTOR: &str = "Library/Pipeline/.unity-pipeline-port";
 pub const DIAGNOSTICS_SOURCE: &str = "unity";
 /// The producer name of failed Unity test diagnostics in Problems.
 pub const TEST_DIAGNOSTICS_SOURCE: &str = "unity-tests";
+/// Folder under the IDE-managed temporary directory where captured screenshots are kept.
+pub const SCREENSHOT_DIR: &str = "unity-screenshots";
 
 const CONNECT: Duration = Duration::from_millis(500);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
-const READ_LIMIT: usize = 4 * 1024 * 1024;
 const IO_SLICE: Duration = Duration::from_millis(150);
 const MAX_BACKOFF: Duration = Duration::from_secs(4);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_LIMIT: usize = 16 * 1024 * 1024;
+const MAX_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
+/// Enough for the base64-encoded largest screenshot plus the JSON result envelope.
+const CAPTURE_READ_LIMIT: usize = MAX_SCREENSHOT_BYTES.div_ceil(3) * 4 + 1024 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 const POLL: Duration = Duration::from_secs(1);
 /// Poll faster after a command and while the Editor reloads.
@@ -68,6 +77,14 @@ pub struct RecompileStatus {
     pub compilation_failed: bool,
 }
 
+/// Raw PNG bytes captured from the Unity Editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedImage {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecResponse {
     pub success: bool,
@@ -91,6 +108,8 @@ impl ExecResponse {
 pub enum PipelineError {
     Unavailable(String),
     Transport(String),
+    Timeout(String),
+    Cancelled,
     Unauthorized,
     Http { status: u16, body: String },
     Protocol(String),
@@ -102,6 +121,8 @@ impl std::fmt::Display for PipelineError {
         match self {
             Self::Unavailable(message) => write!(f, "{message}"),
             Self::Transport(message) => write!(f, "The Unity Editor disconnected: {message}"),
+            Self::Timeout(message) => write!(f, "{message}"),
+            Self::Cancelled => write!(f, "Cancelled"),
             Self::Unauthorized => write!(f, "The Unity Pipeline service rejected its authentication token"),
             Self::Http { status, body } => write!(f, "Unity Pipeline returned HTTP {status}: {body}"),
             Self::Protocol(message) => write!(f, "Invalid response from Unity Pipeline: {message}"),
@@ -116,6 +137,8 @@ impl PipelineError {
     pub fn into_ide(self) -> IdeError {
         match self {
             Self::Protocol(message) => IdeError::new(ErrorKind::Protocol, message),
+            Self::Timeout(message) => IdeError::new(ErrorKind::TimedOut, message),
+            Self::Cancelled => IdeError::cancelled(),
             other => IdeError::unavailable(other.to_string()),
         }
     }
@@ -209,7 +232,7 @@ impl PipelineClient {
     }
 
     pub fn status(&self) -> Result<EditorStatus, PipelineError> {
-        let response = self.request("GET", "/api/editor_status", None, STATUS_TIMEOUT)?;
+        let response = self.request("GET", "/api/editor_status", None, STATUS_TIMEOUT, READ_LIMIT)?;
         let body = expected_json(response, "editor status")?;
         let status: StatusResponse =
             serde_json::from_value(body).map_err(|error| PipelineError::Protocol(error.to_string()))?;
@@ -228,10 +251,32 @@ impl PipelineClient {
     }
 
     pub fn exec(&self, command: &str, parameters: Value) -> Result<ExecResponse, PipelineError> {
+        self.exec_with_timeout(command, parameters, EXEC_TIMEOUT)
+    }
+
+    fn exec_with_timeout(
+        &self,
+        command: &str,
+        parameters: Value,
+        timeout: Duration,
+    ) -> Result<ExecResponse, PipelineError> {
+        self.exec_with_limit(command, parameters, timeout, READ_LIMIT)
+    }
+
+    fn exec_with_limit(
+        &self,
+        command: &str,
+        parameters: Value,
+        timeout: Duration,
+        read_limit: usize,
+    ) -> Result<ExecResponse, PipelineError> {
         let body = json!({ "command": command, "parameters": parameters }).to_string();
-        let response = self.request("POST", "/api/exec", Some(body.as_bytes()), EXEC_TIMEOUT)?;
+        let response = self.request("POST", "/api/exec", Some(body.as_bytes()), timeout, read_limit)?;
         if response.status == 401 {
             return Err(PipelineError::Unauthorized);
+        }
+        if response.status == 504 {
+            return Err(PipelineError::Timeout("The Unity Editor did not respond in time".to_owned()));
         }
         let json: Value = serde_json::from_slice(&response.body).map_err(|error| {
             if (200..300).contains(&response.status) {
@@ -322,6 +367,32 @@ impl PipelineClient {
         Ok(console::parse_console_poll(&self.root, &value))
     }
 
+    /// Captures the selected Editor view as a PNG.
+    pub fn capture(&self, view: UnityScreenshotView) -> Result<CapturedImage, PipelineError> {
+        self.capture_with_timeout(view, CAPTURE_TIMEOUT)
+    }
+
+    fn capture_with_timeout(
+        &self,
+        view: UnityScreenshotView,
+        timeout: Duration,
+    ) -> Result<CapturedImage, PipelineError> {
+        let command = match view {
+            UnityScreenshotView::Game => "capture game_view",
+            UnityScreenshotView::Scene => "capture scene_view",
+        };
+        let response =
+            self.exec_with_limit(command, json!({}), timeout, CAPTURE_READ_LIMIT).map_err(|error| match error {
+                PipelineError::Timeout(_) => PipelineError::Timeout(format!(
+                    "Unity did not finish capturing the {} view in time",
+                    view_label(view)
+                )),
+                other => other,
+            })?;
+        let value = checked_result(response)?;
+        parse_capture_response(view, &value)
+    }
+
     fn exec_first(&self, commands: &[&str], parameters: Value) -> Result<ExecResponse, PipelineError> {
         let mut last = None;
         for command in commands {
@@ -340,18 +411,27 @@ impl PipelineClient {
         path: &str,
         body: Option<&[u8]>,
         timeout: Duration,
+        read_limit: usize,
     ) -> Result<HttpResponse, PipelineError> {
         if self.cancel.is_cancelled() {
-            return Err(PipelineError::Unavailable("Cancelled".into()));
+            return Err(PipelineError::Cancelled);
         }
         let deadline = Instant::now() + timeout;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
-        let mut stream = TcpStream::connect_timeout(&address, CONNECT)
-            .map_err(|error| PipelineError::Unavailable(error.to_string()))?;
+        let mut stream = TcpStream::connect_timeout(&address, CONNECT).map_err(|error| {
+            if self.cancel.is_cancelled() {
+                PipelineError::Cancelled
+            } else {
+                PipelineError::Unavailable(error.to_string())
+            }
+        })?;
         stream
             .set_read_timeout(Some(IO_SLICE))
             .and_then(|()| stream.set_write_timeout(Some(CONNECT)))
-            .map_err(|error| PipelineError::Transport(error.to_string()))?;
+            .map_err(|error| request_error(error, &self.cancel))?;
+        if self.cancel.is_cancelled() {
+            return Err(PipelineError::Cancelled);
+        }
         let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n",
             self.port, self.token
@@ -361,14 +441,93 @@ impl PipelineClient {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
-        stream.write_all(request.as_bytes()).map_err(|error| PipelineError::Transport(error.to_string()))?;
+        let mut payload = request.into_bytes();
         if let Some(body) = body {
-            stream.write_all(body).map_err(|error| PipelineError::Transport(error.to_string()))?;
+            payload.extend_from_slice(body);
         }
-        stream.flush().map_err(|error| PipelineError::Transport(error.to_string()))?;
-        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel })
-            .map_err(|error| PipelineError::Transport(error.to_string()))
+        stream.write_all(&payload).map_err(|error| request_error(error, &self.cancel))?;
+        stream.flush().map_err(|error| request_error(error, &self.cancel))?;
+        read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }, read_limit)
+            .map_err(|error| request_error(error, &self.cancel))
     }
+}
+
+fn request_error(error: io::Error, cancel: &CancellationToken) -> PipelineError {
+    if cancel.is_cancelled() {
+        PipelineError::Cancelled
+    } else if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+        PipelineError::Timeout("The Unity Editor did not respond in time".to_owned())
+    } else if error.kind() == io::ErrorKind::InvalidData && error.to_string() == "response body is too large" {
+        PipelineError::Protocol(error.to_string())
+    } else {
+        PipelineError::Transport(error.to_string())
+    }
+}
+
+fn view_label(view: UnityScreenshotView) -> &'static str {
+    match view {
+        UnityScreenshotView::Game => "Game",
+        UnityScreenshotView::Scene => "Scene",
+    }
+}
+
+fn view_slug(view: UnityScreenshotView) -> &'static str {
+    match view {
+        UnityScreenshotView::Game => "game",
+        UnityScreenshotView::Scene => "scene",
+    }
+}
+
+fn parse_capture_response(view: UnityScreenshotView, value: &Value) -> Result<CapturedImage, PipelineError> {
+    parse_capture_response_with_limit(view, value, MAX_SCREENSHOT_BYTES)
+}
+
+fn parse_capture_response_with_limit(
+    view: UnityScreenshotView,
+    value: &Value,
+    max_bytes: usize,
+) -> Result<CapturedImage, PipelineError> {
+    let label = view_label(view);
+    if let Some(encoding) = field_str(value, &["encoding"]).map(str::trim).filter(|encoding| !encoding.is_empty())
+        && !encoding.eq_ignore_ascii_case("png")
+    {
+        return Err(PipelineError::Protocol(format!("unsupported {label} view screenshot encoding {encoding:?}")));
+    }
+    let base64 = field_str(value, &["base64"])
+        .map(str::trim)
+        .filter(|data| !data.is_empty())
+        .ok_or_else(|| PipelineError::Protocol(format!("the {label} view capture response contained no image")))?;
+    let max_encoded = max_bytes.div_ceil(3) * 4;
+    if base64.len() > max_encoded {
+        return Err(PipelineError::Protocol(format!("the {label} view screenshot is too large")));
+    }
+    let bytes = STANDARD
+        .decode(base64)
+        .map_err(|error| PipelineError::Protocol(format!("invalid {label} view screenshot image data: {error}")))?;
+    if bytes.is_empty() || !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(PipelineError::Protocol(format!("the {label} view screenshot is not a valid PNG image")));
+    }
+    if bytes.len() > max_bytes {
+        return Err(PipelineError::Protocol(format!("the {label} view screenshot is too large")));
+    }
+    Ok(CapturedImage {
+        bytes,
+        width: field_u32(value, &["width"]).unwrap_or(0),
+        height: field_u32(value, &["height"]).unwrap_or(0),
+    })
+}
+
+fn save_screenshot(view: UnityScreenshotView, bytes: &[u8]) -> io::Result<PathBuf> {
+    let dir = ide_core::private_temp::dir(SCREENSHOT_DIR)?;
+    let path = dir.join(format!("unity-{}-{}.png", view_slug(view), uuid::Uuid::new_v4().simple()));
+    ide_core::private_temp::write_private(&path, bytes)?;
+    Ok(path)
+}
+
+fn screenshot_save_error(error: io::Error) -> IdeError {
+    let mut error = IdeError::from(error);
+    error.message = format!("Cannot save the Unity screenshot: {}", error.message);
+    error
 }
 
 #[derive(Deserialize)]
@@ -506,8 +665,12 @@ fn invalid_response() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid or oversized Unity Pipeline response")
 }
 
-fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
-    let mut stream = BufReader::new(stream.take((READ_LIMIT + 128 * 1024) as u64));
+fn response_too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "response body is too large")
+}
+
+fn read_http_response(stream: impl Read, limit: usize) -> io::Result<HttpResponse> {
+    let mut stream = BufReader::new(stream.take(limit.saturating_add(128 * 1024) as u64));
     let mut buffer = Vec::new();
     while !buffer.ends_with(b"\r\n\r\n") {
         if stream.by_ref().take(64 * 1024).read_until(b'\n', &mut buffer)? == 0 || buffer.len() > 64 * 1024 {
@@ -547,8 +710,8 @@ fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
             if size == 0 {
                 break;
             }
-            if size > READ_LIMIT - body.len() {
-                return Err(invalid_response());
+            if size > limit.saturating_sub(body.len()) {
+                return Err(response_too_large());
             }
             let start = body.len();
             body.resize(start + size, 0);
@@ -560,15 +723,15 @@ fn read_http_response(stream: impl Read) -> io::Result<HttpResponse> {
             }
         }
     } else if let Some(length) = content_length {
-        if length > READ_LIMIT {
-            return Err(invalid_response());
+        if length > limit {
+            return Err(response_too_large());
         }
         body.resize(length, 0);
         stream.read_exact(&mut body)?;
     } else {
-        stream.take(READ_LIMIT as u64 + 1).read_to_end(&mut body)?;
-        if body.len() > READ_LIMIT {
-            return Err(invalid_response());
+        stream.by_ref().take(limit as u64 + 1).read_to_end(&mut body)?;
+        if body.len() > limit {
+            return Err(response_too_large());
         }
     }
     Ok(HttpResponse { status, body })
@@ -678,7 +841,7 @@ impl UnityPipeline {
                 }
             }
             // A successful compile reloads the domain before the trigger request can answer.
-            Err(PipelineError::Transport(_)) => {}
+            Err(PipelineError::Transport(_) | PipelineError::Timeout(_)) => {}
             Err(error) => return Err(error.into_ide()),
         }
         self.publish_compiler_errors(&[]);
@@ -691,6 +854,40 @@ impl UnityPipeline {
             return Err(IdeError::cancelled());
         }
         Ok(())
+    }
+
+    /// Captures the selected Unity Editor view into IDE-managed temporary storage, outside the
+    /// project, so the image viewer can open it without writing into the workspace.
+    pub fn capture_screenshot(&self, view: UnityScreenshotView) -> IdeResult<UnityScreenshot> {
+        self.capture_screenshot_with_cancel(view, &CancellationToken::new())
+    }
+
+    /// Like [`capture_screenshot`], stopping the pipeline request when `cancel` is cancelled.
+    pub fn capture_screenshot_with_cancel(
+        &self,
+        view: UnityScreenshotView,
+        cancel: &CancellationToken,
+    ) -> IdeResult<UnityScreenshot> {
+        if !self.allowed() || !super::is_project(&self.root) {
+            return Err(IdeError::unavailable("Open this project in the Unity Editor"));
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let mut client = PipelineClient::for_project(&self.root)
+            .ok_or_else(|| IdeError::unavailable("No Unity Editor Pipeline service has this project open"))?;
+        client.cancel = cancel.clone();
+        let image = client.capture(view).map_err(|error| match error {
+            PipelineError::Unavailable(_) => {
+                IdeError::unavailable("The Unity Editor is not running or its Pipeline service is not reachable")
+            }
+            other => other.into_ide(),
+        })?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let path = save_screenshot(view, &image.bytes).map_err(screenshot_save_error)?;
+        Ok(UnityScreenshot { view, path: path.into(), width: image.width, height: image.height })
     }
 
     fn poll_recompile(&self, cancel: &CancellationToken) -> IdeResult<UnityRecompileResult> {

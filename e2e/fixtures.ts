@@ -66,6 +66,15 @@ declare global {
   }
 }
 
+/** Switches the Project tool window to a named view (e.g. "Solution") through its title menu. */
+export async function selectProjectView(page: Page, name: string) {
+  const project = page.locator('[data-toolwindow="project"]');
+  const header = project.locator("header");
+  await header.getByRole("button", { name: "Project", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
+}
+
 /**
  * Switches the page into desktop mode over a stubbed native layer: commands with a handler answer,
  * every other command fails as unavailable, the way a backend without that feature does. Documents

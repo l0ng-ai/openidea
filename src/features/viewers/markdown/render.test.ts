@@ -220,6 +220,13 @@ describe("markdown preview rendering", () => {
     expect(root.querySelector("a")?.getAttribute("href")).toBeNull();
   });
 
+  it("keeps Markdown after a resized image in the same paragraph", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown('<img src="one.png" alt="First" width="240">\n![Next](two.png)\n');
+    expect([...root.querySelectorAll("img")].map((img) => img.dataset.src)).toEqual(["one.png", "two.png"]);
+    expect(root.querySelector("img")?.getAttribute("width")).toBe("240");
+  });
+
   it.each([
     "<style>body{outline:7px solid red}</style>",
     '<form action="https://example.com/x"><button>go</button></form>',

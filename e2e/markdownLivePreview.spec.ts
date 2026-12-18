@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, openFromTree, test } from "./fixtures";
 
 const LIVE_SAMPLE = [
@@ -41,7 +42,7 @@ const LIVE_SAMPLE = [
 const EVIDENCE = process.env.EVIDENCE;
 const LINE_END_KEY = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
 
-test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
+async function openSample(page: Page, sample: string) {
   await openFromTree(page, "README.md");
 
   await page.evaluate(async (doc) => {
@@ -58,7 +59,11 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
         selection: { anchor: 0 },
       });
     }
-  }, LIVE_SAMPLE);
+  }, sample);
+}
+
+test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
+  await openSample(page, LIVE_SAMPLE);
 
   if (EVIDENCE) {
     await page.getByRole("button", { name: "Editor Only", exact: true }).click();
@@ -193,8 +198,49 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   expect(rawSource).toContain("| :--- | ---: | ---: |");
 });
 
+test("resizes an image by its corner and retains the width across Markdown modes", async ({
+  workbench: page,
+  browserName,
+}) => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="steelblue"/></svg>';
+  await openSample(page, `![Diagram](data:image/svg+xml;base64,${btoa(svg)})\n`);
+  const live = page.getByRole("button", { name: "Live Preview", exact: true });
+  await live.click();
+  const image = page.getByRole("img", { name: "Diagram" });
+  await expect(image).toHaveCSS("width", "400px");
+  await image.hover();
+  const handle = page.getByRole("slider", { name: "Image width (px)" });
+  await expect(handle).toHaveCSS("opacity", "1");
+  const box = (await handle.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 100, y - 50, { steps: 5 });
+  await expect(image).toHaveCSS("width", "300px");
+  await page.mouse.up();
+  await page.keyboard.press("Meta+z");
+  await expect(image).toHaveCSS("width", "400px");
+  await page.keyboard.press("Meta+Shift+z");
+  await expect(image).toHaveCSS("width", "300px");
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(handle).toHaveCount(0);
+  await expect(image).toHaveCSS("width", "300px");
+  await expect(image).toHaveCSS("height", "150px");
+  await live.click();
+  await expect(image).toHaveCSS("width", "300px");
+  const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.getByRole("textbox", { name: "Rich Markdown editor" }).press(tab);
+  await expect(handle).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveCSS("width", "299px");
+  await handle.dblclick();
+  await expect(image).toHaveCSS("width", "400px");
+});
+
 test("matches Preview Only typography and block styling in Live Preview", async ({ workbench: page }) => {
-  await openFromTree(page, "README.md");
   const sample = [
     "# `storage_bench` Workload & `Create Session`",
     "",
@@ -213,21 +259,7 @@ test("matches Preview Only typography and block styling in Live Preview", async 
     "",
   ].join("\n");
 
-  await page.evaluate(async (doc) => {
-    const backendModule = "/src/editor/core/backend.ts";
-    const apiModule = "/src/editor/api.ts";
-    const { docBackend } = await import(/* @vite-ignore */ backendModule);
-    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
-    const path = "/dev/acme-api/README.md";
-    docBackend().files.set(path, doc);
-    const ed = editorsFor(path)[0];
-    if (ed) {
-      ed.view.dispatch({
-        changes: { from: 0, to: ed.view.state.doc.length, insert: doc },
-        selection: { anchor: 0 },
-      });
-    }
-  }, sample);
+  await openSample(page, sample);
 
   const measure = async (rootSelector: string) =>
     page.locator(rootSelector).evaluate((root) => {

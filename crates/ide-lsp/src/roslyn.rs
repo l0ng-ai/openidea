@@ -95,6 +95,10 @@ fn is_project(path: &Path) -> bool {
     })
 }
 
+pub(crate) fn is_project_file(path: &Path) -> bool {
+    is_project(path) && path.is_file()
+}
+
 fn canonical_project(path: &Path) -> Option<PathBuf> {
     if !is_project(path) {
         return None;
