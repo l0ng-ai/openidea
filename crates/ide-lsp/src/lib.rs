@@ -565,6 +565,20 @@ fn goto_is_empty(r: &Option<lsp::GotoDefinitionResponse>) -> bool {
     }
 }
 
+/// Whether every target of `r` lies in `uri`, the document asked about. While its semantic
+/// server loads, vtsls answers from a single-file syntax server: a name imported from another
+/// module (`import { getValue } from './lib'`) leads to its own import. Such an answer counts as
+/// incomplete, so it is asked again once loading ends; afterwards a same-file answer is final.
+fn goto_only_in(r: &Option<lsp::GotoDefinitionResponse>, uri: &lsp::Uri) -> bool {
+    let own = |target: &lsp::Uri| target == uri || uri::uri_to_path(target.as_str()) == uri::uri_to_path(uri.as_str());
+    match r {
+        None => false,
+        Some(lsp::GotoDefinitionResponse::Scalar(l)) => own(&l.uri),
+        Some(lsp::GotoDefinitionResponse::Array(v)) => !v.is_empty() && v.iter().all(|l| own(&l.uri)),
+        Some(lsp::GotoDefinitionResponse::Link(v)) => !v.is_empty() && v.iter().all(|l| own(&l.target_uri)),
+    }
+}
+
 /// Whether the caret is on the method name of a Java method reference (`Type::method`).
 /// A method reference can name a functional interface's method through JDT's selection-based
 /// definition when the referenced method is inherited, so ask the AST binding command instead.
@@ -3293,7 +3307,10 @@ impl LspManager {
                     first = locs;
                 }
             }
-            let r = loading::while_loading(&t.server, cancel, loading::LOADING_WAIT, goto_is_empty, || {
+            let incomplete = |r: &Option<lsp::GotoDefinitionResponse>| {
+                goto_is_empty(r) || (t.server.config.tsserver_project && goto_only_in(r, &snap.uri))
+            };
+            let r = loading::while_loading(&t.server, cancel, loading::LOADING_WAIT, incomplete, || {
                 self.call::<_, Option<lsp::GotoDefinitionResponse>>(
                     t,
                     method,

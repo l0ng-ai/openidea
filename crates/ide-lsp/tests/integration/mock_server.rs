@@ -2743,6 +2743,49 @@ async fn navigation_waits_for_a_server_that_is_still_loading() {
     }
 }
 
+/// vtsls answers from a single-file syntax server until its semantic server has loaded the
+/// project: Go to Definition on an imported name leads to the import itself. While vtsls
+/// reports `Initializing '…'`, such an answer is asked again once loading ends; afterwards a
+/// same-file answer (a local declaration) is final at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn vtsls_definition_into_its_own_import_waits_for_the_project_to_load() {
+    let h = harness_configured("typescript", "ts", &[("vtsls", incremental_caps())], |cfg| cfg.tsserver_project = true);
+    std::fs::write(h.root.join("tsconfig.json"), "{}").unwrap();
+    let leaf = h.root.join("lib/leaf.ts");
+    std::fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+    std::fs::write(&leaf, "export const getValue = () => 1;\n").unwrap();
+    let (doc, path) = h.open("consumer.ts", "import { getValue } from './lib';\ngetValue();\n");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let s = h.launcher.state("vtsls");
+    let peer = s.peer();
+    let begin = json!({ "kind": "begin", "title": "Initializing 'tsconfig.json'" });
+    peer.notify("$/progress", json!({ "token": "init", "value": begin })).unwrap();
+    h.wait_status("vtsls", ServerStatus::Busy).await;
+    let import = json!({"start":{"line":0,"character":9},"end":{"line":0,"character":17}});
+    s.respond("textDocument/definition", json!({ "uri": uri_of(&path), "range": import }));
+    let mgr = h.mgr.clone();
+    let goto = tokio::spawn(async move { mgr.goto(doc, Pos::new(1, 1), GotoKind::Definition).await });
+    eventually(|| !s.requested("textDocument/definition").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!goto.is_finished(), "the import is not the declaration while the project loads");
+
+    let declaration = json!({"start":{"line":0,"character":13},"end":{"line":0,"character":21}});
+    s.respond("textDocument/definition", json!({ "uri": uri_of(&leaf), "range": declaration }));
+    peer.notify("$/progress", json!({ "token": "init", "value": { "kind": "end" } })).unwrap();
+    let defs = tokio::time::timeout(Duration::from_secs(10), goto).await.unwrap().unwrap().unwrap();
+    assert_eq!(defs, vec![ide_core::Location::file(leaf.clone(), rng(0, 13, 0, 21))]);
+
+    // Loaded: a declaration in the same file is the answer at once.
+    let asked = s.requested("textDocument/definition").len();
+    s.respond("textDocument/definition", json!({ "uri": uri_of(&path), "range": import }));
+    let defs = tokio::time::timeout(Duration::from_secs(2), h.mgr.goto(doc, Pos::new(0, 10), GotoKind::Definition))
+        .await
+        .expect("no wait once the project is loaded")
+        .unwrap();
+    assert_eq!(defs, vec![ide_core::Location::file(path.clone(), rng(0, 9, 0, 17))]);
+    assert_eq!(s.requested("textDocument/definition").len(), asked + 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn progress_titled_with_an_executable_path_shows_the_program_name() {
     let h = harness(&[("mock", incremental_caps())]);
