@@ -1,6 +1,5 @@
 import { toBase64 } from "@/platform/base64";
 import { call, commands } from "@/platform/ipc";
-import { validateLanguages } from "@/platform/languageSettings";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -13,27 +12,14 @@ export const SETTINGS_XML_TEMPLATE = `<?xml version="1.0" encoding="UTF-8"?>
 </settings>
 `;
 
-/**
- * The user `settings.xml` Maven runs read, as the backend's `user_settings_file` resolves it: Settings ›
- * Maven › User settings file (`~/` is `home`, a relative path is relative to `root`), else
- * `~/.m2/settings.xml`.
- */
-export function mavenUserSettingsFile(configured: string, root: string, home: string): string {
-  const path = configured.trim();
-  if (!path) return `${home}/.m2/settings.xml`;
-  if (path.startsWith("~/")) return `${home}${path.slice(1)}`;
-  return /^(?:[\\/]|[A-Za-z]:[\\/])/.test(path) ? path : `${root}/${path}`;
-}
-
 /** IDEA's Open settings.xml: opens the user settings file, first creating it from the template when missing. */
 export async function openMavenSettingsXml(): Promise<void> {
-  const { project, settings } = useProject.getState();
-  if (!project) return;
-  const { homeDir } = await import("@tauri-apps/api/path");
-  const home = ipcPath(await homeDir()).replace(/\/+$/, "");
-  const file = ipcPath(
-    mavenUserSettingsFile(validateLanguages(settings?.languages).java.maven.userSettings, project.root, home),
-  );
+  if (!useProject.getState().project) return;
+  // The backend resolves it as Maven runs do: Settings › Maven › User settings file, else `-s` in
+  // `.mvn/maven.config`, else `~/.m2/settings.xml`.
+  const resolved = await call(commands.mavenUserSettingsFile()).catch(() => null);
+  if (!resolved) return;
+  const file = ipcPath(resolved);
   const kind = await call(commands.fsEntryKind(file)).catch(() => null);
   if (!kind) {
     try {

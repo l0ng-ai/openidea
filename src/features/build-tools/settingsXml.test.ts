@@ -13,15 +13,15 @@ import {
   type EditorService,
 } from "@/workbench/contributions";
 import { activate } from "./index";
-import { SETTINGS_XML_TEMPLATE, mavenUserSettingsFile } from "./settingsXml";
+import { SETTINGS_XML_TEMPLATE } from "./settingsXml";
 import { useBuild } from "./store";
 
 const fs = vi.hoisted(() => ({
   files: new Map<string, string>(),
-  home: "/home/me/",
+  /** What the backend resolves the user settings file to. */
+  resolved: "/home/me/.m2/settings.xml",
   failCreate: false,
 }));
-vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => fs.home }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
@@ -29,6 +29,7 @@ vi.mock("@/platform/ipc", async (original) => {
     call: (value: unknown) => value,
     commands: {
       ...real.commands,
+      mavenUserSettingsFile: async () => fs.resolved,
       fsEntryKind: async (path: string) => {
         if (fs.files.has(path)) return "file";
         throw new Error(`not found: ${path}`);
@@ -76,41 +77,25 @@ const model: BuildModel = {
   gradle: [],
 };
 
-describe("mavenUserSettingsFile", () => {
-  it("resolves the configured file as the backend does, else ~/.m2/settings.xml", () => {
-    expect(mavenUserSettingsFile("", "/p", "/home/me")).toBe("/home/me/.m2/settings.xml");
-    expect(mavenUserSettingsFile("  ", "/p", "/home/me")).toBe("/home/me/.m2/settings.xml");
-    expect(mavenUserSettingsFile("~/work/settings.xml", "/p", "/home/me")).toBe("/home/me/work/settings.xml");
-    expect(mavenUserSettingsFile("conf/settings.xml", "/p", "/home/me")).toBe("/p/conf/settings.xml");
-    expect(mavenUserSettingsFile("/etc/maven/settings.xml", "/p", "/home/me")).toBe("/etc/maven/settings.xml");
-    expect(mavenUserSettingsFile("C:\\m2\\settings.xml", "C:/p", "C:/Users/me")).toBe("C:\\m2\\settings.xml");
-    // Only `~/` is the home folder, as in the backend.
-    expect(mavenUserSettingsFile("~settings.xml", "/p", "/home/me")).toBe("/p/~settings.xml");
-  });
-});
-
 describe("Open settings.xml", () => {
   let dispose: () => void = () => {};
   const openFile = vi.fn(async () => {});
   const notify = vi.fn();
   let previousNotifications: ReturnType<typeof notifications>;
-  const setUserSettings = (userSettings: string) =>
-    useProject.setState({
-      project: { root: "/p", trusted: true } as ProjectInfo,
-      settings: { languages: { java: { maven: { userSettings } } } } as never,
-    });
+  const openProject = () =>
+    useProject.setState({ project: { root: "/p", trusted: true } as ProjectInfo, settings: null } as never);
 
   beforeEach(() => {
     fs.files.clear();
     fs.failCreate = false;
-    fs.home = "/home/me/";
+    fs.resolved = "/home/me/.m2/settings.xml";
     openFile.mockClear();
     notify.mockClear();
     previousNotifications = notifications();
     provideNotificationService({ notify } as never);
     provideEditorService({ openFile, activePath: () => null } as unknown as EditorService);
     setContext("projectOpen", true);
-    setUserSettings("");
+    openProject();
     dispose = activate();
     act(() => useBuild.setState({ root: "/p", model }));
   });
@@ -160,14 +145,14 @@ describe("Open settings.xml", () => {
   });
 
   it("opens the file in the IDE's path form on Windows", async () => {
-    fs.home = "C:\\Users\\me\\";
+    fs.resolved = "C:\\Users\\me\\.m2\\settings.xml";
     fs.files.set("C:/Users/me/.m2/settings.xml", "<settings/>");
     await executeAction("maven.openSettingsXml");
     expect(openFile).toHaveBeenCalledWith("C:/Users/me/.m2/settings.xml");
   });
 
-  it("uses the user settings file chosen in Settings › Maven", async () => {
-    setUserSettings("conf/settings.xml");
+  it("uses the user settings file the backend resolves (Settings › Maven, then .mvn/maven.config)", async () => {
+    fs.resolved = "/p/conf/settings.xml";
     fs.files.set("/home/me/.m2/settings.xml", "<settings/>");
     await executeAction("maven.openSettingsXml");
     expect(fs.files.get("/p/conf/settings.xml")).toBe(SETTINGS_XML_TEMPLATE);
