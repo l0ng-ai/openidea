@@ -4,6 +4,7 @@ import { Button, IconButton, Spinner, T, Tree } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import type { DebugSessionId, JvmValue } from "@/platform/ipc";
 import type { DebugSession } from "../state";
+import { markForObjectId, useObjectMarks } from "../objectMarks";
 import { useActionEnabled } from "../ui/useActionEnabled";
 import {
   ensureFields,
@@ -147,6 +148,7 @@ function InstanceTree({
   paused: boolean;
 }) {
   const tx = useTx();
+  const sessionMarks = useObjectMarks((s) => s.bySession[id]);
   const expanded = useMemo(() => new Set(expandedKeys), [expandedKeys]);
   const roots = useMemo(() => instanceNodes(generation, instances), [generation, instances]);
   // The lead row only means something while this tree shows it.
@@ -186,7 +188,13 @@ function InstanceTree({
       }
       rowClassName={() => styles.row}
       renderNode={(n) => (
-        <NodeRow node={n} referrersDisabled={outdated || !paused} onReferrers={onReferrers} onRetry={retry} />
+        <NodeRow
+          node={n}
+          mark={n.kind === "value" && n.ref ? markForObjectId(sessionMarks, n.ref.id) : null}
+          referrersDisabled={outdated || !paused}
+          onReferrers={onReferrers}
+          onRetry={retry}
+        />
       )}
       empty={
         <span className={styles.note}>
@@ -199,11 +207,13 @@ function InstanceTree({
 
 function NodeRow({
   node,
+  mark,
   referrersDisabled,
   onReferrers,
   onRetry,
 }: {
   node: PaneNode;
+  mark: string | null;
   referrersDisabled: boolean;
   onReferrers: (n: PaneNode) => void;
   onRetry: (r: Retry) => void;
@@ -224,6 +234,11 @@ function NodeRow({
           <span className={styles.value} title={value}>
             {value}
           </span>
+          {mark && (
+            <span className={styles.mark} title={mark}>
+              [{mark}]
+            </span>
+          )}
           {node.ref && (
             <IconButton
               icon="hierarchy"
