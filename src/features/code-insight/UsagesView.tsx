@@ -342,6 +342,13 @@ export function UsagesView() {
     }
   };
   const isExcluded = (n: Node) => nodeUsages(n, files).every((u) => excluded.has(usageKey(u)));
+  // Jump to Source (F4, row menu): a file opens its first usage still in the results; the summary has no source.
+  const jumpTarget = (n: Node): Usage | undefined =>
+    n.kind === "usage"
+      ? n.usage
+      : n.kind === "file"
+        ? (n.group.usages.find((u) => !excluded.has(usageKey(u))) ?? n.group.usages[0])
+        : undefined;
 
   const renderNode = (n: Node, _state: TreeRowState) => {
     if (n.kind === "summary")
@@ -470,7 +477,20 @@ export function UsagesView() {
             onSelectionChange={(_sel, node) => setLead(node)}
             onContextMenu={(n, _sel, e) => {
               if (!n) return;
+              const jumpTo = jumpTarget(n);
               showContextMenu(e, [
+                ...(jumpTo
+                  ? [
+                      {
+                        id: "jumpToSource",
+                        label: "Jump to Source",
+                        icon: "edit-source",
+                        shortcut: "F4",
+                        run: () => openUsage(jumpTo, true),
+                      },
+                      { kind: "separator" as const },
+                    ]
+                  : []),
                 {
                   id: "exclude",
                   label: isExcluded(n) ? "Include" : "Exclude",
@@ -485,6 +505,10 @@ export function UsagesView() {
             }}
             onActivate={(n) => {
               const u = n.kind === "usage" ? n.usage : n.kind === "file" ? n.group.usages[0] : undefined;
+              if (u) openUsage(u, true);
+            }}
+            onJumpToSource={(n) => {
+              const u = jumpTarget(n);
               if (u) openUsage(u, true);
             }}
             empty={
