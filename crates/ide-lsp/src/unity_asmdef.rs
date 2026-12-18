@@ -56,7 +56,7 @@ pub(crate) fn is_project_file_change(path: &Path) -> bool {
 }
 
 impl LspManager {
-    fn asmdef_project_root(&self, path: &Path) -> PathBuf {
+    pub(crate) fn asmdef_project_root(&self, path: &Path) -> PathBuf {
         for ancestor in path.ancestors() {
             if ancestor.join("Assets").is_dir() || ancestor.join("Packages").is_dir() {
                 return ancestor.to_path_buf();
