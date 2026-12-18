@@ -12,7 +12,7 @@ import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform
 import { workflowSettings } from "@/platform/workflowSettings";
 import { maybeEditorService, toolWindowService } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { CLI_KIND, cliData, defaultTabBase } from "./cli";
+import { APP_TITLE_MAX, CLI_KIND, cliData, defaultTabBase, programTitle, trimMiddle } from "./cli";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
 import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
@@ -193,26 +193,6 @@ function isLegacyGeneratedName(name: string): boolean {
   return /^Local(?: \(\d+\))?$/.test(name);
 }
 
-/** Shortens `text` to `max` characters by eliding its middle. */
-export function trimMiddle(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const head = Math.ceil((max - 1) / 2);
-  return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`;
-}
-
-const APP_TITLE_MAX = 30;
-
-/**
- * The title the program in the tab set (OSC 0/2), per Settings › Terminal: by default only
- * while a command runs (at the prompt it is the shell's own), as IDEA does.
- */
-function appTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>): string | null {
-  const s = sessions?.[tab.session];
-  const { appTitleAsTabName: when, keepSshTabName } = workflowSettings().terminal;
-  if (!s?.appTitle || when === "off" || (s.ssh && keepSshTabName)) return null;
-  return when === "always" || s.commandRunning ? s.appTitle : null;
-}
-
 /**
  * The tab's label: a name the user gave it, else the title the running command
  * set (OSC 0/2, middle-trimmed), else the default name.
@@ -223,14 +203,14 @@ export function tabTitle(
   translate?: (text: string) => string,
 ): string {
   if (tab.customName) return tab.customName;
-  const app = appTitle(tab, sessions);
+  const app = programTitle(sessions?.[tab.session]);
   if (app) return trimMiddle(app, APP_TITLE_MAX);
   return translate && tab.generatedName ? localizeTabName(tab.name, translate) : tab.name;
 }
 
 /** Untrimmed title for the tab's tooltip. */
 export function tabFullTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>): string {
-  return tab.customName ?? appTitle(tab, sessions) ?? tab.name;
+  return tab.customName ?? programTitle(sessions?.[tab.session]) ?? tab.name;
 }
 
 /** Settings › Terminal › Start directory, resolved against the project root. */

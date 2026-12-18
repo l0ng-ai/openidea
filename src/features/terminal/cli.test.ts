@@ -203,6 +203,17 @@ describe("New Terminal Tab in Editor", () => {
     expect(toolWindows.show).not.toHaveBeenCalled();
   });
 
+  it("counts a moved tab under its default name, which it shows once the program ends", async () => {
+    tabs.state.tabs = [{ id: "t1", name: "Local", session: "s1" }];
+    const moved = cliInput("vim notes.md", "", "/repo");
+    Object.assign(moved.data as object, { baseName: "Local (2)", generatedName: true });
+    editor.openTabs.mockReturnValueOnce([{ input: moved, title: "vim notes.md" }]);
+
+    await openNewTerminalInEditor();
+
+    expect(runtime.nextTabName).toHaveBeenCalledWith(["Local", "Local (2)"], "Local");
+  });
+
   it("names it after the host in a remote window", async () => {
     useRemote.setState({ session: { host: "devbox", os: "linux", root: "/repo", commands: [] } as never });
     try {

@@ -15,9 +15,9 @@ import {
   splitLayout,
   tabFullTitle,
   tabTitle,
-  trimMiddle,
   type TerminalTab,
 } from "./store";
+import { trimMiddle } from "./cli";
 import type { SessionSnapshot } from "./session";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
