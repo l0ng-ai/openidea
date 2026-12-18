@@ -6369,6 +6369,18 @@ impl LspManager {
         }
     }
 
+    /// Force-kills every running server. Called after a graceful `shutdown_all`
+    /// timed out, so a hung language server cannot keep the process alive (the
+    /// remote daemon never drops the manager, so its `Drop` would not run).
+    pub fn kill_all(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        for s in self.servers.lock().iter() {
+            if let Some(run) = s.running() {
+                run.peer.kill();
+            }
+        }
+    }
+
     pub async fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::Release);
         self.go_mod_queries.lock().cancel_all();
