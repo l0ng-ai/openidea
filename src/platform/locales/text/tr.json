@@ -1031,6 +1031,7 @@
   "Startup error details": "Başlatma hatası ayrıntıları",
   "Startup did not finish within 60 seconds.": "Başlatma 60 saniye içinde tamamlanmadı.",
   "Run All": "Tümünü Çalıştır",
+  "Debug All": "Tümünde Hata Ayıkla",
   "Restart All": "Tümünü Yeniden Başlat",
   "Stop All": "Tümünü Durdur",
   "Open in Browser": "Tarayıcıda Aç",

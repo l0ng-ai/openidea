@@ -1804,6 +1804,7 @@
   "Deadlock:": "Deadlock:",
   "Deadlocked": "Deadlocked",
   "Debug": "Debug",
+  "Debug All": "Debug All",
   "Debug Android App": "Debug Android App",
   "Debug Plugin Configuration": "Debug Plugin Configuration",
   "Debug Unit Tests": "Debug Unit Tests",

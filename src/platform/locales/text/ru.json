@@ -6588,6 +6588,7 @@
   "Restart Kernel": "Перезапустить ядро",
   "Retry Pending Edits": "Повторить отложенные правки",
   "Run All": "Запустить все",
+  "Debug All": "Отладить все",
   "Run Cell": "Запустить ячейку",
   "Select Python interpreter": "Выбрать интерпретатор Python",
   "Static notebook HTML output": "Статический HTML-вывод ноутбука",

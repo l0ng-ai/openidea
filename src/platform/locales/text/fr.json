@@ -594,6 +594,7 @@
   "Date format": "Format de date",
   "Deactivate": "Désactiver",
   "Debug": "Déboguer",
+  "Debug All": "Tout déboguer",
   "Debug Configuration": "Configuration de débogage",
   "Debug Context Configuration": "Déboguer la configuration du contexte",
   "Debug adapter": "Adaptateur de débogage",

@@ -6202,6 +6202,7 @@
   "Restart Kernel": "重啟核心",
   "Retry Pending Edits": "重試待提交更改",
   "Run All": "執行全部",
+  "Debug All": "全部偵錯",
   "Run Cell": "執行單元格",
   "Select Python interpreter": "選擇 Python 直譯器",
   "Static notebook HTML output": "筆記本靜態 HTML 輸出",

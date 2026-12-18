@@ -684,6 +684,7 @@
   "Date format": "날짜 형식",
   "Deactivate": "비활성화",
   "Debug": "디버그",
+  "Debug All": "모두 디버그",
   "Debug Configuration": "디버그 구성",
   "Debug Context Configuration": "컨텍스트 구성 디버그",
   "Debug adapter": "디버그 어댑터",
