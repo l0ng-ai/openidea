@@ -882,7 +882,7 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
-    /// Active HTTP Client environment selected in `client`'s window for `path` (or active `.http` editor).
+    /// HTTP Client environment selected in `client`'s window for `path`, or selected there last.
     fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
         None
     }

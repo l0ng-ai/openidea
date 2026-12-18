@@ -1020,20 +1020,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       const activePath = useEditorRegistry.getState().active?.ctx.path ?? null;
       const targetPath =
         e.path ?? (activePath && (activePath.endsWith(".http") || activePath.endsWith(".rest")) ? activePath : null);
-      if (targetPath) {
-        const cur = httpEnv.environmentsByFile()[targetPath] ?? null;
-        if (cur !== (e.environment ?? null)) {
-          httpEnv.setEnvironment(targetPath, e.environment ?? null);
-        }
-      } else {
-        // Apply to all tracked .http files when no specific path was supplied
-        const envByFile = httpEnv.environmentsByFile();
-        for (const p of Object.keys(envByFile)) {
-          if ((envByFile[p] ?? null) !== (e.environment ?? null)) {
-            httpEnv.setEnvironment(p, e.environment ?? null);
-          }
-        }
-      }
+      // Without a path, only the active `.http` editor, as `set-http-environment` documents.
+      if (targetPath && (httpEnv.environmentsByFile()[targetPath] ?? null) !== (e.environment ?? null))
+        httpEnv.setEnvironment(targetPath, e.environment ?? null);
       return true;
     }
     case "windowStatusItemChanged":

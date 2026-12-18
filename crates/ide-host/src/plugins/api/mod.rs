@@ -4822,23 +4822,13 @@ impl HostApi for PluginApi {
     }
 
     fn http_environment(&self, client: Option<&str>, path: Option<&str>) -> Option<String> {
+        // Only the calling window's own selection: another window's file may share the path.
         let map = self.shared.http_environments.read();
-        let lookup = |win_map: &HashMap<String, String>| -> Option<String> {
-            if let Some(p) = path {
-                if let Some(env) = win_map.get(p) {
-                    return Some(env.clone());
-                }
-            }
-            win_map.get("").cloned()
-        };
-        if let Some(c) = client {
-            if let Some(win_map) = map.get(c) {
-                if let Some(found) = lookup(win_map) {
-                    return Some(found);
-                }
-            }
+        let window = map.get(client?)?;
+        match path {
+            Some(path) => window.get(path).cloned(),
+            None => window.get("").cloned(),
         }
-        map.values().find_map(lookup)
     }
 
     fn set_http_environment(

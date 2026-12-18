@@ -2801,7 +2801,7 @@ pub fn locale() -> String {
 }
 
 /// Returns the active HTTP Client environment selected in the calling window
-/// for `path` (or the active `.http` editor when `path` is `None`).
+/// for `path`, or the one selected there last when `path` is `None`.
 pub fn http_environment(path: Option<&str>) -> Option<String> {
     imp::http_environment(path)
 }
