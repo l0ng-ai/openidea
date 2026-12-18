@@ -121,6 +121,21 @@ export const useToolUpdates = create<{
   canInstall: Readonly<Record<string, boolean>>;
 }>(() => ({ latest: {}, canInstall: {} }));
 
+export interface ToolInstallProgress {
+  /** 0..1, or null while the installer reports no fraction. */
+  fraction: number | null;
+  /** The installer's last line, e.g. "Downloading marksman-linux-x64". */
+  message: string | null;
+}
+
+/**
+ * Language servers and debuggers being installed, by tool name: published by features/tools,
+ * shown where servers are listed, so a row reads "Installing…" instead of "Not installed".
+ */
+export const useToolInstalls = create<{ installing: Readonly<Record<string, ToolInstallProgress>> }>(() => ({
+  installing: {},
+}));
+
 export interface WorkbenchBannerContribution {
   id: string;
   component: ComponentType;
