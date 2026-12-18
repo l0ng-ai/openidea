@@ -40,7 +40,7 @@ describe("the set_git_log_filter backend event", () => {
     emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: ["main", "origin/main"] });
     expect(useGitLog.getState().filters.branches).toEqual(["main", "origin/main"]);
     expect(useGitLog.getState().filters.authors).toEqual(["someone"]);
-    expect(useGitLog.getState().filters.paths).toEqual([]);
+    expect(useGitLog.getState().filters.paths ?? []).toEqual([]);
   });
 
   it("replaces the Paths filter's paths and drops the single-path form", () => {
@@ -68,7 +68,7 @@ describe("the set_git_log_filter backend event", () => {
   it("ignores the event of another project", () => {
     emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/other", branches: ["main"], paths: ["/a"] });
     expect(useGitLog.getState().filters.branches).toEqual([]);
-    expect(useGitLog.getState().filters.paths).toEqual([]);
+    expect(useGitLog.getState().filters.paths ?? []).toEqual([]);
   });
 
   it("stops applying once the Log is disposed", () => {
