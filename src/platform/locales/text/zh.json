@@ -2687,6 +2687,8 @@
   "Convert Indents to Spaces": "将缩进转换为空格",
   "Convert Indents to Tabs": "将缩进转换为制表符",
   "Convert Working Copy Format": "转换工作副本格式",
+  "Convert double-quoted string to single-quoted string": "将双引号字符串转换为单引号字符串",
+  "Convert single-quoted string to double-quoted string": "将单引号字符串转换为双引号字符串",
   "Convert to Encoding": "转换为编码",
   "Convert to Jupyter Notebook": "转换为 Jupyter Notebook",
   "Convert to LF via the status bar or run": "在状态栏中转换为 LF，或运行",
