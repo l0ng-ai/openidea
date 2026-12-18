@@ -3678,7 +3678,6 @@
   "suspended": "suspendu",
   "e.g. order.total > 100": "p. ex. order.total > 100",
   "e.g. 5 or >= 3": "p. ex. 5 ou >= 3",
-  "Value: {expression}": "Valeur : {expression}",
   "Cannot attach to {name} ({pid})": "Impossible de s'attacher à {name} ({pid})",
   "“{name}” can't be watched": "« {name} » ne peut pas être surveillé",
   "(deleted)": "(supprimé)",
