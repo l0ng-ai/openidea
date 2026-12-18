@@ -1264,7 +1264,13 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
                 .on_new_window(move |url, features| project_popup(&handle, &owner, url, features))
                 .build()
         })
-        .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
+        .map_err(|e| {
+            // The shared WebView2 browser disconnected (Runtime updated in the background), so
+            // this and every other new window fails until the app restarts: offer recovery.
+            #[cfg(target_os = "windows")]
+            crate::windows_webview_recovery::browser_disconnected(app, &e);
+            IdeError::internal(format!("cannot create window: {e}"))
+        })?;
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
