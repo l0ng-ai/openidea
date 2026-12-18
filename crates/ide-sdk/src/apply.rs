@@ -1595,21 +1595,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     let vue_pkg = vue::server_package(&vue_command, &search_path());
     // Walks the project, so only for the server whose Vue support it decides.
     let is_vue = name == "vtsls" && vue_pkg.is_some() && vue::used(server_root, root);
-    let svelte_plugin = if name == "vtsls" {
-        let command = s.tool_path(svelte::COMMAND).and_then(|p| setting_path(root, p));
-        let command = command.as_deref().map_or(svelte::COMMAND.into(), Path::to_string_lossy);
-        svelte::plugin_location(&command, &search_path()).filter(|_| svelte::used(server_root, root))
-    } else {
-        None
-    };
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
-    // host goes away with it. The Vue language server's `@vue/typescript-plugin` and the
-    // Svelte one's `typescript-svelte-plugin` load into that host, so a Vue or Svelte project
-    // that has the plugin keeps the vtsls route and its `.vue` / `.svelte` support; elsewhere
-    // the native server still wins.
+    // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
+    // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
+    // support; elsewhere the native server still wins. Svelte's `typescript-svelte-plugin`
+    // doesn't: `.svelte` files work without it, so the TypeScript 7 the user chose stays.
     if matches!(name, "vtsls" | "typescript-language-server")
         && !is_vue
-        && svelte_plugin.is_none()
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1635,6 +1627,14 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
             json!({ "typescript": { "tsserver": { "useSyntaxServer": "never", "maxTsServerMemory": 8192 } } }),
         );
     }
+    // Walks the project, so only for vtsls.
+    let svelte_plugin = if name == "vtsls" {
+        let command = s.tool_path(svelte::COMMAND).and_then(|p| setting_path(root, p));
+        let command = command.as_deref().map_or(svelte::COMMAND.into(), Path::to_string_lossy);
+        svelte::plugin_location(&command, &search_path()).filter(|_| svelte::used(server_root, root))
+    } else {
+        None
+    };
     if let Some(location) = svelte_plugin {
         push_global_plugin(cfg, svelte::tsserver_plugin(&location));
         cfg.tsserver_project_extras.extensions.push(svelte::EXTENSION.into());
@@ -3115,32 +3115,22 @@ mod maven_linkage_tests {
     }
 
     #[test]
-    fn typescript_7_keeps_vtsls_when_the_svelte_plugin_is_installed() {
+    fn typescript_7_wins_over_the_svelte_plugin() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let mut s = svelte_tool(root, true);
         std::fs::write(root.join("package.json"), r#"{"devDependencies":{"svelte":"^5.0.0"}}"#).unwrap();
         let native = workspace_typescript_7(root, &mut s);
 
-        // vtsls hosts the Svelte plugin's tsserver; the native server cannot, so it loses.
-        let mut cfg = crate::tests::server("vtsls");
-        configure_server(&mut cfg, root, root, &s);
-        assert_eq!(cfg.command, "vtsls");
-        let plugins = global_plugins(&cfg).unwrap();
-        assert_eq!(plugins[0]["name"], svelte::PLUGIN);
-        assert_eq!(plugins[0]["location"], root.join("tools").to_string_lossy().as_ref());
-        assert_eq!(cfg.tsserver_project_extras.extensions, [svelte::EXTENSION.to_string()]);
-
-        // typescript-language-server gets no plugin route: the native server still applies.
-        let mut cfg = crate::tests::server("typescript-language-server");
-        configure_server(&mut cfg, root, root, &s);
-        assert_eq!(Path::new(&cfg.command), native);
-
-        // A server installed without the plugin (an older release): TypeScript 7 serves it.
-        std::fs::remove_dir_all(root.join("tools/node_modules").join(svelte::PLUGIN)).unwrap();
-        let mut cfg = crate::tests::server("vtsls");
-        configure_server(&mut cfg, root, root, &s);
-        assert_eq!(Path::new(&cfg.command), native);
+        // The TypeScript 7 the user chose serves the project; it has no plugin host, and
+        // `.svelte` files keep the Svelte language server.
+        for name in ["vtsls", "typescript-language-server"] {
+            let mut cfg = crate::tests::server(name);
+            configure_server(&mut cfg, root, root, &s);
+            assert_eq!(Path::new(&cfg.command), native, "{name}");
+            assert_eq!(global_plugins(&cfg), None, "{name}");
+            assert!(cfg.tsserver_project_extras.extensions.is_empty(), "{name}");
+        }
     }
 
     #[test]
@@ -3163,6 +3153,7 @@ mod maven_linkage_tests {
         let plugins = global_plugins(&cfg).unwrap();
         assert_eq!(plugins.as_array().unwrap().len(), 1);
         assert_eq!(plugins[0]["name"], svelte::PLUGIN);
+        assert_eq!(plugins[0]["location"], root.join("tools").to_string_lossy().as_ref());
         assert_eq!(plugins[0]["enableForWorkspaceTypeScriptVersions"], true);
         assert_eq!(cfg.tsserver_project_extras.extensions, [svelte::EXTENSION.to_string()]);
         // Unlike Vue's hybrid mode, the syntax server and the heap stay as they are.
