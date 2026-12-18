@@ -61,11 +61,10 @@ export function projectKeyAt(tool: BuildTool, cwd: string): string | null {
   };
   const { model } = useBuild.getState();
   if (tool === "maven")
-    for (const p of model?.maven?.projects ?? [])
-      if ("pom" in p) consider(p.pom, depth(p.projectRoot ?? root, p.dir));
-      else
-        for (const build of model?.gradle ?? [])
-          for (const p of build.projects) consider(gradleProjectKey(build, p), depth(root, p.dir));
+    for (const p of model?.maven?.projects ?? []) consider(p.pom, depth(p.projectRoot ?? root, p.dir));
+  else
+    for (const build of model?.gradle ?? [])
+      for (const p of build.projects) consider(gradleProjectKey(build, p), depth(root, p.dir));
   return (best as { key: string } | null)?.key ?? null;
 }
 
