@@ -177,7 +177,7 @@ export async function externalToolConfig(tool: ExternalToolValid): Promise<RunCo
       ),
     )
   ) {
-    notifications().notify({ level: "warning", title: "'" + tool.name + "' needs an open file" });
+    notifications().notify({ level: "warning", title: `'${tool.name}' needs an open file` });
     return null;
   }
   try {
