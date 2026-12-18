@@ -815,8 +815,9 @@ export function installLightEditAutoClose(closeWindow: () => Promise<void> = clo
 
 /**
  * Tells the backend whether this window holds state a hibernated tab could not bring back: an
- * unfinished database session, a pull request draft, unsaved documents (custom ones included) or
- * an unsaved Automation prompt, or an open dialog. Idle hibernation then leaves its tab awake.
+ * unfinished database session, a pull request draft, unsaved documents (custom ones included), an
+ * unsaved Automation prompt, unsent Agent images, or an open dialog. Idle hibernation then leaves
+ * its tab awake.
  * `window.hibernateTab` is refused by the backend instead.
  */
 const hasOpenDialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
@@ -835,6 +836,7 @@ export function installHibernationGuard(): () => void {
     "databaseSessionState",
     "pullRequestDraft",
     "unsavedAutomationPrompt",
+    "unsentAgentImages",
     "unsavedReviewDrafts",
     "unsavedGitHubReviewComment",
     "popupOpen",

@@ -86,15 +86,17 @@ export function dirtyCount(): number {
 
 /**
  * Side-effect-free: whether this window holds unsaved text or custom documents (notebooks
- * included), unsent inline review comments, or an unsaved Automation prompt. Hibernation leaves
- * such a tab awake.
+ * included), unsent inline review comments, an unsaved Automation prompt or unsent Agent images.
+ * Hibernation leaves such a tab awake.
  */
 export function hasUnsavedChanges(): boolean {
   if (dirtyDocumentIds().size > 0) return true;
   if ((maybeEditorService()?.dirtyCustomDocumentCount?.() ?? 0) > 0) return true;
   if (hasReviewDrafts()) return true;
   const ctx = getContext();
-  return ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true;
+  return (
+    ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true || ctx.unsentAgentImages === true
+  );
 }
 
 export function confirmExitEnabled(settings: Settings | null | undefined): boolean {
