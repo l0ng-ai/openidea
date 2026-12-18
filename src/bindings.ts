@@ -2240,7 +2240,8 @@ export const commands = {
 } | null) => typedError<View, IdeError>(__TAURI_INVOKE("plugin_view_render", { pluginId, view, viewport, doc, editor })),
 	/**
 	 *  The page of a plugin's web view or custom editor (`web = …`). Projectless
-	 *  Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
+	 *  Get from VCS windows show clone-source pages, and loose files' windows the editor panels;
+	 *  Restricted Mode still runs no plugin UI.
 	 */
 	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
