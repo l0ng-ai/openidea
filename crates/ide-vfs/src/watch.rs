@@ -1126,7 +1126,14 @@ impl EventFilter {
                         }
                     }
                 },
-                EventKind::Modify(_) | EventKind::Any | EventKind::Other => {
+                // A folder's own mtime moving as entries come and go (Windows reports it with every
+                // entry added or removed; polling skips it the same way, see `is_dir_touch`): the
+                // entries carry the change. Reported, it reads as an edit of the folder to every
+                // listener, for each session file or log a running app writes into ignored storage.
+                EventKind::Modify(_) => {
+                    paths.iter().filter(|p| !p.is_dir()).for_each(|p| self.classify(p, Change::Modified, &mut changes))
+                }
+                EventKind::Any | EventKind::Other => {
                     paths.iter().for_each(|p| self.classify(p, Change::Modified, &mut changes))
                 }
             }
@@ -1678,6 +1685,44 @@ mod tests {
             filter.batch(&[ev(EventKind::Modify(ModifyKind::Name(RenameMode::Both)), vec![temp, root.join("a.py")])]);
         assert_eq!(batch.created, vec![root.join("a.py")]);
         assert!(batch.removed.is_empty());
+    }
+
+    /// Windows reports a folder as modified when an entry is added to it: the entry itself
+    /// is the change. A running Laravel app writing a session file into a folder that is
+    /// ignored from inside (`storage/framework/sessions/.gitignore: *`) or into an ignored
+    /// folder must not read as an edit of the folder.
+    #[test]
+    fn a_folder_modified_by_its_entries_is_not_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "/public/build\n").unwrap();
+        let sessions = root.join("storage/framework/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join(".gitignore"), "*\n!.gitignore\n").unwrap();
+        std::fs::create_dir_all(root.join("public/build")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for f in ["storage/framework/sessions/abc", "public/build/app.php", "src/new.php"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let filter = EventFilter::new(root.clone(), &[]);
+        let create_file = EventKind::Create(CreateKind::File);
+        let touch = EventKind::Modify(ModifyKind::Any);
+
+        let batch = filter.batch(&[
+            ev(create_file, vec![sessions.join("abc")]),
+            ev(touch, vec![sessions.clone()]),
+            ev(create_file, vec![root.join("public/build/app.php")]),
+            ev(touch, vec![root.join("public/build")]),
+        ]);
+        assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty(), "{batch:?}");
+        // The folders still list what came: the project tree hears of them.
+        assert_eq!(batch.excluded_dirs, vec![root.join("public/build"), sessions.clone()]);
+
+        // A source file created next to it is still reported, its folder's touch is not.
+        let batch = filter.batch(&[ev(create_file, vec![root.join("src/new.php")]), ev(touch, vec![root.join("src")])]);
+        assert_eq!(batch.created, vec![root.join("src/new.php")]);
+        assert!(batch.modified.is_empty(), "{batch:?}");
     }
 
     /// Excluded contents remain pruned; ignored contents go only to the index.
