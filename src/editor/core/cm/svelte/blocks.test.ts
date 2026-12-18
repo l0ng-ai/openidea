@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { IndentContext, ensureSyntaxTree, foldable, foldedRanges, getIndentation } from "@codemirror/language";
+import {
+  IndentContext,
+  ensureSyntaxTree,
+  foldable,
+  foldedRanges,
+  getIndentation,
+  syntaxTree,
+} from "@codemirror/language";
 import { foldingExtension } from "../folding";
 import { svelte } from "./index";
 
@@ -150,11 +157,22 @@ describe("Svelte blocks", () => {
     expect(reindent("<div>\n  {#if a}\n</div>\nx")).toEqual([0, 2, 0, 0]);
   });
 
+  it("leaves lines past the parsed part alone", () => {
+    const block = ["{#if a}", "  <div>", "    {#each xs as x}", "      {x}", "    {/each}", "  </div>", "{/if}\n"];
+    const state = EditorState.create({ doc: block.join("\n").repeat(2000), extensions: svelte() });
+    expect(syntaxTree(state).length).toBeLessThan(state.doc.length);
+    expect(getIndentation(state, state.doc.length)).toBeNull();
+  });
+
   it("reindents a branch or closing tag as it is typed", () => {
-    const state = make("{#if a}\n  x\n  ");
-    expect(state.languageDataAt<RegExp>("indentOnInput", state.doc.length).some((r) => r.test("  {:else}"))).toBe(true);
-    expect(state.languageDataAt<RegExp>("indentOnInput", state.doc.length).some((r) => r.test("  {/if}"))).toBe(true);
-    expect(state.languageDataAt<RegExp>("indentOnInput", state.doc.length).some((r) => r.test("  {x}"))).toBe(false);
+    const state = make("{#if a}\n  x\n  "),
+      reindents = (line: string) =>
+        state.languageDataAt<RegExp>("indentOnInput", state.doc.length).some((r) => r.test(line));
+    expect(reindents("  {:else}")).toBe(true);
+    expect(reindents("  {/if}")).toBe(true);
+    expect(reindents("  {x}")).toBe(false);
+    // `{/*` starts a comment, not a closing tag.
+    expect(reindents("  {/* x */}")).toBe(false);
   });
 
   it("shows fold arrows in the editor's gutter", () => {

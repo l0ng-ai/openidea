@@ -181,6 +181,6 @@ export function svelte(): LanguageSupport {
     componentTagNames,
     foldService.of(blockFoldAt),
     indentService.of((cx, pos) => (svelteLanguage.isActiveAt(cx.state, pos) ? blockIndent(cx, pos) : undefined)),
-    svelteLanguage.data.of({ indentOnInput: /^\s*\{\s*[:/][^}]*\}$/ }),
+    svelteLanguage.data.of({ indentOnInput: /^\s*\{\s*[:/][a-z][^}]*\}$/ }),
   ]);
 }

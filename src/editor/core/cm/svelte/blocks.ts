@@ -121,6 +121,8 @@ export function blockIndent(cx: IndentContext, pos: number): number | undefined 
   if (!blocks.length) return undefined;
   const line = cx.lineAt(pos, 1),
     at = pos + /^\s*/.exec(line.text.slice(pos - line.from))![0].length;
+  // Past the parsed part, the blocks that close there look unclosed.
+  if (syntaxTree(cx.state).length < at) return undefined;
   const element = elementAt(cx.state, at);
   if (element === undefined) return undefined;
   let inner: Block | null = null;
