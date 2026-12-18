@@ -505,7 +505,6 @@
   background: var(--bg-elev);
   color: var(--fg-secondary);
   font: inherit;
-  cursor: pointer;
 }
 
 .loadImage:hover {
