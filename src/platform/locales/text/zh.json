@@ -14528,6 +14528,7 @@
   "{runCountDisplay} runs": "{runCountDisplay} 次运行",
   "Resize inspector": "调整检查器宽度",
   "Use small font for labels": "标签使用小字体",
+  "Compares the selected duplicate with the first one of its group, or the group's first two": "将选中的重复片段与所在组的第一个片段比较，或比较该组的前两个片段",
   "Open settings.xml": "打开 settings.xml",
   "Opens the Maven user settings file, creating it when it doesn't exist": "打开 Maven 用户设置文件，不存在时先创建",
   "Cannot create settings.xml": "无法创建 settings.xml",

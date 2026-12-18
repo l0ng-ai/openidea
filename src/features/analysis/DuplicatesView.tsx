@@ -1,16 +1,25 @@
 /** Duplicates tool window: clone groups, and the selected group's fragments side by side. */
 import { useCallback, useMemo, useState } from "react";
 import type { DuplicateGroup, Fragment } from "@/platform/ipc";
+import { shortcutLabel } from "@/platform/keymap";
 import { basename } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
-import { EmptyState, Icon, IconButton, Spinner, Tree, fileIconName } from "@/ui";
-import { cancelDuplicates, fragmentLines, rerunDuplicates, useDuplicates } from "./duplicates";
+import { EmptyState, Icon, IconButton, Spinner, Tree, fileIconName, showContextMenu } from "@/ui";
+import {
+  cancelDuplicates,
+  diffPair,
+  fragmentLines,
+  rerunDuplicates,
+  selectedDiffPair,
+  showDuplicatesDiff,
+  useDuplicates,
+} from "./duplicates";
 import styles from "./Analysis.module.css";
 import { tx } from "@/platform/i18n";
 
 type Node =
   | { kind: "group"; key: string; index: number; group: DuplicateGroup }
-  | { kind: "fragment"; key: string; index: number; fragment: Fragment };
+  | { kind: "fragment"; key: string; index: number; at: number; fragment: Fragment };
 
 function openFragment(f: Fragment, focus = true) {
   void editorService().openFile(f.path, {
@@ -23,10 +32,19 @@ function openFragment(f: Fragment, focus = true) {
 export function DuplicatesHeaderActions() {
   const running = useDuplicates((s) => s.running);
   const last = useDuplicates((s) => s.last);
+  const comparable = useDuplicates((s) => selectedDiffPair(s) !== null);
   return (
     <>
       <IconButton icon="rerun" title="Rerun" size="small" disabled={!last || running} onClick={rerunDuplicates} />
       <IconButton icon="stop" title="Stop" size="small" disabled={!running} onClick={cancelDuplicates} />
+      <IconButton
+        icon="diff"
+        title="Show Diff"
+        shortcut={shortcutLabel("analysis.duplicates.showDiff")}
+        size="small"
+        disabled={!comparable}
+        onClick={() => void showDuplicatesDiff()}
+      />
     </>
   );
 }
@@ -69,7 +87,13 @@ export function DuplicatesView() {
   const getChildren = useCallback(
     (n: Node): Node[] | undefined =>
       n.kind === "group"
-        ? n.group.fragments.map((fragment, i) => ({ kind: "fragment", key: `${n.key}:${i}`, index: n.index, fragment }))
+        ? n.group.fragments.map((fragment, at) => ({
+            kind: "fragment",
+            key: `${n.key}:${at}`,
+            index: n.index,
+            at,
+            fragment,
+          }))
         : undefined,
     [],
   );
@@ -125,7 +149,22 @@ export function DuplicatesView() {
               )
             }
             onSelectionChange={(_sel, lead) => {
-              if (lead) useDuplicates.setState({ selected: lead.index });
+              if (lead)
+                useDuplicates.setState({ selected: lead.index, fragment: lead.kind === "fragment" ? lead.at : null });
+            }}
+            onContextMenu={(n, _sel, e) => {
+              if (!n) return;
+              // The right-clicked row's pair: an already selected row may not be the store's selection.
+              const pair = diffPair(report?.groups[n.index], n.kind === "fragment" ? n.at : null);
+              showContextMenu(e, [
+                {
+                  label: "Show Diff",
+                  icon: "diff",
+                  shortcut: shortcutLabel("analysis.duplicates.showDiff"),
+                  disabled: !pair,
+                  run: () => void showDuplicatesDiff(pair),
+                },
+              ]);
             }}
             onActivate={(n) => {
               if (n.kind === "fragment") openFragment(n.fragment);

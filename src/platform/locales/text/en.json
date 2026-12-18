@@ -7716,6 +7716,7 @@
   "Resize inspector": "Resize inspector",
   "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.",
   "Use small font for labels": "Use small font for labels",
+  "Compares the selected duplicate with the first one of its group, or the group's first two": "Compares the selected duplicate with the first one of its group, or the group's first two",
   "Open settings.xml": "Open settings.xml",
   "Opens the Maven user settings file, creating it when it doesn't exist": "Opens the Maven user settings file, creating it when it doesn't exist",
   "Cannot create settings.xml": "Cannot create settings.xml"
