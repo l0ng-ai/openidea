@@ -544,7 +544,7 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     runtime.block_on(async move {
-        let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
+        let host = ide_host::Host::new(ide_host::HostConfig {
             config_dir,
             data_dir,
             local_data_dir,
@@ -554,7 +554,8 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
             owner: |w| w,
             runtime: tokio::runtime::Handle::current(),
             project_environment: false,
-        }));
+        })
+        .shared();
         host.mcp.apply(&host);
         host.automations.set_headless_worker_mode(true);
         host.automations.start(&host);
