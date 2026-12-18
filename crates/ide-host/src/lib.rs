@@ -1021,6 +1021,12 @@ impl Host {
         let stop_lsp = async {
             if tokio::time::timeout(std::time::Duration::from_secs(10), stop_language_servers).await.is_err() {
                 tracing::warn!("language servers did not shut down in time");
+                // A hung language server must not keep the process alive: the graceful
+                // stop timed out, so force-kill whatever is still running (the daemon
+                // never drops the host, so no `Drop` cleanup would run otherwise).
+                for project in &projects {
+                    project.lsp.kill_all();
+                }
             }
         };
         tokio::join!(stop_processes, stop_kernels, stop_lsp);
