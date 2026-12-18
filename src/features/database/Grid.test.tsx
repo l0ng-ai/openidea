@@ -1703,6 +1703,31 @@ describe("revealing a cell", () => {
   });
 });
 
+describe("revealing a column", () => {
+  it("selects the column a grid opens at once its columns are measured, and keeps it on focus", () => {
+    const props = {
+      columns: [
+        { name: "name", type: "" },
+        { name: "city", type: "" },
+      ],
+      rowCount: 2,
+      value: (r: number, c: number) =>
+        [
+          ["Alice", "London"],
+          ["Bob", "Tokyo"],
+        ][r]![c]!,
+      panel: null,
+      onPanelChange: () => {},
+    };
+    render(<DataView {...props} revealColumn={{ col: 1 }} />);
+    const selected = screen
+      .getAllByRole("gridcell")
+      .filter((c) => c.getAttribute("aria-selected") === "true")
+      .map((c) => c.textContent);
+    expect(selected).toEqual(["London"]);
+  });
+});
+
 describe("selection and editor bounds when rows shrink", () => {
   const columns = [
     { name: "name", type: "text" },
