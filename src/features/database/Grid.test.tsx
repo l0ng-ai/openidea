@@ -677,7 +677,10 @@ describe("JSON value editor (#2333)", () => {
     fireEvent.mouseDown(textCell!, { button: 0 });
     fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
     expect(screen.getByRole("dialog", { name: "Value of statement" })).toBeTruthy();
-    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" }).at(-1)!);
+    // Escape in the value closes the viewer like Close.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Value of statement" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("grid"));
 
     fireEvent.doubleClick(jsonCell!);
     const dialog = within(screen.getByRole("dialog"));

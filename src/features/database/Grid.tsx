@@ -25,6 +25,7 @@ import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx } from "@/platform/i18n";
+import { isImeKey } from "@/platform/ime";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
@@ -1009,7 +1010,13 @@ export function Grid(props: GridProps) {
             onContextMenu={(e) => e.stopPropagation()}
             onChange={editing.readOnly ? undefined : (e) => setEditing({ ...editing, text: e.target.value })}
             onKeyDown={(e) => {
+              // Keys stay out of the grid around the dialog, so Escape (the dialog's Cancel) is handled here.
               e.stopPropagation();
+              if (e.key === "Escape" && !isImeKey(e.nativeEvent)) {
+                e.preventDefault();
+                closeDialog();
+                return;
+              }
               if (!editing.readOnly && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 commit();
