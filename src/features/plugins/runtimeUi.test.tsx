@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { RemoteSession } from "@/bindings";
 import { useRemote } from "@/platform/remote";
-import { provideAgentsService, useConsoleRules } from "@/workbench/contributions";
+import {
+  notifyHttpEnvironmentChanged,
+  provideAgentsService,
+  provideHttpClientEnvironmentService,
+  useConsoleRules,
+} from "@/workbench/contributions";
 import { MessagesHost } from "@/workbench/messages";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "./backend";
-import { handleRuntimeEvent } from "./runtimeUi";
+import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 
 const URL_FROM_SERVER = "https://example.com/login?state=abc&redirect=https%3A%2F%2Fexample.org%2Fcallback";
 const remote: RemoteSession = {
@@ -201,5 +206,75 @@ describe("console rules from a plugin", () => {
     expect(useConsoleRules.getState().providers.get("acme.grep")).toEqual([rule]);
     handleRuntimeEvent({ type: "consoleRulesChanged", pluginId: "acme.grep", rules: [] });
     expect(useConsoleRules.getState().providers.has("acme.grep")).toBe(false);
+  });
+});
+
+describe("HTTP client environment sync with a plugin", () => {
+  const envs: Record<string, string> = {};
+
+  beforeEach(() => {
+    for (const k of Object.keys(envs)) delete envs[k];
+    provideHttpClientEnvironmentService({
+      environmentsByFile: () => ({ ...envs }),
+      setEnvironment: (path, environment) => {
+        if (environment) envs[path] = environment;
+        else delete envs[path];
+        notifyHttpEnvironmentChanged(path, environment);
+      },
+    });
+  });
+
+  afterEach(() => {
+    provideHttpClientEnvironmentService(undefined);
+    setPluginsBackend(createMemoryPluginsBackend());
+  });
+
+  it("updates native HTTP client environment when a plugin requests a change", () => {
+    const file = "/work/demo.http";
+    expect(
+      handleRuntimeEvent({
+        type: "httpEnvironmentChanged",
+        pluginId: "openidea.http-client",
+        path: file,
+        environment: "pre",
+      }),
+    ).toBe(true);
+    expect(envs[file]).toBe("pre");
+
+    handleRuntimeEvent({
+      type: "httpEnvironmentChanged",
+      pluginId: "openidea.http-client",
+      path: file,
+      environment: null,
+    });
+    expect(envs[file]).toBeUndefined();
+  });
+
+  it("emits httpEnvironmentChanged workbench event when native HTTP environment changes", async () => {
+    const postEvents = vi.fn().mockResolvedValue(undefined);
+    const base = createMemoryPluginsBackend();
+    setPluginsBackend({
+      ...base,
+      eventKinds: vi.fn().mockResolvedValue(["http-environment-changed"]),
+      postEvents,
+    });
+
+    const stop = startRuntimeUi();
+    try {
+      refreshEventKinds();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      notifyHttpEnvironmentChanged("/work/demo.http", "fat");
+      await vi.waitFor(() =>
+        expect(postEvents).toHaveBeenCalledWith(
+          expect.arrayContaining([
+            { kind: "httpEnvironmentChanged", value: { path: "/work/demo.http", environment: "fat" } },
+          ]),
+        ),
+      );
+    } finally {
+      stop();
+    }
   });
 });
