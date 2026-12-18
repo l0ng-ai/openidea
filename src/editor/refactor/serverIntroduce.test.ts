@@ -97,6 +97,171 @@ describe("introducedName", () => {
     // A `.var` on a comparison: the declared name, not the operand after `<`.
     expect(introducedName("    a < b;\n", "    boolean less = a < b;\n")?.name).toBe("less");
   });
+
+  it("takes the variable, not a type whose import the server added (#11076)", () => {
+    // java-analyzer imports the declared type: `Set` is new twice (import and declaration).
+    const before =
+      "import java.util.HashMap;\n\npublic class A {\n  void test() {\n    new HashMap().entrySet().clear();\n  }\n}\n";
+    const after =
+      "import java.util.HashMap;\nimport java.util.Set;\n\npublic class A {\n  void test() {\n" +
+      "    Set entrySet = new HashMap().entrySet();\n    entrySet.clear();\n  }\n}\n";
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("entrySet");
+    expect(found.spans.map((s) => after.slice(s.from - 4, s.to + 2))).toEqual(["Set entrySet =", "    entrySet.c"]);
+    // A postfix `.var` on the whole statement: the declared name alone.
+    const statement = before.replace(".clear()", "");
+    const declared = after.replace("    entrySet.clear();\n", "");
+    expect(spansText(declared, introducedName(statement, declared)!.spans)).toEqual(["entrySet"]);
+  });
+
+  it("keeps an added import from widening the edit to the code above it", () => {
+    // Another method's own `entrySet` sits between the import and the edit.
+    const other = "  void other() {\n    Object entrySet = 1;\n    use(entrySet);\n  }\n";
+    const filler = "  int f0() { return foo; }\n".repeat(1500);
+    const before = `import java.util.HashMap;\n\nclass A {\n${other}${filler}  void test() {\n    new HashMap().entrySet().clear();\n  }\n}\n`;
+    const after = before
+      .replace("HashMap;\n", "HashMap;\nimport java.util.Set;\n")
+      .replace(
+        "    new HashMap().entrySet().clear();",
+        "    Set entrySet = new HashMap().entrySet();\n    entrySet.clear();",
+      );
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("entrySet");
+    const edit = after.indexOf("void test()");
+    expect(found.spans).toHaveLength(2);
+    expect(found.spans.every((s) => s.from > edit && after.slice(s.from, s.to) === "entrySet")).toBe(true);
+  });
+
+  it("skips imports of every form a server adds", () => {
+    const imported = (before: string, after: string) => introducedName(before, after)?.name;
+    // The first import of a Java file.
+    const java = "class A {\n  void m() {\n    g(f());\n  }\n}\n";
+    const javaAfter = `import java.util.List;\n\n${java.replace("g(f());", "List items = f();\n    g(items);")}`;
+    expect(imported(java, javaAfter)).toBe("items");
+    expect(imported("g(f())\n", "import kotlin.collections.List\n\nval items: List<Int> = f()\ng(items)\n")).toBe(
+      "items",
+    );
+    // Into an existing multi-line list: TypeScript, Python and Rust.
+    const ts = (names: string) => `import {\n${names}} from "./list";\n\n`;
+    expect(imported(`${ts("  A,\n")}g(f());\n`, `${ts("  A,\n  List,\n")}const items: List = f();\ng(items);\n`)).toBe(
+      "items",
+    );
+    const py = (names: string) => `from m import (\n${names})\n\n`;
+    expect(imported(`${py("    A,\n")}g(f())\n`, `${py("    A,\n    List,\n")}items: List = f()\ng(items)\n`)).toBe(
+      "items",
+    );
+    const rs = (names: string) => `pub(crate) use std::collections::{\n${names}};\n\nfn m() {\n`;
+    expect(
+      imported(
+        `${rs("    A,\n")}    g(f());\n}\n`,
+        `${rs("    A,\n    HashSet,\n")}    let items: HashSet<u8> = f();\n    g(items);\n}\n`,
+      ),
+    ).toBe("items");
+    expect(
+      imported(
+        "package main\n\nfunc m() {\n\tg(f())\n}\n",
+        'package main\n\nimport (\n\t"list"\n)\n\nfunc m() {\n\titems := list.F()\n\tg(items)\n}\n',
+      ),
+    ).toBe("items");
+  });
+
+  it("skips a C# using", () => {
+    const other = "  void Other() {\n    var count = 1;\n    Use(count);\n  }\n";
+    const before = `using System;\n\nclass A {\n${other}  void M() {\n    G(new List<int>().Count);\n  }\n}\n`;
+    const after = before
+      .replace("using System;\n", "using System;\nusing System.Collections.Generic;\n")
+      .replace("G(new List<int>().Count);", "int count = new List<int>().Count;\n    G(count);");
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("count");
+    expect(found.spans.every((s) => s.from > after.indexOf("void M"))).toBe(true);
+  });
+
+  it("does not take code that starts like an import for one", () => {
+    const sum = (before: string, after: string) => spansText(after, introducedName(before, after)?.spans ?? []);
+    // Kotlin: a `use { }` block, `import` as a variable name, `from_path` / `user` in Python and Rust.
+    expect(
+      sum(
+        "with(s) {\n  use {\n    g(a + b)\n  }\n}\n",
+        "with(s) {\n  use {\n    val sum = a + b\n    g(sum)\n  }\n}\n",
+      ),
+    ).toEqual(["sum", "sum"]);
+    expect(sum("import += g(a + b)\n", "val sum = a + b\nimport += g(sum)\n")).toEqual(["sum", "sum"]);
+    expect(sum("  import  = a + b\n", "  val sum = a + b\n  import  = sum\n")).toEqual(["sum", "sum"]);
+    expect(sum("    used = base + ext\n", "    from_path = base + ext\n    used = from_path\n")).toEqual([
+      "from_path",
+      "from_path",
+    ]);
+    expect(sum("  g(a + b);\n", "  let user = a + b;\n  g(user);\n")).toEqual(["user", "user"]);
+    // A bracket in a comment inside an import list does not swallow the code after it.
+    const list = "from m import (\n    A,  # (legacy\n    B,\n)\n\n";
+    expect(sum(`${list}def f():\n    g(a + b)\n`, `${list}def f():\n    total = a + b\n    g(total)\n`)).toEqual([
+      "total",
+      "total",
+    ]);
+  });
+});
+
+describe("introducedName with imports", () => {
+  const name = (before: string, after: string) => introducedName(before, after)?.name;
+
+  it("drops an added list whose closing line matches an existing one", () => {
+    const other = "def other():\n    items = 1\n    use(items)\n\n";
+    const before = `from a import (\n    X,\n)\n\n${other}def m():\n    g(f())\n`;
+    const after = before
+      .replace("    X,\n)\n", "    X,\n)\nfrom b import (\n    List,\n)\n")
+      .replace("    g(f())", "    items: List = f()\n    g(items)");
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("items");
+    expect(found.spans.every((s) => s.from > after.indexOf("def m"))).toBe(true);
+  });
+
+  it("finds lists that open after a default import or a comment, nest, or close mid-line", () => {
+    const code = "\nconst items: List = f();\ng(items);\n";
+    const ts = (names: string) => `import React, {\n  useState,\n${names}} from "react";\n`;
+    expect(name(`${ts("")}\ng(f());\n`, ts("  List,\n") + code)).toBe("items");
+    const tsInline = (names: string) => `import {\n  A${names} } from "a";\n`;
+    expect(name(`${tsInline("")}\ng(f());\n`, tsInline(", List") + code)).toBe("items");
+    const py = (names: string) => `from m import (  # noqa\n    A,\n${names}    B)\n\n`;
+    expect(name(`${py("")}g(f())\n`, `${py("    List,\n")}items: List = f()\ng(items)\n`)).toBe("items");
+    const rs = (names: string) => `use std::{\n    collections::{\n        HashMap,\n    },\n    A,\n${names}};\n\n`;
+    expect(
+      name(
+        `${rs("")}fn m() {\n    g(f());\n}\n`,
+        `${rs("    HashSet,\n")}fn m() {\n    let items: HashSet<u8> = f();\n    g(items);\n}\n`,
+      ),
+    ).toBe("items");
+  });
+
+  it("drops the blank line added with a first import or a new import group", () => {
+    const other = "  void other() {\n    Object entrySet = 1;\n    use(entrySet);\n  }\n";
+    const body = `class A {\n${other}  void test() {\n    new HashMap().entrySet().clear();\n  }\n}\n`;
+    const edit = (text: string) =>
+      text.replace(
+        "    new HashMap().entrySet().clear();",
+        "    Set entrySet = new HashMap().entrySet();\n    entrySet.clear();",
+      );
+    for (const [before, after] of [
+      [`package p;\n\n${body}`, `package p;\n\nimport java.util.Set;\n\n${edit(body)}`],
+      [`import org.foo.Bar;\n\n${body}`, `import java.util.Set;\n\nimport org.foo.Bar;\n\n${edit(body)}`],
+    ]) {
+      const found = introducedName(before!, after!)!;
+      expect(found.name).toBe("entrySet");
+      expect(found.spans.every((s) => s.from > after!.indexOf("void test"))).toBe(true);
+    }
+  });
+
+  it("never falls back to the imported type", () => {
+    // A `.var` with a type annotation has no `name =` to find: no rename rather than `List`.
+    expect(introducedName("f()\n", "import kotlin.collections.List\n\nval items: List<Int> = f()\n")).toBeNull();
+  });
+
+  it("does not take a dynamic import( for an import list", () => {
+    const before = 'import { A } from "a";\n\nimport(\n  "./x"\n).then((m) => {\n  g(a + b);\n});\n';
+    const after = before
+      .replace('import { A } from "a";', 'import { A } from "a";\nimport { List } from "list";')
+      .replace("  g(a + b);", "  const sum: List = a + b;\n  g(sum);");
+    expect(spansText(after, introducedName(before, after)!.spans)).toEqual(["sum", "sum"]);
+  });
 });
 
 describe("occurrenceVariants", () => {
