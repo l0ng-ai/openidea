@@ -55,7 +55,11 @@ interface GraphQLState {
   tab: GraphQLTab;
   /** null until the first discovery of the open project. */
   projects: SchemaProject[] | null;
-  discovering: boolean;
+  /**
+   * `idle` before a search and after one succeeds; `running` while it is in flight;
+   * `error` after a failure or a cancellation, so nothing starts another search immediately.
+   */
+  discovery: "idle" | "running" | "error";
   /** Expanded tree rows; null: the default (schemas and their sections open). */
   expanded: Set<string> | null;
   result: QueryResult | null;
@@ -75,7 +79,7 @@ interface GraphQLState {
 const INITIAL: GraphQLState = {
   tab: "schemas",
   projects: null,
-  discovering: false,
+  discovery: "idle",
   expanded: null,
   result: null,
   running: null,
@@ -88,7 +92,13 @@ const INITIAL: GraphQLState = {
 
 export const useGraphQL = create<GraphQLState>(() => ({ ...INITIAL }));
 
+let generation = 0;
+/** The search for the project open now. `resetGraphQL` drops it; a later result must not publish. */
+let inflight: Promise<void> | null = null;
+
 export function resetGraphQL() {
+  generation += 1;
+  inflight = null;
   publishSchemaDiagnostics([]);
   useGraphQL.setState({ ...INITIAL });
 }
@@ -196,14 +206,27 @@ async function readText(path: string): Promise<string | null> {
   }
 }
 
-let generation = 0;
+/** True while `run`, started for `root`, is still the search for the project open now. */
+function stillCurrent(run: number, root: string): boolean {
+  return run === generation && useProject.getState().project?.root === root;
+}
 
-/** (Re)discovers the open project's schemas ("Restart Schema Discovery"). */
-export async function discoverSchemasNow(): Promise<void> {
+/**
+ * (Re)discovers the open project's schemas ("Restart Schema Discovery").
+ * Joins the search already running unless `force` (an explicit restart, or a schema/config change).
+ */
+export function discoverSchemasNow(force = false): Promise<void> {
+  if (!force && inflight) return inflight;
   const root = useProject.getState().project?.root;
-  if (!root) return;
+  if (!root) return Promise.resolve();
   const run = ++generation;
-  useGraphQL.setState({ discovering: true });
+  const promise = searchSchemas(root, run);
+  inflight = promise;
+  return promise;
+}
+
+async function searchSchemas(root: string, run: number): Promise<void> {
+  useGraphQL.setState({ discovery: "running" });
   try {
     const hits = await Promise.all(FILE_QUERIES.map((q) => call(commands.findFiles(q, FILE_LIMIT))));
     const paths = [...new Set(hits.flat().map((m) => m.path))];
@@ -220,18 +243,32 @@ export async function discoverSchemasNow(): Promise<void> {
         configPaths.map(async (path) => ({ path, config: parseConfig(basename(path), (await readText(path)) ?? "") })),
       ),
     ]);
-    if (run !== generation) return;
+    if (!stillCurrent(run, root)) return;
     setProjects(discoverSchemas(root, configs, files));
   } catch (e) {
-    if (run === generation && !isCancelled(e))
-      notifications().notify({ level: "error", title: "GraphQL schema discovery failed", body: String(e) });
+    if (!stillCurrent(run, root)) return;
+    // A failure or a cancellation is not a reason to search again on its own.
+    useGraphQL.setState({ discovery: "error" });
+    if (!isCancelled(e))
+      notifications().notify({
+        level: "error",
+        title: "GraphQL schema discovery failed",
+        body: String(e),
+        key: "graphql-discovery",
+      });
   } finally {
-    if (run === generation) useGraphQL.setState({ discovering: false });
+    if (stillCurrent(run, root)) {
+      inflight = null;
+      if (useGraphQL.getState().discovery === "running") useGraphQL.setState({ discovery: "idle" });
+    }
   }
 }
 
 async function ensureDiscovered(): Promise<SchemaProject[]> {
-  if (!useGraphQL.getState().projects) await discoverSchemasNow();
+  // Wait for the search already running. Starting another one would discard it and
+  // let this caller continue with `projects === null` ("No GraphQL endpoint").
+  if (inflight) await inflight;
+  else if (!useGraphQL.getState().projects) await discoverSchemasNow();
   return useGraphQL.getState().projects ?? [];
 }
 
@@ -261,7 +298,7 @@ export async function addSchemaConfiguration(): Promise<void> {
     return;
   }
   await editorService().openFile(path);
-  await discoverSchemasNow();
+  await discoverSchemasNow(true);
 }
 
 export function showGraphQL(tab: GraphQLTab) {
