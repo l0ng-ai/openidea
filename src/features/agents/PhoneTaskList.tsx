@@ -303,14 +303,20 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
           );
         })}
       </div>
-      {!picker && !!tasks.size && (
+      {!picker && (count > 0 || running > 0) && (
         <footer className={styles.footer}>
-          <Icon name="warning" size={14} />
-          <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
-          <span>
-            {running > 0 && <Spinner variant="spokes" size={13} label={tx("Running")} />}
-            {tx`${running} running`}
-          </span>
+          {count > 0 && (
+            <>
+              <Icon name="warning" size={14} />
+              <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
+            </>
+          )}
+          {running > 0 && (
+            <span>
+              <Spinner variant="spokes" size={13} label={tx("Running")} />
+              {tx`${running} running`}
+            </span>
+          )}
         </footer>
       )}
       {menu && <TaskActions {...menu} close={() => setMenu(null)} />}
