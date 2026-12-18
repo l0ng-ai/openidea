@@ -312,11 +312,6 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
         <PhoneBrand />
       )}
       <div className={styles.panel}>
-        {!destination && !preview && (
-          <h1 className={styles.toolTitle}>
-            <T>Add Connection</T>
-          </h1>
-        )}
         {server && !busy && !preview && (
           <Tabs
             className={styles.tabs}
@@ -381,9 +376,6 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                     </T>
                   </p>
                 </div>
-                <Button disabled={busy} onClick={() => setPreview(undefined)}>
-                  <T>Use Another Code</T>
-                </Button>
               </>
             ) : destination ? (
               <PairHelp server={server} />
@@ -425,19 +417,6 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                   {error}
                 </p>
               )}
-              {!destination && !preview && (
-                <>
-                  <strong>
-                    <T>Pair with a Computer or Remote Host</T>
-                  </strong>
-                  <p>
-                    <T>
-                      In OpenIDEA, choose Pair Mobile Device from the settings menu or the remote host menu. Scan the QR
-                      code or paste the pairing code here.
-                    </T>
-                  </p>
-                </>
-              )}
               {!preview && (
                 <label>
                   <T>Pairing code</T>
@@ -460,12 +439,20 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                   <Button onClick={back}>
                     <T>Cancel</T>
                   </Button>
+                ) : preview ? (
+                  <Button onClick={() => setPreview(undefined)}>
+                    <T>Use Another Code</T>
+                  </Button>
                 ) : (
-                  <Button icon="mobile" onClick={() => void scan()}>
+                  <Button variant={code.trim() ? undefined : "primary"} icon="mobile" onClick={() => void scan()}>
                     <T>Scan QR Code</T>
                   </Button>
                 )}
-                <Button type="submit" variant="primary" disabled={busy || !code.trim()}>
+                <Button
+                  type="submit"
+                  variant={preview || code.trim() ? "primary" : undefined}
+                  disabled={busy || !code.trim()}
+                >
                   {busy ? <Spinner /> : preview ? <T>Pair</T> : <T>Review</T>}
                 </Button>
               </div>

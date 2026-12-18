@@ -48,9 +48,9 @@
 .bar {
   flex: none;
   display: flex;
-  height: calc(var(--phone-hit, 44px) + var(--space-3));
+  height: 52px;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-1);
   padding: 0 var(--space-1);
 }
 .barText {
@@ -61,8 +61,9 @@
 .barText h1,
 .toolTitle {
   margin: 0;
-  font-size: var(--fs-input-large);
+  font-size: 17px;
   font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--fg-strong);
 }
 .barText span,
@@ -148,8 +149,9 @@
 .form h2,
 .empty h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--fg-strong);
 }
 .panel p,
@@ -160,6 +162,16 @@
   color: var(--fg-secondary);
   line-height: 1.45;
   margin: 0;
+}
+.form .choice > span > strong {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--fg-strong);
+}
+.form .choice > span > span {
+  font-size: 13px;
+  line-height: 18px;
 }
 .panel .error,
 .notice {
@@ -200,10 +212,13 @@
   display: flex;
   align-items: center;
   text-align: start;
-  min-height: var(--phone-hit, 44px);
+  min-height: 56px;
   padding: var(--space-3) var(--space-2);
   gap: var(--space-3);
-  border-radius: var(--radius-selection);
+  border-radius: var(--radius-popup);
+}
+.choice > svg:last-child {
+  color: var(--fg-muted);
 }
 .choice + .choice {
   border-top: 1px solid var(--border);
@@ -290,7 +305,10 @@
 }
 .codeEntry .actions button {
   flex: 1;
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-3);
+  font-size: 15px;
+  font-weight: 500;
+  border-radius: var(--radius-popup);
 }
 .pathBar {
   padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3);
@@ -317,10 +335,12 @@
 }
 .sectionTitle {
   margin: 0;
-  padding: var(--space-2);
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
+  padding: var(--space-3) var(--space-3) var(--space-1-5);
+  color: var(--fg-muted);
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 .empty {
   padding: var(--space-4);

@@ -599,14 +599,9 @@ function HostDetails({
             <T>Open Folder</T>
             <Icon name="chevron-right" size={15} />
           </button>
-          <button type="button" className={styles.command} onClick={() => run(() => actions.onAlerts(host))}>
-            <Icon name="bell" size={18} />
-            <T>Notifications</T>
-            <Icon name="chevron-right" size={15} />
-          </button>
         </div>
         <div className={styles.buttons}>
-          <Button className={styles.forget} onClick={() => actions.onForget(host)}>
+          <Button variant="ghost" className={styles.forget} onClick={() => actions.onForget(host)}>
             Forget on This Phone…
           </Button>
           <Button type="submit" variant="primary" disabled={!name.trim() || name.trim() === host.name}>
