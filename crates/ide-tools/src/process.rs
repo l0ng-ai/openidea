@@ -359,16 +359,32 @@ fn redact_auth(message: &str, token: Option<&str>) -> String {
 /// proxies, firewalls); best effort skips only that check, and still rejects
 /// certificates that are actually revoked.
 fn revoke_best_effort(curl: &Path) -> bool {
-    static CHECKED: parking_lot::Mutex<Vec<(std::path::PathBuf, bool)>> = parking_lot::Mutex::new(Vec::new());
-    if let Some((_, ok)) = CHECKED.lock().iter().find(|(path, _)| path == curl) {
-        return *ok;
+    curl_version(curl).is_some_and(|version| curl_takes_revoke_best_effort(&version))
+}
+
+/// Whether `curl` still exits non-zero for a failed transfer when given `--retry`. curl 8.14.0
+/// and 8.14.1 exit 0 when a transfer fails without being retried (curl/curl#17554, fixed in 8.15.0),
+/// which turns a cut-off download or an HTTP error into a success; macOS 27 ships 8.14.1.
+fn retry_reports_failures(curl: &Path) -> bool {
+    !curl_version(curl).is_some_and(|version| curl_retry_hides_failures(&version))
+}
+
+/// Reads `curl --version` for [`retry_reports_failures`].
+fn curl_retry_hides_failures(version: &str) -> bool {
+    curl_release(version).is_some_and(|(release, _)| release == (8, 14))
+}
+
+/// `curl --version`'s output, read once per binary.
+fn curl_version(curl: &Path) -> Option<String> {
+    static CHECKED: parking_lot::Mutex<Vec<(std::path::PathBuf, Option<String>)>> = parking_lot::Mutex::new(Vec::new());
+    if let Some((_, version)) = CHECKED.lock().iter().find(|(path, _)| path == curl) {
+        return version.clone();
     }
     let mut cmd = Command::new(curl);
     cmd.arg("--version");
-    let ok = run_quiet(cmd, Duration::from_secs(5))
-        .is_some_and(|(success, out)| success && curl_takes_revoke_best_effort(&out));
-    CHECKED.lock().push((curl.to_path_buf(), ok));
-    ok
+    let version = run_quiet(cmd, Duration::from_secs(5)).and_then(|(success, out)| success.then_some(out));
+    CHECKED.lock().push((curl.to_path_buf(), version.clone()));
+    version
 }
 
 /// Whether the environment names a proxy, which curl then follows on its own.
@@ -439,10 +455,16 @@ fn system_proxy_args(
 
 /// Reads `curl --version`: `curl 8.9.1 (Windows) libcurl/8.9.1 Schannel …`.
 fn curl_takes_revoke_best_effort(version: &str) -> bool {
-    let Some(first) = version.lines().find(|l| l.starts_with("curl ")) else { return false };
+    let Some((release, first)) = curl_release(version) else { return false };
+    release >= (7, 70) && first.split_whitespace().any(|w| w.eq_ignore_ascii_case("schannel"))
+}
+
+/// The major and minor release and the whole first line of `curl --version`.
+fn curl_release(version: &str) -> Option<((u32, u32), &str)> {
+    let first = version.lines().find(|l| l.starts_with("curl "))?;
     let mut parts = first.split_whitespace().nth(1).unwrap_or("").split('.').map(|n| n.parse::<u32>().ok());
-    let (Some(Some(major)), Some(Some(minor))) = (parts.next(), parts.next()) else { return false };
-    (major, minor) >= (7, 70) && first.split_whitespace().any(|w| w.eq_ignore_ascii_case("schannel"))
+    let (Some(Some(major)), Some(Some(minor))) = (parts.next(), parts.next()) else { return None };
+    Some(((major, minor), first))
 }
 
 /// curl's own exit 43 ("A libcurl function was given a bad argument") never reaches the
@@ -480,6 +502,30 @@ struct Fetch {
 
 /// curl's "a libcurl function was given a bad argument" exit.
 const CURL_BAD_ARGUMENT: i32 = 43;
+
+/// Whether a curl run with `--retry 0` failed the way `--retry` would have retried it: a timeout
+/// or a host or proxy name that did not resolve (28, 6, 5), or HTTP 408, 429, 500, 502, 503 or 504
+/// under `-f` (curl's `retrycheck`; its FTP cases never come up here).
+fn curl_would_retry(status: std::process::ExitStatus, stderr: &str) -> bool {
+    match status.code() {
+        Some(5 | 6 | 28) => true,
+        Some(22) => stderr.lines().any(|line| {
+            let line = line.trim_end();
+            ["408", "429", "500", "502", "503", "504"]
+                .iter()
+                .any(|code| line.ends_with(&format!("returned error: {code}")))
+        }),
+        _ => false,
+    }
+}
+
+/// Waits `pause`, or until `cancel` fires; the next attempt then reports the cancellation.
+fn pause(pause: Duration, cancel: &CancellationToken) {
+    let until = Instant::now() + pause;
+    while Instant::now() < until && !cancel.is_cancelled() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 /// Whether curl's `-f` message reports an HTTP 404 ("The requested URL returned error: 404").
 fn is_http_404(stderr: &str) -> bool {
@@ -533,6 +579,9 @@ pub struct Http {
     https_only: bool,
     follow_redirects: bool,
     revoke_best_effort: bool,
+    /// Pass `--retry 2`, not `--retry 0` (which also overrides a curlrc `retry`); off for a curl
+    /// whose exit status `--retry` breaks ([`retry_reports_failures`]).
+    retry: bool,
     accept: Option<&'static str>,
     compressed: bool,
 }
@@ -544,6 +593,7 @@ impl Http {
         let gh = which::which_in("gh", Some(search_path), ".").ok();
         let explicit_github_token = environment_github_token(|key| std::env::var(key).ok());
         let revoke_best_effort = cfg!(windows) && revoke_best_effort(&curl);
+        let retry = retry_reports_failures(&curl);
         Ok(Self {
             curl,
             gh,
@@ -551,9 +601,22 @@ impl Http {
             https_only: true,
             follow_redirects: true,
             revoke_best_effort,
+            retry,
             accept: None,
             compressed: false,
         })
+    }
+
+    /// For a curl run with `--retry 0` ([`retry_reports_failures`]), the pause before the next of
+    /// the two retries `--retry 2` would make (1 s, then 2 s, as curl waits), or `None` when the
+    /// failure is not one curl retries, both are used up, or curl retries by itself.
+    /// shortcut: ignores `Retry-After`, which curl honours; only matters on curl 8.14.
+    fn retry_pause(&self, retried: &mut u32, status: std::process::ExitStatus, stderr: &str) -> Option<Duration> {
+        if self.retry || *retried >= 2 || !curl_would_retry(status, stderr) {
+            return None;
+        }
+        *retried += 1;
+        Some(Duration::from_secs(1 << (*retried - 1)))
     }
 
     /// Refuses every protocol but HTTPS, redirects included (this is the default).
@@ -633,7 +696,7 @@ impl Http {
         cmd.args([
             if self.follow_redirects { "-fsSL" } else { "-fsS" },
             "--retry",
-            "2",
+            if self.retry { "2" } else { "0" },
             "--connect-timeout",
             "20",
             "-A",
@@ -717,12 +780,17 @@ impl Http {
         cancel: &CancellationToken,
     ) -> IdeResult<String> {
         let mut write_out = request != Request::Get;
+        let mut retried = 0;
         let (status, mut body, token, err) = loop {
             let attempt = self.get_text_attempt(url, max_bytes, request, write_out, cancel)?;
             if write_out && attempt.0.code() == Some(CURL_BAD_ARGUMENT) {
                 // curl 8.8.0 rejects `--write-out` on HTTPS transfers (curl/curl#13845): ask again
                 // without it and read the same answer from the response and curl's message.
                 write_out = false;
+                continue;
+            }
+            if let Some(wait) = self.retry_pause(&mut retried, attempt.0, &attempt.3) {
+                pause(wait, cancel);
                 continue;
             }
             break attempt;
@@ -846,9 +914,10 @@ impl Http {
             }
         }
         std::fs::write(&url_path, url)?;
-        let had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
+        let mut had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
         let mut resume = true;
         let mut write_out = true;
+        let mut retried = 0;
         loop {
             let attempt = self.fetch(url, dest, size, cancel, emit, Fetch { resume, write_out });
             if cancel.is_cancelled() {
@@ -859,6 +928,11 @@ impl Http {
                 // curl 8.8.0 rejects `--write-out` on HTTPS transfers (curl/curl#13845); `-f` still
                 // turns HTTP errors into a failed exit.
                 write_out = false;
+                continue;
+            }
+            if let Some(wait) = self.retry_pause(&mut retried, status, &stderr) {
+                pause(wait, cancel);
+                had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
                 continue;
             }
             // Some curl versions return success for 416 even for oversized partials.
@@ -1191,6 +1265,15 @@ mod tests {
     }
 
     #[test]
+    fn only_curl_8_14_loses_its_exit_status_to_retry() {
+        assert!(curl_retry_hides_failures("curl 8.14.1 (x86_64-apple-darwin26.0) libcurl/8.14.1 LibreSSL/3.3.6\n"));
+        assert!(curl_retry_hides_failures("WARNING: this libcurl is Debug-enabled\n\ncurl 8.14.0 (Linux)\n"));
+        for version in ["curl 8.13.0 (Linux)\n", "curl 8.15.0 (Linux)\n", "curl 7.88.1 (Linux)\n", "not curl\n"] {
+            assert!(!curl_retry_hides_failures(version), "{version}");
+        }
+    }
+
+    #[test]
     fn redirected_url_follows_absolute_and_relative_locations() {
         assert_eq!(redirected_url("https://a.test/x", "HTTP/2 200\r\n"), "https://a.test/x");
         assert_eq!(redirected_url("https://a.test/x/y", "Location: z\r\n"), "https://a.test/x/z");
@@ -1211,6 +1294,7 @@ mod tests {
             https_only: false,
             follow_redirects: true,
             revoke_best_effort: false,
+            retry: true,
             accept: None,
             compressed: false,
         };
@@ -1224,6 +1308,57 @@ mod tests {
                 None => assert!(result.is_err()),
             }
         }
+    }
+
+    /// A stand-in for curl 8.14.1: after a failure it exits 0 unless given `--retry 0` (curl/curl#17554).
+    /// `fail` runs before each request; an HTTP code it prints fails the request with it under `-f`.
+    /// It writes `payload` to `-o`'s file (printing the HTTP code, as `download`'s `--write-out`) or stdout.
+    #[cfg(unix)]
+    fn curl_8_14(dir: &Path, fail: &str) -> Http {
+        use std::os::unix::fs::PermissionsExt;
+        let curl = dir.join("curl");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'curl 8.14.1 (test) libcurl/8.14.1'; exit 0; }}\n\
+             out=''; retry=''; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; [ \"$prev\" = --retry ] && retry=$a; prev=$a; done\n\
+             code=$({fail})\nif [ -n \"$code\" ]; then\n  echo \"curl: (22) The requested URL returned error: $code\" >&2\n\
+             [ \"$retry\" = 0 ] && exit 22\n  exit 0\nfi\n\
+             if [ -n \"$out\" ]; then printf payload > \"$out\"; printf 200; else printf payload; fi\n"
+        );
+        std::fs::write(&curl, script).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Http::new(dir.as_os_str()).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_request_fails_on_curl_8_14() {
+        let tmp = tempfile::tempdir().unwrap();
+        let http = curl_8_14(tmp.path(), "echo 404");
+        assert!(http.get_text("https://example.test/x", &CancellationToken::new()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn curl_8_14_still_retries_a_transient_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let count = tmp.path().join("count");
+        let count = count.display();
+        let http = curl_8_14(tmp.path(), &format!("echo x >> '{count}'; [ $(wc -l < '{count}') -gt 1 ] || echo 503"));
+        assert_eq!(http.get_text("https://example.test/x", &CancellationToken::new()).unwrap(), "payload");
+        assert_eq!(std::fs::read_to_string(tmp.path().join("count")).unwrap().lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn curl_8_14_still_retries_a_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let count = tmp.path().join("count");
+        let count = count.display();
+        let http = curl_8_14(tmp.path(), &format!("echo x >> '{count}'; [ $(wc -l < '{count}') -gt 1 ] || echo 503"));
+        let dest = tmp.path().join("archive");
+        http.download("https://example.test/archive", &dest, None, &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "payload");
+        assert_eq!(std::fs::read_to_string(tmp.path().join("count")).unwrap().lines().count(), 2);
     }
 
     #[cfg(unix)]
@@ -1366,6 +1501,7 @@ mod github_auth_tests {
                         https_only: false,
                         follow_redirects: true,
                         revoke_best_effort: false,
+                        retry: true,
                         accept: None,
                         compressed: false,
                     },
