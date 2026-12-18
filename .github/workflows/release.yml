@@ -97,6 +97,44 @@ jobs:
       release_id: ${{ needs.create-release.outputs.release_id }}
     secrets: inherit
 
+  # Sign only the two raw Linux desktop archives. This job cannot modify the
+  # GitHub release; the publish job attaches the verified bundle afterwards.
+  packslip:
+    needs: [create-release, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: "${{ env.TAG }}"
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: openidea-linux-*
+          path: dist
+          merge-multiple: true
+      - id: source
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: jdx/packslip@44e50e5f64551234b4a382d991bd7f7f7d021d06 # v1.11.3
+        id: packslip
+        with:
+          manifest: release.toml
+          artifacts: dist/*.tar.gz
+          tag: ${{ env.TAG }}
+          version: ${{ steps.source.outputs.version }}
+          commit: ${{ steps.source.outputs.commit }}
+          upload: false
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openidea-packslip
+          path: ${{ steps.packslip.outputs.bundle }}
+          if-no-files-found: error
+
   # The marketplace index released apps read
   # (releases/latest/download/plugins-index.json): the community plugins of the
   # registry (COMMUNITY_PLUGINS_INDEX; refreshed between releases by
@@ -165,9 +203,25 @@ jobs:
   publish:
     permissions:
       contents: write
-    needs: [create-release, binaries, plugins]
+    needs: [create-release, binaries, plugins, packslip]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: openidea-linux-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: openidea-packslip
+          path: packslip
+      - name: Upload portable Linux assets and signed bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 packslip/packslip.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
