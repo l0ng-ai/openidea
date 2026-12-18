@@ -1436,10 +1436,12 @@ fn launch_plan(
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
     let mut plan = plan(root, model, kind, Some(module), None, None, cancel)?;
-    if plan.system == BuildSystem::Maven && !test {
+    // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
+    // why a module is left to Maven at all.
+    if plan.system == BuildSystem::Maven {
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
-                *goal = "compile".into();
+                *goal = if test { "process-test-classes" } else { "process-classes" }.into();
             }
         }
     }
@@ -2624,7 +2626,7 @@ mod tests {
         let root = tmp.path();
         write(root, "app/pom.xml", "<project/>");
         let model = reactor_model();
-        for (test, goal) in [(false, "compile"), (true, "test-compile")] {
+        for (test, goal) in [(false, "process-classes"), (true, "process-test-classes")] {
             // A normal launch is incremental: no `clean` (IDEA's Make, not Rebuild).
             let plan = launch_plan(root, &model, &root.join("app"), test, BuildKind::Build, &CancellationToken::new())
                 .unwrap();
@@ -2688,7 +2690,7 @@ mod tests {
         let plan = merged_launch_plan(root, &model, &modules(&["lib", "app", "lib"]), false, BuildKind::Build, &cancel)
             .unwrap();
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].args.last().unwrap(), "compile");
+        assert_eq!(plan.steps[0].args.last().unwrap(), "process-classes");
         assert_eq!(selection(plan), Some(("app,lib".into(), "-am".into(), 10)));
         // One module: exactly the single launch's step.
         let single = merged_launch_plan(root, &model, &modules(&["app"]), true, BuildKind::Rebuild, &cancel).unwrap();
