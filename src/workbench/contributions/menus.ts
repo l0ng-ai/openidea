@@ -32,6 +32,8 @@ export interface ProjectViewRootEntry {
   leaf?: boolean;
   /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
+  /** The context menu of a group node with no file behind it (a project's Dependencies). */
+  menuItems?: MenuItem[];
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }

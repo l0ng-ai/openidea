@@ -5,8 +5,8 @@
  */
 export function fuzzyMatch(text: string, query: string): number[] | null {
   if (!query) return [];
-  const t = text.toLowerCase();
-  const q = query.toLowerCase();
+  const t = lower(text);
+  const q = lower(query);
   const at = t.indexOf(q);
   if (at >= 0) return Array.from({ length: q.length }, (_, i) => at + i);
   return humpMatch(text, q) ?? subsequence(t, q);
@@ -15,10 +15,15 @@ export function fuzzyMatch(text: string, query: string): number[] | null {
 /** Like `fuzzyMatch` without the loose subsequence fallback: substring or word / camel-hump starts only. */
 export function wordMatch(text: string, query: string): number[] | null {
   if (!query) return [];
-  const q = query.toLowerCase();
-  const at = text.toLowerCase().indexOf(q);
+  const q = lower(query);
+  const at = lower(text).indexOf(q);
   if (at >= 0) return Array.from({ length: q.length }, (_, i) => at + i);
   return humpMatch(text, q);
+}
+
+/** Lower-cases without changing the length, so its indices address `text`: "İ" is the only letter that grows ("i̇"). */
+function lower(text: string): string {
+  return text.replaceAll("İ", "I").toLowerCase();
 }
 
 function isWordStart(text: string, i: number): boolean {
@@ -31,7 +36,7 @@ function isWordStart(text: string, i: number): boolean {
 
 function humpMatch(text: string, q: string): number[] | null {
   const out: number[] = [];
-  const t = text.toLowerCase();
+  const t = lower(text);
   let qi = 0;
   let i = 0;
   while (qi < q.length && i < t.length) {

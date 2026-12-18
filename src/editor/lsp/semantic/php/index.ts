@@ -5,6 +5,7 @@ import { registerLanguageSemantics } from "../languages";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpHighlight } from "./highlighting";
 import { phpLocalName } from "./locals";
+import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
@@ -82,6 +83,7 @@ const phpSemantics: LanguageSemantics = {
     )
       token.local = false;
   },
+  intentions: phpReplaceQuotesIntentions,
 };
 
 registerLanguageSemantics("php", phpSemantics);

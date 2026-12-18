@@ -224,7 +224,8 @@ export function maskTagExpressions(text: string): string {
     // Script, style and textarea text holds no tags; `<script />` holds none at all.
     const tag = name[1]!.toLowerCase();
     if (text[i] === ">" && text[i - 1] !== "/" && !name[0].startsWith("/") && RAW_TEXT.has(tag)) {
-      const close = text.toLowerCase().indexOf("</" + tag, i);
+      // Where HTML ends it: lowercase, `>` right after the name.
+      const close = text.indexOf(`</${tag}>`, i);
       if (close < 0) break;
       i = close;
     }

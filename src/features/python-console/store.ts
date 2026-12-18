@@ -207,6 +207,27 @@ export function restartConsole() {
 
 export const clearOutput = () => useConsole.setState({ output: [] });
 
+const SHOW_VARIABLES_KEY = "openidea.pythonConsole.showVariables";
+
+/** PyCharm's Show Variables toggle: the variables pane beside the output, shown until switched off. */
+export const useShowVariables = create<boolean>(() => {
+  try {
+    return globalThis.localStorage?.getItem(SHOW_VARIABLES_KEY) !== "false";
+  } catch {
+    return true;
+  }
+});
+
+export function toggleShowVariables() {
+  const show = !useShowVariables.getState();
+  useShowVariables.setState(show);
+  try {
+    globalThis.localStorage?.setItem(SHOW_VARIABLES_KEY, String(show));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 function onExit(id: RunId, code: number | null) {
   if (id !== runId) return;
   runId = null;

@@ -2314,6 +2314,12 @@ impl PluginHost {
                 format!("plugin {id:?} needs your permission first"),
             ));
         }
+        if what != "run-configurations"
+            && budget.is_none()
+            && let Some(root) = scope_project.as_deref()
+        {
+            self.ensure_run_configurations_cached(id, root);
+        }
         // Twice at most: the instance may be reclaimed between picking it and queueing the call.
         for attempt in 0..2 {
             if cancel.is_some_and(|token| token.is_cancelled()) {

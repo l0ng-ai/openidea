@@ -183,6 +183,14 @@ export function RemoteHostView() {
               disabled: !syncPath || !localPathForRemote(syncPath, tree.mappings),
               run: () => syncPath && syncWithLocal(syncPath),
             },
+            {
+              id: "compareWithLocal",
+              label: "Compare with Local Version",
+              icon: "diff" as const,
+              disabled: !single || single.isDir || !localPathForRemote(single.path, tree.mappings),
+              run: () =>
+                single && void executeAction("deployment.compareWithLocal", { server: target.id, path: single.path }),
+            },
           ]
         : []),
       ...(sshConfigId

@@ -21,6 +21,8 @@ interface ComparisonRef {
 
 export interface BranchComparisonTarget extends ComparisonRef {
   repositories?: readonly string[];
+  /** What `rev` is compared with instead of the current branch (Compare Branches). */
+  base?: ComparisonRef;
 }
 
 export interface BranchComparisonData {
@@ -37,7 +39,7 @@ export function comparisonPaneIds(key: string): [string, string] {
   return [`${key}:incoming`, `${key}:outgoing`];
 }
 
-export async function showCompareBranches({ name, rev, repositories }: BranchComparisonTarget) {
+export async function showCompareBranches({ name, rev, repositories, base }: BranchComparisonTarget) {
   const editor = maybeEditorService();
   if (!editor) return;
   const selected = currentRepoRoot();
@@ -47,9 +49,10 @@ export async function showCompareBranches({ name, rev, repositories }: BranchCom
   const currentNames = repos.map((repo) => heads[repo]?.head ?? (repo === selected ? branch?.head : null));
   const first = currentNames[0];
   const current =
-    first && currentNames.every((head) => head === first)
+    base ??
+    (first && currentNames.every((head) => head === first)
       ? { name: first, rev: `refs/heads/${first}` }
-      : { name: "HEAD", rev: "HEAD" };
+      : { name: "HEAD", rev: "HEAD" });
   const data: BranchComparisonData = { branch: { name, rev }, current, repositories: repos };
   const key = `${BRANCH_COMPARISON_KIND}:${JSON.stringify([rev, current.rev, repos])}`;
   await saveAll();

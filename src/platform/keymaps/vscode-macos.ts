@@ -424,6 +424,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": [],
   "debug.attachToProcess": [],
   "debug.setValue": ["F2"],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
   "debug.jumpToSource": [],
   "debug.evaluate": [],
   "debug.rerun": [],

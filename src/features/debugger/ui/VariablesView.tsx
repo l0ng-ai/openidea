@@ -27,6 +27,7 @@ import {
   activeSession,
   addWatch,
   evaluate,
+  moveWatch,
   removeAllWatches,
   removeWatch,
   revealFrame,
@@ -364,9 +365,14 @@ export function VariablesView({
     }
   };
 
+  // The view's commands are taken when it gets focus: read the rows and the editor as they are now.
+  const latest = useRef({ byKey, editing });
+  useLayoutEffect(() => {
+    latest.current = { byKey, editing };
+  });
   const leadNode = () => {
     const lead = tree.current?.leadKey();
-    return lead ? byKey.get(lead) : undefined;
+    return lead ? latest.current.byKey.get(lead) : undefined;
   };
   const viewCommands = () => ({
     view: "variables" as const,
@@ -378,7 +384,16 @@ export function VariablesView({
       const node = leadNode();
       if (node) void jumpToDeclaration(node);
     },
+    moveWatch: (delta: -1 | 1) => {
+      const node = leadNode();
+      if (node?.kind === "watch" && !latest.current.editing) moveWatchRow(node, delta);
+    },
   });
+  /** Keeps the moved row (same key) selected and in view. */
+  const moveWatchRow = (node: VarNode, delta: -1 | 1) => {
+    moveWatch(node.name, delta);
+    requestAnimationFrame(() => tree.current?.scrollIntoView(node.key));
+  };
   const canWatch = (n: VarNode) =>
     session != null && n.kind === "var" && n.container > 0 && sessionSupports("dataBreakpoints");
 
@@ -444,12 +459,29 @@ export function VariablesView({
     if (!node || node.kind === "message" || node.kind === "scope") return;
     e.preventDefault();
     const items: MenuItem[] = [];
-    if (node.kind === "watch")
+    if (node.kind === "watch") {
+      const watches = useDebug.getState().watches;
+      const index = watches.indexOf(node.name);
       items.push(
         { label: "Remove Watch", icon: "minus", run: () => removeWatch(node.name) },
         { label: "Remove All Watches", run: removeAllWatches },
+        {
+          label: "Move Watch Up",
+          icon: "arrow-up",
+          shortcut: shortcutLabel("debug.moveWatchUp"),
+          disabled: index <= 0,
+          run: () => moveWatchRow(node, -1),
+        },
+        {
+          label: "Move Watch Down",
+          icon: "arrow-down",
+          shortcut: shortcutLabel("debug.moveWatchDown"),
+          disabled: index < 0 || index >= watches.length - 1,
+          run: () => moveWatchRow(node, 1),
+        },
         { kind: "separator" },
       );
+    }
     if (editable(node)) items.push({ label: "Set Value…", icon: "edit", shortcut: "F2", run: () => startEdit(node) });
     const tableExpression = node.evaluateName;
     if (tableExpression && session != null && isTableType(node.typeName) && pausedIn(session)?.adapter === "debugpy")

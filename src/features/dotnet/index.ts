@@ -61,8 +61,21 @@ const EF_ACTIONS: Array<[EfCommand, title: string, menu: string]> = [
   ["update", "Update Database (EF Core)…", "Update Database…"],
 ];
 
+/** Rider's Manage NuGet Packages: the NuGet window, switched to the given (or context) project. */
+async function managePackages(arg: unknown) {
+  toolWindowService().show(NUGET, true);
+  const path = await contextTarget(arg);
+  if (!path || !isDotnetProjectPath(path)) return;
+  // Joins the window's first scan instead of aborting it; a running install or build is not aborted either.
+  await ensureDotnetModel();
+  if (useDotnet.getState().busy) return;
+  if (useDotnet.getState().selected !== path) await selectDotnet(path);
+  if (useDotnet.getState().selected === path) await listPackages();
+}
+
 function projectToolItems(path: string): MenuItem[] {
   return [
+    { kind: "action", action: "dotnet.managePackages", arg: path },
     { kind: "action", action: "dotnet.publish", arg: path },
     {
       label: "Entity Framework Core",
@@ -237,6 +250,13 @@ export function activate() {
           const project = selectedProject()?.path;
           if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
         },
+      },
+      {
+        id: "dotnet.managePackages",
+        title: "Manage NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => managePackages(arg),
       },
       {
         id: "dotnet.packages",

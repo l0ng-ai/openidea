@@ -1,5 +1,7 @@
+import { useEffect, useRef } from "react";
 import clsx from "clsx";
 import styles from "./Spinner.module.css";
+import { spinSpokes } from "./spokesTicker";
 
 export function Spinner({
   size = 14,
@@ -12,8 +14,14 @@ export function Spinner({
   label?: string;
   variant?: "ring" | "spokes";
 }) {
+  const ref = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    if (variant !== "spokes" || !ref.current) return;
+    return spinSpokes(ref.current);
+  }, [variant]);
   return (
     <svg
+      ref={ref}
       className={clsx(styles.spinner, variant === "spokes" && styles.spokes, className)}
       width={size}
       height={size}

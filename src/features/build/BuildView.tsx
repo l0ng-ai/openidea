@@ -8,6 +8,7 @@ import { OutputConsole } from "@/ui/OutputConsole";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import clsx from "clsx";
+import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
@@ -46,9 +47,12 @@ import { tx } from "@/platform/i18n";
 
 const SEVERITY_ICON: Record<Severity, string> = { error: "error", warning: "warning", info: "info", hint: "info" };
 
-function firstLocated(n: BuildNode): BuildMessage | undefined {
+function firstLocated(n: BuildNode, showWarnings: boolean): BuildMessage | undefined {
   if (n.kind === "message") return n.message;
-  if (n.kind === "file") return n.messages[0];
+  if (n.kind === "file") {
+    const first = fileChildren(n, showWarnings)[0];
+    return first?.kind === "message" ? first.message : undefined;
+  }
   return undefined;
 }
 
@@ -66,12 +70,40 @@ function rootDetail(status: BuildStatus, errors: number, warnings: number, messa
   return summary.replace(/^Build failed:?\s*/, "") || "failed";
 }
 
+const FILTERS_KEY = "openidea.build.treeFilters";
+
+/** IDEA's Build › Show Warnings: on by default, kept across builds and restarts. */
+export const useBuildFilters = create<{ showWarnings: boolean }>(() => {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(FILTERS_KEY) ?? "{}") as { showWarnings?: boolean };
+    return { showWarnings: v.showWarnings !== false };
+  } catch {
+    return { showWarnings: true };
+  }
+});
+
+useBuildFilters.subscribe((s) => {
+  try {
+    globalThis.localStorage?.setItem(FILTERS_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable */
+  }
+});
+
 export function BuildHeaderActions() {
   const running = useBuildRun((s) => s.status === "running");
+  const showWarnings = useBuildFilters((s) => s.showWarnings);
   return (
     <>
       <IconButton icon="rerun" size="small" title="Rebuild Last" onClick={() => void rerunBuild()} disabled={running} />
       <IconButton icon="stop" size="small" action="build.stop" disabled={!running} />
+      <IconButton
+        icon="warning"
+        size="small"
+        title="Show Warnings"
+        pressed={showWarnings}
+        onClick={() => useBuildFilters.setState((s) => ({ showWarnings: !s.showWarnings }))}
+      />
     </>
   );
 }
@@ -89,11 +121,12 @@ function BuildTree() {
     })),
   );
   const root = useProject((s) => s.project?.root ?? "");
+  const showWarnings = useBuildFilters((s) => s.showWarnings);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tree = useRef<TreeHandle>(null);
   const selection = useMemo(() => new Set(selected ? [selected] : []), [selected]);
   const roots = useMemo(() => (status ? [rootNode(title, status, messages)] : []), [title, status, messages]);
-  const children = useMemo(() => rootChildren(messages), [messages]);
+  const children = useMemo(() => rootChildren(messages, showWarnings), [messages, showWarnings]);
   const expanded = useMemo(() => {
     const keys = new Set<string>([ROOT_KEY]);
     for (const c of children) if (c.kind === "file") keys.add(c.key);
@@ -118,14 +151,14 @@ function BuildTree() {
   }, [selected, expanded]);
 
   const navigate = (n: BuildNode) => {
-    const m = firstLocated(n);
+    const m = firstLocated(n, showWarnings);
     if (m) navigateToMessage(m, true);
   };
 
   const getChildren = useCallback(
     (n: BuildNode): BuildNode[] | undefined =>
-      n.kind === "root" ? children : n.kind === "file" ? fileChildren(n) : undefined,
-    [children],
+      n.kind === "root" ? children : n.kind === "file" ? fileChildren(n, showWarnings) : undefined,
+    [children, showWarnings],
   );
 
   const renderNode = (n: BuildNode, state: TreeRowState) => {
@@ -191,7 +224,7 @@ function BuildTree() {
       className={styles.treeHost}
       onKeyDown={(e) => {
         if (e.key !== "F4" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !selected) return;
-        const n = findNode(messages, selected);
+        const n = findNode(messages, selected, showWarnings);
         if (!n) return;
         e.preventDefault();
         e.stopPropagation();
@@ -306,7 +339,11 @@ function MessageDetail({ message }: { message: BuildMessage }) {
 function BuildOutput() {
   const selected = useBuildRun((s) => s.selected);
   const messages = useBuildRun((s) => s.messages);
-  const node = useMemo(() => (selected ? findNode(messages, selected) : undefined), [selected, messages]);
+  const showWarnings = useBuildFilters((s) => s.showWarnings);
+  const node = useMemo(
+    () => (selected ? findNode(messages, selected, showWarnings) : undefined),
+    [selected, messages, showWarnings],
+  );
   const dropped = useBuildRun((s) => s.dropped);
   if (node?.kind === "message") return <MessageDetail message={node.message} />;
   return (
