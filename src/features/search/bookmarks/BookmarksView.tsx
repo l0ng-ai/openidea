@@ -245,9 +245,10 @@ export function BookmarksView() {
     );
   }
 
-  const open = (n: Node) => {
-    if (n.kind === "mark") void openLocation(n.bookmark.path, { line: n.bookmark.line, col: 0 });
-    else if (n.kind === "file") void openLocation(n.path);
+  const open = (n: Node, focus = true) => {
+    const options = focus ? undefined : { focus: false, preview: true };
+    if (n.kind === "mark") void openLocation(n.bookmark.path, { line: n.bookmark.line, col: 0 }, options);
+    else if (n.kind === "file") void openLocation(n.path, null, options);
     else if (n.kind === "folder") void executeAction("navigate.selectInProjectView", n.path);
   };
 
@@ -311,8 +312,18 @@ export function BookmarksView() {
             expanded={expanded}
             selected={selected}
             onExpandedChange={(next) => useBookmarkTreeState.setState({ expanded: new Set(next) })}
-            onSelectionChange={(next) => useBookmarkTreeState.setState({ selected: new Set(next) })}
-            onActivate={open}
+            onSelectionChange={(next, _lead, reason) => {
+              const previous = useBookmarkTreeState.getState().selected;
+              useBookmarkTreeState.setState({ selected: new Set(next) });
+              // Autoscroll to Source (off by default, as in IDEA): show the bookmark without leaving the tree.
+              // Folders and commit bookmarks are left out: they open in the Project and Git tool windows.
+              const key = next.size === 1 && !reason ? [...next][0]! : null;
+              const node = key !== null && !(previous.size === 1 && previous.has(key)) ? byKey.get(key) : undefined;
+              const path = node?.kind === "mark" ? node.bookmark.path : node?.kind === "file" ? node.path : null;
+              if (node && path && !path.startsWith("git-log:") && useBookmarkTreeState.getState().autoscroll)
+                open(node, false);
+            }}
+            onActivate={(n) => open(n)}
             onContextMenu={(node, sel, e) => {
               const targets = sel.size
                 ? [...sel].map((k) => byKey.get(k)).filter((n): n is Node => !!n)
