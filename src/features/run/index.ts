@@ -794,7 +794,6 @@ export function activate(): () => void {
       ),
     }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
-    registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
     registerDebugSessionExtension("tomcat", tomcatDebugExtension),
     registerRunServiceActions(),
