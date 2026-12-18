@@ -9,8 +9,10 @@ import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
+  type CSSProperties,
   type RefObject,
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,7 +23,6 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import styles from "./Session.module.css";
 import autoStyles from "./Automations.module.css";
-import { useAgentSettings } from "@/platform/agentSettings";
 import {
   defaultAutomationsBackend,
   formatShortTimestamp,
@@ -29,6 +30,8 @@ import {
   refreshAutomations,
   useAutomations,
 } from "./automationsModel";
+import { useConversationWidth } from "./useConversationWidth";
+import { ConversationWidthHandles } from "./session/ConversationWidthHandles";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import {
   entriesKey,
@@ -76,10 +79,15 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
 }
 
 // Subscribe at the stream so streamed text and in-place entry updates don't render the header, composer or question forms.
-function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
+// Memoized so dragging the conversation edge (a local preview in `TaskSession`) doesn't re-render
+// the whole conversation; the stream still re-renders on commit from the remembered width and settings.
+const SessionStream = memo(function SessionStream({
+  session,
+  ...props
+}: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
   const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(session) ?? 0);
   return <Stream {...props} revision={revision} />;
-}
+});
 
 /**
  * Discrete width breakpoints on `.session` (`data-narrow-<px>`), replacing `container-type:
@@ -158,11 +166,19 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // Answers in flight, kept across entry reloads so a refresh doesn't lose what was typed.
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
   const [finding, setFinding] = useState(false);
+  const closeFind = useCallback(() => setFinding(false), []);
   const [findFocus, setFindFocus] = useState(0);
   const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
-  const { fitWindowWidth } = useAgentSettings();
+  const {
+    width: conversationWidth,
+    fit: fitWindowWidth,
+    preview: previewConversationWidth,
+    cancelPreview: cancelConversationWidthPreview,
+    commit: commitConversationWidth,
+  } = useConversationWidth();
   const sessionRoot = useRef<HTMLDivElement>(null);
+  const streamHost = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
   const { fontZoom, zoomStyle } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
@@ -201,11 +217,15 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     if (shown && typeof jump?.target === "string") useObservabilityUi.setState({ jump: undefined });
   }, [shown, jump]);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
+  const sessionStyle = {
+    ...zoomStyle,
+    ...(fitWindowWidth ? {} : { "--session-content-width": `${conversationWidth}px` }),
+  } as CSSProperties;
   return (
     <div
       ref={sessionRoot}
       className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
-      style={zoomStyle}
+      style={sessionStyle}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null) && focusedSession() === session) {
@@ -225,25 +245,36 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
         {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
-        <FoldedContent.Provider value={finding && shown}>
-          <SessionStream
+        <div ref={streamHost} className={styles.streamHost}>
+          <FoldedContent.Provider value={finding && shown}>
+            <SessionStream
+              key={view ?? ""}
+              task={task}
+              entries={viewEntries ?? null}
+              session={entriesKey(id, view)}
+              loadError={loadError}
+              subagent={view ? (cards.at(-1) ?? null) : null}
+              rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
+              onOpenSubagent={openSubagent}
+              traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
+              finding={finding}
+              findFocus={findFocus}
+              turnsRequest={turnsRequest}
+              fontZoom={fontZoom}
+              onCloseFind={closeFind}
+              drafts={drafts}
+            />
+          </FoldedContent.Provider>
+          <ConversationWidthHandles
             key={view ?? ""}
-            task={task}
-            entries={viewEntries ?? null}
-            session={entriesKey(id, view)}
-            loadError={loadError}
-            subagent={view ? (cards.at(-1) ?? null) : null}
-            rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
-            onOpenSubagent={openSubagent}
-            traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
-            finding={finding}
-            findFocus={findFocus}
-            turnsRequest={turnsRequest}
-            fontZoom={fontZoom}
-            onCloseFind={() => setFinding(false)}
-            drafts={drafts}
+            hostRef={streamHost}
+            width={conversationWidth}
+            fit={fitWindowWidth}
+            onPreview={previewConversationWidth}
+            onCancelPreview={cancelConversationWidthPreview}
+            onCommit={commitConversationWidth}
           />
-        </FoldedContent.Provider>
+        </div>
         {view ? (
           <div className={styles.readOnly}>
             <T>Subagents take their instructions from the agent that started them.</T>

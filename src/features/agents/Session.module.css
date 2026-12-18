@@ -24,6 +24,76 @@
   min-width: 0;
   min-height: 0;
 }
+.streamHost {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Small edge handles that only show while the pointer is on their strip. */
+.widthHandles {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.widthHandle {
+  position: absolute;
+  top: 50%;
+  width: var(--width-handle-hit);
+  height: min(320px, 60%);
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  outline: none;
+  pointer-events: auto;
+}
+.widthHandleLeft {
+  left: var(--conversation-left-handle-left);
+}
+.widthHandleRight {
+  left: var(--conversation-right-handle-left);
+}
+.widthHandlePill {
+  display: block;
+  width: 4px;
+  height: 48px;
+  border-radius: 999px;
+  background: var(--fg-faint);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.widthHandle:hover .widthHandlePill,
+.widthHandle:focus-visible .widthHandlePill,
+.widthHandle[data-dragging] .widthHandlePill {
+  opacity: 1;
+  background: var(--accent);
+}
+.widthHandle:focus-visible .widthHandlePill {
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+@media (hover: none) {
+  .widthHandle {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .widthHandlePill {
+    transition: none;
+  }
+}
 .docked {
   overflow: hidden;
 }
@@ -277,6 +347,11 @@
   align-items: center;
   justify-content: flex-end;
   pointer-events: none;
+}
+/* An open outline sits above the conversation width handles. */
+.turnNavOpen,
+.turnNavPinned {
+  z-index: 6;
 }
 .turnRail {
   pointer-events: auto;
@@ -2101,6 +2176,7 @@
 }
 /* In a panel shorter than the window, half the window would leave the conversation no room: it
    keeps a share of the panel, and the card scrolls in what is left (#7359). */
+.conversation:has(.questionCardPinned) .streamHost,
 .conversation:has(.questionCardPinned) .streamArea {
   min-height: min(35%, 200px);
 }
