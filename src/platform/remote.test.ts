@@ -324,14 +324,19 @@ describe("reconnect single flight", () => {
     expect(useRemote.getState().reconnecting).toBe(true);
   });
 
-  it("does not let switchRemoteTransport start a second connect", async () => {
+  it("switches transport once a reconnect in flight has settled, never alongside it", async () => {
     const connect = hangConnect();
     const pending = track(reconnectRemote());
     await Promise.resolve();
     const switched = track(switchRemoteTransport({ kind: "iroh", host: "endpoint" }));
     await Promise.resolve();
     expect(connect.mock.calls.map((call) => [call[2], call[3]])).toEqual([[false, false]]);
-    expect(switched).toBe(pending);
+    expect(switched).not.toBe(pending);
+    expect(track(reconnectRemote())).toBe(switched);
+    gates[0]!.reject(new Error("offline"));
+    await pending.catch(() => {});
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(connect.mock.calls[1]![0]).toEqual({ kind: "iroh", host: "endpoint" });
     expect(useRemote.getState().reconnecting).toBe(true);
   });
 
@@ -340,9 +345,9 @@ describe("reconnect single flight", () => {
       ...project,
       name: "from-host",
       displayName: "from-host",
-    } as ProjectInfo);
+    } as never);
     vi.spyOn(commands, "menuSetRemoteRecent").mockResolvedValue(undefined as never);
-    vi.spyOn(commands, "closeProject").mockResolvedValue({ status: "ok", data: null });
+    vi.spyOn(commands, "closeProject").mockResolvedValue(undefined as never);
     const connect = hangConnect();
     const first = track(reconnectRemote());
     await Promise.resolve();
@@ -363,7 +368,7 @@ describe("reconnect single flight", () => {
         serverVersion: "0.1.0",
         os: "linux",
         commands: [],
-        project,
+        project: project as never,
       },
     });
     expect({
