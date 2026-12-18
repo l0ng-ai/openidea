@@ -440,13 +440,19 @@
 }
 .stopCount {
   position: absolute;
-  right: 6px;
-  bottom: 3px;
+  right: 14%;
+  bottom: 7%;
+  /* The button's fill masks the glyph's bottom-right corner, leaving a notch for the count. */
+  padding: 4px 0 0 1px;
   font-size: var(--fs-tiny);
   font-weight: 600;
   line-height: 1;
   color: var(--fg-on-accent, white);
+  background: var(--danger);
   pointer-events: none;
+}
+.stopButton:hover .stopCount {
+  filter: brightness(0.94);
 }
 .widgetStopping {
   display: inline-flex;
