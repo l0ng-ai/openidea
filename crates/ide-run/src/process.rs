@@ -1690,6 +1690,9 @@ fn spawn_pump(
             }
         }
 
+        if entry.stopping.load(Ordering::Acquire) {
+            entry.emit_output(OutputChunk::System { text: "closed success,bye\n".to_owned() });
+        }
         let (code, message) = describe_exit(status);
         entry.emit_output(OutputChunk::System { text: format!("\n{message}\n") });
         entry.stdin.lock().take();

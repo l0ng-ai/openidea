@@ -116,6 +116,7 @@ fn output_streams_and_exit_code() {
     );
     assert_eq!(text(&chunks, stdout), "out 中");
     assert_eq!(text(&chunks, stderr), "err");
+    assert!(!text(&chunks, system).contains("closed success,bye"));
 
     let info = h.pm.list().into_iter().find(|r| r.id == id).unwrap();
     assert!(!info.running);
@@ -311,7 +312,11 @@ fn stop_interrupts_process() {
     h.pm.stop(id).unwrap();
     assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(130));
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert!(text(&chunks, system).contains("Process finished with exit code 130 (interrupted by signal 2:SIGINT)"));
+    let sys = text(&chunks, system);
+    let bye = sys.find("closed success,bye").expect("bye message");
+    let finished =
+        sys.find("Process finished with exit code 130 (interrupted by signal 2:SIGINT)").expect("exit message");
+    assert!(bye < finished, "bye must come before the exit line: {sys}");
     // Stopping a finished run is a no-op.
     h.pm.stop(id).unwrap();
 }
