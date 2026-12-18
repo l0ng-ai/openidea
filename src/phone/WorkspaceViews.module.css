@@ -2,10 +2,10 @@
 .row,
 .sheet,
 .details {
-  --h-button: var(--phone-hit, 44px);
-  --h-field: var(--h-button);
-  --toolbar-icon-button-size: var(--h-button);
-  --size-icon-button-small: var(--h-button);
+  --h-button: 38px;
+  --h-field: 38px;
+  --toolbar-icon-button-size: 36px;
+  --size-icon-button-small: 34px;
 }
 .home,
 .home .island,

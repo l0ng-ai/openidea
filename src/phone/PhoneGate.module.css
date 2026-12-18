@@ -1,9 +1,9 @@
 .gate {
-  --h-button: var(--phone-hit, 44px);
-  --h-field: var(--phone-hit, 44px);
-  --toolbar-icon-button-size: var(--phone-hit, 44px);
-  --fs-ui: var(--fs-input-large);
-  --fs-small: 13px;
+  --h-button: 38px;
+  --h-field: 38px;
+  --toolbar-icon-button-size: 36px;
+  --fs-ui: 14px;
+  --fs-small: 12.5px;
   font-size: var(--fs-ui);
 }
 .notice,
@@ -53,7 +53,7 @@
 .bar {
   flex: none;
   display: flex;
-  height: 52px;
+  height: 48px;
   align-items: center;
   gap: var(--space-1);
   padding: 0 var(--space-1);
@@ -154,29 +154,29 @@
 .form h2,
 .empty h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   color: var(--fg-strong);
 }
 .panel p,
 .form .choice > span > span,
 .tip,
 .empty {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--fg-secondary);
   line-height: 1.45;
   margin: 0;
 }
 .form .choice > span > strong {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 22px;
+  line-height: 20px;
   color: var(--fg-strong);
 }
 .form .choice > span > span {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 12.5px;
+  line-height: 17px;
 }
 .panel .error,
 .notice {
@@ -203,11 +203,11 @@
   padding-top: var(--space-4);
 }
 .codeEntry label {
-  font-size: 14px;
+  font-size: 13px;
 }
 .gate input {
   min-width: 0;
-  font-size: 16px;
+  font-size: 14px;
 }
 .choice,
 .command,
@@ -217,9 +217,9 @@
   display: flex;
   align-items: center;
   text-align: start;
-  min-height: 56px;
-  padding: var(--space-3) var(--space-2);
-  gap: var(--space-3);
+  min-height: 50px;
+  padding: var(--space-2-5, 10px) var(--space-2);
+  gap: var(--space-2-5, 10px);
   border-radius: var(--radius-popup);
 }
 .choice > svg:last-child {
@@ -311,9 +311,9 @@
 .form .actions button {
   flex: 1;
   padding-inline: var(--space-3);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
-  border-radius: var(--radius-popup);
+  border-radius: var(--radius-control);
 }
 .pathBar {
   padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3);

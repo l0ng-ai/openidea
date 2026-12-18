@@ -404,10 +404,10 @@
 }
 :global(:root[data-form-factor="phone"]) .alert .messageFooter button {
   flex: 1;
-  min-height: var(--phone-hit, 44px);
-  font-size: 15px;
+  min-height: 38px;
+  font-size: 14px;
   font-weight: 500;
-  border-radius: var(--radius-popup);
+  border-radius: var(--radius-control);
 }
 :global(:root[data-form-factor="phone"]) .alert .messageExtra label {
   min-height: var(--phone-hit, 44px);

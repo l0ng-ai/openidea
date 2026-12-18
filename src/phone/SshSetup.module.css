@@ -1,19 +1,19 @@
 .form {
-  --h-button: var(--phone-hit, 44px);
-  --h-field: var(--h-button);
-  font-size: var(--fs-input-large);
+  --h-button: 38px;
+  --h-field: 38px;
+  font-size: 14px;
   color: var(--fg-strong);
 }
 .form label,
 .form button {
-  font-size: 14px;
+  font-size: 13px;
 }
 .form label {
   min-width: 0;
 }
 .form input {
   width: 100%;
-  font-size: 16px;
+  font-size: 14px;
 }
 .form button {
   min-height: var(--h-button);
