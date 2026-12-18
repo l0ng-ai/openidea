@@ -20,9 +20,11 @@ export const SCREENSHOT = "unity.screenshot";
 
 let latest: UnityScreenshot | null = null;
 let pendingRequest: RequestId | null = null;
+let captureGeneration = 0;
 
 /** Forgets the captured screenshot and cancels a capture still running for the old project. */
 export function clearUnityScreenshot() {
+  captureGeneration++;
   if (pendingRequest !== null) {
     void Promise.resolve(commands.cancelRequest(pendingRequest)).catch(() => {});
     pendingRequest = null;
@@ -34,13 +36,17 @@ export function clearUnityScreenshot() {
 /** Captures the Unity Editor's Game or Scene view into IDE-managed temporary storage and opens the image in an editor tab. */
 export async function captureUnityScreenshot(view: UnityScreenshotView): Promise<void> {
   const session = projectSession();
+  const generation = ++captureGeneration;
+  if (pendingRequest !== null) {
+    void Promise.resolve(commands.cancelRequest(pendingRequest)).catch(() => {});
+  }
   const request = nextRequestId();
   pendingRequest = request;
   let screenshot: UnityScreenshot;
   try {
     screenshot = await call(commands.unityCaptureScreenshot(view, request));
   } catch (err) {
-    if (session !== projectSession() || isCancelled(err)) return;
+    if (session !== projectSession() || generation !== captureGeneration || isCancelled(err)) return;
     notifications().notify({
       group: "unity",
       level: "warning",
@@ -53,13 +59,13 @@ export async function captureUnityScreenshot(view: UnityScreenshotView): Promise
   } finally {
     if (pendingRequest === request) pendingRequest = null;
   }
-  if (session !== projectSession()) return;
+  if (session !== projectSession() || generation !== captureGeneration) return;
   latest = screenshot;
   setContext(SCREENSHOT, true);
   try {
     await editorService().openFile(screenshot.path, { focus: true });
   } catch (err) {
-    if (session !== projectSession()) return;
+    if (session !== projectSession() || generation !== captureGeneration) return;
     notifications().notify({
       group: "unity",
       level: "warning",

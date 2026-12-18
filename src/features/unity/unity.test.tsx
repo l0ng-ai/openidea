@@ -561,4 +561,25 @@ describe("Unity controls", () => {
     await request;
     expect(mocks.notify).not.toHaveBeenCalled();
   });
+
+  it("cancels an in-flight capture and ignores its stale result when a newer capture starts", async () => {
+    open("/Game");
+    pipelineState(pipelineConnected());
+    const first = deferred<{ status: "ok"; data: UnityScreenshot }>();
+    mocks.captureScreenshot.mockImplementationOnce(() => first.promise);
+    const firstRun = executeAction("unity.captureGameView");
+    await waitFor(() => expect(mocks.captureScreenshot).toHaveBeenCalledTimes(1));
+    const firstRequestId = mocks.captureScreenshot.mock.calls[0]![1];
+
+    await executeAction("unity.captureSceneView");
+    expect(mocks.cancel).toHaveBeenCalledWith(firstRequestId);
+    expect(mocks.openFile).toHaveBeenCalledTimes(1);
+    expect(mocks.openFile).toHaveBeenLastCalledWith("/tmp/openidea-1000/unity-screenshots/unity-scene.png", {
+      focus: true,
+    });
+
+    first.resolve({ status: "ok", data: screenshot("game") });
+    await firstRun;
+    expect(mocks.openFile).toHaveBeenCalledTimes(1);
+  });
 });

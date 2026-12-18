@@ -441,10 +441,11 @@ impl PipelineClient {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
-        stream.write_all(request.as_bytes()).map_err(|error| request_error(error, &self.cancel))?;
+        let mut payload = request.into_bytes();
         if let Some(body) = body {
-            stream.write_all(body).map_err(|error| request_error(error, &self.cancel))?;
+            payload.extend_from_slice(body);
         }
+        stream.write_all(&payload).map_err(|error| request_error(error, &self.cancel))?;
         stream.flush().map_err(|error| request_error(error, &self.cancel))?;
         read_http_response(DeadlineReader { stream, deadline, cancel: &self.cancel }, read_limit)
             .map_err(|error| request_error(error, &self.cancel))

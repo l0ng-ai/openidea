@@ -1223,6 +1223,38 @@ fn captures_screenshot_responses_larger_than_the_standard_body_limit() {
     let _ = std::fs::remove_file(path);
 }
 
+fn read_full_http_request(stream: &mut TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(position) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+            break position;
+        }
+        let read = stream.read(&mut chunk).unwrap_or(0);
+        if read == 0 {
+            return;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]);
+    let content_length = head
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let total = header_end + 4 + content_length;
+    while buffer.len() < total {
+        let read = stream.read(&mut chunk).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
 #[test]
 fn reports_an_oversized_capture_response_as_invalid_protocol_data() {
     let temp = project();
@@ -1232,14 +1264,14 @@ fn reports_an_oversized_capture_response_as_invalid_protocol_data() {
     write_descriptor(root, port, "token", &root.to_string_lossy());
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut request = [0u8; 4096];
-        let _ = stream.read(&mut request);
+        read_full_http_request(&mut stream);
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             CAPTURE_READ_LIMIT + 1
         );
         stream.write_all(head.as_bytes()).unwrap();
         stream.flush().unwrap();
+        let _ = stream.shutdown(Shutdown::Write);
     });
     let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
     let error = pipeline.capture_screenshot(UnityScreenshotView::Game).unwrap_err();
@@ -1266,8 +1298,7 @@ fn reports_a_server_side_capture_timeout() {
     write_descriptor(root, port, "token", &root.to_string_lossy());
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut request = [0u8; 2048];
-        let _ = stream.read(&mut request);
+        read_full_http_request(&mut stream);
         let body = br#"{"success":false,"error":"Request Timed Out"}"#;
         let head = format!(
             "HTTP/1.1 504 Gateway Timeout\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1276,6 +1307,7 @@ fn reports_a_server_side_capture_timeout() {
         stream.write_all(head.as_bytes()).unwrap();
         stream.write_all(body).unwrap();
         stream.flush().unwrap();
+        let _ = stream.shutdown(Shutdown::Write);
     });
     let pipeline = pipeline_for(root, Arc::new(AtomicBool::new(true)));
     let error = pipeline.capture_screenshot(UnityScreenshotView::Scene).unwrap_err();
