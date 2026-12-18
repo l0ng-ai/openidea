@@ -2262,6 +2262,10 @@ pub struct PhpSettings {
     /// Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
     /// `composer.json` (`wordpress`).
     pub stubs: Vec<String>,
+    /// `composer.json` file (or its folder) used for the Composer install check, Auto PHP
+    /// language level, and Intelephense `ext-*` stubs; empty = automatic discovery. Absolute,
+    /// `~/`, or relative to the project.
+    pub composer_json: String,
     /// PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
     /// `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
     /// `~/`, or relative to the project.
@@ -2925,6 +2929,14 @@ mod tests {
             serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
         assert_eq!(old.languages.php.formatter, PhpFormatterChoice::Auto);
         assert_eq!(old.languages.php.pint_config, "");
+        assert_eq!(old.languages.php.composer_json, "");
+        let composer: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"composerJson":"www/local/composer.json"}}}"#).unwrap();
+        assert_eq!(composer.languages.php.composer_json, "www/local/composer.json");
+        assert_eq!(
+            serde_json::to_value(&composer).unwrap()["languages"]["php"]["composerJson"],
+            "www/local/composer.json"
+        );
         let pint: Settings =
             serde_json::from_str(r#"{"languages":{"php":{"formatter":"pint","pintConfig":"build/pint.json"}}}"#)
                 .unwrap();

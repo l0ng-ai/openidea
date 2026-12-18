@@ -16861,6 +16861,12 @@ export type PhpSettings_Deserialize = {
 	 */
 	stubs?: string[],
 	/**
+	 *  `composer.json` file (or its folder) used for the Composer install check, Auto PHP
+	 *  language level, and Intelephense `ext-*` stubs; empty = automatic discovery. Absolute,
+	 *  `~/`, or relative to the project.
+	 */
+	composerJson?: string,
+	/**
 	 *  PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
 	 *  `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
 	 *  `~/`, or relative to the project.
@@ -16895,6 +16901,12 @@ export type PhpSettings_Serialize = {
 	 *  `composer.json` (`wordpress`).
 	 */
 	stubs: string[],
+	/**
+	 *  `composer.json` file (or its folder) used for the Composer install check, Auto PHP
+	 *  language level, and Intelephense `ext-*` stubs; empty = automatic discovery. Absolute,
+	 *  `~/`, or relative to the project.
+	 */
+	composerJson: string,
 	/**
 	 *  PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
 	 *  `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
