@@ -14333,3 +14333,54 @@ async fn asmdef_diagnostics_are_published_on_open_change_and_resend() {
     )));
     h.mgr.shutdown_all().await;
 }
+
+/// Unity go-to-definition reuses a lazy GUID index and follows watched `.meta` changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn unity_guid_navigation_uses_the_index_and_follows_watcher_events() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let write_asset = |relative: &str, guid: &str| {
+        let asset = h.root.join(relative);
+        std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+        std::fs::write(&asset, "").unwrap();
+        let meta = h.root.join(format!("{relative}.meta"));
+        std::fs::write(&meta, format!("fileFormatVersion: 2\nguid: {guid}\n")).unwrap();
+        (asset, meta)
+    };
+    let first_guid = "0123456789abcdef0123456789abcdef";
+    let second_guid = "ffffffffffffffffffffffffffffffff";
+    let (first, first_meta) = write_asset("Assets/Core/First.cs", first_guid);
+    let text = format!("  m_Script: {{fileID: 11500000, guid: {first_guid}, type: 3}}");
+    let (scene, _) = h.open("Assets/Scene.unity", &text);
+    let offset = text.find(first_guid).unwrap();
+    let pos = Pos::new(0, offset as u32);
+    let found = h.mgr.goto(scene, pos, GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), first);
+
+    // The repeat lookup answers from the index without walking the disk again.
+    std::fs::remove_file(&first_meta).unwrap();
+    let found = h.mgr.goto(scene, pos, GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), first);
+
+    let (second, second_meta) = write_asset("Assets/Core/Second.cs", second_guid);
+    h.mgr.watched_files_changed(&[second_meta], &[], &[first_meta], &[]);
+    let text = format!("  m_Script: {{fileID: 11500000, guid: {second_guid}, type: 3}}");
+    let (doc, _) = h.open("Assets/Scene2.unity", &text);
+    let offset = text.find(second_guid).unwrap();
+    let found = h.mgr.goto(doc, Pos::new(0, offset as u32), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), second);
+
+    // A rescan drops the cache so a file created without a watcher event is found again.
+    let third_guid = "33333333333333333333333333333333";
+    let (third, _) = write_asset("Assets/Core/Third.cs", third_guid);
+    h.mgr.watched_files_rescanned();
+    let text = format!("  m_Script: {{fileID: 11500000, guid: {third_guid}, type: 3}}");
+    let (doc, _) = h.open("Assets/Scene3.unity", &text);
+    let offset = text.find(third_guid).unwrap();
+    let found = h.mgr.goto(doc, Pos::new(0, offset as u32), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), third);
+    h.mgr.shutdown_all().await;
+}
