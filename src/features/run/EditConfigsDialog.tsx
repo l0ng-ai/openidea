@@ -107,6 +107,33 @@ export function moveConfig(configs: readonly RunConfig[], id: string, delta: -1 
   return out;
 }
 
+/**
+ * IDEA's "Sort Configurations": orders the saved configurations of one type's top level (or one folder) by name;
+ * without a scope, the top level of every type. Detected and temporary configurations keep their place: the backend
+ * lists them by detection and by creation, so a sorted position would not survive a reload.
+ */
+export function sortConfigs(
+  configs: readonly RunConfig[],
+  temporary: readonly string[],
+  scope?: { kind: string; folder: string | null },
+): RunConfig[] {
+  const lists = new Map<string, number[]>();
+  configs.forEach((c, i) => {
+    if (c.detected || temporary.includes(c.id)) return;
+    if (scope ? c.kind !== scope.kind || (c.folder ?? null) !== scope.folder : c.folder) return;
+    const key = `${c.kind}\n${c.folder ?? ""}`;
+    const slots = lists.get(key);
+    if (slots) slots.push(i);
+    else lists.set(key, [i]);
+  });
+  const out = [...configs];
+  for (const slots of lists.values()) {
+    const sorted = slots.map((i) => configs[i]!).sort((a, b) => a.name.localeCompare(b.name));
+    slots.forEach((i, n) => (out[i] = sorted[n]!));
+  }
+  return out;
+}
+
 function uniqueFolder(
   kind: string,
   configs: readonly RunConfig[],
@@ -350,6 +377,19 @@ function EditConfigsDialog() {
     setDirty(true);
   };
 
+  const sort = () => {
+    const scope =
+      selection?.type === "folder"
+        ? { kind: selection.kind, folder: selection.name }
+        : current
+          ? { kind: current.kind, folder: current.folder ?? null }
+          : undefined;
+    const next = sortConfigs(draft, temporary, scope);
+    if (next.every((c, i) => c === draft[i])) return;
+    setDraft(next);
+    setDirty(true);
+  };
+
   const updateTemplate = (next: RunConfig) => {
     setTemplates((list) => [
       ...(list ?? []).filter((t) => t.kind !== next.kind),
@@ -560,6 +600,14 @@ function EditConfigsDialog() {
                     title="Create New Folder"
                     disabled={!current && selection?.type !== "folder"}
                     onClick={newFolder}
+                  />
+                  <IconButton
+                    icon="sort"
+                    size="small"
+                    iconSize={13}
+                    title="Sort Configurations"
+                    disabled={!draft.length}
+                    onClick={sort}
                   />
                   <IconButton
                     icon="arrow-up"
