@@ -21,7 +21,7 @@ import { useProject } from "@/platform/project";
 import { projectActions, registerPowerSaveBanner } from "./projectActions";
 import { installAutoSync, settingsSyncActions } from "./settingsSync";
 import { installWindowTitle } from "./title";
-import { installLaunchHandling, installLightEditAutoClose, windowActions } from "./windows";
+import { installHibernationGuard, installLaunchHandling, installLightEditAutoClose, windowActions } from "./windows";
 import { WorkspaceDialogHost } from "./WorkspaceDialog";
 import { installWindowGroups } from "@/platform/windowGroups";
 
@@ -62,6 +62,7 @@ export function activate(): () => void {
     installWindowTitle(),
     installCloseGuard(),
     installLaunchHandling(),
+    installHibernationGuard(),
     installWindowGroups(),
     registerOverlay({ id: "app.workspace", component: WorkspaceDialogHost }),
     installLightEditAutoClose(),

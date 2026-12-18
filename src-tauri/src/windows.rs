@@ -363,6 +363,12 @@ pub struct WindowsState {
     single_tab_closes: Mutex<HashSet<String>>,
     /// Successor wakes currently in progress; keeps the app alive until the replacement window exists.
     waking_successor: AtomicUsize,
+    /// Live project windows being closed for hibernation: their destruction leaves the tab dormant.
+    hibernating: Mutex<HashSet<String>>,
+    /// When each background tab of a group was last left, for idle hibernation.
+    backgrounded_at: Mutex<HashMap<String, std::time::Instant>>,
+    /// Windows whose frontend has state a hibernated tab could not restore (page state, an open dialog).
+    hibernation_blocked: Mutex<HashSet<String>>,
     launches: Mutex<HashMap<String, Launch>>,
     /// A taken launch still owns its window until the frontend finishes opening it.
     opening: Mutex<HashMap<String, Launch>>,
@@ -649,6 +655,9 @@ impl WindowsState {
 
     pub fn forget(&self, label: &str) {
         self.close_settled(label);
+        self.clear_backgrounded(label);
+        self.hibernating.lock().remove(label);
+        self.hibernation_blocked.lock().remove(label);
         {
             let mut launches = self.launches.lock();
             let mut opening = self.opening.lock();
@@ -759,6 +768,48 @@ impl WindowsState {
             .lock()
             .iter()
             .find_map(|(label, tab)| same_saved_project(&tab.path, path).then(|| label.clone()))
+    }
+
+    pub fn mark_hibernating(&self, label: &str) {
+        self.hibernating.lock().insert(label.to_owned());
+    }
+
+    /// A hibernated window was destroyed; `false` for any other destruction.
+    pub fn take_hibernating(&self, label: &str) -> bool {
+        self.hibernating.lock().remove(label)
+    }
+
+    /// Notes that `label` became a background tab, keeping the time it first went to the back.
+    pub fn mark_backgrounded(&self, label: &str) {
+        self.backgrounded_at.lock().entry(label.to_owned()).or_insert_with(std::time::Instant::now);
+    }
+
+    pub fn clear_backgrounded(&self, label: &str) {
+        self.backgrounded_at.lock().remove(label);
+    }
+
+    /// Background tabs left untouched for at least `min_idle`.
+    pub fn stale_background_tabs(&self, min_idle: std::time::Duration) -> Vec<String> {
+        let now = std::time::Instant::now();
+        self.backgrounded_at
+            .lock()
+            .iter()
+            .filter(|(_, since)| now.saturating_duration_since(**since) >= min_idle)
+            .map(|(label, _)| label.clone())
+            .collect()
+    }
+
+    pub fn set_hibernation_blocked(&self, label: &str, blocked: bool) {
+        let mut blocked_labels = self.hibernation_blocked.lock();
+        if blocked {
+            blocked_labels.insert(label.to_owned());
+        } else {
+            blocked_labels.remove(label);
+        }
+    }
+
+    pub fn is_hibernation_blocked(&self, label: &str) -> bool {
+        self.hibernation_blocked.lock().contains(label)
     }
 }
 

@@ -82,6 +82,14 @@ export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
                   run: () => executeAction("window.setTabColor", tab.label),
                 },
                 { kind: "separator" },
+                ...(!tab.current && !tab.dormant && !remote
+                  ? [
+                      {
+                        label: tx("Hibernate Tab"),
+                        run: () => executeAction("window.hibernateTab", tab.label),
+                      },
+                    ]
+                  : []),
                 {
                   label: "Close Tab",
                   run: () => executeAction("window.closeTab", tab.label),

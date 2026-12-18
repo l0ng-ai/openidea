@@ -10,6 +10,7 @@ import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
 import { activeCellGrid } from "./cellActions";
 import {
@@ -370,6 +371,17 @@ export function activate(): () => void {
       }
     }),
     () => setFileDecorations("database", new Map()),
+    // An unfinished session (a manual commit, a pending transaction, a running query) keeps the tab awake.
+    useDatabase.subscribe((s) =>
+      setContext(
+        "databaseSessionState",
+        s.manualCommit.size > 0 ||
+          s.pendingTx.size > 0 ||
+          s.consoleModes.size > 0 ||
+          s.consolePendingTx.size > 0 ||
+          Object.keys(s.running).length > 0,
+      ),
+    ),
     watchConsoleSessions(),
     watchIdleConnections(),
     installTableEditorFocus(),

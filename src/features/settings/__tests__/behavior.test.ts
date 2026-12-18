@@ -322,6 +322,20 @@ it("loads an old attach setting as ask", () => {
   expect(validateGeneralExtras({ openProjectIn: "tab" }).openProjectIn).toBe("tab");
 });
 
+it("keeps idle tab hibernation off by default and clamps its idle time to 1–1440 minutes", () => {
+  expect(validateSettings({}).general.hibernateInactiveTabs).toBe(false);
+  expect(validateSettings({ general: { hibernateInactiveTabs: true } }).general.hibernateInactiveTabs).toBe(true);
+  expect(validateSettings({ general: { hibernateInactiveTabs: "on" } }).general.hibernateInactiveTabs).toBe(false);
+
+  const minutes = (hibernateInactiveTabsMinutes: unknown) =>
+    validateGeneralExtras({ hibernateInactiveTabsMinutes }).hibernateInactiveTabsMinutes;
+  expect(minutes(undefined)).toBe(30);
+  expect(minutes(0)).toBe(1);
+  expect(minutes(9999)).toBe(1440);
+  expect(minutes(45)).toBe(45);
+  expect(minutes("soon")).toBe(30);
+});
+
 it("clamps projectColorStrength to 10–70% and scales the header wash only when it leaves the 22% default", () => {
   expect(validateAppearanceExtras({}).projectColorStrength).toBe(22);
   expect(validateAppearanceExtras({ projectColorStrength: 2 }).projectColorStrength).toBe(10);

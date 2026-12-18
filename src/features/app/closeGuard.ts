@@ -27,6 +27,7 @@ import {
   type Settings,
 } from "@/platform/ipc";
 import { t, tx } from "@/platform/i18n";
+import { getContext } from "@/platform/context";
 import { usePairedHost } from "@/platform/hostCommands";
 import { isMacHost, suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
@@ -80,6 +81,19 @@ function dirtyDocumentIds(keepUntitled = false) {
 
 export function dirtyCount(): number {
   return dirtyDocumentIds().size;
+}
+
+/**
+ * Side-effect-free: whether this window holds unsaved text or custom documents (notebooks
+ * included), unsent inline review comments, or an unsaved Automation prompt. Hibernation leaves
+ * such a tab awake.
+ */
+export function hasUnsavedChanges(): boolean {
+  if (dirtyDocumentIds().size > 0) return true;
+  if ((maybeEditorService()?.dirtyCustomDocumentCount?.() ?? 0) > 0) return true;
+  if (hasReviewDrafts()) return true;
+  const ctx = getContext();
+  return ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true;
 }
 
 export function confirmExitEnabled(settings: Settings | null | undefined): boolean {
