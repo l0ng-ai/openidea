@@ -535,7 +535,7 @@
   "Applies saved changes with hot reload or restarts the app. Debug runs without it": "Applies saved changes with hot reload or restarts the app. Debug runs without it",
   "Applies to": "Applies to",
   "Applies to all projects.": "Applies to all projects.",
-  "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 1024 MB.": "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 1024 MB.",
+  "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.": "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.",
   "Apply": "Apply",
   "Apply Layout": "Apply Layout",
   "Apply Patch": "Apply Patch",

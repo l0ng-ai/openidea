@@ -204,7 +204,7 @@ function JavacHeapRow() {
         invalid
           ? tx("Enter a positive whole number of megabytes or leave blank.")
           : tx(
-              "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 1024 MB.",
+              "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.",
             )
       }
     >
