@@ -113,9 +113,13 @@ import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
+import { unityConsoleLines } from "./unityConsole";
 import {
   UNITY_CONFIG_KIND,
+  UNITY_CONSOLE_ID,
+  UNITY_CONSOLE_KIND,
   UNITY_TEST_KIND,
+  unityConsoleConfig,
   unityTestConfig,
   unityTestConfigId,
   unityTestFilter,
@@ -208,6 +212,10 @@ interface SessionRuntime {
   terminalSize: { cols: number; rows: number } | null;
   /** An in-host Unity test run: snapshots from `unityTests` are folded into the session's results. */
   unityTests?: { events: UnityTestRunEvents };
+  /** Stops an in-host live console session (the Unity Editor Console) when the user clicks Stop. */
+  stopHandler?: () => void;
+  /** Removes subscriptions when the runtime is replaced, closed or cleared. */
+  dispose?: () => void;
 }
 
 interface RunState {
@@ -338,6 +346,11 @@ export async function loadConfigs(): Promise<void> {
           isTest: false,
           debugAdapter: null,
         });
+      }
+      if (!configs.some((config) => config.kind === UNITY_CONSOLE_KIND)) {
+        let id = UNITY_CONSOLE_ID;
+        while (configs.some((config) => config.id === id)) id += "-console";
+        configs.push({ ...unityConsoleConfig(), id });
       }
       for (const mode of ["editMode", "playMode"] as const) {
         if (configs.some((config) => config.kind === UNITY_TEST_KIND && unityTestMode(config) === mode)) continue;
@@ -1161,6 +1174,39 @@ function finishUnityTestSession(
   }
 }
 
+/** Runs a live in-host console session following the Unity Editor's Console output. */
+function runUnityConsoleSession(sessionId: string, rt: SessionRuntime, generation: number) {
+  let stopped = false;
+  const off = onIdeEvent("unityConsole", (event) => {
+    if (stopped || runtimes.get(sessionId) !== rt || rt.generation !== generation) return;
+    let added = false;
+    for (const entry of event.entries) {
+      for (const line of unityConsoleLines(entry)) {
+        rt.console.append({ kind: line.kind, text: line.text }, line.level);
+        added = true;
+      }
+    }
+    if (!added) return;
+    rt.console.flush();
+    bump(sessionId);
+  });
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    off();
+    if (rt.dispose === stop) delete rt.dispose;
+    if (rt.stopHandler === stop) delete rt.stopHandler;
+  };
+  rt.dispose = stop;
+  rt.stopHandler = () => {
+    stop();
+    patchSession(sessionId, { status: "finished", stopped: true, endedAt: Date.now() });
+    bump(sessionId);
+  };
+  patchSession(sessionId, { status: "running" });
+  bump(sessionId);
+}
+
 /** Runs a Unity EditMode / PlayMode test configuration through the Editor pipeline. */
 async function runUnityTestsSession(sessionId: string, generation: number, config: RunConfig, rt: SessionRuntime) {
   const mode = unityTestMode(config);
@@ -1354,7 +1400,10 @@ async function startRunIn(
     const prev = runtimes.get(session.id);
     const rt = newRuntime(config);
     rt.generation = (prev?.generation ?? 0) + 1;
-    if (prev) cancelFlush(prev);
+    if (prev) {
+      cancelFlush(prev);
+      prev.dispose?.();
+    }
     runtimes.set(session.id, rt);
     session = {
       ...session,
@@ -1444,6 +1493,10 @@ async function startRunIn(
 
   if (config.kind === UNITY_TEST_KIND && !options.launch) {
     void runUnityTestsSession(sessionId, generation, config, rt);
+    return getSession(sessionId) ?? null;
+  }
+  if (config.kind === UNITY_CONSOLE_KIND && !options.launch) {
+    runUnityConsoleSession(sessionId, rt, generation);
     return getSession(sessionId) ?? null;
   }
 
@@ -1962,6 +2015,10 @@ async function runBeforeStop(hook: (runId: RunId) => Promise<void>, runId: RunId
 export async function stopSession(sessionId: string): Promise<void> {
   const session = getSession(sessionId);
   if (!session) return;
+  if (isLive(session) && runtimes.get(sessionId)?.stopHandler) {
+    runtimes.get(sessionId)!.stopHandler!();
+    return;
+  }
   const request = runtimes.get(sessionId)?.resolveRequest;
   if (session.runId === null && request && isLive(session)) {
     if (session.status === "stopping") return;
@@ -2385,7 +2442,10 @@ export function closeSession(sessionId: string, options: { agentTabClosed?: bool
   if (agent !== null && options.agentTabClosed !== false && isTauri())
     void call(commands.mcpAgentRunClosed(agent)).catch(() => {});
   const rt = runtimes.get(sessionId);
-  if (rt) cancelFlush(rt);
+  if (rt) {
+    cancelFlush(rt);
+    rt.dispose?.();
+  }
   runtimes.delete(sessionId);
   disposeTomcatSession(sessionId);
   useRun.setState((s) => {
@@ -2406,7 +2466,10 @@ export function runningSessions(): RunSession[] {
 /** Stops everything (unless detaching from a persistent remote backend) and forgets sessions. */
 export function resetRuns(stopBackend = true) {
   if (stopBackend) for (const s of runningSessions()) void stopSession(s.id);
-  for (const rt of runtimes.values()) cancelFlush(rt);
+  for (const rt of runtimes.values()) {
+    cancelFlush(rt);
+    rt.dispose?.();
+  }
   runtimes.clear();
   activeUnityRun = null;
   pendingExits.clear();

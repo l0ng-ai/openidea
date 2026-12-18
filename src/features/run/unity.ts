@@ -3,7 +3,9 @@ import type { RunConfig, UnityTestMode } from "@/platform/ipc";
 import { notifications, type RunConfigTypeContribution } from "@/workbench/contributions";
 
 export const UNITY_CONFIG_KIND = "unity-editor";
+export const UNITY_CONSOLE_KIND = "unity-console";
 export const UNITY_TEST_KIND = "unity-test";
+export const UNITY_CONSOLE_ID = "unity-console";
 export const UNITY_EDITMODE_TEST_ID = "unity-test:editMode";
 export const UNITY_PLAYMODE_TEST_ID = "unity-test:playMode";
 
@@ -19,6 +21,34 @@ export function unityTestFilter(config: Pick<RunConfig, "params">): string | nul
   const filter = config.params?.filter?.trim();
   return filter || null;
 }
+
+/** The detected run configuration that follows the running Unity Editor's Console output. */
+export function unityConsoleConfig(): RunConfig {
+  return {
+    id: UNITY_CONSOLE_ID,
+    name: "Unity Console",
+    kind: UNITY_CONSOLE_KIND,
+    command: "",
+    args: [],
+    cwd: null,
+    env: {},
+    detected: true,
+    isTest: false,
+    debugAdapter: null,
+  };
+}
+
+export const unityConsoleType: RunConfigTypeContribution = {
+  id: UNITY_CONSOLE_KIND,
+  label: "Unity Console",
+  icon: "unity-connected",
+  group: "Unity",
+  description: "Shows the Unity Editor Console output",
+  noProcess: true,
+  commandOptional: true,
+  fields: [],
+  commandLine: () => null,
+};
 
 /** The detected EditMode or PlayMode test configuration of a Unity project. */
 export function unityTestConfig(mode: UnityTestMode): RunConfig {

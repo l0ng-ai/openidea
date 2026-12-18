@@ -1,6 +1,7 @@
 //! The pipeline client against a mock loopback HTTP server and the compiler error parser.
 use super::*;
 use ide_core::EventSink;
+use ide_core::event::{UnityConsoleEntry, UnityConsoleLevel};
 use std::collections::VecDeque;
 use std::net::{Shutdown, TcpListener};
 
@@ -13,6 +14,8 @@ struct MockState {
     test_trigger: Value,
     test_statuses: VecDeque<Value>,
     last_test_status: Value,
+    console_responses: VecDeque<Value>,
+    last_console_response: Value,
     requests: Vec<Value>,
     authorizations: Vec<String>,
     drop_trigger: bool,
@@ -67,6 +70,16 @@ impl MockServer {
                 "duration": 0.0,
                 "summary": {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "inconclusive": 0},
                 "results": [],
+            }),
+            console_responses: VecDeque::new(),
+            last_console_response: json!({
+                "entries": [],
+                "cursor": 0,
+                "session": "console-session",
+                "returned": 0,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
             }),
             requests: Vec::new(),
             authorizations: Vec::new(),
@@ -222,6 +235,14 @@ fn handle_connection(stream: &mut TcpStream, state: &Arc<Mutex<MockState>>) -> i
                             }
                             (Some(json!({"success": true, "result": value})), false)
                         }
+                    }
+                    "console get" => {
+                        let value =
+                            state.console_responses.pop_front().unwrap_or_else(|| state.last_console_response.clone());
+                        if state.console_responses.is_empty() {
+                            state.last_console_response = value.clone();
+                        }
+                        (Some(json!({"success": true, "result": value})), false)
                     }
                     _ => (Some(json!({"success": false, "error": "Command not found"})), false),
                 }
@@ -433,6 +454,7 @@ struct Events {
     states: Mutex<Vec<UnityPipelineState>>,
     diagnostics: Mutex<Vec<(PathBuf, String, Vec<Diagnostic>)>>,
     tests: Mutex<Vec<UnityTestRun>>,
+    console: Mutex<Vec<UnityConsoleEntry>>,
 }
 
 impl EventSink for Events {
@@ -443,6 +465,7 @@ impl EventSink for Events {
                 self.diagnostics.lock().push((path.to_path_buf(), source, items));
             }
             IdeEvent::UnityTests { run } => self.tests.lock().push(run),
+            IdeEvent::UnityConsole { entries } => self.console.lock().extend(entries),
             _ => {}
         }
     }
@@ -828,6 +851,171 @@ fn reports_a_disconnect_while_polling_tests_and_recovers_for_the_next_run() {
     assert_eq!(run.status, UnityTestRunStatus::Completed);
     let requests = server.state.lock().requests.clone();
     assert_eq!(requests[0]["parameters"]["mode"], "playmode");
+}
+
+#[test]
+fn follows_console_entries_deduplicates_and_clears_diagnostics() {
+    let temp = project();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("Assets/Scripts")).unwrap();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let error_entry = json!({
+        "seq": 1,
+        "timestampUtc": "2026-01-02T03:04:05Z",
+        "level": "error",
+        "logType": "Error",
+        "message": "NullReferenceException: Object reference not set",
+        "stackTrace": "UnityEngine.Debug:LogError (object)\nPlayer.Update () (at Assets/Scripts/Player.cs:25)",
+        "seeded": false,
+    });
+    {
+        let mut state = server.state.lock();
+        state.console_responses = VecDeque::from([
+            json!({
+                "entries": [error_entry],
+                "cursor": 1,
+                "session": "session-1",
+                "returned": 1,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 1, "warn": 0, "log": 0},
+            }),
+            // The same entry returned again is deduplicated.
+            json!({
+                "entries": [error_entry],
+                "cursor": 1,
+                "session": "session-1",
+                "returned": 1,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 1, "warn": 0, "log": 0},
+            }),
+            // Clearing the Console makes the next poll clean.
+            json!({
+                "entries": [],
+                "cursor": 1,
+                "session": "session-1",
+                "returned": 0,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
+            }),
+        ]);
+    }
+    let opened = Opened::new(root);
+    opened.wait_for(connected(UnityPlayMode::Stopped, false, false));
+    eventually(
+        || opened.events.console.lock().iter().any(|entry| entry.message.contains("NullReferenceException")),
+        || "a console entry event".into(),
+    );
+    {
+        let entries = opened.events.console.lock();
+        assert_eq!(entries.len(), 1, "a repeated poll of the same seq is deduplicated");
+        let entry = &entries[0];
+        assert_eq!(entry.seq, 1);
+        assert_eq!(entry.level, UnityConsoleLevel::Error);
+        assert_eq!(entry.timestamp.as_deref(), Some("2026-01-02T03:04:05Z"));
+        assert!(entry.stack_trace.as_deref().unwrap().contains("Player.Update"));
+        let location = entry.location.as_ref().unwrap();
+        assert_eq!(location.file, root.join("Assets/Scripts/Player.cs").to_string_lossy());
+        assert_eq!((location.line, location.column), (25, 1));
+    }
+    let player = root.join("Assets/Scripts/Player.cs");
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE
+                    && path == &player
+                    && items.len() == 1
+                    && items[0].severity == Severity::Error
+                    && items[0].range == Range::new(Pos::new(24, 0), Pos::new(24, 1))
+                    && items[0].source.as_deref() == Some(CONSOLE_DIAGNOSTICS_SOURCE)
+            })
+        },
+        || "console diagnostics".into(),
+    );
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.is_empty()
+            })
+        },
+        || "cleared console diagnostics".into(),
+    );
+    let requests: Vec<Value> =
+        server.state.lock().requests.iter().filter(|request| request["command"] == "console get").cloned().collect();
+    assert!(requests.len() >= 3);
+    assert_eq!(requests[0]["parameters"]["level"], "log");
+    assert_eq!(requests[0]["parameters"]["tail"], CONSOLE_TAIL);
+    assert!(requests[0]["parameters"].get("since").is_none());
+    assert_eq!(requests[1]["parameters"]["since"], 1);
+    assert_eq!(requests[1]["parameters"]["since-session"], "session-1");
+}
+
+#[test]
+fn repeated_console_warning_reports_one_diagnostic_and_clears_it() {
+    let temp = project();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("Assets/Scripts")).unwrap();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let warnings: Vec<Value> = (1..=200u64)
+        .map(|seq| {
+            json!({
+                "seq": seq,
+                "level": "warn",
+                "logType": "Warning",
+                "message": "Player health is low",
+                "stackTrace": "Player.Update () (at Assets/Scripts/Player.cs:12)",
+                "seeded": false,
+            })
+        })
+        .collect();
+    {
+        let mut state = server.state.lock();
+        state.console_responses = VecDeque::from([
+            json!({
+                "entries": warnings,
+                "cursor": 200,
+                "session": "session-1",
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 1, "log": 0},
+            }),
+            json!({
+                "entries": [],
+                "cursor": 200,
+                "session": "session-1",
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
+            }),
+        ]);
+    }
+    let opened = Opened::new(root);
+    opened.wait_for(connected(UnityPlayMode::Stopped, false, false));
+    let player = root.join("Assets/Scripts/Player.cs");
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.len() == 1
+            })
+        },
+        || "one console diagnostic".into(),
+    );
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.is_empty()
+            })
+        },
+        || "cleared console diagnostic".into(),
+    );
 }
 
 #[test]

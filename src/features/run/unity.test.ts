@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IdeEvent, ProjectInfo, RunConfig, UnityTestCase, UnityTestMode, UnityTestRun } from "@/platform/ipc";
+import type {
+  IdeEvent,
+  ProjectInfo,
+  RunConfig,
+  UnityConsoleEntry,
+  UnityTestCase,
+  UnityTestMode,
+  UnityTestRun,
+} from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   unityRunTests: vi.fn(),
@@ -39,7 +47,8 @@ import { failedTestPaths, rerunFailedConfig } from "./testing/rerun";
 import { testState } from "./testing/states";
 import { TestResults } from "./testing";
 import { resetRuns, runtime, startRun, stopSession, useRun } from "./store";
-import { unityTestConfig, UNITY_TEST_KIND } from "./unity";
+import { findOutputLinks } from "./links";
+import { UNITY_CONSOLE_KIND, unityConsoleConfig, unityTestConfig, UNITY_TEST_KIND } from "./unity";
 import { clearUnityTestFilter, registerUnityTestActions } from "./unityActions";
 
 const testCase = (
@@ -72,6 +81,19 @@ const testRun = (mode: UnityTestMode, filter: string | null, over: Partial<Unity
   durationMs: 750,
   message: null,
   ...over,
+});
+const consoleEntry = (
+  seq: number,
+  level: UnityConsoleEntry["level"],
+  message: string,
+  stackTrace: string | null = null,
+): UnityConsoleEntry => ({
+  seq,
+  level,
+  message,
+  stackTrace,
+  timestamp: "2026-01-02T03:04:05Z",
+  location: null,
 });
 const emit = (event: IdeEvent) => emitLocalIdeEvent(event);
 const unityEvent = (run: UnityTestRun) => emit({ type: "unityTests", run } as IdeEvent);
@@ -293,6 +315,71 @@ public class PlayerTests {
       kind: UNITY_TEST_KIND,
       name: "Failed: Unity EditMode Tests",
       params: { mode: "editMode", filter: "Game.Tests.PlayerTests.PlayerDies" },
+    });
+  });
+});
+describe("Unity Console in the Run console", () => {
+  it("streams console entries into a live Run session with levels and stack-frame links", async () => {
+    const session = (await startRun(unityConsoleConfig()))!;
+    expect(session.status).toBe("running");
+    expect(session.config.kind).toBe(UNITY_CONSOLE_KIND);
+    const rt = runtime(session.id)!;
+
+    emit({
+      type: "unityConsole",
+      entries: [
+        consoleEntry(1, "warning", "Player health is low", "Player.Update () (at Assets/Scripts/Player.cs:25)"),
+        consoleEntry(
+          2,
+          "error",
+          "NullReferenceException: Boom",
+          "Player.Throw () [0x00000] in /Game/Assets/Scripts/Player.cs:12",
+        ),
+        consoleEntry(3, "log", "Ready"),
+      ],
+    } as IdeEvent);
+
+    expect(rt.console.lines.map((line) => [line.level, line.kind, line.text])).toEqual([
+      ["warn", "stdout", "Player health is low"],
+      ["warn", "stdout", "Player.Update () (at Assets/Scripts/Player.cs:25)"],
+      ["error", "stderr", "NullReferenceException: Boom"],
+      ["error", "stderr", "Player.Throw () [0x00000] in /Game/Assets/Scripts/Player.cs:12"],
+      ["info", "stdout", "Ready"],
+    ]);
+    expect(findOutputLinks(rt.console.lines[3]!.text)).toMatchObject([
+      { kind: "file", target: { path: "/Game/Assets/Scripts/Player.cs", line: 12 } },
+    ]);
+    expect(findOutputLinks(rt.console.lines[1]!.text)).toMatchObject([
+      { kind: "file", target: { path: "Assets/Scripts/Player.cs", line: 25 } },
+    ]);
+
+    await stopSession(session.id);
+    expect(useRun.getState().sessions.find((s) => s.id === session.id)).toMatchObject({
+      status: "finished",
+      stopped: true,
+    });
+    const count = rt.console.lines.length;
+    emit({ type: "unityConsole", entries: [consoleEntry(4, "log", "After stop")] } as IdeEvent);
+    expect(rt.console.lines).toHaveLength(count);
+  });
+
+  it("starts or focuses the live console session from the Unity Console action", async () => {
+    await executeAction("unity.showConsole");
+    await vi.waitFor(() => expect(useRun.getState().sessions.some((s) => s.status === "running")).toBe(true));
+    const first = useRun.getState().sessions.find((s) => s.config.kind === UNITY_CONSOLE_KIND)!;
+    expect(first.config).toMatchObject({ name: "Unity Console", kind: UNITY_CONSOLE_KIND });
+
+    await executeAction("unity.showConsole");
+    expect(useRun.getState().sessions.filter((s) => s.config.kind === UNITY_CONSOLE_KIND)).toHaveLength(1);
+    expect(useRun.getState().activeSession).toBe(first.id);
+
+    await stopSession(first.id);
+    await executeAction("unity.showConsole");
+    await vi.waitFor(() => {
+      const live = useRun
+        .getState()
+        .sessions.find((s) => s.config.kind === UNITY_CONSOLE_KIND && s.status === "running");
+      expect(live).toBeTruthy();
     });
   });
 });

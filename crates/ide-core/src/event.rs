@@ -173,6 +173,10 @@ pub enum IdeEvent {
     UnityTests {
         run: UnityTestRun,
     },
+    /// New output captured from the running Unity Editor's Console.
+    UnityConsole {
+        entries: Vec<UnityConsoleEntry>,
+    },
     /// Files or directories changed on disk (after debouncing, ignore rules applied).
     FsChanged {
         created: Vec<crate::IpcPath>,
@@ -610,6 +614,40 @@ pub struct UnityTestRun {
     pub results: Vec<UnityTestCase>,
     pub duration_ms: u64,
     pub message: Option<String>,
+}
+
+/// The severity of a captured Unity Editor Console entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityConsoleLevel {
+    #[default]
+    Log,
+    Warning,
+    Error,
+}
+
+/// A workspace source location parsed from a Unity Console stack trace or log message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityConsoleLocation {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// One entry captured from the Unity Editor Console.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityConsoleEntry {
+    /// Unity's console sequence number; repeated polls of the same entry share it.
+    pub seq: u64,
+    pub level: UnityConsoleLevel,
+    pub message: String,
+    pub stack_trace: Option<String>,
+    /// Unity's capture time (UTC, as reported by the pipeline).
+    pub timestamp: Option<String>,
+    /// The first `Assets/` or `Packages/` frame of the entry, when it has one.
+    pub location: Option<UnityConsoleLocation>,
 }
 
 /// See [`IdeEvent::Direnv`].

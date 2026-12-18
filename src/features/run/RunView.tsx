@@ -20,7 +20,7 @@ import {
 } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
-import { ConsoleModel } from "./console";
+import { CONSOLE_LEVELS, ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { TerminalConsole } from "./TerminalConsole";
 import { runDirectory } from "./navigate";
@@ -70,6 +70,7 @@ import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
+import type { LogLevel } from "@/ui/logColors";
 import {
   SERVICES_WINDOW,
   parsePluginLogFiles,
@@ -125,6 +126,16 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const softWrap = useWorkflowSettings((s) => s.console.softWrap);
   const [selectedTest, setSelectedTest] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const [levels, setLevels] = useState<ReadonlySet<LogLevel>>(() => new Set(CONSOLE_LEVELS));
+  const [levelFilterOpen, setLevelFilterOpen] = useState(false);
+  const levelFilterButton = useRef<HTMLButtonElement>(null);
+  const toggleLevel = (level: LogLevel) =>
+    setLevels((current) => {
+      const next = new Set(current);
+      if (next.has(level)) next.delete(level);
+      else next.add(level);
+      return next;
+    });
   const [logTabBySession, setLogTabBySession] = useState<{ sessionId: RunSession["id"]; tab: string }>({
     sessionId: session.id,
     tab: "console",
@@ -331,6 +342,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
               onClear={() => clearConsole(session.id)}
               // A test run's Previous / Next Occurrence go through its failed tests.
               occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
+              levels={levels}
               input={
                 !testModel && acceptsInput(session)
                   ? {
@@ -449,6 +461,37 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 shortcut={formatBinding(hostBinding("Meta+F"))}
                 pressed={findOpen}
                 onClick={() => setFindOpen((v) => !v)}
+              />
+              <IconButton
+                ref={levelFilterButton}
+                icon="filter"
+                title="Filter Levels"
+                pressed={levels.size < CONSOLE_LEVELS.length}
+                aria-haspopup="menu"
+                aria-expanded={levelFilterOpen}
+                onClick={() => setLevelFilterOpen((open) => !open)}
+              />
+              <Menu
+                open={levelFilterOpen}
+                anchor={levelFilterButton}
+                aria-label="Filter Levels"
+                placement="bottom-start"
+                items={CONSOLE_LEVELS.map((level) => ({
+                  label:
+                    level === "error"
+                      ? "Error"
+                      : level === "warn"
+                        ? "Warning"
+                        : level === "info"
+                          ? "Info"
+                          : level === "debug"
+                            ? "Debug"
+                            : "Trace",
+                  checked: levels.has(level),
+                  keepOpen: true,
+                  run: () => toggleLevel(level),
+                }))}
+                onClose={() => setLevelFilterOpen(false)}
               />
               {!overflowConsoleToggles && (
                 <>
