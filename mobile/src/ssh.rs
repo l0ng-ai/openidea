@@ -349,9 +349,10 @@ pub(super) async fn phone_ssh_probe(app: AppHandle, phone: State<'_, Phone>, add
     }
     let address = address.normalized()?;
     let saved = profiles(&app)?.into_iter().find(|p| p.address.same_host(&address)).map(|p| p.fingerprint);
-    let mut cancel = phone.cancel_connect.subscribe();
+    // An unsaved address has no id: only cancelling every attempt stops the probe.
+    let mut cancel = super::Cancel::new(&phone, String::new());
     tokio::select! {
-        _ = cancel.changed() => Err(failure("cancelled", "connection cancelled")),
+        _ = cancel.cancelled() => Err(failure("cancelled", "connection cancelled")),
         result = probe(&address) => Ok(Probe { fingerprint: result?, saved }),
     }
 }

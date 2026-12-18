@@ -10,13 +10,18 @@ import {
 } from "./route";
 import { phoneParticipants, usePhoneRecovery } from "./session";
 
-/** Own one outage. A new route may serve ordinary commands only once its project matches. */
+/**
+ * Own one outage. A new route may serve ordinary commands only once its project matches.
+ * With `viewOnly`, the connection itself is still up (only this view's backend was lost), so it
+ * stays open for the other views on it.
+ */
 export function recoverPhone(
   previous: PhoneSession,
   path: string,
   restored: (session: PhoneSession) => void,
   leave: () => void,
   takenOver = false,
+  viewOnly = false,
 ) {
   const project = useProject.getState().project!;
   let stopped = false;
@@ -36,7 +41,7 @@ export function recoverPhone(
     attempt?.abort();
     attempt = undefined;
     for (const p of phoneParticipants) p.pause?.();
-    void phoneDisconnect(reconnecting);
+    if (!viewOnly) void phoneDisconnect(reconnecting);
   }
   function stop() {
     if (stopped) return;

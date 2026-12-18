@@ -84,7 +84,7 @@ export function detachPhoneRoute() {
 export function phoneDisconnect(session: PhoneSession | null = foreground) {
   if (foreground === session) detachPhoneRoute();
   if (!session) return cancelPhoneConnect();
-  return invokeRuntime<null>("phone_disconnect", { connection: session.connection });
+  return invokeRuntime<null>("phone_disconnect", { connection: session.connection, desktop: session.id });
 }
 
 /** Open on the new connection before installing it as the workbench route. */

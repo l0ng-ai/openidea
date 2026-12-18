@@ -78,29 +78,33 @@ function validItem(item: InboxItem) {
   );
 }
 
-function restore(): InboxState {
+function mutedTask(value: unknown) {
   try {
-    const saved = JSON.parse(localStorage.getItem(storage) ?? "null") as InboxState | null;
-    if (saved) {
-      const sources = savedSources(saved.sources);
-      const mutedTasks = saved.mutedTasks.filter((value) => {
-        const [key, task] = JSON.parse(value) as [string, string];
-        return typeof key === "string" && typeof task === "string";
-      });
-      const items = saved.items
-        .filter((i) => validItem(i) && Object.hasOwn(sources, i.workspaceKey))
-        .map((i) => ({ ...i, title: "" }));
-      return {
-        sources,
-        items,
-        mutedTasks,
-        preferences: { ...defaults, ...saved.preferences, hosts: saved.preferences?.hosts ?? {} },
-      };
-    }
+    const [key, task] = JSON.parse(value as string) as [unknown, unknown];
+    return typeof key === "string" && typeof task === "string";
+  } catch {
+    return false;
+  }
+}
+
+/** One unreadable field or record is dropped on its own; the rest of the Inbox is kept. */
+function restore(): InboxState {
+  let saved: Partial<InboxState> | null = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(storage) ?? "null") as Partial<InboxState> | null;
   } catch {
     // Storage can be disabled or left incomplete.
   }
-  return { items: [], sources: {}, preferences: defaults, mutedTasks: [] };
+  if (!saved || typeof saved !== "object") return { items: [], sources: {}, preferences: defaults, mutedTasks: [] };
+  const list = <T>(value: T[] | undefined): unknown[] => (Array.isArray(value) ? value : []);
+  const sources = saved.sources && typeof saved.sources === "object" ? savedSources(saved.sources) : {};
+  const mutedTasks = list(saved.mutedTasks).filter(mutedTask) as string[];
+  const items = (list(saved.items) as InboxItem[])
+    .filter((i) => i && typeof i === "object" && validItem(i) && Object.hasOwn(sources, i.workspaceKey))
+    .map((i) => ({ ...i, title: "" }));
+  const preferences = saved.preferences && typeof saved.preferences === "object" ? saved.preferences : undefined;
+  const hosts = preferences?.hosts && typeof preferences.hosts === "object" ? preferences.hosts : {};
+  return { sources, items, mutedTasks, preferences: { ...defaults, ...preferences, hosts } };
 }
 
 export const usePhoneInbox = create<InboxState>(restore);

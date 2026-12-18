@@ -208,7 +208,7 @@ it("drops queued work on disconnect and routes only after a new connection", asy
   expect(phoneServes("open_project")).toBe(false);
   await expect(discovery).rejects.toMatchObject({ kind: "cancelled" });
   await expect(route("open_project")).rejects.toMatchObject({ kind: "unavailable" });
-  expect(backend.invoke).toHaveBeenCalledExactlyOnceWith("phone_disconnect", { connection: 1 });
+  expect(backend.invoke).toHaveBeenCalledExactlyOnceWith("phone_disconnect", { connection: 1, desktop: "test" });
   await expect(connect()("open_project")).resolves.toEqual([]);
 });
 

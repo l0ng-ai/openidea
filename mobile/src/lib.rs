@@ -166,7 +166,40 @@ struct Phone {
     connections: Mutex<HashMap<String, Arc<Connection>>>,
     /// One connection attempt at a time.
     connecting: tokio::sync::Mutex<()>,
-    cancel_connect: tokio::sync::watch::Sender<()>,
+    /// Cancels the attempt to one saved connection (`Some(id)`) or every attempt (`None`).
+    cancel_connect: tokio::sync::broadcast::Sender<Option<String>>,
+}
+
+/// Whether a connection attempt to `id` was cancelled, by its own id or for every destination.
+struct Cancel {
+    events: tokio::sync::broadcast::Receiver<Option<String>>,
+    id: String,
+}
+
+impl Cancel {
+    fn new(phone: &Phone, id: String) -> Self {
+        Self { events: phone.cancel_connect.subscribe(), id }
+    }
+
+    async fn cancelled(&mut self) {
+        loop {
+            match self.events.recv().await {
+                Ok(Some(id)) if id != self.id => {}
+                _ => return,
+            }
+        }
+    }
+
+    fn fired(&mut self) -> bool {
+        use tokio::sync::broadcast::error::TryRecvError;
+        loop {
+            match self.events.try_recv() {
+                Ok(Some(id)) if id != self.id => {}
+                Err(TryRecvError::Empty) => return false,
+                _ => return true,
+            }
+        }
+    }
 }
 
 impl Phone {
@@ -465,11 +498,11 @@ impl Destination<'_> {
 }
 
 async fn connect(app: &AppHandle, phone: &Phone, destination: Destination<'_>) -> Reply<PhoneSession> {
-    let mut cancelled = phone.cancel_connect.subscribe();
-    let attempt = cancelled.clone();
+    let mut cancelled = Cancel::new(phone, destination.id());
+    let attempt = Cancel::new(phone, destination.id());
     tokio::select! {
         biased;
-        _ = cancelled.changed() => Err(failure("cancelled", "connection cancelled")),
+        _ = cancelled.cancelled() => Err(failure("cancelled", "connection cancelled")),
         result = tokio::time::timeout(Duration::from_secs(45), establish(app, phone, destination, attempt)) => {
             result.map_err(|_| failure("unavailable", "connection timed out"))?
         }
@@ -495,7 +528,7 @@ async fn establish(
     app: &AppHandle,
     phone: &Phone,
     destination: Destination<'_>,
-    attempt: tokio::sync::watch::Receiver<()>,
+    mut attempt: Cancel,
 ) -> Reply<PhoneSession> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let _one = phone.connecting.lock().await;
@@ -537,7 +570,7 @@ async fn establish(
         tokio::try_join!(peer.request("initialize", json!({}), None), peer.request("commands", json!({}), None))
             .map_err(|e| failure("unavailable", e))?;
     // A cancellation can race the last poll of the handshake.
-    if attempt.has_changed().unwrap_or(true) {
+    if attempt.fired() {
         return Err(failure("cancelled", "connection cancelled"));
     }
     let supports = |cmd: &str| commands.iter().any(|c| c == cmd);
@@ -579,8 +612,11 @@ async fn establish(
         channels,
         next_channel: AtomicU64::new(1),
     });
-    if let Some(old) = phone.connections.lock().insert(id.clone(), current.clone()) {
+    let replaced = phone.connections.lock().insert(id.clone(), current.clone());
+    if let Some(old) = replaced {
+        // Its watcher no longer finds it in the pool: report the drop for its views here.
         old.close();
+        let _ = app.emit(DISCONNECTED_EVENT, old.session.connection);
     }
     let watching = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -613,7 +649,9 @@ fn phone_status(app: AppHandle, phone: State<'_, Phone>) -> Reply<PhoneStatus> {
     let paired = |d: PairedDesktop| entry(d.id(), d.name, Transport::Iroh);
     let mut hosts: Vec<_> = phone.hosts().into_iter().map(paired).collect();
     let desktops = phone.desktops().into_iter().map(paired).filter(|d| !hosts.iter().any(|h| h.id == d.id)).collect();
-    for profile in ssh::profiles(&app)? {
+    // An unreadable ssh.json hides only the SSH servers, never the paired desktops and hosts;
+    // saving refuses to overwrite it, so the file is kept for a fixed build.
+    for profile in ssh::profiles(&app).unwrap_or_default() {
         hosts.push(entry(profile.id(), profile.name(), Transport::Ssh));
     }
     Ok(PhoneStatus { desktops, hosts, connected: !routes.is_empty() })
@@ -687,13 +725,16 @@ async fn phone_host_save(phone: State<'_, Phone>, name: String, addr: Value) -> 
 
 #[tauri::command]
 fn phone_cancel_connect(phone: State<'_, Phone>) {
-    phone.cancel_connect.send_replace(());
+    let _ = phone.cancel_connect.send(None);
 }
 
 /// Leave the transport immediately, even when the peer cannot acknowledge a close.
+/// Leaving one connection cancels only a pending attempt to the same destination.
 #[tauri::command]
-fn phone_disconnect(phone: State<'_, Phone>, connection: Option<u64>) {
-    phone.cancel_connect.send_replace(());
+fn phone_disconnect(phone: State<'_, Phone>, connection: Option<u64>, desktop: Option<String>) {
+    if connection.is_none() || desktop.is_some() {
+        let _ = phone.cancel_connect.send(desktop.filter(|_| connection.is_some()));
+    }
     phone.disconnect(connection);
 }
 
@@ -848,7 +889,7 @@ pub fn run() {
                 endpoint: tokio::sync::OnceCell::new(),
                 connections: Mutex::default(),
                 connecting: tokio::sync::Mutex::new(()),
-                cancel_connect: tokio::sync::watch::Sender::new(()),
+                cancel_connect: tokio::sync::broadcast::channel(16).0,
             });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -895,7 +936,7 @@ mod tests {
             endpoint: tokio::sync::OnceCell::new(),
             connections: Mutex::default(),
             connecting: tokio::sync::Mutex::new(()),
-            cancel_connect: tokio::sync::watch::Sender::new(()),
+            cancel_connect: tokio::sync::broadcast::channel(16).0,
         }
     }
 

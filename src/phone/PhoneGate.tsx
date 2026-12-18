@@ -311,7 +311,8 @@ export function PhoneGate({
       const page = target ? "agents" : navigation.page;
       useMobileShell.setState(target ? { ...navigation, page, returnTo: null, pushed: null } : navigation, true);
       await onOpened(project);
-      if (id !== attempt.current || windows.current !== candidate) return false;
+      // A newer open that started meanwhile treats this window as the current one: keep it live.
+      if (windows.current !== candidate) return false;
       if (w.key !== workspace.key && !split) moveInboxWorkspace(w.key, workspace);
       windows.activate(candidate);
       committed = true;
@@ -325,6 +326,7 @@ export function PhoneGate({
         };
       const nextCatalog = update(rememberOpen(saved, workspace, page));
       if (split && !nextCatalog.entries.some((entry) => entry.key === w.key)) forgetInboxWorkspace(w.key);
+      if (id !== attempt.current) return false;
       setScreen({ kind: "home" });
       focus(target ?? (page === "agents" && candidate.task ? { task: candidate.task } : undefined));
       // Resume skips the host picker, so cached names may predate the desktop's name lookup.
@@ -493,8 +495,12 @@ export function PhoneGate({
       if (screen.kind === "projects") setScreen({ ...screen, offline: true });
       return;
     }
-    for (const parked of windows.live.values()) {
-      if (parked !== active && parked.session.connection === active.session.connection) windows.remove(parked);
+    // A lost view leaves the connection and the other views on it running.
+    const viewOnly = view !== undefined && !takenOver;
+    if (!viewOnly) {
+      for (const parked of windows.live.values()) {
+        if (parked !== active && parked.session.connection === active.session.connection) windows.remove(parked);
+      }
     }
     active.stop?.();
     recovery.current = recoverPhone(
@@ -511,6 +517,7 @@ export function PhoneGate({
         home();
       },
       takenOver,
+      viewOnly,
     );
   });
   const resumeConnection = useEffectEvent(async () => {

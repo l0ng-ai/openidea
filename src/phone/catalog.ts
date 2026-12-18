@@ -56,26 +56,20 @@ function validEntry(value: unknown): value is Saved {
   );
 }
 
+/** An entry or name this build cannot read is dropped on its own; the rest of the history is kept. */
 export function loadCatalog(): Catalog {
   const raw = localStorage.getItem(storageKey);
   if (!raw) return emptyCatalog();
-  const saved: Partial<Catalog> = JSON.parse(raw);
-  if (
-    !Array.isArray(saved.entries) ||
-    !saved.entries.every(validEntry) ||
-    !saved.names ||
-    typeof saved.names !== "object" ||
-    !Object.values(saved.names).every((v) => typeof v === "string")
-  ) {
-    throw new Error("Invalid saved workspace history");
-  }
+  const saved = JSON.parse(raw) as Partial<Catalog> | null;
+  const entries: unknown[] = Array.isArray(saved?.entries) ? saved.entries : [];
+  const names = saved?.names && typeof saved.names === "object" ? saved.names : {};
   return {
-    entries: saved.entries.map((entry) => ({
+    entries: entries.filter(validEntry).map((entry) => ({
       ...entry,
       hostName: displayName(entry.hostName, entry.path),
       open: false,
     })),
-    names: saved.names,
+    names: Object.fromEntries(Object.entries(names).filter(([, v]) => typeof v === "string")),
     hosts: [],
   };
 }

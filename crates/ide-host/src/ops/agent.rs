@@ -128,14 +128,26 @@ pub async fn agent_inbox_subscribe(
     blocking(move || {
         let project = host.project(&window)?;
         let root = project.root.clone();
+        // Tasks the Inbox leaves out: none of their events reach the phone either.
+        let hidden = std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new()));
+        let hiding = hidden.clone();
         let channel = Channel::new(move |event| {
-            if let Some(update) = AgentInboxEvent::project(event, &root) {
+            if let Some(update) = AgentInboxEvent::project(event, &root, &mut hiding.lock()) {
                 let _ = on_event.send(update);
             }
         });
-        Ok(agent_subscribe(&host, &window, channel, subscriber)?
+        let tasks = agent_subscribe(&host, &window, channel, subscriber)?;
+        let mut hidden = hidden.lock();
+        Ok(tasks
             .into_iter()
-            .filter_map(|task| AgentInboxTask::project(task, &project.root))
+            .filter_map(|task| {
+                let id = task.id.clone();
+                let visible = AgentInboxTask::project(task, &project.root);
+                if visible.is_none() {
+                    hidden.insert(id);
+                }
+                visible
+            })
             .collect())
     })
     .await
