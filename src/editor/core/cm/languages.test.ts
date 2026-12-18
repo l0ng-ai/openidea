@@ -64,6 +64,50 @@ describe("language modes", () => {
     ]);
   });
 
+  it.each([
+    ["CSS", "/tmp/a.css", ".used-class { font-style: italic; }"],
+    ["HTML", "/tmp/a.html", '<style>.used-class { font-style: italic; }</style><p style="font-style: italic"></p>'],
+    ["Vue", "/tmp/a.vue", "<template><p></p></template>\n<style scoped>.used-class { font-style: italic; }</style>"],
+    ["Vue", "/tmp/b.vue", '<style lang="scss">.used-class { font-style: italic; }</style>'],
+    ["Svelte", "/tmp/a.svelte", "<p></p>\n<style>.used-class { font-style: italic; }</style>"],
+  ])("colours CSS in %s (%s) as in a .css file (#11390)", async (name, path, doc) => {
+    const support = await loadSupport(findLanguageDescription(name, path)!);
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.tagName, class: "tag" },
+        { tag: t.attributeName, class: "attribute" },
+        { tag: t.attributeValue, class: "value" },
+        { tag: [t.propertyName, t.atom, t.className], class: "stock" },
+      ]),
+      (from, to, cls) => {
+        const text = doc.slice(from, to);
+        if (["used-class", "font-style", "italic"].includes(text)) found.push(`${cls}:${text}`);
+      },
+    );
+    const css = ["tag:used-class", "attribute:font-style", "value:italic"];
+    expect(found).toEqual(name === "HTML" ? [...css, "attribute:font-style", "value:italic"] : css);
+  });
+
+  it.each([
+    ["HTML", "/tmp/a.html", "<script>this.a?.b</script>"],
+    ["Vue", "/tmp/a.vue", '<script setup lang="ts">this.a?.b</script>'],
+    ["Svelte", "/tmp/a.svelte", "<script>this.a?.b</script>"],
+  ])("colours a script in %s as in a .js file", async (name, path, doc) => {
+    const support = await loadSupport(findLanguageDescription(name, path)!);
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.keyword, class: "keyword" },
+        { tag: t.derefOperator, class: "deref" },
+      ]),
+      (from, to, cls) => found.push(`${cls}:${doc.slice(from, to)}`),
+    );
+    expect(found).toEqual(["keyword:this", "deref:.", "deref:?."]);
+  });
+
   it("colours SQL quoted identifiers as names, not strings", async () => {
     const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
     const doc = `INSERT INTO "public"."t" ("name") VALUES ('a''b', E'x\\\\ny')`;

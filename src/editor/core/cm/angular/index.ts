@@ -10,7 +10,7 @@ import { LRLanguage, LanguageSupport, foldService, matchBrackets, syntaxTree } f
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { html } from "@codemirror/lang-html";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
 import { styleTags, tags as t } from "@lezer/highlight";
 import {
@@ -196,7 +196,11 @@ function entityRuns(node: SyntaxNode, input: Input): { from: number; to: number 
   return runs.length ? runs : null;
 }
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
+const baseHTML = html({
+  selfClosingTags: true,
+  nestedLanguages: HTML_SCRIPT_TYPES,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
+});
 
 function mixAngular(node: SyntaxNodeRef, input: Input): NestedParse | null {
   switch (node.name) {

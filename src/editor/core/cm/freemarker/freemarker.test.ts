@@ -117,7 +117,7 @@ describe("FreeMarker template layer", () => {
     const out = tokens('<script>let a = "${x}";</script><style>p { color: red }</style>');
     expect(out).toContain("let:keyword");
     expect(out).toContain("x:var");
-    expect(out).toContain("color:prop");
+    expect(out).toContain("color:attr");
   });
 
   it("nests markup across directives", () => {

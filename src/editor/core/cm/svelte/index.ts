@@ -16,15 +16,16 @@ import {
   type Tree,
 } from "@lezer/common";
 import { lessLanguage } from "@codemirror/lang-less";
-import { sassLanguage } from "@codemirror/lang-sass";
 import { componentTagNames } from "../customTags";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
+import { sassParser } from "../sassParser";
 import { blockFoldAt, blockIndent } from "./blocks";
 import { expressionParser, genericsParser, tsParser } from "./expression";
 import { maskExpressions, scanExpressions, type Expression } from "./scan";
 
 const markup = html({
   selfClosingTags: true,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
   nestedLanguages: [
     {
       tag: "script",
@@ -32,7 +33,7 @@ const markup = html({
       parser: tsParser,
     },
     ...HTML_SCRIPT_TYPES,
-    { tag: "style", attrs: (a) => a.lang === "scss" || a.lang === "sass", parser: sassLanguage.parser },
+    { tag: "style", attrs: (a) => a.lang === "scss" || a.lang === "sass", parser: sassParser },
     { tag: "style", attrs: (a) => a.lang === "less", parser: lessLanguage.parser },
   ],
 });
