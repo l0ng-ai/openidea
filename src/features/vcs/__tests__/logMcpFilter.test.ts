@@ -62,6 +62,21 @@ describe("the set_log_filter backend event", () => {
     expect(useGitLog.getState().filters.repositories).toEqual(["/a"]);
   });
 
+  it("replaces the Paths filter's paths and drops the single-path form", () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), paths: ["/old"], path: "/old-single" } });
+    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", paths: ["/a", "/b"] });
+    expect(useGitLog.getState().filters.paths).toEqual(["/a", "/b"]);
+    expect(useGitLog.getState().filters.path).toBeNull();
+    expect(useGitLog.getState().filters.branches).toEqual([]);
+  });
+
+  it("clears the Paths filter given an empty list", () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), paths: ["/old"], path: "/old-single" } });
+    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", paths: [] });
+    expect(useGitLog.getState().filters.paths).toEqual([]);
+    expect(useGitLog.getState().filters.path).toBeNull();
+  });
+
   it("ignores the event of another project", () => {
     emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/other", branches: ["main"], repositories: ["/a"] });
     expect(useGitLog.getState().filters.branches).toEqual([]);

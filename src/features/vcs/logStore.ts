@@ -728,6 +728,8 @@ export function installGitLog(): () => void {
     if (e.root !== useVcs.getState().root) return;
     if (e.branches) setLogBranches(e.branches);
     if (e.repositories) setLogFilters({ repositories: e.repositories });
+    // The Paths chip shows `paths` (with `path` as its single-path form); clear both.
+    if (e.paths) setLogFilters({ paths: e.paths, path: null });
   });
   return () => {
     saveLogSession(useVcs.getState().root);

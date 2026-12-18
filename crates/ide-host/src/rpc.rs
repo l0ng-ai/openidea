@@ -869,6 +869,7 @@ mod tests {
                 root: "/srv/app".into(),
                 branches: Some(vec!["main".into()]),
                 repositories: None,
+                paths: None,
             },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
             IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
