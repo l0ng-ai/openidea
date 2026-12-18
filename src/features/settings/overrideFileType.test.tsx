@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ settingsSet: vi.fn(), languages: vi.fn() }));
+const api = vi.hoisted(() => ({ settingsSet: vi.fn(), languages: vi.fn(), notify: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
@@ -26,12 +26,17 @@ vi.mock("@floating-ui/react-dom", async (original) => {
     },
   };
 });
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify: api.notify }),
+}));
 vi.mock("@/platform/project", async (original) => ({
   ...(await original<typeof import("@/platform/project")>()),
   loadSettings: vi.fn(async () => {}),
 }));
 
 import { onActionExecuted } from "@/platform/actions";
+import { notifyFilesMoved } from "@/platform/fileOps";
 import { languageListChanged } from "@/platform/languageList";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost, showContextMenu } from "@/ui";
@@ -92,6 +97,7 @@ const names = () => screen.getAllByRole("option").map((o) => o.textContent);
 beforeEach(async () => {
   api.languages.mockReset().mockResolvedValue(LANGS);
   api.settingsSet.mockReset().mockResolvedValue({ status: "ok", data: null });
+  api.notify.mockReset();
   recorded.length = 0;
   stopRecording = onActionExecuted((id, arg) => recorded.push([id, arg]));
   useProject.setState({
@@ -206,5 +212,105 @@ describe("Override File Type (#7553)", () => {
     fireEvent.keyDown(search, { key: "ArrowDown" });
     await act(async () => void fireEvent.keyDown(search, { key: "Enter" }));
     expect(recorded).toEqual([["file.overrideFileType", { path: PATH, language: "typst" }]]);
+  });
+});
+
+describe("Override File Type after Rename and Move", () => {
+  const overrides = (value: Record<string, string>) =>
+    useProject.setState({ settings: { files: { fileTypeOverrides: value } } as never });
+  const written = () => JSON.parse(api.settingsSet.mock.calls.at(-1)![2] as string) as Record<string, string>;
+
+  it("follows a renamed file", async () => {
+    await notifyFilesMoved([{ from: PATH, to: "/p/src/readme.md" }]);
+    expect(api.settingsSet).toHaveBeenCalledWith(
+      "project",
+      "files.fileTypeOverrides",
+      JSON.stringify({ "src/readme.md": "plaintext" }),
+    );
+  });
+
+  it("follows the files of a moved folder and leaves the others", async () => {
+    overrides({ "src/a/x.txt": "python", "src2/y.txt": "typst", "other.txt": "typescript" });
+    await notifyFilesMoved([{ from: "/p/src", to: "/p/lib/src" }]);
+    expect(written()).toEqual({ "lib/src/a/x.txt": "python", "src2/y.txt": "typst", "other.txt": "typescript" });
+  });
+
+  it("keeps the override of a file moved out of the project and back", async () => {
+    await notifyFilesMoved([{ from: PATH, to: "/elsewhere/notes.txt" }]);
+    expect(written()).toEqual({ "/elsewhere/notes.txt": "plaintext" });
+    overrides(written());
+    await notifyFilesMoved([{ from: "/elsewhere/notes.txt", to: PATH }]);
+    expect(written()).toEqual({ "src/notes.txt": "plaintext" });
+  });
+
+  it("follows the moves in order, as Undo of a swap makes them", async () => {
+    overrides({ "a.txt": "python", "b.txt": "typst" });
+    await notifyFilesMoved([
+      { from: "/p/a.txt", to: "/p/tmp.txt" },
+      { from: "/p/b.txt", to: "/p/a.txt" },
+      { from: "/p/tmp.txt", to: "/p/b.txt" },
+    ]);
+    expect(written()).toEqual({ "b.txt": "python", "a.txt": "typst" });
+  });
+
+  it("writes nothing when no file with an override moved", async () => {
+    await notifyFilesMoved([{ from: "/p/src/other.txt", to: "/p/src/renamed.txt" }]);
+    await notifyFilesMoved([{ from: "/p/src/notes.txt.bak", to: "/p/notes.txt.bak" }]);
+    await notifyFilesMoved([]);
+    expect(api.settingsSet).not.toHaveBeenCalled();
+  });
+
+  it("saves moves that overlap one after another, each from the last saved overrides", async () => {
+    overrides({ "a.txt": "python", "b.txt": "typst" });
+    api.settingsSet.mockImplementation(async (_scope: string, _key: string, json: string) => {
+      await new Promise((r) => setTimeout(r, 5));
+      overrides(JSON.parse(json) as Record<string, string>);
+      return { status: "ok", data: null };
+    });
+    await Promise.all([
+      notifyFilesMoved([{ from: "/p/a.txt", to: "/p/lib/a.txt" }]),
+      notifyFilesMoved([{ from: "/p/b.txt", to: "/p/lib/b.txt" }]),
+    ]);
+    expect(api.settingsSet).toHaveBeenCalledTimes(2);
+    expect(written()).toEqual({ "lib/a.txt": "python", "lib/b.txt": "typst" });
+  });
+
+  it("reports a failed save and still saves the next move", async () => {
+    api.settingsSet.mockRejectedValueOnce(new Error("settings.toml is read-only"));
+    await notifyFilesMoved([{ from: PATH, to: "/p/src/readme.md" }]);
+    expect(api.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", body: "Error: settings.toml is read-only" }),
+    );
+    await notifyFilesMoved([{ from: PATH, to: "/p/src/other.md" }]);
+    expect(written()).toEqual({ "src/other.md": "plaintext" });
+  });
+
+  it("leaves an absolute key inside the project alone when another file moves", async () => {
+    overrides({ "/p/src/a.txt": "python", "src/b.txt": "typst" });
+    await notifyFilesMoved([{ from: "/p/src/b.txt", to: "/p/src/c.txt" }]);
+    expect(written()).toEqual({ "/p/src/a.txt": "python", "src/c.txt": "typst" });
+  });
+
+  it("drops a move queued behind a save once another project is open", async () => {
+    let release = () => {};
+    api.settingsSet.mockImplementationOnce(() => new Promise((r) => (release = () => r({ status: "ok", data: null }))));
+    const first = notifyFilesMoved([{ from: PATH, to: "/p/src/readme.md" }]);
+    await vi.waitFor(() => expect(api.settingsSet).toHaveBeenCalled());
+    overrides({ "/p/src/readme.md": "plaintext" });
+    const second = notifyFilesMoved([{ from: "/p/src/readme.md", to: "/p/src/b.md" }]);
+    useProject.setState({ project: { root: "/q" } as never });
+    release();
+    await Promise.all([first, second]);
+    expect(api.settingsSet).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops following moves once deactivated", async () => {
+    act(() => dispose());
+    try {
+      await notifyFilesMoved([{ from: PATH, to: "/p/src/readme.md" }]);
+      expect(api.settingsSet).not.toHaveBeenCalled();
+    } finally {
+      dispose = activateFileTypes();
+    }
   });
 });

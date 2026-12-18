@@ -1589,6 +1589,7 @@
   "Could not load the preview": "Could not load the preview",
   "Could not load the {label} icon": "Could not load the {label} icon",
   "Could not move conversation to a new window": "Could not move conversation to a new window",
+  "Could not move file type overrides": "Could not move file type overrides",
   "Could not open .worktreeinclude": "Could not open .worktreeinclude",
   "Could not open Android Studio": "Could not open Android Studio",
   "Could not open Simulator": "Could not open Simulator",
