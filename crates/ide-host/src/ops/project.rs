@@ -742,6 +742,10 @@ pub fn set_settings(
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+                // An added content root or linked module may be a repository of its own.
+                if roots_changed {
+                    project.refresh_repositories();
+                }
                 if notify {
                     project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
                 }
