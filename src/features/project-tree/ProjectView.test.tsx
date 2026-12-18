@@ -813,6 +813,50 @@ describe("ProjectView", () => {
     expect(openFile).toHaveBeenLastCalledWith("/w/acme/README.md", { preview: undefined, focus: true });
   });
 
+  it("expands an archive like a folder and opens its entries", async () => {
+    const chart = `${ROOT}/chart.tgz`;
+    await fs.createFile(chart);
+    const readDir = fs.readDir.bind(fs);
+    const entry = (path: string, kind: "file" | "dir") => ({
+      name: path.slice(path.lastIndexOf("/") + 1),
+      path,
+      kind,
+      size: 0,
+      mtimeMs: 0,
+      ignored: false,
+      excluded: false,
+      hidden: false,
+    });
+    const read = vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === `${chart}!`) return [entry(`${chart}!/openbao`, "dir")];
+      if (path === `${chart}!/openbao`) return [entry(`${chart}!/openbao/values.yaml`, "file")];
+      return readDir(path);
+    });
+    try {
+      const { row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("chart.tgz"));
+      expect(row("chart.tgz")).toHaveAttribute("aria-expanded", "false");
+      // Selecting it with the preview tab on opens nothing: the archive is browsed, not edited.
+      fireEvent.click(row("chart.tgz").querySelector("[data-project-path]")!, { detail: 1 });
+      fireEvent.doubleClick(row("chart.tgz"));
+      await waitFor(() => expect(rows()).toContain("openbao"));
+      expect(read).toHaveBeenCalledWith(`${chart}!`);
+      expect(openFile).not.toHaveBeenCalled();
+      fireEvent.doubleClick(row("openbao"));
+      await waitFor(() => expect(rows()).toContain("values.yaml"));
+      fireEvent.doubleClick(row("values.yaml"));
+      expect(openFile).toHaveBeenLastCalledWith(`${chart}!/openbao/values.yaml`, { preview: undefined, focus: true });
+      fireEvent.doubleClick(row("chart.tgz"));
+      await waitFor(() => expect(rows()).not.toContain("openbao"));
+      expect(openFile).toHaveBeenCalledTimes(1);
+      // Select Opened File reaches into the collapsed archive.
+      act(() => void revealPath(`${chart}!/openbao/values.yaml`));
+      await waitFor(() => expect(row("values.yaml")).toHaveAttribute("aria-selected", "true"));
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("selects a file opened externally on single click and opens it on double click", async () => {
     fs = new MemoryFs({ "/w/acme/notes.docx": "x" }, ROOT);
     setProjectFsForTests(fs, ROOT);

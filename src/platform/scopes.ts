@@ -9,6 +9,7 @@
  */
 import { useMemo } from "react";
 import { normalizeFolder, type RootFolder } from "./languageSettings";
+import { isArchiveEntryPath } from "./paths";
 import { useProject } from "./project";
 import {
   inFileSet,
@@ -168,6 +169,8 @@ function moduleOf(rel: string, path: string, modules: readonly ProjectModule[]):
  * Gradle build), whose roots are keyed by their absolute folder, the path in that form.
  */
 function scopeRelative(path: string, ctx: ScopeContext): string | null {
+  // An archive's entries are not the project's content, wherever the archive is (IDEA's jar file system).
+  if (isArchiveEntryPath(path)) return null;
   const rel = projectRelative(path);
   if (rel !== null) return rel;
   const external = ctx.modules.some((m) => isAbsolute(m.path) && (path === m.path || path.startsWith(`${m.path}/`)));

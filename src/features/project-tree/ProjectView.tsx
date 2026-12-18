@@ -103,7 +103,9 @@ import { folderKind } from "./folderKind";
 import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
 import { useHomeDir } from "./home";
 import {
+  archiveRoot,
   compareNames,
+  isArchiveNode,
   keyLike,
   fileMemberNodes,
   memberNodes,
@@ -988,7 +990,7 @@ export function ProjectView() {
     if (!showMembers) return;
     for (const key of expanded) {
       const node = model.byKey.get(key);
-      if (node && !node.dir && !node.placeholder && !node.group && !outlines.has(node.path))
+      if (node && !node.dir && !node.placeholder && !node.group && !isArchiveNode(node) && !outlines.has(node.path))
         void loadOutline(node.path);
     }
   }, [showMembers, expanded, model, outlines]);
@@ -1072,18 +1074,25 @@ export function ProjectView() {
         ? !n.placeholder
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
-          : // A file whose outline came back empty (unsupported or no members) has nothing to show.
-            !n.placeholder &&
-            !n.group &&
-            (model.children.has(n.key) ||
-              classChildren.has(n.key) ||
-              (showMembers && (outlines.get(n.path)?.length ?? 1) > 0)),
+          : isArchiveNode(n) ||
+            // A file whose outline came back empty (unsupported or no members) has nothing to show.
+            (!n.placeholder &&
+              !n.group &&
+              (model.children.has(n.key) ||
+                classChildren.has(n.key) ||
+                (showMembers && (outlines.get(n.path)?.length ?? 1) > 0))),
     [model.children, classChildren, showMembers, outlines],
   );
 
   const loadChildren = useCallback(
     (n: ProjectNode) =>
-      n.member || n.virtualFolder ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path),
+      n.member || n.virtualFolder
+        ? Promise.resolve()
+        : n.dir
+          ? loadDir(n.path)
+          : isArchiveNode(n)
+            ? loadDir(archiveRoot(n.path))
+            : loadOutline(n.path),
     [],
   );
   const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
@@ -1142,6 +1151,7 @@ export function ProjectView() {
       !o.autoscrollToSource ||
       !lead ||
       lead.dir ||
+      isArchiveNode(lead) ||
       lead.group ||
       lead.placeholder ||
       next.size !== 1
@@ -1213,8 +1223,10 @@ export function ProjectView() {
     if (node.placeholder || (node.group && !node.virtualFolder) || dragged.current) return;
     const { options: o } = useProjectTree.getState();
     if (ed) return;
-    if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;
-    if (node.dir) {
+    // An archive is browsed like a folder, not opened.
+    const folder = node.dir || isArchiveNode(node);
+    if (e.detail > 1 && !(folder && o.singleClickExpand && e.detail % 2 === 1)) return;
+    if (folder) {
       if (o.singleClickExpand) toggleExpanded(node);
       return;
     }
@@ -1227,7 +1239,8 @@ export function ProjectView() {
   // Pointer-driven drag & drop (HTML5 DnD is unreliable inside the Tauri webview).
   // The single click already toggled the folder; double-click must not toggle it back.
   const onRowDoubleClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
-    if (node.dir && !node.placeholder && useProjectTree.getState().options.singleClickExpand) e.stopPropagation();
+    if ((node.dir || isArchiveNode(node)) && !node.placeholder && useProjectTree.getState().options.singleClickExpand)
+      e.stopPropagation();
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
@@ -1634,7 +1647,9 @@ export function ProjectView() {
         getChildren={getChildren}
         isExpandable={isExpandable}
         // A nested class row expands with its chevron; double-click opens its declaration.
-        activateExpandable={(node) => !!node.classChild || (!node.dir && model.children.has(node.key))}
+        activateExpandable={(node) =>
+          !!node.classChild || (!node.dir && !isArchiveNode(node) && model.children.has(node.key))
+        }
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}
         renderNode={renderNode}
