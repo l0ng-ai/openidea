@@ -29,6 +29,8 @@ pub mod catalogue {
     pub enum TrustClass {
         Always,
         OutsideRestricted,
+        OutsideProject,
+        TrustedFile,
         Trusted,
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -63,7 +63,7 @@ async fn prepare_actions(
     .await
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_completion(
     host: &Host,
     window: &str,
@@ -385,7 +385,7 @@ fn plugin_completion(plugin: String, item: ide_plugin::CompletionItem, data: Opt
 }
 
 /// Inline (ghost text) suggestions at `pos`; `automatic` when triggered by typing.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_inline_completion(
     host: &Host,
     window: &str,
@@ -434,7 +434,7 @@ fn inline_items(
     }
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_resolve_completion(
     host: &Host,
     window: &str,
@@ -489,7 +489,7 @@ pub async fn lsp_resolve_completion(
     host.project(window)?.lsp.resolve_completion(doc, item).await
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_hover(
     host: &Host,
     window: &str,
@@ -504,7 +504,7 @@ const MAX_HOVER_APPEND_INPUT: usize = 16 << 10;
 
 /// Mouse quick documentation and, when relevant, the original unmerged
 /// markup and its document revision for a later hover append request.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_mouse_hover(
     host: &Host,
     window: &str,
@@ -562,7 +562,7 @@ async fn hover_at(
 }
 
 /// Requests bounded background contributions for a mounted mouse tooltip.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_hover_append(
     host: &Host,
     window: &str,
@@ -591,7 +591,7 @@ pub async fn lsp_hover_append(
         client: Some(window.to_owned()),
         ..Default::default()
     };
-    let cancel = host.begin_project_request(window, request);
+    let cancel = host.begin_project_read_request(window, request);
     let answers = plugin_call(move || plugins.provide_hover_append(&path, &language.0, markup, invocation, &cancel))
         .await
         .unwrap_or_default();
@@ -599,7 +599,7 @@ pub async fn lsp_hover_append(
     if project.documents.version(doc).is_ok_and(|current| current == revision) { Ok(answers) } else { Ok(Vec::new()) }
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_signature_help(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<Option<SignatureHelp>> {
     let target = position_document(host, window, doc, pos).await?;
     let server = host.project(window)?.lsp.signature_help(target, pos).await;
@@ -620,7 +620,7 @@ pub async fn lsp_signature_help(host: &Host, window: &str, doc: DocId, pos: Pos)
 }
 
 /// The XML documentation comment stub for the `///` typed just before `pos` (Roslyn).
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_doc_comment_stub(
     host: &Host,
     window: &str,
@@ -633,7 +633,7 @@ pub async fn lsp_doc_comment_stub(
 }
 
 /// The Flutter Property Editor's arguments of the call at `pos`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_editable_arguments(
     host: &Host,
     window: &str,
@@ -645,7 +645,7 @@ pub async fn lsp_editable_arguments(
 
 /// Sets an argument of the call at `pos`; the edit reaches the document as the server's
 /// `workspace/applyEdit`, undoable like any other.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_edit_argument(
     host: &Host,
     window: &str,
@@ -1078,7 +1078,7 @@ async fn revision_references(
     Ok(result)
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_goto(
     host: &Host,
     window: &str,
@@ -1278,7 +1278,7 @@ fn without_generated_helpers(locations: Vec<Location>) -> Vec<Location> {
 }
 
 /// Gutter markers of plugin `line-markers` providers for an open document.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeResult<crate::plugins::LineMarkers> {
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::LineMarkers) else {
         return Ok(Default::default());
@@ -1316,7 +1316,7 @@ pub async fn plugin_line_marker_languages(
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
 /// usages). Cancel with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_file_references(
     host: &Host,
     window: &str,
@@ -1336,7 +1336,7 @@ pub async fn lsp_file_references(
 /// The header of the document's source file or the source of its header (C, C++,
 /// Objective-C) as clangd finds it; `None` without clangd or an answer. Cancel with
 /// `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_switch_source_header(
     host: &Host,
     window: &str,
@@ -1355,7 +1355,7 @@ pub async fn lsp_switch_source_header(
 
 /// The document's Spring bean markers (injection points and bean declarations with their
 /// targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_spring_bean_markers(
     host: &Host,
     window: &str,
@@ -1375,7 +1375,7 @@ pub async fn lsp_spring_bean_markers(
 /// The document's Spring AOP markers (advised methods with their advices, advice methods with
 /// the number of the methods they advise); `None` when no server attached to it provides them.
 /// Cancel with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_spring_aop_markers(
     host: &Host,
     window: &str,
@@ -1395,7 +1395,7 @@ pub async fn lsp_spring_aop_markers(
 /// The methods an advice at `pos` (its name) advises, fetched lazily when its marker is clicked;
 /// `None` when no server attached to the document provides them. Cancel with
 /// `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_spring_aop_advised(
     host: &Host,
     window: &str,
@@ -1416,7 +1416,7 @@ pub async fn lsp_spring_aop_advised(
 /// The document's Spring event markers (publishing calls with their listeners, listeners with the
 /// places that publish their event); `None` when no server attached to it provides them. Cancel
 /// with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_spring_event_markers(
     host: &Host,
     window: &str,
@@ -1435,7 +1435,7 @@ pub async fn lsp_spring_event_markers(
 
 /// Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
 /// instead of its `.d.ts`. Cancel with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_source_definition(
     host: &Host,
     window: &str,
@@ -1454,7 +1454,7 @@ pub async fn lsp_source_definition(
 }
 
 /// Has vtsls open the document's `tsconfig.json` / `jsconfig.json` or the TS Server log.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_open_typescript_file(host: &Host, window: &str, doc: DocId, what: TypeScriptFile) -> IdeResult<()> {
     let lsp = host.project(window)?.lsp.clone();
     lsp.open_typescript_file(doc, what).await
@@ -1462,7 +1462,7 @@ pub async fn lsp_open_typescript_file(host: &Host, window: &str, doc: DocId, wha
 
 /// The files tsserver suggests for vtsls' Move to File code action `command`. Cancel with
 /// `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_move_to_file_targets(
     host: &Host,
     window: &str,
@@ -1538,7 +1538,7 @@ async fn goto_each(
 /// Implementations of the symbols at `positions`, one list per position (the
 /// editor's "is implemented / overridden" gutter markers). Cancel with
 /// `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_implementations(
     host: &Host,
     window: &str,
@@ -1567,7 +1567,7 @@ pub async fn lsp_implementations(
 /// Go-to `kind` (declaration, definition) of the symbols at `positions`, one list per position:
 /// the editor's "implements" gutter markers for languages without a type hierarchy (Rust).
 /// Cancel with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_gotos(
     host: &Host,
     window: &str,
@@ -1582,7 +1582,7 @@ pub async fn lsp_gotos(
 /// Refines the implementations `targets` of the method at `pos` to their declarations (Java
 /// dependencies' class files point at the start of the class). Cancel with
 /// `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_implementation_locations(
     host: &Host,
     window: &str,
@@ -1601,7 +1601,7 @@ pub async fn lsp_implementation_locations(
 /// Go to Implementation of the symbol at `pos`. Implementations found before a
 /// slower search for the rest arrive on `on_partial`; the result has them all.
 /// Cancel with `cancel_request(request)`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_goto_implementation(
     host: &Host,
     window: &str,
@@ -1828,7 +1828,7 @@ async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
 /// the slower search for the rest, and the result has them all. Cancel with
 /// `cancel_request(request)`.
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_references(
     host: &Host,
     window: &str,
@@ -2014,7 +2014,7 @@ fn merge_indexed_references(
     server
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_document_highlights(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<Vec<Highlight>> {
     let target = position_document(host, window, doc, pos).await?;
     let server = host.project(window)?.lsp.document_highlights(target, pos).await;
@@ -2039,7 +2039,7 @@ pub async fn lsp_workspace_symbols(
     result
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_code_actions(
     host: &Host,
     window: &str,
@@ -2264,7 +2264,7 @@ async fn resolve_action(host: &Host, window: &str, doc: DocId, action: CodeActio
 }
 
 /// Cancellable code actions with the kinds the servers advertise (Refactor This, refactoring availability).
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_code_action_query(
     host: &Host,
     window: &str,
@@ -2294,7 +2294,7 @@ pub async fn lsp_code_action_query(
 }
 
 /// Resolves a code action's edit without applying it (intention preview).
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_resolve_code_action(
     host: &Host,
     window: &str,
@@ -2312,7 +2312,7 @@ pub async fn lsp_resolve_code_action(
 }
 
 /// Resolves (if needed), applies the edit, then runs the command of a code action.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_apply_code_action(host: &Host, window: &str, doc: DocId, action: CodeAction) -> IdeResult<()> {
     let project = host.project(window)?;
     // A lazy action may carry a follow-up command beside its unresolved edit (vtsls' refactorings).
@@ -2380,7 +2380,7 @@ async fn is_client_follow_up(
     !provided
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_prepare_rename(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<Option<Range>> {
     if let Some(symbol) = indexed_symbol(host, window, doc, pos).await? {
         let project = host.project(window)?;
@@ -2417,7 +2417,7 @@ pub async fn lsp_prepare_rename(host: &Host, window: &str, doc: DocId, pos: Pos)
 }
 
 /// The Throwable class the caret at `pos` names, for the exception breakpoint intention.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_exception_class_at(
     host: &Host,
     window: &str,
@@ -2433,7 +2433,7 @@ pub async fn lsp_exception_class_at(
 }
 
 /// The class at `pos` and the members Pull Members Up / Push Members Down can move.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_hierarchy_members(
     host: &Host,
     window: &str,
@@ -2451,7 +2451,7 @@ pub async fn lsp_hierarchy_members(
 
 /// Checks Pull Members Up / Push Members Down and computes the edit without applying it.
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_hierarchy_refactor(
     host: &Host,
     window: &str,
@@ -2485,7 +2485,7 @@ pub async fn lsp_hierarchy_refactor(
 }
 
 /// What can move at `pos` and where it can go (java-analyzer's `moveInfo`).
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_move_info(host: &Host, window: &str, request: RequestId, doc: DocId, pos: Pos) -> IdeResult<MoveInfo> {
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
@@ -2495,7 +2495,7 @@ pub async fn lsp_move_info(host: &Host, window: &str, request: RequestId, doc: D
 }
 
 /// Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`).
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_move_edit(
     host: &Host,
     window: &str,
@@ -2527,7 +2527,7 @@ pub async fn lsp_move_edit(
     .await
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_signature_info(
     host: &Host,
     window: &str,
@@ -2549,7 +2549,7 @@ pub async fn lsp_signature_info(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_change_signature(
     host: &Host,
     window: &str,
@@ -2596,7 +2596,7 @@ fn json_strings(values: Vec<serde_json::Value>) -> Vec<String> {
     values.iter().map(serde_json::Value::to_string).collect()
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_java_move_destinations(
     host: &Host,
     window: &str,
@@ -2621,7 +2621,7 @@ pub async fn lsp_java_move_destinations(
     result.map(json_strings)
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_java_source_types(
     host: &Host,
     window: &str,
@@ -2638,7 +2638,7 @@ pub async fn lsp_java_source_types(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_java_move(
     host: &Host,
     window: &str,
@@ -2668,7 +2668,7 @@ pub async fn lsp_java_move(
     .await
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_extract_interface_info(
     host: &Host,
     window: &str,
@@ -2685,7 +2685,7 @@ pub async fn lsp_extract_interface_info(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_extract_interface(
     host: &Host,
     window: &str,
@@ -2715,7 +2715,7 @@ pub async fn lsp_extract_interface(
 }
 
 /// Computes the rename edit without applying it, so the UI can preview conflicts.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_rename(
     host: &Host,
     window: &str,
@@ -2992,7 +2992,7 @@ fn merge_indexed_rename(
     renamed.edit.deduplicate();
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_format(
     host: &Host,
     window: &str,
@@ -3015,7 +3015,7 @@ pub async fn lsp_format_text(
 }
 
 /// Apply Ruff's safe lint fixes (`ruff check --fix-only`) to the current unsaved Python document.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn ruff_fix(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<TextEdit>> {
     crate::formatter::ruff_fix(host, window, doc).await
 }
@@ -3099,7 +3099,7 @@ pub async fn lsp_snapshot_completion(
     result
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_inlay_hints(host: &Host, window: &str, doc: DocId, range: Range) -> IdeResult<Vec<InlayHint>> {
     let lsp = host.project(window)?.lsp.clone();
     let android = super::android_resources::inlay_hints(host, window, doc, range);
@@ -3129,7 +3129,7 @@ pub fn lsp_restore_revision(host: &Host, window: &str, path: String) -> IdeResul
     Ok(project.lsp.restore_revision_path(std::path::Path::new(&path), false, None))
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_semantic_tokens(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<SemanticTokens>> {
     // A revision pane's colours would need the server's revision token request;
     // until it exists, no tokens is the honest answer (not an error).
@@ -3154,7 +3154,7 @@ pub async fn lsp_semantic_tokens(host: &Host, window: &str, doc: DocId) -> IdeRe
     Ok(Some(crate::plugins::merge_semantic_tokens(server, tokens)))
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_code_lens(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<CodeLens>> {
     let server = host.project(window)?.lsp.code_lens(doc).await;
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::CodeLenses) else {
@@ -3174,7 +3174,7 @@ pub async fn lsp_code_lens(host: &Host, window: &str, doc: DocId) -> IdeResult<V
 }
 
 /// Links in a document (`href`s, Markdown links, `#include`s…) from its language servers.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentLink>> {
     let server = host.project(window)?.lsp.document_links(doc).await;
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::DocumentLinks) else {
@@ -3206,7 +3206,7 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
 }
 
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
     let lsp = host.project(window)?.lsp.clone();
     let (result, resources) =
@@ -3220,7 +3220,7 @@ pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeRe
 }
 
 /// How the server that reported `color` writes it with new components.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_color_presentations(
     host: &Host,
     window: &str,
@@ -3230,7 +3230,7 @@ pub async fn lsp_color_presentations(
     host.project(window)?.lsp.color_presentations(doc, color).await
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_call_hierarchy(
     host: &Host,
     window: &str,
@@ -3246,7 +3246,7 @@ pub async fn lsp_call_hierarchy(
     result
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_type_hierarchy(
     host: &Host,
     window: &str,
@@ -3262,7 +3262,7 @@ pub async fn lsp_type_hierarchy(
     result
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_prepare_type_hierarchy(
     host: &Host,
     window: &str,
@@ -3284,7 +3284,7 @@ pub fn lsp_document_servers(host: &Host, window: &str, doc: DocId) -> IdeResult<
 
 /// Answers a server's `window/showMessageRequest` question (`null`: dismissed). It runs where the
 /// language server runs: the question waits in that process, a remote project's server included.
-#[command(trust = trusted)]
+#[command(trust = outside_project)]
 pub fn lsp_message_request_answer(id: u32, choice: Option<String>) -> IdeResult<()> {
     ide_lsp::answer_message_request(id, choice);
     Ok(())
@@ -3297,7 +3297,7 @@ pub fn lsp_resend_diagnostics(host: &Host, window: &str) -> IdeResult<()> {
     Ok(())
 }
 
-#[command(trust = trusted)]
+#[command(trust = outside_project)]
 pub async fn lsp_restart(host: &Host, window: &str, server: ServerId) -> IdeResult<()> {
     let project = host.project(window)?;
     let java = project.lsp.servers().iter().any(|s| s.id == server && s.name == "jdtls");
@@ -3309,7 +3309,7 @@ pub async fn lsp_restart(host: &Host, window: &str, server: ServerId) -> IdeResu
 }
 
 /// Stops a language server; it starts again when a file it serves is opened.
-#[command(trust = trusted)]
+#[command(trust = outside_project)]
 pub async fn lsp_stop(host: &Host, window: &str, server: ServerId) -> IdeResult<()> {
     host.project(window)?.lsp.stop(server).await
 }
@@ -3397,7 +3397,7 @@ pub async fn redo_workspace_edit(host: &Host, window: &str, id: u32) -> IdeResul
 
 /// Runs a server command (`workspace/executeCommand`), e.g. a completion item's
 /// follow-up command. Edits the server requests arrive via `workspace/applyEdit`.
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_execute_command(host: &Host, window: &str, doc: DocId, command: Command) -> IdeResult<()> {
     if let Some(rest) = command.command.strip_prefix("openidea.plugin-language:") {
         let (plugin, command_id) =
@@ -3470,7 +3470,7 @@ async fn run_plugin_server_command(
     Some(blocking(move || plugins.run_language_command(&plugin, &run, Some(&arguments), invocation)).await)
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_resolve_command(
     host: &Host,
     window: &str,
@@ -3488,7 +3488,7 @@ pub async fn lsp_resolve_command(
     result
 }
 
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_resolve_enum(
     host: &Host,
     window: &str,
@@ -3504,7 +3504,7 @@ pub async fn lsp_resolve_enum(
     host.end_request(request);
     result
 }
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn lsp_execute_code_action(
     host: &Host,
     window: &str,
@@ -3565,7 +3565,7 @@ pub struct PluginLanguageVisuals {
     /// gave no answer, so the editor asks again.
     pub late_gutter_actions: Vec<String>,
 }
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginLanguageVisuals> {
     let project = host.project(window)?;
     let snap = project.documents.snapshot(doc)?;
@@ -3619,7 +3619,7 @@ pub struct PluginGutterActions {
     /// As [`PluginLanguageVisuals::late_gutter_actions`].
     pub late: Vec<String>,
 }
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
     let project = host.project(window)?;
     let snap = project.documents.snapshot(doc)?;
@@ -3641,7 +3641,7 @@ pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> Ide
     })
     .await
 }
-#[command(trust = trusted)]
+#[command(trust = trusted_file)]
 pub async fn plugin_color_presentations(
     host: &Host,
     window: &str,

@@ -341,6 +341,18 @@ pub async fn project_trust_remove_location(host: &Host, path: PathBuf) -> IdeRes
     host.refresh_project_trust().await
 }
 
+/// Whether file `path`, open without a project, may use language servers and external formatters.
+#[command(trust = always)]
+pub fn file_trust_status(host: &Host, path: PathBuf) -> bool {
+    host.trust.file_trusted(&path)
+}
+
+/// Trusts file `path` (with `folder`, its whole folder) or takes that trust back.
+#[command(trust = always)]
+pub async fn file_trust_set(host: &Host, path: PathBuf, trusted: bool, folder: bool) -> IdeResult<()> {
+    host.set_file_trust(&path, trusted, folder).await
+}
+
 pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::path::PathBuf>) -> IdeResult<ProjectInfo> {
     let project = host.project(window)?;
     let previous = ide_workspace::workspace::Workspace::load(&project.root)?
@@ -962,6 +974,8 @@ ide_command::domain!(
     cancel_request,
     cancel_task,
     close_project,
+    file_trust_set,
+    file_trust_status,
     gh_project_account_status,
     gh_set_project_account,
     open_project,

@@ -197,8 +197,10 @@ pub struct Project {
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
-    /// nothing indexed, no language servers, repositories or project services.
+    /// nothing indexed, no repositories or project services, and language servers only for
+    /// the files trusted on their own.
     pub light: bool,
+    trust: Arc<crate::trust::TrustStore>,
 }
 
 /// clangd reads the active CMake profile's `compile_commands.json`, as CLion's code insight follows
@@ -272,6 +274,17 @@ fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_ro
     }
 }
 
+/// What the language servers of a window serve.
+enum ServerScope {
+    Project {
+        detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
+        external_roots: Arc<RwLock<Vec<SourceFolder>>>,
+        member_excludes: MemberExcludes,
+    },
+    /// Files without a project (LightEdit).
+    LooseFiles,
+}
+
 pub(crate) type UntitledBuffers = Vec<(String, String, bool)>;
 
 pub struct OpenedProject {
@@ -315,182 +328,54 @@ impl Host {
             .map(|(_, p)| p.clone())
     }
 
-    /// The windows of a project `window` opens, its sink, and the refresh of its revision
-    /// documents that every repository change published through the sink asks for.
-    fn project_sink(
+    /// Gives `lsp` the servers, launch configuration and edit handling that `settings` choose for
+    /// the window's folder `root`, or for each file's own folder when `scope` is loose files.
+    fn configure_language_servers(
         &self,
-        window: &str,
-    ) -> (Arc<crate::ProjectViews>, SharedSink, Arc<crate::ops::vcs::RevisionDocuments>) {
-        let views = Arc::new(crate::ProjectViews::new(window, (self.window_sink_for)(window)));
-        let revisions = crate::ops::vcs::RevisionDocuments::new(self.runtime.clone());
-        let sink = revisions.observe(crate::diagnostics_store::recording(self.diagnostics.clone(), views.clone()));
-        (views, sink, revisions)
-    }
-
-    pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
-        self.open_project_with_untitled(window, root).map(|result| result.project)
-    }
-
-    pub fn open_project_with_untitled(&self, window: &str, root: &Path) -> IdeResult<OpenedProject> {
-        let started = std::time::Instant::now();
-        let mut lap = started;
-        let mut laps: Vec<(&str, u128)> = Vec::new();
-        let mut mark = |name: &'static str| {
-            laps.push((name, lap.elapsed().as_millis()));
-            lap = std::time::Instant::now();
+        lsp: &Arc<LspManager>,
+        root: &Path,
+        settings: &Arc<SettingsStore>,
+        documents: &Arc<Documents>,
+        sink: &SharedSink,
+        scope: ServerScope,
+    ) {
+        let loose = matches!(scope, ServerScope::LooseFiles);
+        let (detected_roots, external_roots, member_excludes) = match scope {
+            ServerScope::Project { detected_roots, external_roots, member_excludes } => {
+                (detected_roots, external_roots, member_excludes)
+            }
+            ServerScope::LooseFiles => Default::default(),
         };
-        let root = dunce::canonicalize(root)?;
-        let opening = self.opening(window);
-        let _opening = opening.lock();
-        let mut carried = Vec::new();
-        // Reject a damaged manifest before replacing the currently open project.
-        let is_workspace = ide_workspace::workspace::Workspace::load(&root)?.is_some();
-        // The window reloaded (or asked again) for the project it already has: keep
-        // it, with its warm index, language servers and unsaved documents.
-        if let Ok(current) = self.project(window)
-            && current.root == root
-            && !current.light
-        {
-            current.views.replay(window, || indexing_state(&current.index));
-            return Ok(OpenedProject { project: current, carried_untitled: None });
-        }
-        let background = crate::mcp::BackgroundProjects::is_key(window);
-        // One open of a folder at a time, whichever windows ask: the second joins the first.
-        let opening_root = (!background).then(|| self.opening(&format!("root:{}", root.display())));
-        let _opening_root = opening_root.as_ref().map(|lock| lock.lock());
-        // A project whose last window is leaving meanwhile takes no new one: this opens anew.
-        if !background
-            && let Some(shared) = self.open_elsewhere(&root)
-            && shared.views.attach(window, (self.window_sink_for)(window))
-        {
-            self.close_project_for_switch(window, &mut carried);
-            self.insert_project(window, shared.clone());
-            let carried_untitled = Some(restore_untitled(&shared, carried));
-            shared.views.replay(window, || indexing_state(&shared.index));
-            tracing::info!(window, root = %root.display(), windows = ?shared.views.windows(), "joined an open project");
-            return Ok(OpenedProject { project: shared, carried_untitled });
-        }
-        // A window takes the root over from the MCP server's background project, whose
-        // shutdown the wait below sits out; none opens until this open is over.
-        let _claim = (!background).then(|| self.mcp_background.claim(self, &root));
-        self.wait_detached_closes_for(&root);
-        let (views, sink, revision_documents) = self.project_sink(window);
-        let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
-        let settings = SettingsStore::load(&self.config_dir, Some(&root));
-        // Builds may have changed while no watcher was looking.
-        ide_build::gradle::forget_build_dirs(&root);
-        let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
-        let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
-        let initial_member_trust: BTreeMap<PathBuf, bool> = ide_workspace::workspace::Workspace::load(&root)
-            .ok()
-            .flatten()
-            .map(|ws| {
-                ws.projects
-                    .into_iter()
-                    .filter(|p| p != &root)
-                    .map(|p| {
-                        let t = self.trust.trusted(&p).unwrap_or(false);
-                        (p, t)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
-        let external_roots = Arc::new(RwLock::new(external_maven_roots(
-            &root,
-            &settings.effective(),
-            &build_cache,
-            trusted.load(Ordering::Acquire),
-        )));
-        let internal_dirs = host_internal_dirs(&self.config_dir, &self.data_dir, &self.local_data_dir);
-        let mut excludes = exclude_globs(
-            &root,
-            &settings.effective(),
-            &with_external(&detected_roots.read(), &external_roots.read()),
-            &member_excludes.read(),
-        );
-        excludes.extend(internal_exclude_globs(&root, &internal_dirs));
-        let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
-        mark("roots");
-
-        // The project's own registry: File Types associations may be project-scoped.
-        let languages = Arc::new(match self.plugin_host() {
-            Some(plugins) => plugins.project_languages(&self.languages, &root),
-            None => self.languages.fork(),
-        });
-        languages.set_file_types(FileTypes::from_settings(&settings.effective().files, Some(&root)));
-        let framework_roots: FrameworkRoots = Arc::new(RwLock::new(language_server_roots(&root, extra_roots.clone())));
-        let documents = documents(&sink, &languages, Some(&root), &framework_roots);
-        documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings.effective(), Some(&root)));
-        let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &root)?);
-        {
-            let history = history.clone();
-            let retention = history_retention(&settings.effective());
-            history.set_retention(retention);
-            std::thread::Builder::new().name("openidea-history-prune".into()).spawn(move || {
-                if let Err(e) = history.apply_retention(retention) {
-                    tracing::warn!("local history: {e}");
-                }
-            })?;
-        }
-        let project_key = project_key(&root);
-        let index = ProjectIndex::open(
-            &root,
-            &self.local_data_dir.join("index").join(&project_key),
-            index_roots(&root, extra_roots.clone(), &settings.effective(), &member_excludes.read()),
-            excludes.clone(),
-            languages.clone(),
-            self.syntax(),
-            sink.clone(),
-        )?;
-        mark("index");
-        let lsp = LspManager::new(root.clone(), languages.clone(), sink.clone());
-        lsp.set_java_build_coordinator(self.java_build_coordinator.clone());
-        crate::plugins::injections::configure_lsp(&lsp);
-        lsp.set_execution_allowed(trusted.load(Ordering::Acquire));
-        lsp.set_content_roots(language_server_roots(&root, extra_roots.clone()));
-        lsp.set_java_build_exclusions(&excludes);
-        lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
-            &root,
-            &build_cache,
-            &settings.effective().languages.java.maven,
-            trusted.load(Ordering::Acquire),
-        ));
-        lsp.set_linked_build_roots(linked_java_builds(&root, &settings.effective().languages.java, &excludes));
-        lsp.set_java_workspace_projects(workspace_projects(&root));
-        lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
-        let settings = Arc::new(settings);
-        {
-            let settings = settings.clone();
-            // Workspace members have independent settings.
-            lsp.set_jdtls_shared_hook(Box::new(move || {
-                !is_workspace && settings.effective().languages.java.jdtls_shared
-            }));
-        }
         {
             let settings = settings.clone();
             lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
         }
         {
             let settings = settings.clone();
-            let root = root.clone();
-            let detected_roots = detected_roots.clone();
-            let (external_roots, member_excludes) = (external_roots.clone(), member_excludes.clone());
+            let root = root.to_path_buf();
             let data_dir = self.local_data_dir.clone();
             let config_dir = self.config_dir.clone();
-            let build_cache = self.local_data_dir.join("cache").join(&project_key).join("build");
+            let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
             let sink = sink.clone();
             let formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
-                let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
-                    w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
-                });
+                // A loose file's folder isn't a project: its workspace and settings files don't count.
+                let member = if loose {
+                    None
+                } else {
+                    ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
+                        w.projects
+                            .into_iter()
+                            .filter(|p| server_root.starts_with(p))
+                            .max_by_key(|p| p.components().count())
+                    })
+                };
                 let mut effective = member
                     .as_ref()
                     .map(|p| SettingsStore::load(&config_dir, Some(p)).effective())
                     .unwrap_or_else(|| settings.effective());
-                let window_root = &root;
-                let root = member.as_ref().unwrap_or(window_root);
+                let window_root: &Path = if loose { server_root } else { &root };
+                let root = member.as_deref().unwrap_or(window_root);
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
                     configure_vue_release(&mut effective, root, &data_dir);
                 }
@@ -656,12 +541,8 @@ impl Host {
                         (root, own)
                     };
                     let excludes = dir_matcher(&excludes);
-                    let classpath = crate::ops::java::groovy_classpath(
-                        root,
-                        &cache,
-                        &effective,
-                        (excludes_root.as_path(), &excludes),
-                    );
+                    let classpath =
+                        crate::ops::java::groovy_classpath(root, &cache, &effective, (excludes_root, &excludes));
                     set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
@@ -697,7 +578,7 @@ impl Host {
         }
         {
             let settings = settings.clone();
-            let root = root.clone();
+            let root = root.to_path_buf();
             let data_dir = self.local_data_dir.clone();
             let sink = sink.clone();
             lsp.set_prepare_hook(Box::new(move |cfg, _, cancel| {
@@ -729,7 +610,7 @@ impl Host {
         {
             // Weak: `documents` keeps `lsp` alive through its observers, so a strong handle here would be
             // a cycle that leaks every closed project's documents, registry and language manager.
-            let documents = Arc::downgrade(&documents);
+            let documents = Arc::downgrade(documents);
             let replayed_documents = documents.clone();
             let recovered_documents = documents.clone();
             lsp.set_apply_edit_hook(Box::new(move |edit| {
@@ -754,6 +635,172 @@ impl Host {
                 }
             }));
         }
+    }
+
+    /// The windows of a project `window` opens, its sink, and the refresh of its revision
+    /// documents that every repository change published through the sink asks for.
+    fn project_sink(
+        &self,
+        window: &str,
+    ) -> (Arc<crate::ProjectViews>, SharedSink, Arc<crate::ops::vcs::RevisionDocuments>) {
+        let views = Arc::new(crate::ProjectViews::new(window, (self.window_sink_for)(window)));
+        let revisions = crate::ops::vcs::RevisionDocuments::new(self.runtime.clone());
+        let sink = revisions.observe(crate::diagnostics_store::recording(self.diagnostics.clone(), views.clone()));
+        (views, sink, revisions)
+    }
+
+    pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
+        self.open_project_with_untitled(window, root).map(|result| result.project)
+    }
+
+    pub fn open_project_with_untitled(&self, window: &str, root: &Path) -> IdeResult<OpenedProject> {
+        let started = std::time::Instant::now();
+        let mut lap = started;
+        let mut laps: Vec<(&str, u128)> = Vec::new();
+        let mut mark = |name: &'static str| {
+            laps.push((name, lap.elapsed().as_millis()));
+            lap = std::time::Instant::now();
+        };
+        let root = dunce::canonicalize(root)?;
+        let opening = self.opening(window);
+        let _opening = opening.lock();
+        let mut carried = Vec::new();
+        // Reject a damaged manifest before replacing the currently open project.
+        let is_workspace = ide_workspace::workspace::Workspace::load(&root)?.is_some();
+        // The window reloaded (or asked again) for the project it already has: keep
+        // it, with its warm index, language servers and unsaved documents.
+        if let Ok(current) = self.project(window)
+            && current.root == root
+            && !current.light
+        {
+            current.views.replay(window, || indexing_state(&current.index));
+            return Ok(OpenedProject { project: current, carried_untitled: None });
+        }
+        let background = crate::mcp::BackgroundProjects::is_key(window);
+        // One open of a folder at a time, whichever windows ask: the second joins the first.
+        let opening_root = (!background).then(|| self.opening(&format!("root:{}", root.display())));
+        let _opening_root = opening_root.as_ref().map(|lock| lock.lock());
+        // A project whose last window is leaving meanwhile takes no new one: this opens anew.
+        if !background
+            && let Some(shared) = self.open_elsewhere(&root)
+            && shared.views.attach(window, (self.window_sink_for)(window))
+        {
+            self.close_project_for_switch(window, &mut carried);
+            self.insert_project(window, shared.clone());
+            let carried_untitled = Some(restore_untitled(&shared, carried));
+            shared.views.replay(window, || indexing_state(&shared.index));
+            tracing::info!(window, root = %root.display(), windows = ?shared.views.windows(), "joined an open project");
+            return Ok(OpenedProject { project: shared, carried_untitled });
+        }
+        // A window takes the root over from the MCP server's background project, whose
+        // shutdown the wait below sits out; none opens until this open is over.
+        let _claim = (!background).then(|| self.mcp_background.claim(self, &root));
+        self.wait_detached_closes_for(&root);
+        let (views, sink, revision_documents) = self.project_sink(window);
+        let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
+        let settings = SettingsStore::load(&self.config_dir, Some(&root));
+        // Builds may have changed while no watcher was looking.
+        ide_build::gradle::forget_build_dirs(&root);
+        let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
+        let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
+        let initial_member_trust: BTreeMap<PathBuf, bool> = ide_workspace::workspace::Workspace::load(&root)
+            .ok()
+            .flatten()
+            .map(|ws| {
+                ws.projects
+                    .into_iter()
+                    .filter(|p| p != &root)
+                    .map(|p| {
+                        let t = self.trust.trusted(&p).unwrap_or(false);
+                        (p, t)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
+        let external_roots = Arc::new(RwLock::new(external_maven_roots(
+            &root,
+            &settings.effective(),
+            &build_cache,
+            trusted.load(Ordering::Acquire),
+        )));
+        let internal_dirs = host_internal_dirs(&self.config_dir, &self.data_dir, &self.local_data_dir);
+        let mut excludes = exclude_globs(
+            &root,
+            &settings.effective(),
+            &with_external(&detected_roots.read(), &external_roots.read()),
+            &member_excludes.read(),
+        );
+        excludes.extend(internal_exclude_globs(&root, &internal_dirs));
+        let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
+        mark("roots");
+
+        // The project's own registry: File Types associations may be project-scoped.
+        let languages = Arc::new(match self.plugin_host() {
+            Some(plugins) => plugins.project_languages(&self.languages, &root),
+            None => self.languages.fork(),
+        });
+        languages.set_file_types(FileTypes::from_settings(&settings.effective().files, Some(&root)));
+        let framework_roots: FrameworkRoots = Arc::new(RwLock::new(language_server_roots(&root, extra_roots.clone())));
+        let documents = documents(&sink, &languages, Some(&root), &framework_roots);
+        documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings.effective(), Some(&root)));
+        let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &root)?);
+        {
+            let history = history.clone();
+            let retention = history_retention(&settings.effective());
+            history.set_retention(retention);
+            std::thread::Builder::new().name("openidea-history-prune".into()).spawn(move || {
+                if let Err(e) = history.apply_retention(retention) {
+                    tracing::warn!("local history: {e}");
+                }
+            })?;
+        }
+        let project_key = project_key(&root);
+        let index = ProjectIndex::open(
+            &root,
+            &self.local_data_dir.join("index").join(&project_key),
+            index_roots(&root, extra_roots.clone(), &settings.effective(), &member_excludes.read()),
+            excludes.clone(),
+            languages.clone(),
+            self.syntax(),
+            sink.clone(),
+        )?;
+        mark("index");
+        let lsp = LspManager::new(root.clone(), languages.clone(), sink.clone());
+        lsp.set_java_build_coordinator(self.java_build_coordinator.clone());
+        crate::plugins::injections::configure_lsp(&lsp);
+        lsp.set_execution_allowed(trusted.load(Ordering::Acquire));
+        lsp.set_content_roots(language_server_roots(&root, extra_roots.clone()));
+        lsp.set_java_build_exclusions(&excludes);
+        lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
+            &root,
+            &build_cache,
+            &settings.effective().languages.java.maven,
+            trusted.load(Ordering::Acquire),
+        ));
+        lsp.set_linked_build_roots(linked_java_builds(&root, &settings.effective().languages.java, &excludes));
+        lsp.set_java_workspace_projects(workspace_projects(&root));
+        lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
+        let settings = Arc::new(settings);
+        {
+            let settings = settings.clone();
+            // Workspace members have independent settings.
+            lsp.set_jdtls_shared_hook(Box::new(move || {
+                !is_workspace && settings.effective().languages.java.jdtls_shared
+            }));
+        }
+        self.configure_language_servers(
+            &lsp,
+            &root,
+            &settings,
+            &documents,
+            &sink,
+            ServerScope::Project {
+                detected_roots: detected_roots.clone(),
+                external_roots: external_roots.clone(),
+                member_excludes: member_excludes.clone(),
+            },
+        );
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
         documents.add_observer(Arc::new(LspObserver(lsp.clone())));
@@ -1339,6 +1386,7 @@ impl Host {
             files_events_active,
             revision_documents,
             light: false,
+            trust: self.trust.clone(),
         });
         project.revision_documents.bind(&project);
         {
@@ -1705,8 +1753,9 @@ impl Host {
 impl Host {
     /// Opens `window` for editing loose files (LightEdit), `file` first: documents
     /// with syntax highlighting, saving and Local History over the global settings,
-    /// without an index, language servers, repositories or project settings. A
-    /// window already in LightEdit keeps its session; only its watchers grow.
+    /// without an index, repositories or project settings. The window is never
+    /// trusted; language servers and formatters serve the files the user trusts
+    /// one by one ([`Project::require_file_trust`]). A window already in LightEdit keeps its session; only its watchers grow.
     pub fn open_light(&self, window: &str, file: &Path) -> IdeResult<Arc<Project>> {
         self.open_light_with_untitled(window, Some(file)).map(|result| result.project)
     }
@@ -1756,9 +1805,13 @@ impl Host {
         history.set_retention(history_retention(&effective));
         let index = ProjectIndex::unindexed(&dir, languages.clone(), self.syntax(), sink.clone())?;
         let lsp = LspManager::new(dir.clone(), languages.clone(), sink.clone());
-        lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
+        lsp.set_java_build_coordinator(self.java_build_coordinator.clone());
+        let trust = self.trust.clone();
+        lsp.set_loose_files(Box::new(move |file| trust.file_trusted(file)));
+        self.configure_language_servers(&lsp, &dir, &settings, &documents, &sink, ServerScope::LooseFiles);
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
+        documents.add_observer(Arc::new(LspObserver(lsp.clone())));
         documents.add_observer(Arc::new(HistoryObserver::new(history.clone())));
         let watcher = match watch_dir {
             Some(dir) => light_watcher(dir, &sink, &documents, &history)?,
@@ -1859,6 +1912,7 @@ impl Host {
             files_events_active: Arc::new(AtomicBool::new(false)),
             revision_documents,
             light: true,
+            trust: self.trust.clone(),
             root: dir,
         });
         project.revision_documents.bind(&project);
@@ -1877,13 +1931,40 @@ impl Host {
 /// Why a tool that writes or runs refuses a project the user hasn't trusted.
 pub(crate) const RESTRICTED_MODE: &str = "Project is in Restricted Mode. Trust the project to enable execution.";
 
+/// The same for a window editing loose files, which has no project to trust.
+const RESTRICTED_WINDOW: &str =
+    "A file opened on its own is in Restricted Mode. Open its folder as a project to enable execution.";
+/// The same for what a loose file gets once it is trusted. The UI shows it as it is (`unavailableText`).
+const RESTRICTED_FILE: &str = "This file is in Restricted Mode. Trust the file or open its folder as a project.";
+
 impl Project {
     pub fn is_trusted(&self) -> bool {
         self.trusted.load(Ordering::Acquire)
     }
 
     pub fn require_trust(&self) -> IdeResult<()> {
-        if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_MODE)) }
+        if self.is_trusted() {
+            Ok(())
+        } else {
+            Err(IdeError::unavailable(if self.light { RESTRICTED_WINDOW } else { RESTRICTED_MODE }))
+        }
+    }
+
+    /// [`Self::require_trust`] for language features and formatting of the file at `path`: without a
+    /// project, the file itself has to be trusted.
+    pub fn require_file_trust(&self, path: &Path) -> IdeResult<()> {
+        if !self.light {
+            return self.require_trust();
+        }
+        if self.trust.file_trusted(path) { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_FILE)) }
+    }
+
+    /// The folder that tools run on the file at `path` take as its project.
+    pub(crate) fn tool_root(&self, path: &Path) -> PathBuf {
+        match path.parent() {
+            Some(dir) if self.light => dir.to_path_buf(),
+            _ => self.root.clone(),
+        }
     }
 
     fn is_covered_by_watchers(&self, path: &Path) -> bool {

@@ -209,5 +209,5 @@ You don't write anything special for remote development. In a remote window, `sr
 
 1. Put the logic in the owning crate; convert errors to `IdeError` at its edge; use IPC coordinates.
 2. If it touches a project, write it in `ide-host::ops::<domain>` with `#[command(trust = …)]` and add it to the module's `domain!`. If only the desktop can run it, write the Tauri fn in `src-tauri/src/commands/<domain>.rs` with `#[desktop_command(trust = …)]` and add it to the module's `desktop_domain!`.
-3. Choose its trust class: `always` (also in Restricted Mode), `outside_restricted` (also with no project open) or `trusted`. If it executes anything, it is `trusted`.
+3. Choose its trust class: `always` (also in Restricted Mode), `outside_restricted` (also with no project open), `outside_project` (also in a window editing loose files), `trusted_file` (in that window, when the file of the command's `doc` is trusted) or `trusted`. If it executes anything, it is `trusted`.
 4. `pnpm gen:bindings`, then call it with `call(commands.yourCommand(...))`. It also rewrites `src-tauri/tests/commands.snap`; check that the new line shows the trust class and placement you meant.

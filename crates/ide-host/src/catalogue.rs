@@ -9,6 +9,13 @@ pub enum TrustClass {
     Always,
     /// With no project open, or in a trusted project.
     OutsideRestricted,
+    /// As `OutsideRestricted`, and in a window editing loose files (LightEdit), which has no
+    /// project either: only for commands that neither read nor run anything from the files' folder,
+    /// or act on language servers, which run there only for a trusted file.
+    OutsideProject,
+    /// In a trusted project; in a window editing loose files, for a document (the command's `doc`)
+    /// whose file the user trusts ([`crate::Host::authorize_call`]).
+    TrustedFile,
     /// Only in a trusted project.
     Trusted,
 }

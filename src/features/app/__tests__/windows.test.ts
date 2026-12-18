@@ -416,6 +416,16 @@ describe("Open Containing Folder as Project", () => {
     expect(openProject).not.toHaveBeenCalled();
   });
 
+  it("opens the folder of the file it is given, not of the active one", async () => {
+    useProject.setState({ lightEdit: true, settings: { general: { openProjectIn: "new" } } } as never);
+    activePath = "/x/notes/a.txt";
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
+    await windowActions()
+      .find((a) => a.id === "lightEdit.openProject")!
+      .run({ arg: "/x/site/b.html" } as never);
+    expect(windowOpenProject).toHaveBeenCalledWith("/x/site", true, ["/x/site/b.html"], false);
+  });
+
   it("or turns this window into the project and reopens the file there", async () => {
     useProject.setState({ lightEdit: true, settings: { general: { openProjectIn: "same" } } } as never);
     activePath = "/x/notes/a.txt";

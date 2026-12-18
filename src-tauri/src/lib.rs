@@ -207,7 +207,13 @@ pub fn run() {
             let authorized = match commands::trust_of(command) {
                 Some(trust) => match state.remote_dev.get(label) {
                     Some(connection) => connection.authorize(&state.host.trust, trust),
-                    None => state.host.authorize(webview.label(), trust),
+                    None => {
+                        let args = match request.message.payload() {
+                            tauri::ipc::InvokeBody::Json(args) => args,
+                            tauri::ipc::InvokeBody::Raw(_) => &serde_json::Value::Null,
+                        };
+                        state.host.authorize_call(webview.label(), trust, args)
+                    }
                 },
                 // Tauri's own commands (events, channels, windows, the plugins `lib.rs` adds).
                 None if command.starts_with("plugin:") => Ok(()),
