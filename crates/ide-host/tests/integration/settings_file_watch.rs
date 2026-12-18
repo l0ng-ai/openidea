@@ -76,6 +76,8 @@ async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen(
     // Fixed: only what changed since the last good file applies.
     write(&file, "[editor]\ntabSize = 3\n\n[projectStructure]\nexcluded = [\"gen\"]\n");
     assert!(until(|| tab_size() == 3).await, "the fixed file was not applied");
+    // The windows are told after the settings take effect.
+    assert!(until(|| !told.lock().unwrap().is_empty()).await);
     assert_eq!(*told.lock().unwrap(), ["editor"]);
 
     // The Settings UI's own write is applied once, not again when the watcher sees it.
