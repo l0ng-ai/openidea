@@ -69,12 +69,13 @@ Each occurrence of a dynamic variable generates a new value. In requests with pr
 
 Dynamic variables:
 
-| Variable                                | Value                                    |
-| --------------------------------------- | ---------------------------------------- |
-| `{{$uuid}}`, `{{$random.uuid}}`         | A random UUID                            |
-| `{{$timestamp}}`                        | Current Unix time in seconds             |
-| `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ` |
-| `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999           |
+| Variable                                | Value                                                                                                |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `{{$uuid}}`, `{{$random.uuid}}`         | A random UUID                                                                                        |
+| `{{$timestamp}}`                        | Current Unix time in seconds                                                                         |
+| `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ`                                                             |
+| `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999                                                                       |
+| `{{$random.integer(from, to)}}`         | A random integer from `from` up to, but not including, `to`, such as `{{$random.integer(100, 500)}}` |
 
 ### Environments
 
