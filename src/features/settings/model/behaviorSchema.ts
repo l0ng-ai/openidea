@@ -37,6 +37,15 @@ export type BackgroundImageAnchor = (typeof BACKGROUND_IMAGE_ANCHORS)[number];
 
 export type BackgroundImageScope = "surfaces" | "window";
 
+export const APP_ICON_CHOICES = ["default", "adaptive", "gradient", "original", "custom"] as const;
+export type AppIconChoice = (typeof APP_ICON_CHOICES)[number];
+/** Appearance › App icon; `light` and `dark` are the user's own SVG documents. */
+export interface AppIconValid {
+  choice: AppIconChoice;
+  light: string;
+  dark: string;
+}
+
 /** Appearance › Background Image; an empty `path` shows no image. */
 export interface BackgroundImageValid {
   path: string;
@@ -148,6 +157,7 @@ export interface AppearanceExtras {
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
+  appIcon: AppIconValid;
   backgroundImage: BackgroundImageValid;
   /** `null` follows the selected theme (`effectiveGlass`). */
   glass: GlassSettingsValid | null;
@@ -256,6 +266,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectTabs: true,
   showProjectWindowRail: false,
   navigationBar: "statusBar",
+  appIcon: { choice: "default", light: "", dark: "" },
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
   glass: null,
   presentationAssistant: {
@@ -361,6 +372,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
       if (!("navigationBar" in a) && typeof legacy === "boolean") return legacy ? "statusBar" : "hidden";
       return oneOf(a.navigationBar, NAV_BAR_POSITIONS, d.navigationBar);
     })(),
+    appIcon: validateAppIcon(a.appIcon),
     backgroundImage: validateBackgroundImage(a.backgroundImage),
     glass: validateGlass(a.glass),
     presentationAssistant: validatePresentationAssistant(a.presentationAssistant),
@@ -406,6 +418,16 @@ export function effectiveBackgroundImage(
   if (own.path || !theme) return own;
   const set = Object.fromEntries(Object.entries(theme).filter(([, v]) => v !== null && v !== undefined));
   return validateBackgroundImage({ ...DEFAULT_APPEARANCE_EXTRAS.backgroundImage, ...set, scope: own.scope });
+}
+
+function validateAppIcon(raw: unknown): AppIconValid {
+  const icon = obj(raw);
+  const d = DEFAULT_APPEARANCE_EXTRAS.appIcon;
+  return {
+    choice: oneOf(icon.choice, APP_ICON_CHOICES, d.choice),
+    light: typeof icon.light === "string" ? icon.light : d.light,
+    dark: typeof icon.dark === "string" ? icon.dark : d.dark,
+  };
 }
 
 function validateBackgroundImage(raw: unknown): BackgroundImageValid {

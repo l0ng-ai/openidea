@@ -7746,5 +7746,22 @@
   "Compares the selected duplicate with the first one of its group, or the group's first two": "Compares the selected duplicate with the first one of its group, or the group's first two",
   "Open settings.xml": "Open settings.xml",
   "Opens the Maven user settings file, creating it when it doesn't exist": "Opens the Maven user settings file, creating it when it doesn't exist",
-  "Cannot create settings.xml": "Cannot create settings.xml"
+  "Cannot create settings.xml": "Cannot create settings.xml",
+  "App icon": "App icon",
+  "Light and dark": "Light and dark",
+  "Gradient": "Gradient",
+  "First release": "First release",
+  "Light mode": "Light mode",
+  "Dark mode": "Dark mode",
+  "Choose SVG…": "Choose SVG…",
+  "Shown in the Dock or taskbar, in shortcuts and in the file manager's menu": "Shown in the Dock or taskbar, in shortcuts and in the file manager's menu",
+  "On Wayland the desktop shows the launcher's icon, which this setting does not change": "On Wayland the desktop shows the launcher's icon, which this setting does not change",
+  "A square SVG. Without one, the icon of the other mode is used": "A square SVG. Without one, the icon of the other mode is used",
+  "This is not an SVG file": "This is not an SVG file",
+  "The SVG must contain vector shapes only": "The SVG must contain vector shapes only",
+  "The SVG has no size: add a viewBox": "The SVG has no size: add a viewBox",
+  "The SVG is larger than 256 KB": "The SVG is larger than 256 KB",
+  "The SVG cannot be drawn": "The SVG cannot be drawn",
+  "The app icon did not change everywhere": "The app icon did not change everywhere",
+  "Some icons outside the running app cannot be changed without administrator rights.": "Some icons outside the running app cannot be changed without administrator rights."
 }

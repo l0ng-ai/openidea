@@ -908,6 +908,10 @@ Section Uninstall
     DeleteRegKey SHCTX "Software\Classes\Directory\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\*\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA"
+    ; The app copies per-machine entries here to give them the icon chosen in its settings.
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\OpenIDEA"
+    DeleteRegKey HKCU "Software\Classes\*\shell\OpenIDEA"
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\OpenIDEA"
   ${EndIf}
 
   ; Delete uninstaller

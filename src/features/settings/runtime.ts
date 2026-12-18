@@ -24,6 +24,7 @@ import {
   installIdleSave,
   installLinterOnTheFly,
 } from "./appearanceRuntime";
+import { applyAppIcon } from "./appIcon";
 import { maybeWarnSystemHotkeys } from "./keymap/systemHotkeys";
 import { validateSettings } from "./model/schema";
 
@@ -39,6 +40,7 @@ export function applyRuntimeSettings(
 
   applyAppearanceOptions(s, root, contributedThemeAppearance(currentThemeChoice()));
   applyLigatures(raw, root);
+  applyAppIcon(s.appearance.appIcon);
 
   root.lang = LOCALES[s.appearance.locale].tag;
 }

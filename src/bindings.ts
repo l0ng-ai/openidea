@@ -473,6 +473,16 @@ export const commands = {
 	appCliInstall: () => typedError<CliInstallation, IdeError>(__TAURI_INVOKE("app_cli_install")),
 	/**  Removes the installed `openidea` command; returns the links removed. */
 	appCliUninstall: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("app_cli_uninstall")),
+	/**  Whether `key` names the app icon in use; `None` is the default icon. */
+	appIconApplied: (key: string | null) => __TAURI_INVOKE<boolean>("app_icon_applied", { key }),
+	/**
+	 *  Changes the app icon; without `icons` back to the default. `key` names the choice. Returns whether
+	 *  the copies outside the running app (bundle, shortcuts, Explorer menu) changed too.
+	 */
+	appIconSet: (key: string, icons: {
+	light: string[],
+	dark: string[],
+} | null) => typedError<boolean, IdeError>(__TAURI_INVOKE("app_icon_set", { key, icons })),
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	/**
 	 *  Downloads and installs the available update, streaming progress to `on_progress`.
@@ -6539,6 +6549,21 @@ export type AndroidVariant = {
 	flavors: string[],
 };
 
+/**  Base64 PNGs, one for each of the sizes 16, 20, 24, 32, 40, 48, 64, 128, 256, 512 and 1024. */
+export type AppIconImages = {
+	light: string[],
+	dark: string[],
+};
+
+/**  Appearance › App icon. */
+export type AppIconSettings = {
+	/**  `default` (the installed icon) | `adaptive` | `gradient` | `original` | `custom`. */
+	choice?: string,
+	/**  The user's own SVG documents for the OS light and dark mode; one of them may be empty. */
+	light?: string,
+	dark?: string,
+};
+
 export type AppInfo = {
 	version: string,
 	platform: string,
@@ -6675,6 +6700,7 @@ export type AppearanceSettings_Deserialize = {
 	statusBarWidgets?: { [key in string]: boolean },
 	/**  Customize Main Toolbar; `None` = the default toolbar. */
 	mainToolbar?: MainToolbarSettings | null,
+	appIcon?: AppIconSettings,
 	/**  Appearance › Background Image: an image shown through the IDE window. */
 	backgroundImage?: BackgroundImageSettings,
 	/**
@@ -6776,6 +6802,7 @@ export type AppearanceSettings_Serialize = {
 	statusBarWidgets: { [key in string]: boolean },
 	/**  Customize Main Toolbar; `None` = the default toolbar. */
 	mainToolbar: MainToolbarSettings | null,
+	appIcon: AppIconSettings,
 	/**  Appearance › Background Image: an image shown through the IDE window. */
 	backgroundImage: BackgroundImageSettings,
 	/**

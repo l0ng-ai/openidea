@@ -14566,5 +14566,22 @@
   "Cannot create settings.xml": "无法创建 settings.xml",
   "Focus on Subtree": "聚焦子树",
   "Reset Focus": "重置聚焦",
-  "Focused on {name}": "已聚焦到 {name}"
+  "Focused on {name}": "已聚焦到 {name}",
+  "App icon": "应用图标",
+  "Light and dark": "跟随明暗",
+  "Gradient": "渐变",
+  "First release": "初版",
+  "Light mode": "浅色模式",
+  "Dark mode": "深色模式",
+  "Choose SVG…": "选择 SVG…",
+  "Shown in the Dock or taskbar, in shortcuts and in the file manager's menu": "显示在程序坞或任务栏、快捷方式和文件管理器菜单中",
+  "On Wayland the desktop shows the launcher's icon, which this setting does not change": "在 Wayland 上，桌面显示启动器的图标，此设置无法更改它",
+  "A square SVG. Without one, the icon of the other mode is used": "请选择正方形 SVG。未设置时使用另一模式的图标",
+  "This is not an SVG file": "这不是 SVG 文件",
+  "The SVG must contain vector shapes only": "SVG 只能包含矢量图形",
+  "The SVG has no size: add a viewBox": "SVG 没有尺寸信息，请添加 viewBox",
+  "The SVG is larger than 256 KB": "SVG 超过 256 KB",
+  "The SVG cannot be drawn": "无法绘制此 SVG",
+  "The app icon did not change everywhere": "部分位置的应用图标未更改",
+  "Some icons outside the running app cannot be changed without administrator rights.": "应用之外的部分图标需要管理员权限才能更改。"
 }

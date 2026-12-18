@@ -553,7 +553,32 @@ pub async fn xcode_app_icon() -> Option<String> {
     tauri::async_runtime::spawn_blocking(crate::xcode_icon::data_url).await.ok().flatten()
 }
 
+/// Whether `key` names the app icon in use; `None` is the default icon.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn app_icon_applied(app: tauri::AppHandle, key: Option<String>) -> bool {
+    crate::app_icon::applied(&app, key.as_deref())
+}
+
+/// Changes the app icon; without `icons` back to the default. `key` names the choice. Returns whether
+/// the copies outside the running app (bundle, shortcuts, Explorer menu) changed too.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn app_icon_set(
+    app: tauri::AppHandle,
+    key: String,
+    icons: Option<crate::app_icon::AppIconImages>,
+) -> IdeResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::app_icon::set(&app, &key, icons.as_ref()))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 ide_command::desktop_domain!(
+    app_icon_applied,
+    app_icon_set,
     app_info,
     languages,
     light_edit_open,

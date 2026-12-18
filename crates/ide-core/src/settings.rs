@@ -1520,6 +1520,7 @@ pub struct AppearanceSettings {
     pub status_bar_widgets: BTreeMap<String, bool>,
     /// Customize Main Toolbar; `None` = the default toolbar.
     pub main_toolbar: Option<MainToolbarSettings>,
+    pub app_icon: AppIconSettings,
     /// Appearance › Background Image: an image shown through the IDE window.
     pub background_image: BackgroundImageSettings,
     /// Translucent, blurred surfaces over the background image. `None` follows the
@@ -1574,6 +1575,23 @@ impl Default for PresentationAssistantSettings {
             position: "bottom".into(),
             alternate_keymap: false,
         }
+    }
+}
+
+/// Appearance › App icon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppIconSettings {
+    /// `default` (the installed icon) | `adaptive` | `gradient` | `original` | `custom`.
+    pub choice: String,
+    /// The user's own SVG documents for the OS light and dark mode; one of them may be empty.
+    pub light: String,
+    pub dark: String,
+}
+
+impl Default for AppIconSettings {
+    fn default() -> Self {
+        Self { choice: "default".into(), light: String::new(), dark: String::new() }
     }
 }
 
@@ -1687,6 +1705,7 @@ impl Default for AppearanceSettings {
             navigation_bar: NavigationBarPosition::StatusBar,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
+            app_icon: AppIconSettings::default(),
             background_image: BackgroundImageSettings::default(),
             glass: None,
             presentation_assistant: PresentationAssistantSettings::default(),

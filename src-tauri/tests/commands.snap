@@ -153,6 +153,8 @@ app_cancel_quit                              always             desktop      bin
 app_check_update                             always             desktop      bindings async
 app_cli_install                              always             desktop      bindings async
 app_cli_uninstall                            always             desktop      bindings async
+app_icon_applied                             always             desktop      bindings async
+app_icon_set                                 always             desktop      bindings async
 app_info                                     always             desktop      bindings sync
 app_install_update                           always             desktop      bindings async
 app_log_location                             always             desktop      bindings sync
