@@ -1815,6 +1815,7 @@ impl DebugManager {
         let removed = self.sessions.lock().remove(&s.id).is_some();
         self.order.lock().retain(|id| *id != s.id);
         if removed && !s.terminated.swap(true, Ordering::AcqRel) {
+            crate::session::report_stop_exit(s);
             s.emit(ide_core::event::DebugEvent::Terminated);
         }
     }

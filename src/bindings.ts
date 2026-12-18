@@ -9814,7 +9814,12 @@ export type DebugEvent =
  *  The program runs in a terminal the IDE gave it (`runInTerminal`): what is typed for it
  *  in the debug console reaches its input.
  */
-{ kind: "programInput" } | { kind: "breakpointsChanged"; path: IpcPath } | { kind: "terminated" } | { kind: "exited"; code: number } | 
+{ kind: "programInput" } | { kind: "breakpointsChanged"; path: IpcPath } | { kind: "terminated" } | { kind: "exited"; code: number; 
+/**
+ *  The signal the IDE stopped the program with, when its adapter did not report
+ *  `exited` itself (java-debug on a launch Stop).
+ */
+signal: number | null } | 
 /**
  *  java-debug's `hotcodereplace` event: `change_type` is `BUILD_COMPLETE` (classes
  *  changed and can be reloaded), `STARTING`, `END`, `WARNING` or `ERROR`.

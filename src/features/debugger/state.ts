@@ -1756,6 +1756,37 @@ function focusAppWindow() {
 
 // --- events ----------------------------------------------------------------------
 
+function signalName(signal: number): string {
+  switch (signal) {
+    case 1:
+      return "SIGHUP";
+    case 2:
+      return "SIGINT";
+    case 3:
+      return "SIGQUIT";
+    case 4:
+      return "SIGILL";
+    case 5:
+      return "SIGTRAP";
+    case 6:
+      return "SIGABRT";
+    case 8:
+      return "SIGFPE";
+    case 9:
+      return "SIGKILL";
+    case 11:
+      return "SIGSEGV";
+    case 13:
+      return "SIGPIPE";
+    case 14:
+      return "SIGALRM";
+    case 15:
+      return "SIGTERM";
+    default:
+      return "signal";
+  }
+}
+
 export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
   const s = ownSession(id, event);
   if (!s) return;
@@ -1866,10 +1897,19 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
     case "breakpointsChanged":
       void refreshStates(event.path);
       break;
-    case "exited":
+    case "exited": {
       patch(id, { exitCode: event.code });
-      appendConsole(id, "system", `\nProcess finished with exit code ${event.code}\n`);
+      const signal = event.signal;
+      const name = signal == null ? null : signalName(signal);
+      appendConsole(
+        id,
+        "system",
+        name == null
+          ? `\nProcess finished with exit code ${event.code}\n`
+          : `\nProcess finished with exit code ${event.code} (interrupted by signal ${signal}:${name})\n`,
+      );
       break;
+    }
     case "terminated": {
       // The connected program ended by itself (not Stop, not a wait cancelled or failed):
       // a Python Debug Server waits for the next one.
