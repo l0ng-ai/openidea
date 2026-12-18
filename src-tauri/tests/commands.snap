@@ -786,6 +786,7 @@ refactor_file_move_edits                     always             project_host bin
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
 refactor_python_mention_edits                always             project_host bindings async
+refactor_python_notebook_rename              always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_cancel_connect                        always             desktop      bindings sync

@@ -2385,6 +2385,13 @@ export const commands = {
 	 *  symbol or parameter is searched in its function, anything else in the project's Python files.
 	 */
 	refactorPythonMentionEdits: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<PythonMentionEdits, IdeError>(__TAURI_INVOKE("refactor_python_mention_edits", { request, oldName, newName, edit })),
+	/**
+	 *  Rename's notebook half for Python: a language server renames the `.py` files only (basedpyright
+	 *  leaves a notebook cell's import use out of its rename edit, without reporting it incomplete), so
+	 *  the code cells of the project's notebooks are renamed here and merged into the rename's `edit`.
+	 *  A notebook is replaced whole, because a cell's ranges are not the file's JSON coordinates.
+	 */
+	refactorPythonNotebookRename: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_notebook_rename", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */

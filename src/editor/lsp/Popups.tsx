@@ -47,7 +47,7 @@ import {
 import { DOC_MIN_HEIGHT, DOC_MIN_WIDTH, loadDocSize, saveDocSize, useDocWindow } from "./docs";
 import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
-import { describeSummary } from "./workspaceEdit";
+import { describeSummary, type WorkspaceEditFileSummary } from "./workspaceEdit";
 import { searchInComments, setSearchInComments } from "./renameOptions";
 import { useUsagesStatus } from "./navigation";
 import { useFileColors } from "@/workbench/fileColors";
@@ -894,12 +894,39 @@ function savePreviewSize(size: { w: number; h: number }) {
   }
 }
 
+/** A preview row's file icon, name and directory: the label of its checkbox, or a plain row. */
+function PreviewFileLabel({ root, entry }: { root: string; entry: WorkspaceEditFileSummary }) {
+  const name = basename(entry.path);
+  const directory = relativeDir(root, entry.path);
+  return (
+    <>
+      <Icon name={fileIconName(name, entry.path)} size={14} className={styles.itemIcon} />
+      <span className={styles.previewFile} title={relativePath(root, entry.path)}>
+        <span className={styles.previewName}>{name}</span>
+        {directory && (
+          <span className={styles.previewDirectory}>
+            <bdi>{directory}</bdi>
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
 function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }> }) {
   const rename = popup.renameThemeClasses !== undefined;
   const root = useProject((s) => s.project?.root ?? "");
   const { summary } = popup;
   const [initialSize] = useState(loadPreviewSize);
   const [excluded, setExcluded] = useState<ReadonlySet<number>>(new Set<number>());
+  // Files the user unchecked: a refactoring may touch a file they don't want changed.
+  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set<string>());
+  const toggleFile = (path: string, on: boolean) => {
+    const next = new Set(excludedFiles);
+    if (on) next.delete(path);
+    else next.add(path);
+    setExcludedFiles(next);
+  };
   return (
     <Dialog
       open
@@ -921,7 +948,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onConfirm(excluded);
+            popup.onConfirm(excluded, excludedFiles);
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -961,18 +988,23 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
         <ul data-testid="refactor-preview" className={styles.previewList} aria-label={tx("Changes")}>
           {summary.entries.map((e) => {
             const name = basename(e.path);
-            const directory = relativeDir(root, e.path);
+            // Only a file whose share is text edits can be left out; a create/delete is all-or-nothing.
+            const optional = e.operation === undefined;
             return (
               <li key={e.path} className={styles.previewRow}>
-                <Icon name={fileIconName(name, e.path)} size={14} className={styles.itemIcon} />
-                <span className={styles.previewFile} title={relativePath(root, e.path)}>
-                  <span className={styles.previewName}>{name}</span>
-                  {directory && (
-                    <span className={styles.previewDirectory}>
-                      <bdi>{directory}</bdi>
-                    </span>
-                  )}
-                </span>
+                {optional ? (
+                  <Checkbox
+                    className={styles.previewFileCheck}
+                    checked={!excludedFiles.has(e.path)}
+                    onChange={(on) => toggleFile(e.path, on)}
+                    aria-label={tx`Include ${name}`}
+                    label={<PreviewFileLabel root={root} entry={e} />}
+                  />
+                ) : (
+                  <span className={styles.previewFileCheck}>
+                    <PreviewFileLabel root={root} entry={e} />
+                  </span>
+                )}
                 {e.operation === "rename" && e.to && (
                   <span className={styles.previewOp} title={relativePath(root, e.to)}>
                     → {basename(e.to)}
