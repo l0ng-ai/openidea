@@ -87,6 +87,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ConvertIndentsToTabs: "code.convertIndentsToTabs",
   EditorSortLines: "code.sortLines",
   EditorReverseLines: "code.reverseLines",
+  EscapeEntities: "code.escapeEntities",
   EditorUniqueLines: "code.uniqueLines",
   CollapseRegion: "code.fold",
   ExpandRegion: "code.unfold",

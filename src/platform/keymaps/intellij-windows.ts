@@ -228,6 +228,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.fillParagraph": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
+  "code.escapeEntities": [],
   "code.unwrap": ["Ctrl+Shift+Delete"],
   "code.foldSelection": ["Ctrl+."],
   "editor.toggleColumnSelection": ["Alt+Shift+Insert"],

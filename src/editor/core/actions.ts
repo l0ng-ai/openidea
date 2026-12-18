@@ -94,6 +94,7 @@ import {
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
+import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
 import { hardWrapAt } from "./cm/setup";
 import { customRegions } from "./cm/regions";
 import { toggleRenderedViewAtCaret } from "./cm/renderedDocs";
@@ -1681,6 +1682,17 @@ export function registerEditorActions(): () => void {
     edit("code.convertIndentsToTabs", "Convert Indents to Tabs", (v) => convertIndentsToTabs(v), {
       category: "Edit",
       keywords: ["spaces", "indentation"],
+    }),
+    edit("code.escapeEntities", "Encode XML/HTML Special Characters", (v) => escapeEntities(v), {
+      category: "Edit",
+      keywords: ["escape", "entities", "html entities", "&amp;"],
+      enabled: ({ ctx }) => {
+        const view =
+          ctx.diffEditorFocus || ctx.embeddedEditorFocus
+            ? focusedDiffPane(true)
+            : (focusedCellEditor() ?? activeSlot()?.view);
+        return !!view && canEscapeEntities(view.state);
+      },
     }),
     text(
       "code.unwrap",

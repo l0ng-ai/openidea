@@ -203,6 +203,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.fillParagraph": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
+  "code.escapeEntities": [],
   "code.unwrap": [],
   "code.foldSelection": [],
   "editor.toggleColumnSelection": [],
