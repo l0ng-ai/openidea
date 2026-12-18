@@ -94,8 +94,11 @@ describe("JUnit configurations", () => {
     expect(junitCommandLine({ module: ".", testKind: "all" }, root).args).toEqual(["test"]);
   });
 
-  it("run nothing without a Maven or Gradle build, and debug and report like build runs", () => {
-    expect(junitCommandLine({ testKind: "all" }, []).command).toBe("");
+  it("start the runner without a build tool, and debug and report like build runs", () => {
+    expect(junitCommandLine({ testKind: "all" }, []).command).toBe("java");
+    // A Gradle or Maven project without a test task for the module runs nothing.
+    const other = [cfg({ id: "sbt:test", kind: "sbt" })];
+    expect(junitCommandLine({ testKind: "all" }, other).command).toBe("");
     const line = junitCommandLine({ testKind: "class", className: "a.OrderTest" }, maven);
     const config = cfg({ id: "j", kind: "junit", isTest: true, ...line });
     expect(frameworkFor(config)).toBe("jvm");

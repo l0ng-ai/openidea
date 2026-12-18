@@ -9871,7 +9871,7 @@
   "Run History": "运行历史",
   "Run Introspection Query on an endpoint to generate it.": "对端点运行内省查询以生成它。",
   "Run JSX": "运行 JSX",
-  "Run JUnit tests through the module's Maven or Gradle build": "通过模块的 Maven 或 Gradle 构建运行 JUnit 测试",
+  "Run JUnit tests of a module": "运行模块的 JUnit 测试",
   "Run Judge": "运行评审",
   "Run Lines in Terminal": "在终端中运行多行命令",
   "Run Maven Build": "运行 Maven 构建",

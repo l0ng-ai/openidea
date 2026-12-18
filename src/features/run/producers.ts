@@ -13,7 +13,7 @@ import type { CargoTarget, RunConfig } from "@/platform/ipc";
 import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
-import { applicationConfig, jvmModuleDir } from "./application";
+import { applicationConfig, isPlainJava, jvmModuleDir } from "./application";
 import { gradleTestFolder, inGradleModule, androidTestUnavailable } from "./gradleModuleTests";
 import { formatArgs } from "./configs";
 import { goGenerateConfig } from "./goGenerate";
@@ -1015,6 +1015,13 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       const target = targets.find((t) => t.kind === "main") ?? targets.find((t) => t.kind === "suite");
       const config = target ? targetConfig(target, rel, configs, input.content) : null;
       return config ? { name: config.name, scope: "file", config } : null;
+    }
+    // No build tool: a test class runs as one; a class with a `main` method keeps running as a program.
+    if (isPlainJava(rel, configs) && input.content !== undefined) {
+      const targets = detectRunTargets(input.content, rel).filter((t) => t.className);
+      const suite = targets.some((t) => t.kind === "main") ? undefined : targets.find((t) => t.kind === "suite");
+      const config = suite ? targetConfig(suite, rel, configs, input.content) : null;
+      if (config) return { name: config.name, scope: "file", config };
     }
   }
   if (!lang) return null;
