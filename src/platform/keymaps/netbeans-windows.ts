@@ -89,6 +89,7 @@ export const netbeansWindows: Record<string, string[]> = {
   "code.unwrap": [],
   "vcs.changelist.move": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "python.console.executeSelection": [],
   "toolwindow.closeContent": [],
 };

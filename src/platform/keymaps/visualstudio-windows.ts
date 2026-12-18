@@ -95,6 +95,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "find.usages": ["Shift+F12"],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "navigate.back": ["Ctrl+-", "Ctrl+NumpadSubtract", "Button4"],
   "navigate.declaration": ["F12"],
   "navigate.fileStructure": ["Alt+\\"],

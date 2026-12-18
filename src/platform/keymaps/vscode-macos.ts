@@ -456,6 +456,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.annotate": [],
   "vcs.localHistory": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "runAnything.show": [],
   "view.quickSwitchScheme": [],
   // Commit tool window (change lists) and Git log; keyWhen limits them to those tool windows.

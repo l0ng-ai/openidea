@@ -219,7 +219,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
           { kind: "action", action: "editor.splitRight" },
           openInMenu(slot.model.path, selectedLineContext(view.state)),
           { kind: "separator" },
-          localHistoryMenu(slot.model.path),
+          localHistoryMenu(slot.model.path, true),
           {
             label: vcsMenuLabel([slot.model.path]),
             submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
@@ -460,11 +460,20 @@ function openInMenu(path: string, lines?: { line: number; endLine?: number }): M
   };
 }
 
-function localHistoryMenu(path: string): MenuItem {
+function localHistoryMenu(path: string, selection = false): MenuItem {
   return {
     label: "Local History",
     submenu: [
       { kind: "action", action: "vcs.localHistory", arg: { path }, label: "Show History" },
+      ...(selection
+        ? [
+            {
+              kind: "action",
+              action: "localHistory.showSelectionHistory",
+              label: "Show History for Selection",
+            } as const,
+          ]
+        : []),
       { kind: "action", action: "localHistory.putLabel", label: "Put Label…" },
     ],
   };

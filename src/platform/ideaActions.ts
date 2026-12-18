@@ -232,6 +232,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   CheckinProject: "vcs.commit",
   "Vcs.Push": "vcs.push",
   "Vcs.UpdateProject": "vcs.update",
+  "LocalHistory.ShowSelectionHistory": "localHistory.showSelectionHistory",
   "Git.Pull": "vcs.pull",
   "Git.Merge": "vcs.merge",
   "Git.Rebase": "vcs.rebase",
