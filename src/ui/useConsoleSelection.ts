@@ -19,6 +19,16 @@ type SelectedRows = {
   mount: object;
 };
 
+/** The text position at a point, in WebKit and Chromium (`caretRangeFromPoint`) or Firefox. */
+function caretAt(doc: Document, x: number, y: number): { node: Node; offset: number } | null {
+  const range = doc.caretRangeFromPoint?.(x, y);
+  if (range) return { node: range.startContainer, offset: range.startOffset };
+  const position = (
+    doc as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null }
+  ).caretPositionFromPoint?.(x, y);
+  return position ? { node: position.offsetNode, offset: position.offset } : null;
+}
+
 /** Keep the browser's selection endpoints, and the text between them, mounted. */
 export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, pauseFollow: () => void) {
   const pause = useEffectEvent(pauseFollow);
@@ -34,6 +44,7 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
     const el = host.current;
     if (!el) return;
     let dragging = false;
+    let pointer: { x: number; y: number } | null = null;
     const indexOf = (node: Node | null) => {
       const row = rowElement(el, node);
       return row ? Number(row.dataset.index) : null;
@@ -77,13 +88,37 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
     };
     const up = () => {
       dragging = false;
+      pointer = null;
       update();
     };
+    // Dragging past the top or bottom edge auto-scrolls the console, but the browser leaves the
+    // selection's focus on the last row it hit inside: the selection stopped one panel from where
+    // it began. Extend it to the row at that edge as the console scrolls.
+    const followPointer = () => {
+      if (!dragging || !pointer) return;
+      const rect = el.getBoundingClientRect();
+      if (pointer.y >= rect.top && pointer.y < rect.bottom) return;
+      const y = pointer.y < rect.top ? rect.top + 2 : rect.bottom - 2;
+      const x = Math.min(Math.max(pointer.x, rect.left + 2), rect.right - 2);
+      const caret = caretAt(doc, x, y);
+      const selection = doc.getSelection();
+      if (!caret || !selection?.rangeCount || !rowElement(el, caret.node)) return;
+      selection.extend(caret.node, caret.offset);
+    };
+    const move = (event: MouseEvent) => {
+      if (!dragging) return;
+      pointer = { x: event.clientX, y: event.clientY };
+      followPointer();
+    };
     el.addEventListener("mousedown", down);
+    el.addEventListener("scroll", followPointer);
+    doc.addEventListener("mousemove", move);
     doc.addEventListener("mouseup", up);
     doc.addEventListener("selectionchange", update);
     return () => {
       el.removeEventListener("mousedown", down);
+      el.removeEventListener("scroll", followPointer);
+      doc.removeEventListener("mousemove", move);
       doc.removeEventListener("mouseup", up);
       doc.removeEventListener("selectionchange", update);
     };
