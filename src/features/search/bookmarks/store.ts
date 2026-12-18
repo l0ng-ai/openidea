@@ -230,6 +230,29 @@ export function togglePathBookmarks(
   return { ...data, paths: sortPaths([...data.paths, ...added]) };
 }
 
+/**
+ * Puts `files` into list `list` as file bookmarks (IDEA's Bookmark Open Tabs…). A file has one file bookmark,
+ * so one bookmarked in another list moves to `list`.
+ */
+export function fileBookmarksInList(
+  data: BookmarkData,
+  files: readonly string[],
+  list: string,
+  now = Date.now(),
+): BookmarkData {
+  if (!files.length || !data.lists.some((l) => l.id === list)) return data;
+  const moved = moveBookmarks(
+    data,
+    files.map((path) => ({ path })),
+    list,
+  );
+  const have = new Set(moved.paths.map((b) => b.path));
+  const added = [...new Set(files)]
+    .filter((path) => !have.has(path))
+    .map((path) => ({ path, dir: false, list, created: now }));
+  return added.length ? { ...moved, paths: sortPaths([...moved.paths, ...added]) } : moved;
+}
+
 function sortPaths(list: readonly PathBookmark[]): PathBookmark[] {
   return [...list].sort((a, b) => a.path.localeCompare(b.path));
 }
