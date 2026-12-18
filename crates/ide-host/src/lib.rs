@@ -1537,10 +1537,7 @@ mod tests {
             let host = host.clone();
             move || host.stop_debug_sessions_on_exit()
         });
-        tokio::time::timeout(std::time::Duration::from_secs(15), done)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), done).await.unwrap().unwrap();
         assert!(host.debugger.sessions(None).is_empty(), "exit must stop debug sessions of every window");
     }
 
