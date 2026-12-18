@@ -76,6 +76,10 @@ export interface SqlText {
   at?(state: EditorState, pos: number): boolean;
   /** Completion text as the host language writes it at `pos` (escaped in a string literal). */
   escape?(state: EditorState, pos: number, text: string): string;
+  /** Whether the file holds any SQL now: without, inspections have nothing to check. */
+  has?(state: EditorState): boolean;
+  /** How sure an unresolved name at `from` is a mistake: `warning` where the SQL is only guessed at. */
+  severity?(state: EditorState, from: number): "error" | "warning";
 }
 
 export const WHOLE_FILE: SqlText = { text: (state) => state.doc.toString() };
@@ -85,7 +89,7 @@ function resolver(path: string, state: EditorState, sql: SqlText): SqlResolver {
   return new SqlResolver(sql.text(state), driver, model);
 }
 
-/** Unresolved tables / columns / aliases as error diagnostics, re-checked after edits and schema loads. */
+/** Unresolved tables / columns / aliases as diagnostics (errors unless `sql.severity` says otherwise), re-checked after edits and schema loads. */
 function inspections(path: string, sql: SqlText): Extension {
   return ViewPlugin.define((view) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -95,13 +99,14 @@ function inspections(path: string, sql: SqlText): Extension {
         setFileDiagnostics(path, INSPECTIONS, []);
         return;
       }
-      const problems = sourceOf(path).model ? resolver(path, view.state, sql).problems() : [];
+      const problems =
+        sourceOf(path).model && sql.has?.(view.state) !== false ? resolver(path, view.state, sql).problems() : [];
       setFileDiagnostics(
         path,
         INSPECTIONS,
         problems.map((p) => ({
           range: { start: offsetToPos(doc, p.from), end: offsetToPos(doc, p.to) },
-          severity: "error",
+          severity: sql.severity?.(view.state, p.from) ?? "error",
           message: p.message,
           source: "SQL",
           code: null,
