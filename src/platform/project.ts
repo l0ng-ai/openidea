@@ -88,10 +88,26 @@ export function confirmLeaveProject(keepUntitled = true, saveConfirmed = false):
 }
 
 let startupLaunch: Promise<void> | null = null;
+let startupLaunchProject = false;
 
 /** Installs this window's startup launch (the project it was started or created for, features/app/windows.ts). */
 export function provideStartupLaunch(launch: Promise<void>) {
   startupLaunch = launch;
+}
+
+/** Notes that this window's startup launch opened the project itself (an explicit launch). */
+export function markStartupLaunchedProject() {
+  startupLaunchProject = true;
+}
+
+/** True when this window's project came from the startup launch, not from a session restore. */
+export function startupLaunchedProject(): boolean {
+  return startupLaunchProject;
+}
+
+/** Tests only. */
+export function _resetStartupLaunchForTests() {
+  startupLaunchProject = false;
 }
 
 /** Settles once the startup launch has opened its project (if any), so a restore doesn't race it. */
