@@ -714,11 +714,14 @@ pub fn default_local_repo() -> Option<PathBuf> {
 }
 
 /// The user `settings.xml` a build reads: the configured one (`~/` and project-relative
-/// paths allowed), else `~/.m2/settings.xml`.
+/// paths allowed), else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
 pub fn user_settings_file(root: &Path, settings: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
     let configured = settings.user_settings.trim();
     if configured.is_empty() {
-        return Some(dirs::home_dir()?.join(".m2").join("settings.xml"));
+        let config = MavenConfig::file(root);
+        return MavenConfig::read(&config)
+            .user_settings(&config)
+            .or_else(|| Some(dirs::home_dir()?.join(".m2").join("settings.xml")));
     }
     let path = match configured.strip_prefix("~/") {
         Some(rest) => dirs::home_dir()?.join(rest),
@@ -3385,6 +3388,49 @@ mod tests {
         assert_eq!(user_settings_file(tmp.path(), &s), Some(tmp.path().join("conf/settings.xml")));
         s.user_settings = "~/work/settings.xml".into();
         assert_eq!(user_settings_file(tmp.path(), &s), Some(home.join("work/settings.xml")));
+    }
+
+    #[test]
+    fn maven_config_names_the_user_settings_when_none_is_configured() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("app");
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::create_dir_all(&module).unwrap();
+        let shared = root.join(".mvn/settings.xml");
+        std::fs::write(
+            &shared,
+            "<settings><activeProfiles><activeProfile>corp</activeProfile></activeProfiles></settings>",
+        )
+        .unwrap();
+        let absolute = root.join("ci-settings.xml");
+        std::fs::write(&absolute, "<settings/>").unwrap();
+        let default = dirs::home_dir().unwrap().join(".m2/settings.xml");
+        let mut s = ide_core::settings::MavenSettings::default();
+        let with_config = |text: &str| std::fs::write(root.join(".mvn/maven.config"), text).unwrap();
+
+        with_config("-B\n--settings=.mvn/settings.xml\n");
+        assert_eq!(user_settings_file(root, &s), Some(shared.clone()));
+        // Its `<activeProfiles>` turn profiles on, as they do for `mvn`.
+        assert_eq!(activation::ProfileActivation::new(root, &s, &[], None).profiles, ["corp"]);
+        // A module folder opened on its own reads the `.mvn` of its build.
+        assert_eq!(user_settings_file(&module, &s), Some(shared.clone()));
+        with_config(&format!("-s\n{}\n", absolute.display()));
+        assert_eq!(user_settings_file(root, &s), Some(absolute.clone()));
+        with_config("-s.mvn/settings.xml");
+        assert_eq!(user_settings_file(root, &s), Some(shared.clone()));
+        with_config(&format!("-s .mvn/settings.xml\n--settings={}\n", absolute.display()));
+        assert_eq!(user_settings_file(root, &s), Some(shared.clone()));
+
+        // A missing file, and global settings, leave the default.
+        with_config("-s missing.xml\n");
+        assert_eq!(user_settings_file(root, &s), Some(default.clone()));
+        with_config("-gs .mvn/settings.xml\n--global-settings=.mvn/settings.xml\n");
+        assert_eq!(user_settings_file(root, &s), Some(default));
+
+        with_config("-s .mvn/settings.xml\n");
+        s.user_settings = "conf/settings.xml".into();
+        assert_eq!(user_settings_file(root, &s), Some(root.join("conf/settings.xml")));
     }
 
     #[test]
