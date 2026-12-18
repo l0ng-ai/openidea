@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
+import { usePlatform } from "@/platform/platformInfo";
 import { ContextMenuHost } from "@/ui";
 import { occurrenceNavigator } from "@/workbench/contributions";
 import { TestResults } from "./testing";
@@ -866,6 +867,145 @@ describe("Track Running Test", () => {
     expect(testTree.toggleTrackRunning).toBeNull();
     render(view);
     expect(testTree.trackRunning).toBe(false);
+  });
+});
+
+describe("Navigate with Single Click", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  function Host({ results, version, running }: { results: TestResults; version: number; running: boolean }) {
+    const [selected, setSelected] = useState<string | null>(null);
+    return (
+      <>
+        <TestTreeView
+          results={results}
+          version={version}
+          cwd="/p"
+          selected={selected}
+          onSelect={setSelected}
+          running={running}
+        />
+        <ContextMenuHost />
+      </>
+    );
+  }
+  const finished = () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["MathTest", "adds()"], status: "passed" },
+      { type: "location", path: ["MathTest", "adds()"], location: { path: "MathTest.java", line: 4, resolve: "name" } },
+      { type: "result", path: ["MathTest", "subs()"], status: "failed" },
+      { type: "location", path: ["MathTest", "subs()"], location: { path: "MathTest.java", line: 9, resolve: "name" } },
+      { type: "result", path: ["MathTest", "muls()"], status: "failed" },
+      {
+        type: "location",
+        path: ["MathTest", "muls()"],
+        location: { path: "MathTest.java", line: 14, resolve: "name" },
+      },
+    ]);
+    r.finish(1);
+    return r;
+  };
+  const enable = (extra: object = {}) =>
+    localStorage.setItem(
+      "openidea.run.testFilters",
+      JSON.stringify({ showPassed: true, trackRunning: false, navigateOnClick: true, ...extra }),
+    );
+  const openedLines = () => nav.openTarget.mock.calls.map((c) => [(c as unknown[])[0], (c as unknown[])[2]]);
+  const at = (line: number, focus = false) => [expect.objectContaining({ path: "MathTest.java", line }), focus];
+
+  it("opens the clicked test's source without taking focus", () => {
+    enable();
+    render(<Host results={finished()} version={1} running={false} />);
+    fireEvent.mouseDown(screen.getByText("subs()"));
+    expect(openedLines()).toEqual([at(9)]);
+    expect(nav.openTarget).toHaveBeenLastCalledWith(expect.anything(), "/p", false, undefined, undefined);
+    fireEvent.mouseDown(screen.getByText("adds()"));
+    expect(openedLines()).toEqual([at(9), at(4)]);
+  });
+
+  it("follows keyboard selection, and skips rows without a source and deselected rows", () => {
+    enable();
+    const r = finished();
+    r.apply([{ type: "result", path: ["NoSource", "lost()"], status: "passed" }]);
+    render(<Host results={r} version={1} running={false} />);
+    fireEvent.mouseDown(screen.getByText("adds()"));
+    const tree = screen.getByRole("tree", { name: "Test results" });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    expect(openedLines()).toEqual([at(4), at(9)]);
+    fireEvent.mouseDown(screen.getByText("lost()"));
+    expect(nav.openTarget).toHaveBeenCalledTimes(2);
+    // ⌘-clicking a selected row deselects it: nothing to open.
+    const { os } = usePlatform.getState();
+    onTestFinished(() => usePlatform.setState({ os }));
+    usePlatform.setState({ os: "macos" });
+    fireEvent.mouseDown(screen.getByText("subs()"));
+    fireEvent.mouseDown(screen.getByText("subs()"), { metaKey: true });
+    expect(nav.openTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it("is off by default, and a right-click doesn't navigate", () => {
+    render(<Host results={finished()} version={1} running={false} />);
+    fireEvent.mouseDown(screen.getByText("subs()"));
+    expect(nav.openTarget).not.toHaveBeenCalled();
+    act(() => testTree.toggleNavigateOnClick!());
+    fireEvent.mouseDown(screen.getByText("muls()"), { button: 2 });
+    fireEvent.contextMenu(screen.getByText("muls()"));
+    expect(screen.getAllByRole("treeitem", { selected: true }).map((e) => e.textContent)).toEqual(["muls()"]);
+    expect(nav.openTarget).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByText("muls()"));
+    expect(openedLines()).toEqual([at(14)]);
+  });
+
+  it("leaves the selections the view makes itself to their own navigation", () => {
+    enable({ trackRunning: true, selectFirstFailed: true });
+    const r = new TestResults();
+    const loc = (name: string, line: number) => ({
+      type: "location" as const,
+      path: ["pkg", name],
+      location: { path: "a_test.go", line, resolve: "name" as const },
+    });
+    r.apply([{ type: "start", path: ["pkg", "TestA"] }, loc("TestA", 3)]);
+    const { rerender } = render(<Host results={r} version={1} running />);
+    r.apply([{ type: "start", path: ["pkg", "TestB"] }, loc("TestB", 8)]);
+    rerender(<Host results={r} version={2} running />);
+    const selectedRows = () => screen.getAllByRole("treeitem", { selected: true }).map((e) => e.textContent);
+    expect(selectedRows()).toEqual(["TestB"]);
+    r.apply([
+      { type: "result", path: ["pkg", "TestA"], status: "failed" },
+      { type: "result", path: ["pkg", "TestB"], status: "failed" },
+    ]);
+    r.finish(1);
+    rerender(<Host results={r} version={3} running={false} />);
+    expect(selectedRows()).toEqual(["TestA"]);
+    expect(nav.openTarget).not.toHaveBeenCalled();
+    // Next Failed Test opens the source once, with focus, through the occurrence navigator.
+    act(() => void occurrenceNavigator("run")!.go(1, true));
+    expect(selectedRows()).toEqual(["TestB"]);
+    expect(nav.openTarget).toHaveBeenCalledTimes(1);
+    expect(nav.openTarget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: "a_test.go", line: 8 }),
+      "/p",
+      true,
+      undefined,
+      undefined,
+    );
+  });
+
+  it("the Test Runner Options toggle is remembered across sessions", () => {
+    const view = <Host results={finished()} version={1} running={false} />;
+    const { unmount } = render(view);
+    expect(testTree.navigateOnClick).toBe(false);
+    act(() => testTree.toggleNavigateOnClick!());
+    expect(testTree.navigateOnClick).toBe(true);
+    unmount();
+    expect(testTree.toggleNavigateOnClick).toBeNull();
+    render(view);
+    expect(testTree.navigateOnClick).toBe(true);
   });
 });
 
