@@ -865,12 +865,7 @@ mod tests {
                 ignore_rules: vec![],
             },
             IdeEvent::VcsChanged { root: "/srv/app".into() },
-            IdeEvent::VcsLogFilterChanged {
-                root: "/srv/app".into(),
-                branches: Some(vec!["main".into()]),
-                repositories: None,
-                paths: None,
-            },
+            IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
             IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },

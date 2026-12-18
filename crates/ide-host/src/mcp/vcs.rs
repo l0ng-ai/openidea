@@ -400,28 +400,25 @@ fn git_diff() -> Tool {
 fn set_log_filter() -> Tool {
     Tool::new(
         "set_log_filter",
-        "Sets the Git Log's filters of the project's Log view. `branches` replaces the Branch filter (an empty list shows every branch); `repositories` replaces the repository selection (an empty list shows every repository); `paths` replaces the Paths filter's file and directory paths (an empty list clears it). A filter that is not passed keeps its value; at least one must be passed. The Log reloads at once and remembers the choice with the project. Needs the project open in a window.",
+        "Sets the Git Log's filters of the project's Log view, one full value per filter, like the filter bar: `branches` replaces the Branch filter (an empty list shows every branch); `paths` replaces the Paths filter — repository roots or file and directory paths (an empty list clears it). A filter that is not passed keeps its value; at least one must be passed. The Log reloads at once and remembers the choice with the project. Needs the project open in a window.",
         |call| async move {
             call.needs_window()?;
             let branches = list_arg(&call, "branches")?;
-            let repositories = list_arg(&call, "repositories")?;
             let paths = list_arg(&call, "paths")?;
-            if branches.is_none() && repositories.is_none() && paths.is_none() {
-                return Err(IdeError::invalid("pass `branches`, `repositories`, `paths`, or a combination"));
+            if branches.is_none() && paths.is_none() {
+                return Err(IdeError::invalid("pass `branches`, `paths`, or both"));
             }
             call.project().sink.emit(ide_core::IdeEvent::VcsLogFilterChanged {
                 root: call.root().to_path_buf().into(),
                 branches: branches.clone(),
-                repositories: repositories.clone(),
                 paths: paths.clone(),
             });
-            Output::json(json!({ "branches": branches, "repositories": repositories, "paths": paths }))
+            Output::json(json!({ "branches": branches, "paths": paths }))
         },
     )
     .write()
     .param(Param::optional("branches", ParamType::StringList, "Branch names to show; an empty list shows every branch"))
-    .param(Param::optional("repositories", ParamType::StringList, "Repository roots to show; an empty list shows every repository"))
-    .param(Param::optional("paths", ParamType::StringList, "File or directory paths the Log shows; an empty list clears the Paths filter"))
+    .param(Param::optional("paths", ParamType::StringList, "Repository roots or file/directory paths to show; an empty list clears the Paths filter"))
 }
 
 /// The list argument `name`: `None` when it was not passed, `Some` (possibly empty) when it was.

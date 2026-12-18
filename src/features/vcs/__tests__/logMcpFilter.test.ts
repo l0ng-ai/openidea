@@ -27,7 +27,7 @@ beforeEach(() => {
   localStorage.clear();
   useVcs.setState({ root: "/p", repo: "/p" });
   dispose = installGitLog();
-  useGitLog.setState({ filters: { ...emptyFilters(), authors: ["someone"], repositories: ["/old"] } });
+  useGitLog.setState({ filters: { ...emptyFilters(), authors: ["someone"] } });
 });
 
 afterEach(() => {
@@ -40,26 +40,7 @@ describe("the set_log_filter backend event", () => {
     emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: ["main", "origin/main"] });
     expect(useGitLog.getState().filters.branches).toEqual(["main", "origin/main"]);
     expect(useGitLog.getState().filters.authors).toEqual(["someone"]);
-    expect(useGitLog.getState().filters.repositories).toEqual(["/old"]);
-  });
-
-  it("replaces the Paths filter", () => {
-    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", repositories: ["/a", "/b"] });
-    expect(useGitLog.getState().filters.repositories).toEqual(["/a", "/b"]);
-    expect(useGitLog.getState().filters.branches).toEqual([]);
-  });
-
-  it("clears a filter given an empty list", () => {
-    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main"], repositories: ["/old"] } });
-    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: [], repositories: [] });
-    expect(useGitLog.getState().filters.branches).toEqual([]);
-    expect(useGitLog.getState().filters.repositories).toEqual([]);
-  });
-
-  it("sets both filters at once", () => {
-    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: ["dev"], repositories: ["/a"] });
-    expect(useGitLog.getState().filters.branches).toEqual(["dev"]);
-    expect(useGitLog.getState().filters.repositories).toEqual(["/a"]);
+    expect(useGitLog.getState().filters.paths).toEqual([]);
   });
 
   it("replaces the Paths filter's paths and drops the single-path form", () => {
@@ -70,17 +51,24 @@ describe("the set_log_filter backend event", () => {
     expect(useGitLog.getState().filters.branches).toEqual([]);
   });
 
-  it("clears the Paths filter given an empty list", () => {
-    useGitLog.setState({ filters: { ...emptyFilters(), paths: ["/old"], path: "/old-single" } });
-    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", paths: [] });
+  it("clears a filter given an empty list", () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main"], paths: ["/old"], path: "/old" } });
+    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: [], paths: [] });
+    expect(useGitLog.getState().filters.branches).toEqual([]);
     expect(useGitLog.getState().filters.paths).toEqual([]);
     expect(useGitLog.getState().filters.path).toBeNull();
   });
 
+  it("sets both filters at once", () => {
+    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/p", branches: ["dev"], paths: ["/a"] });
+    expect(useGitLog.getState().filters.branches).toEqual(["dev"]);
+    expect(useGitLog.getState().filters.paths).toEqual(["/a"]);
+  });
+
   it("ignores the event of another project", () => {
-    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/other", branches: ["main"], repositories: ["/a"] });
+    emitLocalIdeEvent({ type: "vcsLogFilterChanged", root: "/other", branches: ["main"], paths: ["/a"] });
     expect(useGitLog.getState().filters.branches).toEqual([]);
-    expect(useGitLog.getState().filters.repositories).toEqual(["/old"]);
+    expect(useGitLog.getState().filters.paths).toEqual([]);
   });
 
   it("stops applying once the Log is disposed", () => {

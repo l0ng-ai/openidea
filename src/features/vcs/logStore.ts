@@ -723,11 +723,10 @@ export function installGitLog(): () => void {
       void reloadLog({ preserve: true });
     }
   });
-  // The MCP `set_log_filter` tool: replace the Branch and Paths filters this project's Log shows.
+  // The MCP `set_log_filter` tool: one full value per filter, like the filter bar's chips.
   const offLogFilter = onIdeEvent("vcsLogFilterChanged", (e) => {
     if (e.root !== useVcs.getState().root) return;
     if (e.branches) setLogBranches(e.branches);
-    if (e.repositories) setLogFilters({ repositories: e.repositories });
     // The Paths chip shows `paths` (with `path` as its single-path form); clear both.
     if (e.paths) setLogFilters({ paths: e.paths, path: null });
   });
