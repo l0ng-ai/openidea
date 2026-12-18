@@ -14,6 +14,7 @@ import { useProject } from "@/platform/project";
 import { applicationConfig } from "./application";
 import { activate } from "./index";
 import { RunWidget } from "./RunWidget";
+import styles from "./Run.module.css";
 import { resetRuns, useRun, type RunSession } from "./store";
 import { selectedTarget } from "./sessionTargets";
 
@@ -229,6 +230,23 @@ it("offers a stop list when the selection is idle and several other sessions run
   render(<RunWidget />);
   expect(screen.getByRole("button", { name: "Stop (2 running)" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Rerun/ })).toBeNull();
+});
+
+it("shrinks the stop glyph and moves it apart from the count when several run", () => {
+  useRun.setState({ sessions: [run(npm), run(config("other"))] });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: "Stop (2 running)" });
+  expect(button).toHaveClass(styles.stopButtonMulti!);
+  expect(button.querySelector("svg")).toHaveAttribute("width", "12");
+  expect(button.closest("[data-run-stop]")).toHaveTextContent("2");
+});
+
+it("keeps the full-size stop glyph for one process", () => {
+  useRun.setState({ sessions: [run(npm)] });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: `Stop '${npm.name}'` });
+  expect(button).not.toHaveClass(styles.stopButtonMulti!);
+  expect(button.querySelector("svg")).toHaveAttribute("width", "16");
 });
 
 it("targets the selected debug session while npm runs, and Stop lists both", async () => {

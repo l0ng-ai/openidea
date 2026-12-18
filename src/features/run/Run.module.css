@@ -438,10 +438,16 @@
   position: relative;
   display: inline-flex;
 }
+/* With a count, the stop square sits top-left and the number bottom-right, apart. */
+.stopButtonMulti {
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 12% 0 0 12%;
+}
 .stopCount {
   position: absolute;
-  right: 6px;
-  bottom: 3px;
+  right: 14%;
+  bottom: 7%;
   font-size: var(--fs-tiny);
   font-weight: 600;
   line-height: 1;

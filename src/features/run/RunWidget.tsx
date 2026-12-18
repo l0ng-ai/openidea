@@ -215,8 +215,13 @@ export function RunWidget() {
               <IconButton
                 icon="stop-filled"
                 size="large"
-                iconSize={16}
-                className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledStop)}
+                iconSize={count > 1 ? 12 : 16}
+                className={clsx(
+                  styles.widgetButton,
+                  styles.widgetFilled,
+                  styles.widgetFilledStop,
+                  count > 1 && styles.stopButtonMulti,
+                )}
                 title={count === 1 ? tx`Stop '${stopName ?? ""}'` : tx`Stop (${count} running)`}
                 shortcut={shortcutLabel("run.stop")}
                 aria-haspopup={count > 1 ? "menu" : undefined}
