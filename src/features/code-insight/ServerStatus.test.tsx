@@ -7,6 +7,12 @@ import { ServerStatus } from "./ServerStatus";
 import { useServers, type ServerEntry } from "./servers";
 import { useToolUpdates } from "@/workbench/contributions";
 
+const fileIconName = vi.hoisted(() => vi.fn(() => "file-json"));
+vi.mock("@/ui", async (original) => {
+  const ui = await original<typeof import("@/ui")>();
+  return { ...ui, fileIconName };
+});
+
 const documentServers = vi.hoisted(() => vi.fn(async (_doc: number) => ({ status: "ok", data: [1] })));
 vi.mock("@/platform/ipc", async (original) => {
   const ipc = await original<typeof import("@/platform/ipc")>();
@@ -20,6 +26,7 @@ const server = (status: ServerEntry["status"], message: string | null): ServerEn
   ({ id: 1, name: "jdtls", status, message, languages: ["Java"], root: null }) as unknown as ServerEntry;
 
 afterEach(() => {
+  fileIconName.mockClear();
   useServers.setState({ servers: new Map() });
   useToolUpdates.setState({ latest: {} });
   useEditorRegistry.setState({ active: null });
@@ -107,6 +114,20 @@ describe("Language server status popup", () => {
     fireEvent.click(button);
     expect(screen.queryByRole("button", { name: "Update jdtls" })).toBeNull();
     off();
+  });
+
+  it("resolves the served file's icon from its basename and path, so plugin icons apply", async () => {
+    useProject.setState({ project: { root: "/work" } as never });
+    useEditorRegistry.setState({
+      active: { ctx: { doc: 10, path: "/work/module.yaml", language: "yaml" } } as never,
+    });
+    useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
+    documentServers.mockImplementation(async () => ({ status: "ok", data: [1] }));
+    render(<ServerStatus />);
+    await screen.findByRole("button", { name: "Language servers: jdtls" });
+    // The whole path as the file name, or a missing path, would never match a plugin's
+    // file-icon patterns (e.g. Amper's module.yaml brand icon).
+    expect(fileIconName).toHaveBeenCalledWith("module.yaml", "/work/module.yaml");
   });
 
   it("offers Download JDK N when jdtls can't start for want of a JDK", () => {
