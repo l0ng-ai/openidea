@@ -616,6 +616,87 @@ mod tests {
     }
 
     #[test]
+    fn batched_invalidation_matches_per_path_invalidation_including_nested_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        for dir in ["a/x", "a/y", "a.b", "ab", "nested/deep", "keep/sub"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::create_dir(root.join("nested/.git")).unwrap();
+        std::fs::write(root.join("nested/.gitignore"), "*.log\n").unwrap();
+
+        let probes = [
+            "a/x/f.tmp",
+            "a/y/f.tmp",
+            "a.b/f.tmp",
+            "ab/f.tmp",
+            "nested/deep/f.tmp",
+            "nested/deep/f.log",
+            "keep/sub/f.tmp",
+        ];
+
+        let batched = GitignoreStack::new(&root);
+        let sequential = GitignoreStack::new(&root);
+        for rel in probes {
+            assert_eq!(batched.is_ignored(&root.join(rel), false), sequential.is_ignored(&root.join(rel), false));
+        }
+
+        // Remove the nested repo boundary and change rules in `a`, then invalidate in one batch vs one by one.
+        std::fs::remove_dir(root.join("nested/.git")).unwrap();
+        std::fs::write(root.join("a/.gitignore"), "!*.tmp\n").unwrap();
+        let dirs = [
+            root.join("a/x"),
+            root.join("nested/.git"),
+            root.join("a.b"),
+            root.join("a"),
+            root.join("keep/sub/missing.rs"),
+        ];
+
+        // Verify Subtrees::contains matches linear `starts_with` for every candidate path.
+        let subtrees = Subtrees::new(dirs.iter().map(PathBuf::as_path));
+        for rel in ["", "a", "a/x", "a/y", "a.b", "ab", "nested", "nested/.git", "nested/deep", "keep", "keep/sub"] {
+            let candidate = root.join(rel);
+            assert_eq!(
+                subtrees.contains(&candidate),
+                dirs.iter().any(|d| candidate.starts_with(d)),
+                "mismatch for {rel}"
+            );
+        }
+
+        batched.invalidate_trees(dirs.iter().map(PathBuf::as_path));
+        for dir in &dirs {
+            sequential.invalidate_tree(dir);
+        }
+
+        let sorted = |keys: Vec<PathBuf>| {
+            let mut v = keys;
+            v.sort();
+            v
+        };
+        assert_eq!(
+            sorted(batched.cache.lock().keys().cloned().collect()),
+            sorted(sequential.cache.lock().keys().cloned().collect()),
+        );
+        assert_eq!(
+            sorted(batched.nested.lock().by_dir.keys().cloned().collect()),
+            sorted(sequential.nested.lock().by_dir.keys().cloned().collect()),
+        );
+        assert_eq!(
+            sorted(batched.nested.lock().by_root.keys().cloned().collect()),
+            sorted(sequential.nested.lock().by_root.keys().cloned().collect()),
+        );
+        for rel in probes {
+            assert_eq!(
+                batched.is_ignored(&root.join(rel), false),
+                sequential.is_ignored(&root.join(rel), false),
+                "is_ignored mismatch for {rel}"
+            );
+        }
+    }
+
+    #[test]
     fn git_init_after_the_first_listing_is_picked_up_from_the_filesystem_root() {
         // The project was opened before `git init`. A listing after the repository
         // appears, but before any ignore file is written, caches a nested stack whose
