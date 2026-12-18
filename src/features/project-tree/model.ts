@@ -203,6 +203,20 @@ export function sortEntries(
   });
 }
 
+/**
+ * `files` placed among a listed folder's `nodes` by name, after its folders when they come first.
+ * Another sort keeps them after the listing, which has no name order to join.
+ */
+function sortedAmong(nodes: readonly ProjectNode[], files: readonly ProjectNode[], opts: TreeOptions): ProjectNode[] {
+  if (opts.sortBy !== "name") return [...nodes, ...files];
+  const out = [...nodes];
+  for (const file of files) {
+    const at = out.findIndex((n) => (!opts.foldersFirst || !n.dir) && compareNames(n.label, file.label) > 0);
+    out.splice(at >= 0 ? at : out.length, 0, file);
+  }
+  return out;
+}
+
 /** Visible, sorted entries of a loaded folder. */
 export function visibleEntries(listing: readonly FileEntry[], opts: TreeOptions): FileEntry[] {
   const filtered = listing.filter((e) => isVisible(e, opts));
@@ -233,7 +247,7 @@ export function buildModel(
   listings: Listings,
   opts: TreeOptions,
   placeholder?: Placeholder | null,
-  excludeRootNames?: ReadonlySet<string>,
+  listsRootName?: (name: string) => boolean,
 ): TreeModel {
   const children = new Map<string, ProjectNode[]>();
   const byKey = new Map<string, ProjectNode>();
@@ -299,10 +313,7 @@ export function buildModel(
   const fill = (node: ProjectNode) => {
     const listing = listings.get(node.path);
     if (!listing) return;
-    const entries =
-      excludeRootNames && node === rootNode
-        ? listing.filter((e) => !excludeRootNames.has(e.name.toLowerCase()))
-        : listing;
+    const entries = listsRootName && node === rootNode ? listing.filter((e) => listsRootName(e.name)) : listing;
     const creating = placeholder?.parent === node.path ? placeholder : null;
     const files = entries === listing && !creating ? fileChildren(listing, opts) : undefined;
     if (files) {
@@ -388,6 +399,8 @@ export interface ExtraRoot {
   children?: readonly ExtraRoot[];
   /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin`, `obj`). */
   excludeNames?: readonly string[];
+  /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
+  includeNames?: readonly string[];
   detail?: string;
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
@@ -399,6 +412,16 @@ export interface ExtraRoot {
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
+}
+
+/** Whether a folder entry lists its direct child `name`: not excluded, and included when it names what it includes. */
+export function entryListsName(
+  entry: { excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  name: string,
+): boolean {
+  const lower = name.toLowerCase();
+  if (entry.excludeNames?.some((n) => n.toLowerCase() === lower)) return false;
+  return !entry.includeNames || entry.includeNames.some((n) => n.toLowerCase() === lower);
 }
 
 /** Key prefix of group nodes that show no folder ("External Libraries", an SDK). */
@@ -540,6 +563,7 @@ export function withExtraRoots(
       };
       if (ro) node.readOnly = true;
       out.byKey.set(key, node);
+      if (!out.keyOfPath.has(extra.path)) out.keyOfPath.set(extra.path, key);
       if (extra.children) {
         const built = extra.children
           .map((child) => add(child, key, ro, before))
@@ -565,10 +589,9 @@ export function withExtraRoots(
       const rekey = (k: string) => (ns === null ? k : libKey(ns, k));
       if (out.byKey.has(rekey(path))) return null;
       if (ns === null && model.roots.some((r) => !r.group && isSameOrInside(path, r.path))) return null;
-      const excludeRootNames = extra.excludeNames?.length
-        ? new Set(extra.excludeNames.map((n) => n.toLowerCase()))
-        : undefined;
-      const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, excludeRootNames);
+      const listsRootName =
+        extra.excludeNames?.length || extra.includeNames ? (name: string) => entryListsName(extra, name) : undefined;
+      const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, listsRootName);
       const subRoot = sub.roots[0]!;
       const rootNode: ProjectNode = {
         ...subRoot,
@@ -592,13 +615,20 @@ export function withExtraRoots(
           rekey(k),
           v.map((n) => nodes.get(n.key) ?? n),
         );
-      // Prepend leading virtual children (e.g. a .NET project's Dependencies) only once the folder
-      // listing is loaded, so an unloaded folder still triggers `loadDir` on expand and in `visibleInfo`.
+      // Add virtual children (e.g. a .NET project's Dependencies) only once the folder listing is
+      // loaded, so an unloaded folder still triggers `loadDir` on expand and in `visibleInfo`.
       if (extra.children?.length && out.children.has(rootNode.key)) {
-        const leading = extra.children
-          .map((child) => add(child, rootNode.key, ro, before))
-          .filter((n): n is ProjectNode => !!n);
-        if (leading.length) out.children.set(rootNode.key, [...leading, ...out.children.get(rootNode.key)!]);
+        const added = extra.children
+          .map((child) => [child, add(child, rootNode.key, ro, before)] as const)
+          .filter((pair): pair is readonly [ExtraRoot, ProjectNode] => !!pair[1]);
+        const leading = added.filter(([child]) => !child.file).map(([, node]) => node);
+        // File leaves (a linked stylecop.json) sort among the listed files, as Rider shows them.
+        const listed = sortedAmong(
+          out.children.get(rootNode.key)!,
+          added.filter(([child]) => child.file).map(([, node]) => node),
+          opts,
+        );
+        if (added.length) out.children.set(rootNode.key, [...leading, ...listed]);
       }
       const rootDepth = path.split("/").length;
       for (const [p, k] of sub.keyOfPath) {
@@ -612,6 +642,7 @@ export function withExtraRoots(
           out.keyOfPath.set(p, rekey(k));
         }
       }
+      if (extra.menuPath && !out.keyOfPath.has(extra.menuPath)) out.keyOfPath.set(extra.menuPath, rootNode.key);
       return rootNode;
     }
     const key = `${parentKey ? `${parentKey}/` : GROUP_PREFIX}${extra.id ?? extra.label}`;
@@ -656,6 +687,7 @@ export function withExtraRoots(
       readOnly: true,
     };
     out.byKey.set(key, node);
+    if (extra.menuPath && !out.keyOfPath.has(extra.menuPath)) out.keyOfPath.set(extra.menuPath, key);
     // Deepest folders first: a module folder nested in a sibling's (`billing/modules/core`
     // in `billing`) would otherwise already be keyed by the sibling's listing and dropped.
     const children = extra.children ?? [];

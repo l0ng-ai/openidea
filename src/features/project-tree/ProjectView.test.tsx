@@ -24,7 +24,15 @@ import { setRefactorBackendForTests } from "./fileRefactor";
 import { ProjectView, edgeScrollDelta, formatFileDetails } from "./ProjectView";
 import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste, dropPaths } from "./operations";
-import { initProjectTree, revealPath, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
+import {
+  initProjectTree,
+  revealPath,
+  selectModel,
+  setSelection,
+  setViewMode,
+  setViewOption,
+  useProjectTree,
+} from "./store";
 import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
@@ -2163,6 +2171,86 @@ it("expands a .NET solution project node to show Dependencies and files (without
     expect(openFile).toHaveBeenCalledWith("/w/acme/App/Program.cs", expect.objectContaining({ focus: true }));
   } finally {
     disposeRoot();
+  }
+});
+
+it("offers the Solution view, lists logical projects/references/packages and opens solution item files", async () => {
+  act(() => setViewOption("showMembers", false));
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "",
+      "/w/acme/README.md": "readme",
+      "/w/acme/src/App/App.csproj": "<Project />",
+      "/w/acme/src/App/Program.cs": "class Program {}",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    view: "solution",
+    generated: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/src/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        menuPath: "/w/acme/src/App/App.csproj",
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+      { label: "README.md", icon: "file", path: "/w/acme/README.md", file: true },
+    ],
+  });
+  try {
+    const title = renderHook(useProjectTitleMenu);
+    await waitFor(() => expect(title.result.current.items.some((i) => "id" in i && i.id === "solution")).toBe(true));
+    expect(title.result.current.items.find((i) => "id" in i && i.id === "solution")).toMatchObject({
+      label: "Solution",
+      checked: false,
+    });
+    act(() => {
+      const item = title.result.current.items.find((i) => "id" in i && i.id === "solution");
+      if (item && "run" in item) item.run?.();
+    });
+    expect(title.result.current.label).toBe("Solution");
+
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    await waitFor(() => expect(rows()).toContain("App"));
+    expect(rows()).not.toContain("Program.cs");
+    fireEvent.doubleClick(row("App"));
+    await waitFor(() => expect(rows()).toContain("Dependencies"));
+    fireEvent.doubleClick(row("Dependencies"));
+    await waitFor(() => expect(rows()).toContain("Packages"));
+    fireEvent.doubleClick(row("Packages"));
+    await waitFor(() => expect(rows()).toContain("Serilog4.0.0"));
+    expect(rows()).not.toContain("Program.cs");
+    fireEvent.doubleClick(row("README.md"));
+    expect(openFile).toHaveBeenLastCalledWith("/w/acme/README.md", expect.objectContaining({ focus: true }));
+
+    act(() => disposeRoot());
+    await waitFor(() => expect(title.result.current.items.some((i) => "id" in i && i.id === "solution")).toBe(false));
+  } finally {
+    disposeRoot();
+    act(() => setViewMode("project"));
   }
 });
 

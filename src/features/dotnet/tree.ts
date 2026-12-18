@@ -1,9 +1,9 @@
 /**
- * Discovered .NET solutions and projects (#5635) as Project view nodes: one
- * `Solution '<name>'` group per solution with a leaf per project, standalone
- * projects as roots of their own — above the project folder, like the module
- * groups of a build — for solution and project files directly in a content root
- * only: a repository holding .NET code in subfolders keeps it in its folders. The model comes from the one shared workspace scan
+ * Discovered .NET solutions and projects (#5635, #10693) as the logical Solution
+ * view: one `Solution '<name>'` group per solution, projects/assemblies grouped
+ * under it with their references and packages, and standalone projects as roots
+ * of their own. Projects are logical groupings — their physical folders stay in
+ * the file views. The model comes from the one shared workspace scan
  * (`ensureDotnetModel`, the scan the NuGet window and context actions share);
  * roots re-register in place on change (as External Libraries does) and nothing
  * registers while the model is empty. The scan starts only when the file index
@@ -15,6 +15,7 @@ import type { DotnetProject, DotnetSolution, DotnetWorkspace } from "@/platform/
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { basename, dirname, useProject } from "@/platform/project";
+import { fileIconName } from "@/ui/icons";
 import {
   registerProjectViewRoot,
   type ProjectViewRootContribution,
@@ -24,6 +25,17 @@ import { ensureDotnetModel, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 const ICON = "project-dotnet";
+const SOLUTION_ICON = "project-solution";
+const SOLUTION_FOLDER_ICON = "project-solution-folder";
+
+const PROJECT_ICONS: Record<string, string> = {
+  csproj: "project-csharp",
+  fsproj: "project-fsharp",
+  vbproj: "project-vb",
+};
+
+/** A project's icon, as in Rider: the language of its project file. */
+const projectIcon = (path: string) => PROJECT_ICONS[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? ICON;
 const PROJECT_EXCLUDED_DIRS = ["bin", "obj"];
 
 const solutionId = (path: string) => `dotnetSolution:${path}`;
@@ -53,20 +65,31 @@ async function dotnetCandidates(): Promise<string[]> {
   );
 }
 
+/** Generated solutions and projects of a Unity project, which the file index may omit as ignored. */
+function unityCandidates(project: ProjectInfo | null): string[] {
+  const unity = project?.unity;
+  if (!project?.root || !unity) return [];
+  const base = project.root.endsWith("/") ? project.root : `${project.root}/`;
+  return [...unity.solutions, ...unity.projects].map((name) => `${base}${name}`);
+}
+
 /**
- * The placeholder root a discovery state (#5635 item 4) rides on: `.NET` above
- * the project folder, the state as grey detail text — a group node, so nothing
+ * The placeholder root a discovery state (#5635 item 4) rides on: `.NET` in the
+ * Solution view, the state as grey detail text — a group node, so nothing
  * context-menu or selection related fires on it.
  */
 const stateRoot = (detail: string): ProjectViewRootContribution => ({
   id: "dotnetDiscovery",
   label: ".NET",
-  icon: ICON,
-  beforeProject: true,
+  icon: SOLUTION_ICON,
+  view: "solution",
   generated: true,
   order: -200,
   detail,
 });
+
+/** Rider's count after a solution's or solution folder's name. */
+const projectCount = (count: number) => (count === 1 ? tx`1 project` : tx`${count} projects`);
 
 /**
  * The Dependencies node of a project (#7429): its direct packages, project references and framework
@@ -97,10 +120,12 @@ export function dependencies(
       id: "projects",
       label: tx`Projects`,
       icon: ICON,
-      children: rows(
-        project.references.map((reference) => ({ id: encodeURIComponent(reference), label: nameOf(reference) })),
-        ICON,
-      ),
+      children: project.references.map((reference) => ({
+        id: encodeURIComponent(reference),
+        label: nameOf(reference),
+        icon: projectIcon(reference),
+        leaf: true,
+      })),
     },
     {
       id: "frameworks",
@@ -154,6 +179,8 @@ export function solutionChildren(
   });
   const roots: ProjectViewRootEntry[] = [];
   const foldersByPath = new Map<string, ProjectViewRootEntry[]>();
+  /** Per folder: its node and the projects in it and its subfolders, counted after its name as in Rider. */
+  const counted = new Map<string, { node: ProjectViewRootEntry; projects: Set<string> }>();
   const pathId = (path: string[]) => path.map(encodeURIComponent).join("/");
   // SLNX can declare "/src/libs/" without a separate element for "/src/".
   for (const folder of folders) {
@@ -164,14 +191,19 @@ export function solutionChildren(
       if (!children) {
         children = [];
         foldersByPath.set(id, children);
-        siblings.push({ id: `folder:${id}`, label: name, icon: "folder", children });
+        const node: ProjectViewRootEntry = { id: `folder:${id}`, label: name, icon: SOLUTION_FOLDER_ICON, children };
+        siblings.push(node);
+        counted.set(id, { node, projects: new Set() });
       }
+      const { projects } = counted.get(id)!;
+      folder.projects.forEach((p) => projects.add(p));
       siblings = children;
     }
   }
   for (const folder of folders) {
     foldersByPath.get(pathId(folder.path))?.push(...folder.projects.map(leaf), ...folder.files.map(file));
   }
+  for (const { node, projects } of counted.values()) if (projects.size) node.detail = projectCount(projects.size);
   return [...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)];
 }
 
@@ -188,11 +220,14 @@ export function solutionChildren(
  */
 export function treeRoots(
   {
-    model,
+    model: scanned,
+    discovered,
     busy,
     error,
   }: {
     model: DotnetWorkspace;
+    /** The solutions of a scan still evaluating projects: shown without names from MSBuild or Dependencies. */
+    discovered: readonly DotnetSolution[];
     busy: boolean;
     error: string;
   },
@@ -200,50 +235,68 @@ export function treeRoots(
   candidates: readonly string[],
 ): ProjectViewRootContribution[] {
   const topLevel = (path: string) => contentRoots.includes(dirname(path));
-  if (!model.projects.length && !model.solutions.length) {
+  const loading = !scanned.projects.length && !scanned.solutions.length;
+  if (loading && !(busy && discovered.length)) {
     if (!candidates.some(topLevel)) return [];
     if (busy) return [stateRoot(tx`Scanning…`)];
     if (error) return [stateRoot(tx`Scan failed`)];
     return [];
   }
+  const model: DotnetWorkspace = loading ? { projects: [], solutions: [...discovered] } : scanned;
   const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
   const projectEntry = (path: string): ProjectViewRootEntry => {
-    const children = dependencies(
-      model.projects.find((p) => p.path === path),
-      projectName,
-    );
+    const project = model.projects.find((p) => p.path === path);
+    // As in Rider: the files MSBuild includes, not the project file or `.idea`; files linked from
+    // outside the folder (a shared stylecop.json) among them by name.
+    const linked = (project?.linkedItems ?? []).map(({ path: file, link }) => ({
+      label: link.slice(link.lastIndexOf("/") + 1),
+      icon: fileIconName(basename(file), file),
+      path: file,
+      file: true,
+    }));
+    const children = [...dependencies(project, projectName), ...linked];
     return {
       id: projectId(path),
       label: projectName(path),
-      icon: ICON,
+      icon: projectIcon(path),
       path: dirname(path),
       menuPath: path,
       excludeNames: PROJECT_EXCLUDED_DIRS,
+      ...(project?.itemNames && { includeNames: project.itemNames }),
       ...(children.length && { children }),
     };
   };
   const grouped = new Set(model.solutions.flatMap((s) => s.projects));
   const roots: ProjectViewRootContribution[] = [];
   for (const solution of model.solutions) {
-    if (!(solution.projects.length || solution.folders?.length) || !topLevel(solution.path)) continue;
+    if (!(solution.projects.length || solution.folders?.length)) continue;
     roots.push({
       id: solutionId(solution.path),
-      label: tx`Solution '${solutionName(solution.path)}'`,
-      icon: ICON,
+      // Rider shows the solution by its name, the project count after it.
+      label: solutionName(solution.path),
+      detail: projectCount(
+        new Set([...solution.projects, ...(solution.folders ?? []).flatMap((f) => f.projects)]).size,
+      ),
+      icon: SOLUTION_ICON,
       menuPath: solution.path,
       beforeProject: true,
+      view: "solution",
       generated: true,
       children: solutionChildren(solution, projectEntry),
     });
   }
   for (const project of model.projects)
+    // Outside every solution, a project is a root only at a content root; elsewhere it lives in the file views.
     if (!grouped.has(project.path) && topLevel(project.path))
       roots.push({
         id: projectId(project.path),
         beforeProject: true,
+        view: "solution",
         generated: true,
         ...projectEntry(project.path),
       });
+  // Discovered solutions nested deeper than a content root have no node: the scan state stays.
+  if (loading && !roots.length) return candidates.some(topLevel) ? [stateRoot(tx`Scanning…`)] : [];
   return roots.map((root, i) => ({ ...root, order: -200 + i }));
 }
 
@@ -293,12 +346,13 @@ export function activateTree(): () => void {
       const status = await call(commands.indexStatus());
       const hits = await dotnetCandidates();
       if (current !== lookup) return;
-      candidates = hits;
+      const project = useProject.getState().project;
+      candidates = [...new Set([...hits, ...unityCandidates(project)])];
       sync();
       // Settled before the lookup, so its answer is final. An empty index that isn't indexing
       // belongs to a project that just opened, before its first index pass started.
       if (!status.indexing && status.files > 0) retryWhenIndexed = false;
-      if (hits.length) void ensureDotnetModel();
+      if (candidates.length) void ensureDotnetModel();
     } catch {
       // No index to ask yet: the armed retry asks again once it settles.
     }
