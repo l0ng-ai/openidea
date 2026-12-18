@@ -2428,3 +2428,51 @@ fn concurrent_launches_of_mutually_dependent_reactors_do_not_deadlock() {
         launch.join().unwrap();
     }
 }
+
+#[test]
+fn compile_dependencies_unlocks_independent_modules_in_parallel() {
+    let project = |name: &str, cp: &[&str], proc_path: &[&str]| ProjectModel {
+        group_id: "demo".into(),
+        artifact_id: name.into(),
+        dir: PathBuf::from(format!("/ws/{name}")),
+        main: SourceSet {
+            output: PathBuf::from(format!("/out/{name}/classes")),
+            classpath: cp.iter().map(PathBuf::from).collect(),
+            compiler: if proc_path.is_empty() {
+                None
+            } else {
+                Some(CompilerConfig {
+                    processor_path: Some(proc_path.iter().map(PathBuf::from).collect()),
+                    ..Default::default()
+                })
+            },
+            ..Default::default()
+        },
+        test: SourceSet {
+            output: PathBuf::from(format!("/out/{name}/test-classes")),
+            classpath: cp.iter().map(PathBuf::from).collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let base = project("base", &[], &[]);
+    let proc_mod = project("proc", &[], &[]);
+    let left = project("left", &["/out/base/classes"], &[]);
+    let right = project("right", &["/out/base/classes"], &["/out/proc/classes"]);
+    let app = project("app", &["/out/left/classes", "/out/right/classes"], &[]);
+
+    let sets: Vec<(&ProjectModel, bool)> =
+        vec![(&base, false), (&proc_mod, false), (&left, false), (&right, false), (&app, false), (&app, true)];
+    let (remaining, dependents) = compile_dependencies(&sets);
+
+    // base and proc have no upstream dependencies -> both start ready together.
+    assert_eq!(remaining, vec![0, 0, 1, 2, 2, 3]);
+    // Completing base unlocks left and decrements right; left and right do not depend on each other.
+    assert_eq!(dependents[0], vec![2, 3]);
+    assert_eq!(dependents[1], vec![3]);
+    assert_eq!(dependents[2], vec![4, 5]);
+    assert_eq!(dependents[3], vec![4, 5]);
+    assert_eq!(dependents[4], vec![5]);
+    assert!(dependents[5].is_empty());
+}
