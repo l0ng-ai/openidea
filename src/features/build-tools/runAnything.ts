@@ -20,8 +20,8 @@ import {
 import { pushHistory, readHistory, runConfig, useBuild } from "./store";
 
 const COMMANDS: Record<BuildTool, RegExp> = {
-  maven: /^(\.\/)?mvnw?(\.cmd)?(\s|$)/,
-  gradle: /^(\.\/)?gradlew?(\.bat)?(\s|$)/,
+  maven: /^(\.[/\\])?mvnw?(\.cmd)?(\s|$)/i,
+  gradle: /^(\.[/\\])?gradlew?(\.bat)?(\s|$)/i,
 };
 const WORD: Record<BuildTool, string> = { maven: "mvn", gradle: "gradle" };
 

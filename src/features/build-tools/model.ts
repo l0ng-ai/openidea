@@ -508,14 +508,14 @@ export function splitArgs(line: string): string[] {
 /** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` is ignored). */
 export function parseGoalLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.\/)?mvnw?(\.cmd)?$/.test(args[0])) args.shift();
+  if (args[0] && /^(\.[/\\])?mvnw?(\.cmd)?$/i.test(args[0])) args.shift();
   return args;
 }
 
 /** Tasks typed in "Execute Gradle Task" (a leading `gradle` / `gradlew` is ignored). */
 export function parseTaskLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.\/)?gradlew?(\.bat)?$/.test(args[0])) args.shift();
+  if (args[0] && /^(\.[/\\])?gradlew?(\.bat)?$/i.test(args[0])) args.shift();
   return args;
 }
 
