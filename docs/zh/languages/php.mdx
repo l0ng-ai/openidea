@@ -76,7 +76,7 @@ PHPantom 自己从 `composer.json`（或它自己的 `.phpantom.toml`）读取 P
 
 ### Composer
 
-Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一致时，PHP 文件和 `composer.json` 顶部会出现 “未安装 Composer 依赖” 横幅，提供 **安装**（用所配置的 PHP 执行 `composer install`）和 **忽略**。
+Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一致时，PHP 文件和 `composer.json` 顶部会出现 “未安装 Composer 依赖” 横幅，提供 **安装**（用所配置的 PHP 执行 `composer install`）和 **忽略**。如果项目的 `composer.json` 位于子目录，或子包各自带有不含 `vendor/` 的 `composer.json`，可在 **设置 › 语言和框架 › PHP › Composer › composer.json** 中指定该清单或其所在目录（同时用于 **自动** PHP 语言级别和 Intelephense 的 `ext-*` 存根）。
 
 ## 静态分析与格式化
 
