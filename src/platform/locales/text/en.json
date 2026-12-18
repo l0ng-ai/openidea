@@ -1467,6 +1467,8 @@
   "Conversation turns": "Conversation turns",
   "Convert": "Convert",
   "Convert Working Copy Format": "Convert Working Copy Format",
+  "Convert double-quoted string to single-quoted string": "Convert double-quoted string to single-quoted string",
+  "Convert single-quoted string to double-quoted string": "Convert single-quoted string to double-quoted string",
   "Convert to Jupyter Notebook": "Convert to Jupyter Notebook",
   "Convert to LF via the status bar or run": "Convert to LF via the status bar or run",
   "Convert to Python File": "Convert to Python File",
