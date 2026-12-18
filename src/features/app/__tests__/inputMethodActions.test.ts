@@ -23,6 +23,16 @@ describe("input-method actions", () => {
     });
   });
 
+  it("forwards a partial HKL argument and leaves omitted layouts to discovery", async () => {
+    const action = appActions().find((a) => a.id === "inputMethod.switchToEnglish");
+    await action!.run({ ctx: getContext(), arg: "EN=0409" });
+    expect(ipc.callDesktop).toHaveBeenCalledWith("input_method_set", {
+      language: "EN",
+      englishLayout: "0409",
+      chineseLayout: "",
+    });
+  });
+
   it("uses the toggle command with an empty layout argument", async () => {
     const action = appActions().find((a) => a.id === "inputMethod.toggle");
     await action!.run({ ctx: getContext() });
