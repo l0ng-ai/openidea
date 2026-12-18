@@ -18,6 +18,23 @@ export function isPairedDesktop(peer: Pick<PhoneHost, "host" | "transport">) {
   return !peer.host && peer.transport === "iroh";
 }
 
+/** Compute the suffix before filtering, so narrowing a search never changes a peer's label. */
+export function hostLabels(hosts: readonly Pick<PhoneHost, "name" | "id">[]) {
+  const names = new Map(hosts.map((h) => [h.id, h.name]));
+  const labels = new Map<string, string>();
+  for (const [id, name] of names) {
+    const others = [...names].filter(([key, label]) => key !== id && label === name);
+    const short = id.slice(0, 8);
+    const suffix = !others.some(([key]) => key.startsWith(short))
+      ? short
+      : others.every(([key]) => !key.endsWith(id.slice(-8)))
+        ? `…${id.slice(-8)}`
+        : id;
+    labels.set(id, others.length ? `${name} · ${suffix}` : name);
+  }
+  return labels;
+}
+
 /** A location belongs to a specific first hop, even for a desktop's remote projects. */
 export interface Workspace extends RecentProject {
   key: string;

@@ -8064,6 +8064,8 @@
   "Pair Mobile Device with {host}": "将手机与 {host} 配对",
   "Pair Mobile Device with {host}…": "将手机与 {host} 配对…",
   "Revoke Access": "撤销访问权限",
+  "Revoke Access for {label}": "撤销 {label} 的访问权限",
+  "Remove paired device {label}": "移除已配对的设备 {label}",
   "Your phone connects directly to {host}. This computer can be off while OpenIDEA Server is running on the host.": "手机将直接连接到 {host}。只要远程主机上的 OpenIDEA Server 在运行，本机就可以关机。",
   "{device} paired with {host}.": "{device} 已与 {host} 配对。",
   "Pair Mobile Device…": "配对手机…",

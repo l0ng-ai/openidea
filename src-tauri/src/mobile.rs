@@ -585,6 +585,8 @@ struct AllowedHost {
     name: String,
     /// The server's `iroh::EndpointAddr`.
     addr: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing_id: Option<String>,
 }
 
 /// The hosts each phone may reach directly, by the host's location (`ssh://name/`), and the
@@ -684,7 +686,11 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
         return Err(IdeError::cancelled());
     }
     tracing::info!(device = %name, host = %host_name, "a phone may reach the host directly");
-    Ok(AllowedHost { name: host_name, addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+    Ok(AllowedHost {
+        name: host_name,
+        addr: reply.get("addr").cloned().unwrap_or(Value::Null),
+        pairing_id: reply.get("pairingId").and_then(Value::as_str).map(str::to_owned),
+    })
 }
 
 /// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,

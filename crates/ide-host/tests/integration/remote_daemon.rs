@@ -1352,18 +1352,22 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     desktop.kill();
     desktop.closed().await;
 
-    let addr = serde_json::from_value(allowed["addr"].clone()).unwrap();
-    let (_link, _, send, recv) = ide_pair::connect(&endpoint, addr, "Pixel", None).await.unwrap();
+    let addr: ide_pair::EndpointAddr = serde_json::from_value(allowed["addr"].clone()).unwrap();
+    let (_link, welcome, send, recv) = ide_pair::connect(&endpoint, addr.clone(), "Pixel", None).await.unwrap();
+    assert!(!welcome.pairing_id.is_empty());
+    assert_eq!(allowed["pairingId"], welcome.pairing_id);
     let phone = Peer::connect(recv, send, Arc::new(Client::default()));
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
     phone.kill();
-    endpoint.close().await;
-
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
     initialize(&cleanup).await;
+    let link = endpoint.connect(addr, ide_pair::ALPN).await.unwrap();
+    assert!(ide_pair::unpair(link, &welcome.pairing_id).await.unwrap());
+    assert_eq!(invoke(&cleanup, "pair_devices", json!({})).await.unwrap(), json!([]));
+    endpoint.close().await;
     shutdown(&cleanup).await;
 }
 

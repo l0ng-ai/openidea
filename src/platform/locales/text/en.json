@@ -4319,6 +4319,8 @@
   "Pair Mobile Device with {host}": "Pair Mobile Device with {host}",
   "Pair Mobile Device with {host}…": "Pair Mobile Device with {host}…",
   "Revoke Access": "Revoke Access",
+  "Revoke Access for {label}": "Revoke Access for {label}",
+  "Remove paired device {label}": "Remove paired device {label}",
   "Your phone connects directly to {host}. This computer can be off while OpenIDEA Server is running on the host.": "Your phone connects directly to {host}. This computer can be off while OpenIDEA Server is running on the host.",
   "{device} paired with {host}.": "{device} paired with {host}.",
   "Pair Mobile Device…": "Pair Mobile Device…",

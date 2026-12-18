@@ -32,7 +32,7 @@ import {
 import { openLayer } from "@/ui/popupState";
 import { ProjectBadge, RemoteKindTag } from "@/workbench/ProjectBadge";
 import mobile from "@/workbench/mobile/MobileShell.module.css";
-import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
+import { hostLabels, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
 
@@ -63,22 +63,7 @@ function useOnline() {
   return useSyncExternalStore(subscribeOnline, () => navigator.onLine);
 }
 
-/** Compute the suffix before filtering, so narrowing a search never changes a peer's label. */
-export function hostLabels(hosts: readonly Pick<PhoneHost, "name" | "id">[]) {
-  const names = new Map(hosts.map((h) => [h.id, h.name]));
-  const labels = new Map<string, string>();
-  for (const [id, name] of names) {
-    const others = [...names].filter(([key, label]) => key !== id && label === name);
-    const short = id.slice(0, 8);
-    const suffix = !others.some(([key]) => key.startsWith(short))
-      ? short
-      : others.every(([key]) => !key.endsWith(id.slice(-8)))
-        ? `…${id.slice(-8)}`
-        : id;
-    labels.set(id, others.length ? `${name} · ${suffix}` : name);
-  }
-  return labels;
-}
+export { hostLabels };
 
 export function locationOf(w: Workspace, labels?: ReadonlyMap<string, string>, name = w.hostName) {
   const first = labels?.get(w.hostId) ?? w.via ?? name;
