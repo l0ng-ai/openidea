@@ -44,7 +44,7 @@ import {
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
 import { cancelEf, type EfCommand } from "./ef";
-import { openEfDialog } from "./efDialog";
+import { openEfDialog } from "./efDialogState";
 import { manageUserSecrets } from "./userSecrets";
 import { T4_RUN, isT4Template, runT4 } from "./t4";
 import { isVirtualUri } from "@/platform/virtualDocs";

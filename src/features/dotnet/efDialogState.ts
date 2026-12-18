@@ -166,7 +166,8 @@ export function changeStartup(startup: string) {
   const { request, settings } = useEfDialog.getState();
   if (!request || !settings) return;
   const frameworks = request.projects.find((p) => p.path === startup)?.frameworks ?? [];
-  const framework = settings.framework && frameworks.includes(settings.framework) ? settings.framework : (frameworks[0] ?? "");
+  const framework =
+    settings.framework && frameworks.includes(settings.framework) ? settings.framework : (frameworks[0] ?? "");
   useEfDialog.setState({
     request: { ...request, frameworks, contexts: [], loadingContexts: false },
     settings: { ...settings, startup, framework, context: "" },
@@ -188,18 +189,24 @@ export async function refreshDbContexts(): Promise<void> {
     await dotnet(["restore", startup], cwd);
     const output = await dotnet(
       [
-        "ef", "dbcontext", "list",
-        "--project", project,
-        "--startup-project", startup,
+        "ef",
+        "dbcontext",
+        "list",
+        "--project",
+        project,
+        "--startup-project",
+        startup,
         ...(framework ? ["--framework", framework] : []),
-        "--json", "--prefix-output",
+        "--json",
+        "--prefix-output",
       ],
       cwd,
     );
     const contexts: Array<{ fullName: string; safeName: string }> = efData(output);
     const current = useEfDialog.getState();
     if (current.request?.project === project) {
-      const autoSelect = !current.settings?.context && contexts[0] ? contexts[0].fullName : current.settings?.context ?? "";
+      const autoSelect =
+        !current.settings?.context && contexts[0] ? contexts[0].fullName : (current.settings?.context ?? "");
       useEfDialog.setState({
         request: { ...current.request, contexts, loadingContexts: false },
         settings: current.settings ? { ...current.settings, context: autoSelect } : null,

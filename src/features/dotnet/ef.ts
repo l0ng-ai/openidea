@@ -296,8 +296,8 @@ async function flow(command: EfCommand, arg: unknown, abort: AbortController) {
 
 /** Runs an EF command with settings from the dialog. */
 export async function runEfFromDialog(
-  request: import("./efDialog").EfDialogRequest,
-  settings: import("./efDialog").EfSettings,
+  request: import("./efDialogState").EfDialogRequest,
+  settings: import("./efDialogState").EfSettings,
 ): Promise<void> {
   if (running) return;
   const abort = (running = new AbortController());
@@ -321,9 +321,19 @@ export async function runEfFromDialog(
       const { signal } = abort;
       const query = (args: string[]) =>
         dotnet(
-          ["ef", ...args, "--project", project, "--startup-project", startup,
-           ...(framework ? ["--framework", framework] : []), "--json", "--prefix-output"],
-          cwd, signal,
+          [
+            "ef",
+            ...args,
+            "--project",
+            project,
+            "--startup-project",
+            startup,
+            ...(framework ? ["--framework", framework] : []),
+            "--json",
+            "--prefix-output",
+          ],
+          cwd,
+          signal,
         );
       let migrations: Array<{ id: string }>;
       try {
@@ -349,7 +359,9 @@ export async function runEfFromDialog(
       const value = picked === "latest" ? "" : picked;
       await maybeEditorService()?.saveAll();
       await executeAction("build.dotnetEf", {
-        file: project, startup, framework,
+        file: project,
+        startup,
+        framework,
         args: efArgs(command, value, context, extra),
         rerun: `dotnet.ef.${command}`,
       });
@@ -369,7 +381,9 @@ export async function runEfFromDialog(
     await maybeEditorService()?.saveAll();
     const value = command === "add" ? migrationName : "";
     await executeAction("build.dotnetEf", {
-      file: project, startup, framework,
+      file: project,
+      startup,
+      framework,
       args: efArgs(command, value, context, extra),
       rerun: `dotnet.ef.${command}`,
       onDone: async (success: boolean) => {

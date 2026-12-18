@@ -13,7 +13,7 @@ import {
   useEfDialog,
   type EfDialogRequest,
   type EfSettings,
-} from "./efDialog";
+} from "./efDialogState";
 import { migrationNameError, runEfFromDialog } from "./ef";
 import styles from "./Publish.module.css";
 
@@ -91,7 +91,11 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
                 value={s.migrationName}
                 onChange={(e) => set({ migrationName: e.target.value })}
               />
-              {nameError && <div className={styles.hint} style={{ color: "var(--danger)" }}>{nameError}</div>}
+              {nameError && (
+                <div className={styles.hint} style={{ color: "var(--danger)" }}>
+                  {nameError}
+                </div>
+              )}
             </>,
           )}
 
@@ -128,7 +132,9 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
               />
             </div>
             {request.loadingContexts && (
-              <div className={styles.hint}><T>Building and looking for DbContexts</T></div>
+              <div className={styles.hint}>
+                <T>Building and looking for DbContexts</T>
+              </div>
             )}
           </>,
         )}
@@ -166,10 +172,7 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
           <Select
             aria-label="Build configuration"
             value={s.configuration}
-            options={[
-              { value: "", label: tx("Default") },
-              ...request.configurations.map(verbatim),
-            ]}
+            options={[{ value: "", label: tx("Default") }, ...request.configurations.map(verbatim)]}
             onChange={(configuration) => set({ configuration })}
           />,
         )}
@@ -199,5 +202,7 @@ function EfDialogForm({ request, settings }: { request: EfDialogRequest; setting
 export function EfDialogHost() {
   const request = useEfDialog((s) => s.request);
   const settings = useEfDialog((s) => s.settings);
-  return request && settings ? <EfDialogForm key={`${request.command}-${request.project}`} request={request} settings={settings} /> : null;
+  return request && settings ? (
+    <EfDialogForm key={`${request.command}-${request.project}`} request={request} settings={settings} />
+  ) : null;
 }
