@@ -231,6 +231,15 @@ pub(crate) fn plugin_providers(
     Some((plugins, d))
 }
 
+/// A call about the document at `path`: a loose file's project is its own folder.
+fn plugin_invocation(host: &Host, window: &str, path: &Path) -> ide_plugin::Invocation {
+    ide_plugin::Invocation {
+        client: Some(window.to_owned()),
+        workspace_root: host.project(window).ok().map(|p| p.tool_root(path)),
+        ..Default::default()
+    }
+}
+
 /// Plugin calls block (the plugin's actor thread does the work).
 pub(crate) async fn plugin_call<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
@@ -464,11 +473,7 @@ pub async fn lsp_resolve_completion(
             data: Some(r.data),
         };
         let plugin = r.plugin.clone();
-        let invocation = ide_plugin::Invocation {
-            client: Some(window.to_owned()),
-            workspace_root: host.project(window).ok().map(|p| p.root.clone()),
-            ..Default::default()
-        };
+        let invocation = plugin_invocation(host, window, &d.path);
         let resolved = blocking(move || plugins.resolve_completion_item(&plugin, &d, item_ref, invocation)).await?;
         // Like LSP `completionItem/resolve`: only the details are filled in; what the item inserts
         // stays as listed, since the user may already be choosing it.
@@ -2441,11 +2446,7 @@ pub async fn lsp_prepare_rename(host: &Host, window: &str, doc: DocId, pos: Pos)
             Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable | ErrorKind::Protocol)
         );
     if should_query_plugin && let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
-        let invocation = ide_plugin::Invocation {
-            client: Some(window.to_owned()),
-            workspace_root: host.project(window).ok().map(|p| p.root.clone()),
-            ..Default::default()
-        };
+        let invocation = plugin_invocation(host, window, &d.path);
         let found = plugin_call(move || plugins.provide_prepare_rename(&d, pos, invocation)).await.unwrap_or_default();
         if let Some((_, first)) = found.into_iter().next() {
             return Ok(Some(first.range));
@@ -3725,6 +3726,8 @@ mod tests {
         }
         let light = host.open_light("main", &base.join("first/a.txt")).unwrap();
         assert_eq!(super::plugin_edit_roots(&light, &base.join("second/a.txt")), [base.join("second")]);
+        let invocation_root = || super::plugin_invocation(&host, "main", &base.join("second/a.txt")).workspace_root;
+        assert_eq!(invocation_root(), Some(base.join("second")));
         let mut renamed = super::Renamed::default();
         let edit = ide_core::TextEdit { range: super::Range::default(), new_text: "y".into() };
         let answers = vec![("p".to_owned(), vec![(base.join("second/b.txt"), vec![edit])])];
@@ -3733,6 +3736,7 @@ mod tests {
         assert!(super::merge_plugin_rename(&light, &base.join("first/a.txt"), &mut renamed, answers).is_err());
         let project = host.open_project("main", &base.join("first")).unwrap();
         assert!(super::plugin_edit_roots(&project, &base.join("second/a.txt")).contains(&base.join("first")));
+        assert_eq!(invocation_root(), Some(base.join("first")));
         host.shutdown().await;
     }
 
