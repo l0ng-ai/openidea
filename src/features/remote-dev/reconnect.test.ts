@@ -201,6 +201,48 @@ it("auto-reconnects after a long Wi-Fi outage on browser online or passive poll 
   }
 });
 
+it("has the retry loop join an online reconnect that is already in flight", async () => {
+  uninstall();
+  let releaseWait: (() => void) | undefined;
+  uninstall = installReconnect(
+    (ms) =>
+      new Promise((resolve) => {
+        waits.push(ms);
+        releaseWait = resolve;
+      }),
+  );
+  const releases: Array<() => void> = [];
+  reconnectRemote.mockImplementation(() => {
+    useRemote.setState({ reconnecting: true });
+    return new Promise<void>((resolve) => {
+      releases.push(() => {
+        useRemote.setState({ lost: null, reconnecting: false });
+        resolve();
+      });
+    });
+  });
+
+  lose();
+  await settle();
+  expect(reconnectRemote).not.toHaveBeenCalled();
+
+  window.dispatchEvent(new Event("online"));
+  expect(reconnectRemote).toHaveBeenCalledOnce();
+  expect(useRemote.getState().reconnecting).toBe(true);
+
+  releaseWait?.();
+  await settle();
+  // Retry joins by calling reconnectRemote again; the shared attempt lives in remote.ts.
+  expect(reconnectRemote).toHaveBeenCalledTimes(2);
+  expect(notify).not.toHaveBeenCalled();
+  expect(waits).toEqual([RETRY_DELAYS_MS[0]]);
+
+  for (const release of releases) release();
+  await settle();
+  expect(reconnectRemote).toHaveBeenCalledTimes(2);
+  expect(useRemote.getState().lost).toBeNull();
+});
+
 it("reports an OOM-killed dev container in plain words with a link to its config and skips auto-retry", async () => {
   useRemote.setState({
     session: {
