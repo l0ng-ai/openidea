@@ -220,10 +220,10 @@ public final class BridgeHost {
         if (os.contains("win")) {
             return "win";
         }
-        if (os.contains("mac")) {
-            return "mac";
-        }
-        return "linux";
+        // The arm64 runtimes unpack next to the x64 ones, as `<os>-arm`.
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        String suffix = arch.equals("aarch64") || arch.equals("arm64") ? "-arm" : "";
+        return (os.contains("mac") ? "mac" : "linux") + suffix;
     }
 
     private static Map<String, String> loadBuildProp(Path buildProp) throws IOException {

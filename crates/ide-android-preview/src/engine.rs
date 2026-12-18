@@ -177,11 +177,14 @@ pub fn required_jvm_arch(platform: Platform) -> Arch {
 }
 
 /// Expected subdirectory inside `layoutlib-runtime-*.jar` containing the native library.
-pub fn native_lib_subdir(os: Os) -> &'static str {
-    match os {
-        Os::Windows => "data/win/lib64",
-        Os::Linux => "data/linux/lib64",
-        Os::Mac => "data/mac/lib64",
+pub fn native_lib_subdir(platform: Platform) -> &'static str {
+    // The arm64 runtimes unpack next to the x64 ones, as `<os>-arm`; Windows has an x64 runtime only.
+    match (platform.os, required_jvm_arch(platform)) {
+        (Os::Windows, _) => "data/win/lib64",
+        (Os::Linux, Arch::Arm64) => "data/linux-arm/lib64",
+        (Os::Linux, _) => "data/linux/lib64",
+        (Os::Mac, Arch::Arm64) => "data/mac-arm/lib64",
+        (Os::Mac, _) => "data/mac/lib64",
     }
 }
 
@@ -205,7 +208,7 @@ pub fn installed_engine(data_dir: &Path, platform: Platform) -> Option<Installed
         return None;
     }
 
-    let native_dir = runtime_dir.join(native_lib_subdir(platform.os));
+    let native_dir = runtime_dir.join(native_lib_subdir(platform));
     let expected_ext = match platform.os {
         Os::Windows => "dll",
         Os::Linux => "so",
@@ -788,6 +791,17 @@ mod tests {
     }
 
     #[test]
+    fn native_libraries_come_from_the_runtime_of_the_jvm_architecture() {
+        let at = |os, arch| native_lib_subdir(Platform { os, arch });
+        assert_eq!(at(Os::Mac, Arch::Arm64), "data/mac-arm/lib64");
+        assert_eq!(at(Os::Mac, Arch::X64), "data/mac/lib64");
+        assert_eq!(at(Os::Linux, Arch::Arm64), "data/linux-arm/lib64");
+        assert_eq!(at(Os::Linux, Arch::X64), "data/linux/lib64");
+        // Windows on ARM runs the x64 runtime under emulation.
+        assert_eq!(at(Os::Windows, Arch::Arm64), "data/win/lib64");
+    }
+
+    #[test]
     fn installed_engine_checks_common_jars_and_native_runtime() {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path();
@@ -796,7 +810,7 @@ mod tests {
 
         let root = engine_dir(data);
         let jars = root.join("jars");
-        let native = root.join("runtime").join(native_lib_subdir(platform.os));
+        let native = root.join("runtime").join(native_lib_subdir(platform));
         std::fs::create_dir_all(&jars).unwrap();
         std::fs::create_dir_all(&native).unwrap();
         std::fs::write(root.join("runtime/build.prop"), "ro.build.version.sdk=35\n").unwrap();
