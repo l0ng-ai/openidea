@@ -343,7 +343,7 @@ function TaskRow({
   const icon = team ? "swarm" : agentIcon(task.provider);
   const currentBranch = head ?? workspace?.branch ?? null;
   const effectiveStatus = task.swarmStatus ?? task.status;
-  const status = task.swarmStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: effectiveStatus });
+  const status = effectiveStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: effectiveStatus });
   const quietStatus = (effectiveStatus === "ready" || effectiveStatus === "archived") && !isInterrupted(task);
   const showStatusLabel = !!request || draft || !quietStatus;
   const showState = showStatusLabel || unread || current === task.id;
