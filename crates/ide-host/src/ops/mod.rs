@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod analysis;
+pub mod android_preview;
 pub mod android_resources;
 pub mod assembly;
 pub mod bdd;
@@ -93,6 +94,7 @@ impl<T> Clone for Channel<T> {
 ide_command::domains!(
     agent: crate::ops::agent,
     analysis: crate::ops::analysis,
+    android_preview: crate::ops::android_preview,
     assembly: crate::ops::assembly,
     build: crate::ops::build,
     bytes: crate::ops::bytes,

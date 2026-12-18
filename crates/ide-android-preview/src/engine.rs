@@ -185,6 +185,62 @@ pub fn native_lib_subdir(os: Os) -> &'static str {
     }
 }
 
+/// Checks whether the pinned engine version is already installed and unpacked for `platform`.
+///
+/// Validates file existence and byte sizes (O(1) per file, no network or full re-hashing)
+/// plus the unpacked `runtime/` payload and native library directory.
+pub fn installed_engine(data_dir: &Path, platform: Platform) -> Option<InstalledEngine> {
+    let root = engine_dir(data_dir);
+    let jars_dir = root.join("jars");
+    let runtime_dir = root.join("runtime");
+
+    for artifact in COMMON_ARTIFACTS {
+        let meta = std::fs::metadata(jars_dir.join(artifact.name)).ok()?;
+        if !meta.is_file() || meta.len() != artifact.size {
+            return None;
+        }
+    }
+
+    if !runtime_dir.join("build.prop").is_file() {
+        return None;
+    }
+
+    let native_dir = runtime_dir.join(native_lib_subdir(platform.os));
+    let expected_ext = match platform.os {
+        Os::Windows => "dll",
+        Os::Linux => "so",
+        Os::Mac => "dylib",
+    };
+    let has_native = std::fs::read_dir(&native_dir).ok()?.flatten().any(|entry| {
+        entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(expected_ext))
+    });
+    if !has_native {
+        return None;
+    }
+
+    Some(InstalledEngine {
+        layoutlib_jar: jars_dir.join(format!("layoutlib-{LAYOUTLIB_VERSION}.jar")),
+        framework_res_jar: jars_dir.join(format!("layoutlib-resources-{LAYOUTLIB_VERSION}.jar")),
+        root,
+        jars_dir,
+        runtime_dir,
+    })
+}
+
+/// Removes the installed engine directory for the current [`ENGINE_VERSION`].
+pub fn uninstall_engine(data_dir: &Path) -> IdeResult<()> {
+    let root = engine_dir(data_dir);
+    if root.exists() {
+        std::fs::remove_dir_all(&root)?;
+    }
+    Ok(())
+}
+
+/// Total estimated download size across common jars + platform native runtime (~188 MiB).
+pub fn estimated_download_bytes() -> u64 {
+    COMMON_ARTIFACTS.iter().map(|a| a.size).sum::<u64>() + 80_000_000
+}
+
 #[derive(Deserialize)]
 struct GradleModule {
     #[serde(default)]
@@ -327,10 +383,21 @@ pub fn install_engine(
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
 
+    let total_bytes = COMMON_ARTIFACTS.iter().map(|a| a.size).sum::<u64>() + runtime.size.unwrap_or(80_000_000);
+    let mut completed_bytes: u64 = 0;
+
     let result = (|| -> IdeResult<()> {
         for artifact in COMMON_ARTIFACTS {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
             let dest = jars_dir.join(artifact.name);
             if file_matches_sha256(&dest, artifact.sha256) {
+                completed_bytes = completed_bytes.saturating_add(artifact.size);
+                emit(InstallEvent::Progress {
+                    fraction: Some((completed_bytes as f64 / total_bytes.max(1) as f64).min(0.95)),
+                    message: format!("Verified {}", artifact.name),
+                });
                 continue;
             }
             let dl = Download {
@@ -341,11 +408,30 @@ pub fn install_engine(
                 sha256: Some(artifact.sha256.to_owned()),
                 checksum_url: None,
             };
+            let base = completed_bytes;
+            let file_size = artifact.size;
+            let file_name = artifact.name;
+            let scoped_emit = |ev: InstallEvent| match ev {
+                InstallEvent::Progress { fraction, .. } => {
+                    let cur = base as f64 + fraction.unwrap_or(0.0).clamp(0.0, 1.0) * file_size as f64;
+                    emit(InstallEvent::Progress {
+                        fraction: Some((cur / total_bytes.max(1) as f64).min(0.95)),
+                        message: format!("Downloading {file_name}…"),
+                    });
+                }
+                other => emit(other),
+            };
             emit(InstallEvent::Line { text: format!("Downloading {}…", artifact.name) });
-            let tmp = fetch_verified(downloads, &http, &dl, &staging, cancel, emit)?;
+            let tmp = fetch_verified(downloads, &http, &dl, &staging, cancel, &scoped_emit)?;
             replace_file(&tmp, &dest)?;
+            completed_bytes = completed_bytes.saturating_add(artifact.size);
         }
 
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+
+        let runtime_size = runtime.size.unwrap_or(80_000_000);
         let runtime_jar = jars_dir.join(&runtime.file_name);
         if !file_matches_sha256(&runtime_jar, &runtime.sha256) {
             let dl = Download {
@@ -356,23 +442,43 @@ pub fn install_engine(
                 sha256: Some(runtime.sha256.clone()),
                 checksum_url: None,
             };
+            let base = completed_bytes;
+            let file_name = runtime.file_name.clone();
+            let scoped_emit = |ev: InstallEvent| match ev {
+                InstallEvent::Progress { fraction, .. } => {
+                    let cur = base as f64 + fraction.unwrap_or(0.0).clamp(0.0, 1.0) * runtime_size as f64;
+                    emit(InstallEvent::Progress {
+                        fraction: Some((cur / total_bytes.max(1) as f64).min(0.95)),
+                        message: format!("Downloading {file_name}…"),
+                    });
+                }
+                other => emit(other),
+            };
             emit(InstallEvent::Line { text: format!("Downloading {}…", runtime.file_name) });
-            let tmp = fetch_verified(downloads, &http, &dl, &staging, cancel, emit)?;
+            let tmp = fetch_verified(downloads, &http, &dl, &staging, cancel, &scoped_emit)?;
             replace_file(&tmp, &runtime_jar)?;
+        }
+
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
         }
 
         let marker = runtime_dir.join(".runtime-sha256");
         let unpacked = std::fs::read_to_string(&marker).is_ok_and(|s| s.trim() == runtime.sha256);
         if !unpacked {
+            emit(InstallEvent::Progress {
+                fraction: Some(0.96), message: format!("Unpacking {}…", runtime.file_name)
+            });
             emit(InstallEvent::Line { text: format!("Unpacking {}…", runtime.file_name) });
             let unpack_tmp = staging.join("runtime");
-            extract_zip(&runtime_jar, &unpack_tmp)?;
+            extract_zip(&runtime_jar, &unpack_tmp, cancel)?;
             std::fs::write(unpack_tmp.join(".runtime-sha256"), &runtime.sha256)?;
             if runtime_dir.exists() {
                 std::fs::remove_dir_all(&runtime_dir)?;
             }
             std::fs::rename(&unpack_tmp, &runtime_dir)?;
         }
+        emit(InstallEvent::Progress { fraction: Some(1.0), message: "Android preview engine ready".into() });
         Ok(())
     })();
 
@@ -399,11 +505,14 @@ fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::rename(src, dst)
 }
 
-fn extract_zip(archive_path: &Path, dest: &Path) -> IdeResult<()> {
+fn extract_zip(archive_path: &Path, dest: &Path, cancel: &CancellationToken) -> IdeResult<()> {
     let file = std::fs::File::open(archive_path)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| IdeError::new(ErrorKind::Io, format!("bad zip: {e}")))?;
     std::fs::create_dir_all(dest)?;
     for i in 0..zip.len() {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let mut entry = zip.by_index(i).map_err(|e| IdeError::new(ErrorKind::Io, format!("zip entry: {e}")))?;
         let Some(enclosed) = entry.enclosed_name() else {
             continue;
@@ -676,5 +785,29 @@ mod tests {
             assert!(artifact.url.ends_with(artifact.name), "{}", artifact.name);
             assert!(artifact.size > 0, "{}", artifact.name);
         }
+    }
+
+    #[test]
+    fn installed_engine_checks_common_jars_and_native_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let platform = Platform { os: Os::Windows, arch: Arch::X64 };
+        assert!(installed_engine(data, platform).is_none());
+
+        let root = engine_dir(data);
+        let jars = root.join("jars");
+        let native = root.join("runtime").join(native_lib_subdir(platform.os));
+        std::fs::create_dir_all(&jars).unwrap();
+        std::fs::create_dir_all(&native).unwrap();
+        std::fs::write(root.join("runtime/build.prop"), "ro.build.version.sdk=35\n").unwrap();
+        std::fs::write(native.join("layoutlib_jni.dll"), b"dll").unwrap();
+        for artifact in COMMON_ARTIFACTS {
+            let f = std::fs::File::create(jars.join(artifact.name)).unwrap();
+            f.set_len(artifact.size).unwrap();
+        }
+        assert!(installed_engine(data, platform).is_some());
+
+        uninstall_engine(data).unwrap();
+        assert!(installed_engine(data, platform).is_none());
     }
 }

@@ -156,6 +156,8 @@ pub struct Project {
     pub(crate) devtools: ide_flutter::ToolServer,
     /// Flutter Widget Preview; its server starts when its tool window first opens.
     pub(crate) widget_preview: ide_flutter::ToolServer,
+    /// Resident JVM worker for Android XML / Compose layout preview; lazily started on first render.
+    pub(crate) android_preview: Arc<ide_android_preview::worker::PreviewWorker>,
     pub(crate) kotlin_bridge: Option<Arc<crate::kotlin_bridge::KotlinBridge>>,
     pub(crate) phpstan: Option<Arc<crate::phpstan::Phpstan>>,
     pub(crate) swiftlint: Option<Arc<crate::swiftlint::SwiftLint>>,
@@ -1277,6 +1279,7 @@ impl Host {
                 root.clone(),
                 flutter_tool(&root, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             root,
             sink,
             views,
@@ -1798,6 +1801,7 @@ impl Host {
                 dir.clone(),
                 flutter_tool(&dir, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             sink,
             views,
             languages,

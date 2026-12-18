@@ -2369,7 +2369,7 @@ impl SwiftSettings {
     }
 }
 
-/// Android Studio's "Android SDK Location" and build variants.
+/// Android Studio's "Android SDK Location", build variants, and layout preview defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidSettings {
@@ -2380,6 +2380,10 @@ pub struct AndroidSettings {
     /// The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
     /// module missing here uses its first `debug` variant.
     pub build_variants: BTreeMap<String, String>,
+    /// Default device preset id for Android Layout Preview (empty = `"pixel_8"`).
+    pub preview_device: String,
+    /// Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`).
+    pub preview_theme: String,
 }
 
 /// The Flutter plugin's "Flutter SDK path".

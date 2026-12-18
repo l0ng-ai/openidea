@@ -320,6 +320,49 @@ impl ReportedAndroid {
         self.sets(&Self::set_names(variant, "")).iter().flat_map(|s| s.src.iter().cloned()).collect()
     }
 
+    /// Resource (`res/`) folders of `variant`'s source sets, lowest priority first
+    /// (`main`, flavors, flavor combination, build type, variant).
+    pub fn variant_res_dirs(&self, variant: &AndroidVariant) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for set in self.sets(&Self::set_names(variant, "")) {
+            for dir in &set.res {
+                let p = PathBuf::from(dir);
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Asset (`assets/`) folders of `variant`'s source sets, lowest priority first.
+    pub fn variant_asset_dirs(&self, variant: &AndroidVariant) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for set in self.sets(&Self::set_names(variant, "")) {
+            for dir in &set.assets {
+                let p = PathBuf::from(dir);
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// `AndroidManifest.xml` paths of `variant`'s source sets, lowest priority first.
+    pub fn variant_manifests(&self, variant: &AndroidVariant) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for set in self.sets(&Self::set_names(variant, "")) {
+            if let Some(m) = &set.manifest {
+                let p = PathBuf::from(m);
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     /// Folders of `variant`: its source sets', its generated sources', and every other variant's
     /// source set folders as [`ReportedRoot::Hidden`] (left unmarked, as in Android Studio).
     pub fn roots(&self, variant: &AndroidVariant, build_dir: Option<&Path>) -> Vec<(PathBuf, ReportedRoot)> {

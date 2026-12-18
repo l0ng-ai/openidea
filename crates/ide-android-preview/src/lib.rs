@@ -1,4 +1,8 @@
-//! Android layout and Jetpack Compose preview engine management and JDK resolution.
+//! Android layout and Jetpack Compose preview engine management, JDK resolution,
+//! resource merging, PNG caching, and resident JVM worker orchestration.
 
+pub mod cache;
 pub mod engine;
 pub mod jdk;
+pub mod res;
+pub mod worker;
