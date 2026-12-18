@@ -37,6 +37,10 @@ export const useConsole = create<ConsoleState>(initial);
 
 // ponytail: the oldest output goes past the cap; a virtualised list if consoles need more.
 const MAX_CHARS = 1_000_000;
+// Output waits for one animation frame, trimmed to the same tail: a paused frame
+// keeps at most MAX_CHARS UTF-16 units.
+let buffered: Span[] = [];
+let frame = 0;
 let runId: RunId | null = null;
 let generation = 0;
 const queue: string[] = [];
@@ -53,8 +57,32 @@ export function tail(spans: Span[], max = MAX_CHARS): Span[] {
   return [{ ...cut, text: cut.text.slice(cut.text.length - (max - total)) }, ...spans.slice(i)];
 }
 
+function publishBuffer() {
+  frame = 0;
+  if (!buffered.length) return;
+  const spans = buffered;
+  buffered = [];
+  useConsole.setState({ output: tail(appendSpans(useConsole.getState().output, spans)) });
+}
+
+function dropPending() {
+  buffered = [];
+  if (!frame) return;
+  cancelAnimationFrame(frame);
+  frame = 0;
+}
+
 function append(spans: Span[]) {
-  if (spans.length) useConsole.setState({ output: tail(appendSpans(useConsole.getState().output, spans)) });
+  if (!spans.length) return;
+  buffered = tail(appendSpans(buffered, spans));
+  if (!frame) frame = requestAnimationFrame(publishBuffer);
+}
+
+/** UTF-16 units of output waiting for the next frame. At most the tail cap. */
+export function bufferedOutputUnits(): number {
+  let units = 0;
+  for (const span of buffered) units += span.text.length;
+  return units;
 }
 
 const note = (text: string) => append([{ text, dim: true }]);
@@ -201,11 +229,15 @@ export function stopConsole() {
 
 export function restartConsole() {
   stopConsole();
+  dropPending();
   useConsole.setState({ output: [] });
   void startConsole();
 }
 
-export const clearOutput = () => useConsole.setState({ output: [] });
+export const clearOutput = () => {
+  dropPending();
+  useConsole.setState({ output: [] });
+};
 
 const SHOW_VARIABLES_KEY = "openidea.pythonConsole.showVariables";
 
@@ -252,6 +284,7 @@ export function installConsole(): () => void {
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project?.root === prev.project?.root) return;
     stopConsole();
+    dropPending();
     useConsole.setState(initial());
   });
   return () => {
