@@ -54,6 +54,8 @@ Toolbar:
 
 Profile checkboxes in the tree apply to every Maven run as well.
 
+Right-click a dependency for **Jump to Source** (`F4`), which opens the module's `pom.xml` at its `<dependency>` (for a transitive dependency, the direct dependency that brings it in), or **Copy Coordinates**.
+
 ### Reloading after changes
 
 When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own.
@@ -78,6 +80,8 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 | **Active profiles**                         | Comma-separated profiles (`-P`); `!id` excludes one                                                                                                                      |
 | **Thread count**                            | Passed as `-T` (for example `4` or `2C`)                                                                                                                                 |
 | **Use Maven Daemon (mvnd)**                 | Runs builds, sync and run configurations through `mvnd`; falls back to `mvn` if it is missing or the JDK is older than 17                                                |
+
+**Open settings.xml** (Find Action, or the context menu of a module's `pom.xml`) opens the user settings file set above, else `~/.m2/settings.xml`, and creates it from a template first if it doesn't exist.
 
 ## Gradle
 

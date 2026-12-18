@@ -103,8 +103,8 @@ import { handleDebugEvent, setVariableValue, useDebug, type DebugSession } from 
 import { DebugTabs, DebugToolWindow } from "../ui/DebugToolWindow";
 import { hideContextMenu, useContextMenuStore } from "@/ui/Menu";
 import { DebuggerOverlays } from "../ui/Overlays";
-import { focusedDebugView } from "../ui/focusedView";
 import { useOverlays } from "../ui/popoverStore";
+import { blurDebugView, focusedDebugView } from "../ui/focusedView";
 
 const session: DebugSession = {
   id: 1,
@@ -447,6 +447,7 @@ describe("variables the adapter computes after the stop", () => {
         "Compare Value with Clipboard",
         "Copy Name",
         "|",
+        "Evaluate Expression…",
         "Add to Watches",
         "Add Field Watchpoint",
         "|",
@@ -463,6 +464,8 @@ describe("variables the adapter computes after the stop", () => {
         "Copy Value",
         "Compare Value with Clipboard",
         "Copy Name",
+        "|",
+        "Evaluate Expression…",
         "|",
         "Jump to Source",
       ]);
@@ -568,6 +571,54 @@ describe("variables the adapter computes after the stop", () => {
         useDebug.setState({ watches: [] });
       }
     });
+  });
+
+  it("opens Evaluate Expression on the expression of a value or a watch", async () => {
+    useDebug.setState({ watches: ["count + 1"] });
+    const evaluateFrom = (text: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const item = useContextMenuStore
+        .getState()
+        .menu?.items.find((i) => "label" in i && i.label === "Evaluate Expression…");
+      act(() => hideContextMenu());
+      expect(item).toBeTruthy();
+      act(() => void (item as { run: () => void }).run());
+      const expression = useOverlays.getState().evaluate?.expression;
+      useOverlays.setState({ evaluate: null });
+      return expression;
+    };
+    try {
+      setup();
+      await screen.findByText("count + 1");
+      await screen.findByText("'hi'");
+      expect(evaluateFrom("label")).toBe("label");
+      expect(evaluateFrom("count + 1")).toBe("count + 1");
+      // The Evaluate dialog's own result tree: the dialog is already open.
+      useOverlays.setState({ evaluate: { expression: "label" } });
+      fireEvent.contextMenu(screen.getByText("label").closest("[role=treeitem]")!);
+      const labels = (useContextMenuStore.getState().menu?.items ?? []).map((i) => ("label" in i ? i.label : "|"));
+      act(() => hideContextMenu());
+      expect(labels).not.toContain("Evaluate Expression…");
+    } finally {
+      useDebug.setState({ watches: [] });
+      useOverlays.setState({ evaluate: null });
+    }
+  });
+
+  it("seeds ⌥F8 from the row selected after the Variables view took focus", async () => {
+    try {
+      setup();
+      await screen.findByText("'hi'");
+      act(() => screen.getByRole("tree", { name: "Variables" }).focus());
+      expect(focusedDebugView()?.view).toBe("variables");
+      // A row that appears while the tree keeps focus (no new focus event).
+      act(() => useDebug.setState({ watches: ["count + 1"] }));
+      fireEvent.mouseDown(await screen.findByText("count + 1"));
+      expect(focusedDebugView()?.evaluateSeed?.()).toBe("count + 1");
+    } finally {
+      blurDebugView("variables");
+      useDebug.setState({ watches: [] });
+    }
   });
 
   describe("Compare Value with Clipboard", () => {

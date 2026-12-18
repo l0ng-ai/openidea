@@ -477,6 +477,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
   "diff.dirs.synchronizeAll": ["Meta+Enter"],
   "diff.dirs.showDiff": ["Meta+D"],
+  "analysis.duplicates.showDiff": ["Meta+D"],
   // After Show Diff: ⌘D is Compare With… in the project view.
   "project.compareWith": ["Meta+D"],
   "diff.compareFileWithEditor": [],

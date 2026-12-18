@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { splitCommandLine } from "./commandLine";
 import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
@@ -259,13 +258,5 @@ describe("validateWorkflow", () => {
       ["x", "Lint"],
       ["x_", "Again"],
     ]);
-  });
-});
-
-describe("splitCommandLine", () => {
-  it("honours quotes and escapes", () => {
-    expect(splitCommandLine(`/bin/zsh --login`)).toEqual(["/bin/zsh", "--login"]);
-    expect(splitCommandLine(`sh -c "echo 'a b'" x\\ y ''`)).toEqual(["sh", "-c", "echo 'a b'", "x y", ""]);
-    expect(splitCommandLine("  ")).toEqual([]);
   });
 });

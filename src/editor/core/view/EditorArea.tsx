@@ -572,7 +572,11 @@ function PaneView({ paneId }: { paneId: string }) {
   const hidden = tabPrefs.placement === "none" || distractionFree;
   const strip = (stripItems: TabItem[], stripDnd: TabsDnd, trailing: ReactNode) => (
     <Tabs
-      className={clsx(styles.tabs, !pinnedRow && hidden && styles.tabsHidden)}
+      className={clsx(
+        styles.tabs,
+        tabPrefs.smallLabels && styles.smallLabels,
+        !pinnedRow && hidden && styles.tabsHidden,
+      )}
       variant="editor"
       orientation={vertical ? "vertical" : "horizontal"}
       aria-label="Editor tabs"

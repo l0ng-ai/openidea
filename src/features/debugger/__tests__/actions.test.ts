@@ -656,6 +656,35 @@ describe("debugger actions (IDEA parity)", () => {
     await executeAction("debug.evaluate");
     expect(useOverlays.getState().evaluate?.expression).toBe("total = order.items\nfor i in x:");
   });
+
+  it("Evaluate prefills the selected value's expression while the Variables view has focus", async () => {
+    paused();
+    const doc = "total = order.items";
+    editor.current = {
+      ctx: { path: "/p/a.py", language: "python" },
+      view: { state: EditorState.create({ doc, selection: { anchor: doc.indexOf("items") + 2 } }) },
+    };
+    let selected: string | undefined = "order.items[0].price";
+    focusDebugView({ view: "variables", evaluateSeed: () => selected });
+    try {
+      await executeAction("debug.evaluate");
+      expect(useOverlays.getState().evaluate?.expression).toBe("order.items[0].price");
+      // A row with no expression of its own (a scope, a value the adapter can't name): the editor's.
+      selected = undefined;
+      await executeAction("debug.evaluate");
+      expect(useOverlays.getState().evaluate?.expression).toBe("order.items");
+    } finally {
+      blurDebugView("variables");
+    }
+    // Frames has no expression to offer: the editor's.
+    focusDebugView({ view: "frames" });
+    try {
+      await executeAction("debug.evaluate");
+      expect(useOverlays.getState().evaluate?.expression).toBe("order.items");
+    } finally {
+      blurDebugView("frames");
+    }
+  });
 });
 
 describe("View Memory", () => {

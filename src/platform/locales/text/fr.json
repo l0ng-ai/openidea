@@ -6019,6 +6019,7 @@
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. Elles seront installées au prochain démarrage d'OpenIDEA.",
   "Download Release Updates": "Télécharger les mises à jour des archives",
   "No updates to download": "Aucune mise à jour à télécharger",
+  "Use small font for labels": "Utiliser une petite police pour les libellés",
   "Focus on Subtree": "Se concentrer sur le sous-arbre",
   "Reset Focus": "Réinitialiser le focus",
   "Focused on {name}": "Focus sur {name}"

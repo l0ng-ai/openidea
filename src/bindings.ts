@@ -1726,6 +1726,12 @@ export const commands = {
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
+	/**
+	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
+	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
+	 *  The file may not exist yet.
+	 */
+	mavenUserSettingsFile: () => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_user_settings_file")),
 	/**  The user closed the Run tool window tab of an agent command (`run_command`). */
 	mcpAgentRunClosed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_agent_run_closed", { name })),
 	/**
@@ -11096,6 +11102,8 @@ export type EditorTabsSettings = {
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
 	pinnedSeparateRow?: boolean,
+	/**  Tab titles in the small UI font. */
+	smallLabels?: boolean,
 	showFileIcon?: boolean,
 	showExtension?: boolean,
 	showDirectoryForNonUnique?: boolean,

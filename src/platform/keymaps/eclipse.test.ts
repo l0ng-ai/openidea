@@ -68,6 +68,7 @@ const shared = [
     "vcs.showDiff",
     "vcs.log.changes.showDiff",
     "diff.dirs.showDiff",
+    "analysis.duplicates.showDiff",
   ],
   ["code.moveStatementDown", "find.field.recentSearches", "find.popup.recentSearches"],
   ["code.foldAll", "project.collapseAll", "run.collapseAllTests"],

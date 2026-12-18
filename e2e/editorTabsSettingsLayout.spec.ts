@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, openFromTree, test } from "./fixtures";
 
 async function openEditorTabsSettings(page: Page) {
   await page.evaluate(async () => {
@@ -85,4 +85,27 @@ test("Editor Tabs keeps row and overflow choices independently selected and keyb
   const reopened = await openEditorTabsSettings(page);
   await expect(reopened.getByRole("radio", { name: /^One row/ })).toBeChecked();
   await expect(reopened.getByRole("radio", { name: "Squeeze tabs", exact: true })).toBeChecked();
+});
+
+test("Use small font for labels shrinks the editor tab titles to the small UI font", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const setSmallLabels = (smallLabels: boolean) =>
+    page.evaluate(async (smallLabels) => {
+      const projectModule = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ projectModule);
+      const { settings } = useProject.getState();
+      const tabs = { ...settings?.editor?.tabs, smallLabels };
+      useProject.setState({ settings: { ...settings, editor: { ...settings?.editor, tabs } } });
+    }, smallLabels);
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "README.md", exact: true });
+  const fontSize = () => tab.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const ui = await page.evaluate(() =>
+    parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs-ui")),
+  );
+
+  await expect.poll(fontSize).toBe(ui);
+  await setSmallLabels(true);
+  await expect.poll(fontSize).toBe(Math.max(ui - 2, 11));
+  await setSmallLabels(false);
+  await expect.poll(fontSize).toBe(ui);
 });

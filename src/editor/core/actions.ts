@@ -146,7 +146,7 @@ import { cyclicExpandWord } from "./wordCompletion";
 import {
   copyReferenceToClipboard,
   declaredName,
-  propertiesKey,
+  propertiesKeyAt,
   qualifiedReference,
   referenceOffset,
 } from "./copyReference";
@@ -701,8 +701,8 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   const selection = state.selection.main;
   const line = state.doc.lineAt(selection.from);
   const meta = slot.model.getMeta();
-  // A `.properties` entry: its key, wherever on the line the caret is (IDEA's Properties plugin).
-  const key = meta.language === "properties" ? propertiesKey(line.text) : null;
+  // A `.properties` entry: its key, wherever in the entry the caret is (IDEA's Properties plugin).
+  const key = meta.language === "properties" ? propertiesKeyAt(state.doc, line.number) : null;
   if (key) return key;
   const root = useProject.getState().project?.root ?? null;
   const fallback = qualifiedReference({

@@ -971,7 +971,12 @@ export function ProjectView() {
       .filter((n): n is ProjectNode => !!n && !n.placeholder)
       .map((n) => segmentTarget(n));
     const target = nodes.length ? nodes : [segmentTarget(node)];
-    const menuPath = target.length === 1 && target[0]!.group ? target[0]!.menuPath : undefined;
+    const group = target.length === 1 && target[0]!.group ? target[0]! : undefined;
+    if (group?.menuItems?.length) {
+      showContextMenu(e, group.menuItems);
+      return;
+    }
+    const menuPath = group?.menuPath;
     if (menuPath) {
       // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
       const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });

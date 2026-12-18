@@ -352,6 +352,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
         (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds))))
       ? ([{ label: "Open in New Window", run: () => void host.detachTab(paneId, tab.id) }] as MenuItem[])
       : []),
+    { kind: "action", action: "bookmarks.bookmarkOpenTabs" },
     { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
     { kind: "separator" },
     { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(state) },

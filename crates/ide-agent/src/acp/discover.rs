@@ -303,14 +303,15 @@ impl ide_jsonrpc::Handler for DiscoveryUpdates {
 }
 
 /// Only for `session/resume` of an unused discovery session. claude-agent-acp reports
-/// `Resource not found` for an unpersisted probe. OMP names the session in `data.details`.
+/// `Resource not found` for an unpersisted probe. Qwen appends `: session:<id>`, and OMP names
+/// the session in `data.details`.
 pub(crate) fn session_gone(error: &ide_jsonrpc::RpcError) -> bool {
     const RESOURCE_NOT_FOUND: i64 = -32002;
     let ide_jsonrpc::RpcError::Server { code, message, data } = error else {
         return false;
     };
     if *code == RESOURCE_NOT_FOUND {
-        return message.trim().eq_ignore_ascii_case("Resource not found");
+        return message.trim().to_ascii_lowercase().starts_with("resource not found");
     }
     if !matches!(*code, ide_jsonrpc::codes::INVALID_PARAMS | ide_jsonrpc::codes::INTERNAL_ERROR) {
         return false;
