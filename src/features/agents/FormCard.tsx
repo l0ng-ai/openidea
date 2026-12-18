@@ -113,6 +113,7 @@ export function UrlElicitationCard({
   const openable = isOpenable(elicitation.url);
   const host = urlHost(elicitation.url);
   const send = (reply: string | null) => {
+    if (busy) return;
     setBusy(true);
     void respond(task.id, entry.id, reply).finally(() => setBusy(false));
   };
@@ -121,6 +122,7 @@ export function UrlElicitationCard({
     setBusy(true);
     void openExternalUrl(elicitation.url)
       .then(() => respond(task.id, entry.id, "accept"))
+      .catch(() => {})
       .finally(() => setBusy(false));
   };
   return (

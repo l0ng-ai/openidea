@@ -10244,6 +10244,8 @@ impl Task {
     async fn wait_replay_complete(&self) {
         loop {
             let notified = self.replay_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.replay_complete.load(Ordering::Acquire) {
                 return;
             }
