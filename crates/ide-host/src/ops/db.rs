@@ -748,7 +748,7 @@ async fn execute_statements_with_cancel(
     mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let result = async {
-        db.validate_console_script(id, &statements, console).await?;
+        db.validate_console_script(id, &statements, console, cancel).await?;
         for (index, statement) in statements.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
