@@ -290,6 +290,12 @@ impl Handler for FromDesktop {
                     let _ = channel.send(ChannelFrame { id, data: m.data.to_string() });
                 }
             }
+            // The desktop no longer sends on it: drop this phone's receiver.
+            "channelEnd" => {
+                if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                    self.channels.lock().remove(&id);
+                }
+            }
             _ => {}
         }
     }

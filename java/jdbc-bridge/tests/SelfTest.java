@@ -62,7 +62,10 @@ public class SelfTest {
                         Map.of("TABLE_CAT", "archive.db:1", "TABLE_SCHEM", "qaABC", "TABLE_NAME", "outside_schema",
                             "TABLE_TYPE", "BASE TABLE", "REMARKS", "Wrong schema comment")))
                     : Arrays.equals(a, new Object[]{"root", "app", "%", null})
-                        ? rows(List.of(Map.of("TABLE_NAME", "orders", "TABLE_TYPE", "TABLE", "REMARKS", "Orders table")))
+                        ? rows(List.of(
+                            Map.of("TABLE_NAME", "orders", "TABLE_TYPE", "TABLE", "REMARKS", "Orders table"),
+                            Map.of("TABLE_CAT", "root", "TABLE_SCHEM", "app", "TABLE_NAME", "typeless",
+                                "REMARKS", "Row without a TABLE_TYPE column")))
                         : "app".equals(a[1]) && Set.of("ddl", "denied", "failed", "unsupported").contains(a[2])
                             ? rows(List.of(Map.of("TABLE_CAT", "root", "TABLE_SCHEM", "app", "TABLE_NAME", a[2],
                                 "TABLE_TYPE", "TABLE"))) : rows(List.of());
@@ -563,6 +566,9 @@ public class SelfTest {
             var genericTables = new String(reply(in), StandardCharsets.UTF_8);
             assert genericTables.contains("orders") && genericTables.contains("Orders table")
                 && !genericTables.contains("items") : genericTables;
+            // A driver answering a row's TABLE_TYPE with null (Dameng) must not crash the listing.
+            assert genericTables.contains("orders") && !genericTables.contains("typeless")
+                && !genericTables.contains("Row without a TABLE_TYPE column") : genericTables;
             send(out, 15, "schemaColumns", "qa_%", "archive.db:1");
             var scopedComments = new String(reply(in), StandardCharsets.UTF_8);
             assert scopedComments.contains("comment") && scopedComments.contains("archive label")
