@@ -3,10 +3,17 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
-import { executeAction, registerAction } from "@/platform/actions";
+import { getContext, setContext } from "@/platform/context";
+import { usePlugins } from "../store";
+import { executeAction, executeActionFrom, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
-import { menuGroupItems, registerFileEditorProvider, useMenuSlotItems } from "@/workbench/contributions";
+import {
+  provideProjectViewSelection,
+  menuGroupItems,
+  registerFileEditorProvider,
+  useMenuSlotItems,
+} from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
@@ -188,6 +195,49 @@ describe("plugin keymaps", () => {
 });
 
 describe("plugin menus", () => {
+  it("passes focused Project paths to resource shortcuts without overriding explicit arguments", async () => {
+    const runCommand = vi.fn().mockResolvedValue(null);
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), runCommand });
+    const plugin = { id: "p", name: "P", enabled: true, status: "active" } as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    const ui = [
+      { pluginId: "p", point: "commands", key: "protect", decl: { id: "protect", title: "Protect" } },
+      { pluginId: "p", point: "commands", key: "other", decl: { id: "other", title: "Other" } },
+      {
+        pluginId: "p",
+        point: "menus",
+        key: "projectView.context/protect",
+        decl: { menu: "projectView.context", command: "protect" },
+      },
+    ];
+    const previous = usePlugins.getState().ui;
+    const focus = getContext().projectViewFocus;
+    let paths = ["/work/docs"];
+    const off = provideProjectViewSelection(() => paths);
+    try {
+      usePlugins.setState({ ui });
+      syncUiContributions(ui, [plugin]);
+      setContext("projectViewFocus", true);
+      await executeActionFrom("keyboard", "plugin.p.protect");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", "/work/docs", null, paths);
+      paths = ["/work/docs", "/work/notes"];
+      await executeActionFrom("keyboard", "plugin.p.protect");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", "/work/docs", null, paths);
+      await executeAction("plugin.p.protect", "explicit");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", "explicit", null, []);
+      await executeActionFrom("keyboard", "plugin.p.other");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "other", null, null, []);
+      setContext("projectViewFocus", false);
+      await executeActionFrom("keyboard", "plugin.p.protect");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", null, null, []);
+    } finally {
+      off();
+      setContext("projectViewFocus", focus);
+      usePlugins.setState({ ui: previous });
+    }
+  });
+
   it("projects Git menu declarations and dispatches the captured branch to the plugin command", async () => {
     const runGitCommand = vi.fn().mockResolvedValue(null);
     const runCommand = vi.fn().mockResolvedValue(null);
