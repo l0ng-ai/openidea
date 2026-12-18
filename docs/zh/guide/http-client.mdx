@@ -69,12 +69,13 @@ Content-Type: application/json
 
 动态变量：
 
-| 变量                                    | 值                                         |
-| --------------------------------------- | ------------------------------------------ |
-| `{{$uuid}}`、`{{$random.uuid}}`         | 随机 UUID                                  |
-| `{{$timestamp}}`                        | 当前 Unix 时间（秒）                       |
-| `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ` |
-| `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                        |
+| 变量                                    | 值                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------- |
+| `{{$uuid}}`、`{{$random.uuid}}`         | 随机 UUID                                                                 |
+| `{{$timestamp}}`                        | 当前 Unix 时间（秒）                                                      |
+| `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ`                                |
+| `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                                                       |
+| `{{$random.integer(from, to)}}`         | 不小于 `from`、小于 `to` 的随机整数，例如 `{{$random.integer(100, 500)}}` |
 
 ### 环境
 
