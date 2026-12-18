@@ -3433,18 +3433,26 @@
     gap: 0;
   }
   .messageActions {
-    --size-icon-button-small: var(--phone-hit, 44px);
+    --size-icon-button-small: 28px;
     align-items: center;
-    gap: 0;
+    gap: var(--space-1);
     opacity: 1;
     pointer-events: auto;
+  }
+  .messageActions button {
+    position: relative;
+  }
+  .messageActions button::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
   }
   .activityBar button,
   .question .questionOption,
   .questionCard button,
   .permissionAnswers button {
-    min-height: var(--phone-hit, 44px);
-    min-width: var(--phone-hit, 44px);
+    min-height: 36px;
+    min-width: 36px;
   }
   .question .questionOption {
     align-items: center;

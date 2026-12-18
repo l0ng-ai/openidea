@@ -9,7 +9,6 @@
 
 .paired {
   background: transparent;
-  --h-button: var(--phone-hit);
   --h-tab: var(--phone-hit);
 }
 .paired .appBar {

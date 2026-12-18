@@ -1733,14 +1733,14 @@ html[data-os="windows"] {
   --h-row: 36px;
   --h-list-row: 36px;
   --h-statusbar: 36px;
-  --h-field: 40px;
-  --h-button: 40px;
+  --h-field: 34px;
+  --h-button: 34px;
   --h-floating-toolbar-button: 36px;
   --fs-chrome: var(--fs-ui);
   --island-gap: 6px;
   --island-radius: 10px;
   --tree-inset: 6px;
-  --radius-control: 4px;
+  --radius-control: 6px;
   --radius-toolbar-button: 6px;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;

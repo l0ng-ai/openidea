@@ -303,7 +303,7 @@
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-.actions button {
+.form .actions button {
   flex: 1;
   padding-inline: var(--space-3);
   font-size: 15px;

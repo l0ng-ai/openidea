@@ -842,12 +842,22 @@
   .image .removeImage,
   .previewImage,
   .expandButton {
-    min-width: var(--phone-hit, 44px);
-    min-height: var(--phone-hit, 44px);
+    position: relative;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .composerButton::after,
+  .actions > button::after,
+  .attachment .removeChip::after,
+  .image .removeImage::after,
+  .expandButton::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
   .attachment,
   .image {
-    height: var(--phone-hit, 44px);
+    height: 36px;
   }
   .image {
     display: flex;
