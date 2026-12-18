@@ -25,9 +25,7 @@ pub(crate) fn server_jdk_incomplete_message(jdk: &Jdk, min_java: u32) -> String 
 
 /// `JAVA_VERSION="21.0.3"` (or `"1.8.0_372"`) from a JDK's `release` file.
 pub fn parse_release(release: &str) -> Option<u32> {
-    let line = release
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("JAVA_VERSION="))?;
+    let line = release.lines().find_map(|l| l.trim().strip_prefix("JAVA_VERSION="))?;
     parse_version(line)
 }
 
@@ -36,22 +34,14 @@ fn parse_version(version: &str) -> Option<u32> {
     let v = version.trim().trim_matches('"');
     let mut parts = v.split(['.', '_', '-', '+']);
     let first: u32 = parts.next()?.parse().ok()?;
-    if first == 1 {
-        parts.next()?.parse().ok()
-    } else {
-        Some(first)
-    }
+    if first == 1 { parts.next()?.parse().ok() } else { Some(first) }
 }
 
 /// The JDK at `home` (or a macOS bundle), if it has a `release` file (JDK 7+) or a
 /// version in `rt.jar`'s manifest (JDK 6) and `bin/java`.
 pub fn jdk_at(home: &Path) -> Option<Jdk> {
     let bundle_home = home.join("Contents/Home");
-    let home = if bundle_home.is_dir() {
-        bundle_home.as_path()
-    } else {
-        home
-    };
+    let home = if bundle_home.is_dir() { bundle_home.as_path() } else { home };
     if !home.join("bin").join(crate::exe("java")).is_file() {
         return None;
     }
@@ -59,20 +49,14 @@ pub fn jdk_at(home: &Path) -> Option<Jdk> {
         .ok()
         .and_then(|release| parse_release(&release))
         .or_else(|| rt_jar_version(home))?;
-    Some(Jdk {
-        major,
-        home: crate::launch_path(home).unwrap_or_else(|_| home.to_path_buf()),
-    })
+    Some(Jdk { major, home: crate::launch_path(home).unwrap_or_else(|_| home.to_path_buf()) })
 }
 
 /// The JDK at `path`, or in its only subfolder: a folder chosen one level above the JDK home
 /// (vfox's `v-21.0.2/` holding `java-21.0.2/`, an archive unpacked into a folder of its own).
 pub fn jdk_at_or_inside(path: &Path) -> Option<Jdk> {
     jdk_at(path).or_else(|| {
-        let mut dirs = std::fs::read_dir(path)
-            .ok()?
-            .flatten()
-            .filter(|e| e.path().is_dir());
+        let mut dirs = std::fs::read_dir(path).ok()?.flatten().filter(|e| e.path().is_dir());
         let only = dirs.next()?;
         if dirs.next().is_some() {
             return None;
@@ -83,26 +67,18 @@ pub fn jdk_at_or_inside(path: &Path) -> Option<Jdk> {
 
 /// vfox's Java installs: `<home>/cache/java/v-<version>/<name>-<version>`, with `<home>` from
 /// `VFOX_HOME`, else `~/.vfox` (`~/.version-fox` in older releases).
-fn vfox_jdk_homes(
-    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-    home: Option<&Path>,
-) -> Vec<PathBuf> {
+fn vfox_jdk_homes(env: &dyn Fn(&str) -> Option<std::ffi::OsString>, home: Option<&Path>) -> Vec<PathBuf> {
     let vfox_homes: Vec<PathBuf> = match env("VFOX_HOME") {
         Some(dir) => vec![PathBuf::from(dir)],
-        None => home
-            .map(|h| vec![h.join(".vfox"), h.join(".version-fox")])
-            .unwrap_or_default(),
+        None => home.map(|h| vec![h.join(".vfox"), h.join(".version-fox")]).unwrap_or_default(),
     };
     let mut out = Vec::new();
     for versions in vfox_homes.iter().map(|h| h.join("cache/java")) {
         let Ok(entries) = std::fs::read_dir(&versions) else {
             continue;
         };
-        let mut versions: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("v-"))
-            .map(|e| e.path())
-            .collect();
+        let mut versions: Vec<PathBuf> =
+            entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("v-")).map(|e| e.path()).collect();
         versions.sort();
         for version in versions {
             let Ok(inner) = std::fs::read_dir(&version) else {
@@ -118,18 +94,12 @@ fn vfox_jdk_homes(
 
 /// JDK 6 predates the `release` file; `rt.jar`'s manifest has `Specification-Version: 1.6`.
 fn rt_jar_version(home: &Path) -> Option<u32> {
-    let rt = [home.join("jre/lib/rt.jar"), home.join("lib/rt.jar")]
-        .into_iter()
-        .find(|p| p.is_file())?;
+    let rt = [home.join("jre/lib/rt.jar"), home.join("lib/rt.jar")].into_iter().find(|p| p.is_file())?;
     let mut zip = zip::ZipArchive::new(std::fs::File::open(rt).ok()?).ok()?;
     let mut manifest = zip.by_name("META-INF/MANIFEST.MF").ok()?;
     let mut text = String::new();
     std::io::Read::read_to_string(&mut manifest, &mut text).ok()?;
-    text.lines().find_map(|line| {
-        line.trim()
-            .strip_prefix("Specification-Version:")
-            .and_then(parse_version)
-    })
+    text.lines().find_map(|line| line.trim().strip_prefix("Specification-Version:").and_then(parse_version))
 }
 
 struct JavaProbe {
@@ -146,11 +116,7 @@ static JAVA_PROBES: Mutex<BTreeMap<PathBuf, JavaProbe>> = Mutex::new(BTreeMap::n
 /// run of a JDK can be slow: Rosetta translates an x86_64 JDK on Apple silicon, and
 /// malware scans check a freshly downloaded one. Excluded, a project's JDK 8 leaves its
 /// `JavaSE-1.8` to a newer JDK, and APIs JDK 8 has (`jdk.nashorn`) stop resolving.
-const JAVA_PROBE_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_secs(8)
-} else {
-    Duration::from_secs(30)
-};
+const JAVA_PROBE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(8) } else { Duration::from_secs(30) };
 
 /// Metadata can describe a JDK built for another architecture. Probe the executable
 /// before giving it to JDT, with a short cache shared by server and project selection.
@@ -176,26 +142,16 @@ pub(crate) fn java_runs(java: &Path) -> bool {
         }
     }
     let runnable = crate::exec::query(java, &["-version"], JAVA_PROBE_TIMEOUT).is_some();
-    JAVA_PROBES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            java.to_path_buf(),
-            JavaProbe {
-                modified,
-                len: metadata.len(),
-                permissions: metadata.permissions(),
-                at: Instant::now(),
-                runnable,
-            },
-        );
+    JAVA_PROBES.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        java.to_path_buf(),
+        JavaProbe { modified, len: metadata.len(), permissions: metadata.permissions(), at: Instant::now(), runnable },
+    );
     runnable
 }
 
 /// First runnable Java installation in discovery order, including standalone JREs.
 pub fn java_runtime(jdks: &[Jdk], min_java: u32) -> Option<&Jdk> {
-    jdks.iter()
-        .find(|j| j.major >= min_java && java_runs(&java_executable(&j.home)))
+    jdks.iter().find(|j| j.major >= min_java && java_runs(&java_executable(&j.home)))
 }
 
 fn project_jdk_is_usable(jdk: &Jdk) -> bool {
@@ -205,8 +161,7 @@ fn project_jdk_is_usable(jdk: &Jdk) -> bool {
 }
 
 pub(crate) fn server_jdk_error(jdk: &Jdk, min_java: u32) -> Option<String> {
-    server_jdk_metadata_error(jdk, min_java)
-        .or_else(|| java_execution_error(&java_executable(&jdk.home)))
+    server_jdk_metadata_error(jdk, min_java).or_else(|| java_execution_error(&java_executable(&jdk.home)))
 }
 
 pub(crate) fn server_jdk_metadata_error(jdk: &Jdk, min_java: u32) -> Option<String> {
@@ -229,35 +184,22 @@ pub(crate) fn java_execution_error(java: &Path) -> Option<String> {
 }
 
 fn children(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
+    let mut out: Vec<PathBuf> =
+        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     out.sort();
     out
 }
 
 fn jdk_homes(root: &Path) -> impl Iterator<Item = PathBuf> {
-    children(root).into_iter().flat_map(|dir| {
-        [
-            dir.join("Contents/Home"),
-            dir.join("libexec/openjdk.jdk/Contents/Home"),
-            dir,
-        ]
-    })
+    children(root)
+        .into_iter()
+        .flat_map(|dir| [dir.join("Contents/Home"), dir.join("libexec/openjdk.jdk/Contents/Home"), dir])
 }
 
 /// Vendor directories JDK installers use on Windows, under `Program Files`
 /// and (per-user installs) `%LOCALAPPDATA%\Programs`.
-const WINDOWS_VENDORS: &[&str] = &[
-    "Java",
-    "Eclipse Adoptium",
-    "Microsoft",
-    "Zulu",
-    "Amazon Corretto",
-    "BellSoft",
-    "Semeru",
-    "OpenJDK",
-];
+const WINDOWS_VENDORS: &[&str] =
+    &["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "Amazon Corretto", "BellSoft", "Semeru", "OpenJDK"];
 
 /// Folders the IDE downloads JDKs into ([`add_jdk_root`]).
 static EXTRA_ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -275,10 +217,7 @@ static ADDED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Sets the JDK homes added by hand; the next scan lists them (a change drops the cached scan).
 pub fn set_added_jdks(homes: impl IntoIterator<Item = PathBuf>) {
-    let homes: Vec<PathBuf> = homes
-        .into_iter()
-        .filter(|h| !h.as_os_str().is_empty())
-        .collect();
+    let homes: Vec<PathBuf> = homes.into_iter().filter(|h| !h.as_os_str().is_empty()).collect();
     let mut added = ADDED.lock().unwrap_or_else(|e| e.into_inner());
     if *added != homes {
         *added = homes;
@@ -290,17 +229,13 @@ pub fn set_added_jdks(homes: impl IntoIterator<Item = PathBuf>) {
 /// Whether `home` is a JDK added by hand.
 pub fn is_added(home: &Path) -> bool {
     let added = ADDED.lock().unwrap_or_else(|e| e.into_inner());
-    added
-        .iter()
-        .any(|h| jdk_at(h).is_some_and(|j| j.home == home))
+    added.iter().any(|h| jdk_at(h).is_some_and(|j| j.home == home))
 }
 
 /// Whether `home` lies in a folder registered with [`add_jdk_root`].
 pub fn is_downloaded(home: &Path) -> bool {
     let roots = EXTRA_ROOTS.lock().unwrap_or_else(|e| e.into_inner());
-    roots
-        .iter()
-        .any(|r| home.starts_with(r) || dunce::canonicalize(r).is_ok_and(|r| home.starts_with(r)))
+    roots.iter().any(|r| home.starts_with(r) || dunce::canonicalize(r).is_ok_and(|r| home.starts_with(r)))
 }
 
 /// JDK homes in the usual install locations (macOS `JavaVirtualMachines`,
@@ -312,15 +247,9 @@ fn scan() -> Vec<Jdk> {
         homes.push(PathBuf::from(h));
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    if let Some(java) = std::env::split_paths(&path)
-        .map(|d| d.join(crate::exe("java")))
-        .find(|j| j.is_file())
-    {
+    if let Some(java) = std::env::split_paths(&path).map(|d| d.join(crate::exe("java"))).find(|j| j.is_file()) {
         // Through symlinks (`/usr/bin/java`, Homebrew, SDKMAN `current`) to `<home>/bin/java`.
-        if let Some(home) = crate::launch_path(&java)
-            .ok()
-            .and_then(|j| j.parent()?.parent().map(Path::to_path_buf))
-        {
+        if let Some(home) = crate::launch_path(&java).ok().and_then(|j| j.parent()?.parent().map(Path::to_path_buf)) {
             homes.push(home);
         }
     }
@@ -332,30 +261,14 @@ fn scan() -> Vec<Jdk> {
         PathBuf::from("/usr/local/opt"),
     ];
     if let Some(h) = &home {
-        roots.extend([
-            h.join("Library/Java/JavaVirtualMachines"),
-            h.join(".jdks"),
-            h.join(".sdkman/candidates/java"),
-        ]);
+        roots.extend([h.join("Library/Java/JavaVirtualMachines"), h.join(".jdks"), h.join(".sdkman/candidates/java")]);
     }
-    roots.extend(
-        EXTRA_ROOTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned(),
-    );
+    roots.extend(EXTRA_ROOTS.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     if cfg!(windows) {
-        let bases = ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"]
-            .into_iter()
-            .filter_map(|v| {
-                let dir = PathBuf::from(std::env::var_os(v)?);
-                Some(if v == "LOCALAPPDATA" {
-                    dir.join("Programs")
-                } else {
-                    dir
-                })
-            });
+        let bases = ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"].into_iter().filter_map(|v| {
+            let dir = PathBuf::from(std::env::var_os(v)?);
+            Some(if v == "LOCALAPPDATA" { dir.join("Programs") } else { dir })
+        });
         for base in bases {
             roots.extend(WINDOWS_VENDORS.iter().map(|v| base.join(v)));
         }
@@ -371,17 +284,8 @@ fn scan() -> Vec<Jdk> {
     for (dir, _) in ide_core::version_managers::installs(ide_core::version_managers::Tool::Java) {
         homes.extend([dir.join("Contents/Home"), dir]);
     }
-    homes.extend(vfox_jdk_homes(
-        &|name| std::env::var_os(name),
-        home.as_deref(),
-    ));
-    homes.extend(
-        ADDED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned(),
-    );
+    homes.extend(vfox_jdk_homes(&|name| std::env::var_os(name), home.as_deref()));
+    homes.extend(ADDED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     let mut out: Vec<Jdk> = Vec::new();
     for h in homes {
         if let Some(jdk) = jdk_at(&h)
@@ -405,12 +309,7 @@ struct Scan {
 static JDKS: Mutex<Option<Scan>> = Mutex::new(None);
 
 fn rescan(slot: &mut Option<Scan>) -> Arc<[Jdk]> {
-    slot.insert(Scan {
-        at: Instant::now(),
-        jdks: scan().into(),
-    })
-    .jdks
-    .clone()
+    slot.insert(Scan { at: Instant::now(), jdks: scan().into() }).jdks.clone()
 }
 
 /// Scans for installed JDKs again (Settings › Detect again).
@@ -438,11 +337,7 @@ pub fn jdtls_jdks(min_java: u32, data_dir: &Path) -> Arc<[Jdk]> {
             None => (rescan(&mut slot), false),
         }
     };
-    let installed = if expired && jdtls_runtime(&installed, min_java).is_none() {
-        rescan_jdks()
-    } else {
-        installed
-    };
+    let installed = if expired && jdtls_runtime(&installed, min_java).is_none() { rescan_jdks() } else { installed };
     runtime_candidates(&installed, data_dir).into()
 }
 
@@ -453,9 +348,7 @@ pub fn language_server_runtimes_dir(data_dir: &Path) -> PathBuf {
 
 fn runtime_candidates(installed: &[Jdk], data_dir: &Path) -> Vec<Jdk> {
     let mut jdks = installed.to_vec();
-    jdks.extend(
-        jdk_homes(&language_server_runtimes_dir(data_dir)).filter_map(|home| jdk_at(&home)),
-    );
+    jdks.extend(jdk_homes(&language_server_runtimes_dir(data_dir)).filter_map(|home| jdk_at(&home)));
     jdks
 }
 
@@ -463,25 +356,12 @@ fn runtime_candidates(installed: &[Jdk], data_dir: &Path) -> Vec<Jdk> {
 /// else the IDE's) is a newer JDK, points it at the newest of `jdks` that fits.
 pub fn cap_java_home(cfg: &mut LanguageServerConfig, jdks: &[Jdk]) {
     let Some(max) = cfg.max_java else { return };
-    let current = cfg
-        .env
-        .get("JAVA_HOME")
-        .cloned()
-        .or_else(|| std::env::var("JAVA_HOME").ok());
-    if current
-        .as_deref()
-        .and_then(|h| jdk_at(Path::new(h)))
-        .is_some_and(|j| j.major <= max)
-    {
+    let current = cfg.env.get("JAVA_HOME").cloned().or_else(|| std::env::var("JAVA_HOME").ok());
+    if current.as_deref().and_then(|h| jdk_at(Path::new(h))).is_some_and(|j| j.major <= max) {
         return;
     }
-    if let Some(jdk) = jdks
-        .iter()
-        .filter(|j| j.major <= max)
-        .max_by_key(|j| j.major)
-    {
-        cfg.env
-            .insert("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned());
+    if let Some(jdk) = jdks.iter().filter(|j| j.major <= max).max_by_key(|j| j.major) {
+        cfg.env.insert("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned());
     }
 }
 
@@ -490,8 +370,7 @@ pub const JDTLS_MIN_JAVA: u32 = 21;
 
 /// The JDK to run jdtls with: the first found that is new enough (`JAVA_HOME` wins).
 pub fn jdtls_runtime(jdks: &[Jdk], min_java: u32) -> Option<&Jdk> {
-    jdks.iter()
-        .find(|j| server_jdk_error(j, min_java).is_none())
+    jdks.iter().find(|j| server_jdk_error(j, min_java).is_none())
 }
 
 /// The Java version the jdtls that `cfg` launches needs: the highest any of its
@@ -512,18 +391,13 @@ pub fn jdtls_required_java(cfg: &LanguageServerConfig) -> Option<u32> {
 }
 
 /// Per install: (plugins directory mtime, its requirement).
-static BUNDLE_JAVA: Mutex<BTreeMap<PathBuf, (std::time::SystemTime, Option<u32>)>> =
-    Mutex::new(BTreeMap::new());
+static BUNDLE_JAVA: Mutex<BTreeMap<PathBuf, (std::time::SystemTime, Option<u32>)>> = Mutex::new(BTreeMap::new());
 
 /// Highest Java version required by the bundles in `home`'s `plugins` (or Homebrew's
 /// `libexec/plugins`); `None` when there are none to read.
 fn bundles_min_java(home: &Path) -> Option<u32> {
-    let plugins = [home.join("plugins"), home.join("libexec").join("plugins")]
-        .into_iter()
-        .find(|p| p.is_dir())?;
-    let modified = std::fs::metadata(&plugins)
-        .and_then(|m| m.modified())
-        .ok()?;
+    let plugins = [home.join("plugins"), home.join("libexec").join("plugins")].into_iter().find(|p| p.is_dir())?;
+    let modified = std::fs::metadata(&plugins).and_then(|m| m.modified()).ok()?;
     let mut cache = BUNDLE_JAVA.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = cache.get(&plugins)
         && *at == modified
@@ -562,21 +436,13 @@ fn manifest_min_java(manifest: &str) -> Option<u32> {
             _ => headers.push(line.to_owned()),
         }
     }
-    let header = |name: &str| {
-        headers
-            .iter()
-            .find_map(|h| h.strip_prefix(name)?.strip_prefix(':'))
-            .map(str::trim)
-    };
+    let header = |name: &str| headers.iter().find_map(|h| h.strip_prefix(name)?.strip_prefix(':')).map(str::trim);
     if let Some(caps) = header("Require-Capability") {
-        let ee = caps
-            .split(',')
-            .filter(|c| c.trim_start().starts_with("osgi.ee"))
-            .find_map(|c| {
-                let v = c.split("version=").nth(1)?;
-                let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
-                digits.parse::<u32>().ok()
-            });
+        let ee = caps.split(',').filter(|c| c.trim_start().starts_with("osgi.ee")).find_map(|c| {
+            let v = c.split("version=").nth(1)?;
+            let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<u32>().ok()
+        });
         if ee.is_some() {
             return ee;
         }
@@ -602,19 +468,13 @@ pub fn runtimes(jdks: &[Jdk]) -> Vec<serde_json::Value> {
         .into_iter()
         .filter(|(major, _)| *major >= 8)
         .flat_map(|(major, j)| {
-            let name = if major == 8 {
-                "JavaSE-1.8".to_owned()
-            } else {
-                format!("JavaSE-{major}")
-            };
+            let name = if major == 8 { "JavaSE-1.8".to_owned() } else { format!("JavaSE-{major}") };
             let mut entries = vec![json!({ "name": name, "path": j.home.to_string_lossy() })];
             // Only the compact-profile containers m2e picks (#10686) get the full JDK 8;
             // modules with a regular `JavaSE-N` container keep their own runtime.
             if major == 8 {
                 entries.extend(
-                    COMPACT_PROFILES.map(
-                        |profile| json!({ "name": profile, "path": j.home.to_string_lossy() }),
-                    ),
+                    COMPACT_PROFILES.map(|profile| json!({ "name": profile, "path": j.home.to_string_lossy() })),
                 );
             }
             entries
@@ -641,9 +501,8 @@ fn text_key(text: &str) -> String {
 fn set_jvm_property(args: &mut Vec<String>, arg: &str) {
     let key = arg.split('=').next().unwrap_or(arg);
     let taken = args.iter().enumerate().any(|(i, a)| {
-        let value = a
-            .strip_prefix("--jvm-arg=")
-            .or_else(|| (i > 0 && args[i - 1] == "--jvm-arg").then_some(a.as_str()));
+        let value =
+            a.strip_prefix("--jvm-arg=").or_else(|| (i > 0 && args[i - 1] == "--jvm-arg").then_some(a.as_str()));
         value.is_some_and(|a| a.split('=').next() == Some(key))
     });
     if !taken {
@@ -670,11 +529,7 @@ const METADATA_PROPERTY: &str = "java.import.generatesMetadataFilesAtProjectRoot
 /// environments, so only modules whose build path really carries a `JavaSE/compact*`
 /// container compile against the full JDK 8; every other module keeps its own
 /// execution-environment runtime.
-const COMPACT_PROFILES: [&str; 3] = [
-    "JavaSE/compact1-1.8",
-    "JavaSE/compact2-1.8",
-    "JavaSE/compact3-1.8",
-];
+const COMPACT_PROFILES: [&str; 3] = ["JavaSE/compact1-1.8", "JavaSE/compact2-1.8", "JavaSE/compact3-1.8"];
 
 /// JDK 25's `ZipFile` validates the ZIP64 extra field, and jars written by older tools
 /// carry a size that check rejects: ECJ reports the dependency as "cannot be read or is
@@ -717,27 +572,15 @@ pub fn configure_jdtls(
             Some(jar) => format!("{}-{}", path_key(server_root), path_key(jar)),
             None => path_key(server_root),
         };
-        if let Some(paths) = cfg
-            .settings
-            .as_ref()
-            .and_then(|s| s.pointer("/java/project/sourcePaths"))
-        {
+        if let Some(paths) = cfg.settings.as_ref().and_then(|s| s.pointer("/java/project/sourcePaths")) {
             // Invisible projects retain a cached resource tree across restarts.
             // A different source model needs a clean import, including new folders.
             key.push_str(&format!("-sources-{}", text_key(&paths.to_string())));
         }
-        if let Some(output) = cfg
-            .settings
-            .as_ref()
-            .and_then(|s| s.pointer("/java/project/outputPath"))
-        {
+        if let Some(output) = cfg.settings.as_ref().and_then(|s| s.pointer("/java/project/outputPath")) {
             key.push_str(&format!("-out-{}", text_key(&output.to_string())));
         }
-        if let Some(libs) = cfg
-            .settings
-            .as_ref()
-            .and_then(|s| s.pointer("/java/project/referencedLibraries"))
-        {
+        if let Some(libs) = cfg.settings.as_ref().and_then(|s| s.pointer("/java/project/referencedLibraries")) {
             key.push_str(&format!("-libs-{}", text_key(&libs.to_string())));
         }
         // Buildship can read the persisted Java home before applying new Gradle preferences.
@@ -751,20 +594,17 @@ pub fn configure_jdtls(
             key.push_str(&format!("-gradle-jvm-{}", text_key(home)));
         }
         let dir = data_dir.join("lsp").join("jdtls").join(key);
-        cfg.args
-            .extend(["-data".to_owned(), dir.to_string_lossy().into_owned()]);
+        cfg.args.extend(["-data".to_owned(), dir.to_string_lossy().into_owned()]);
     }
     // jdtls reads this one as a system property (its file-system bundle
     // relocates .project / .classpath / .settings into the workspace).
     if !cfg.args.iter().any(|a| a.contains(METADATA_PROPERTY)) {
-        cfg.args
-            .push(format!("--jvm-arg=-D{METADATA_PROPERTY}=false"));
+        cfg.args.push(format!("--jvm-arg=-D{METADATA_PROPERTY}=false"));
     }
     if own_agent.is_none()
         && let Some(jar) = lombok
     {
-        cfg.args
-            .push(format!("--jvm-arg=-javaagent:{}", jar.to_string_lossy()));
+        cfg.args.push(format!("--jvm-arg=-javaagent:{}", jar.to_string_lossy()));
     }
     crate::jdtls::add_default_vm_args(&mut cfg.args);
     // jdtls resolves Maven dependencies through its own HTTP client, and a JVM reads none
@@ -806,10 +646,7 @@ pub fn configure_jdtls(
         // usable JDK, replaces it when it probes as too old or incomplete for
         // the server (issue #2227). A `JAVA_HOME` that cannot be probed is the
         // user's call and is left untouched.
-        let env_jdk = cfg
-            .env
-            .get("JAVA_HOME")
-            .and_then(|home| jdk_at(Path::new(home)));
+        let env_jdk = cfg.env.get("JAVA_HOME").and_then(|home| jdk_at(Path::new(home)));
         if cfg.env.contains_key("JAVA_HOME") && env_jdk.is_none() {
             // Unresolvable explicit value: keep it, jdtls reports what it finds.
         } else {
@@ -823,24 +660,15 @@ pub fn configure_jdtls(
             };
             match runtime {
                 Ok(jdk) => {
-                    cfg.env.insert(
-                        "JAVA_HOME".to_owned(),
-                        jdk.home.to_string_lossy().into_owned(),
-                    );
+                    cfg.env.insert("JAVA_HOME".to_owned(), jdk.home.to_string_lossy().into_owned());
                 }
                 Err(e) => cfg.launch_error = Some(e),
             }
         }
     }
     let mut runtimes = runtimes(&project_jdks);
-    if let Some(project) =
-        project_jdk.or_else(|| pick_jdk(&project_jdks, project_java_version(server_root)))
-    {
-        let name = if project.major == 8 {
-            "JavaSE-1.8".to_owned()
-        } else {
-            format!("JavaSE-{}", project.major)
-        };
+    if let Some(project) = project_jdk.or_else(|| pick_jdk(&project_jdks, project_java_version(server_root))) {
+        let name = if project.major == 8 { "JavaSE-1.8".to_owned() } else { format!("JavaSE-{}", project.major) };
         for r in &mut runtimes {
             if r["name"] == name {
                 r["path"] = json!(project.home.to_string_lossy());
@@ -857,16 +685,10 @@ pub fn configure_jdtls(
         cfg.args[data].push_str(&format!("-runtimes-{key}"));
     }
     if !runtimes.is_empty() {
-        merge_init_options(
-            cfg,
-            json!({ "settings": { "java": { "configuration": { "runtimes": runtimes } } } }),
-        );
+        merge_init_options(cfg, json!({ "settings": { "java": { "configuration": { "runtimes": runtimes } } } }));
     }
     if !bundles.is_empty() {
-        let bundles: Vec<String> = bundles
-            .iter()
-            .map(|b| b.to_string_lossy().into_owned())
-            .collect();
+        let bundles: Vec<String> = bundles.iter().map(|b| b.to_string_lossy().into_owned()).collect();
         merge_init_options(cfg, json!({ "bundles": bundles }));
     }
 }
@@ -933,11 +755,7 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
     };
     jdks.iter()
         .find(|j| j.major == release)
-        .or_else(|| {
-            jdks.iter()
-                .filter(|j| j.major > release)
-                .min_by_key(|j| j.major)
-        })
+        .or_else(|| jdks.iter().filter(|j| j.major > release).min_by_key(|j| j.major))
         .or(newest)
 }
 
@@ -948,13 +766,9 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
     if let Some(pom) = read("pom.xml") {
-        for tag in [
-            "release",
-            "maven.compiler.release",
-            "maven.compiler.source",
-            "maven.compiler.target",
-            "java.version",
-        ] {
+        for tag in
+            ["release", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target", "java.version"]
+        {
             if let Some(v) = xml_value(&pom, tag).and_then(|v| parse_java_version(&v)) {
                 return Some(v);
             }
@@ -1000,11 +814,7 @@ fn parse_java_version(v: &str) -> Option<u32> {
     let v = v.trim().trim_matches(['"', '\'']);
     let mut parts = v.split('.');
     let first: u32 = parts.next()?.trim().parse().ok()?;
-    if first == 1 {
-        parts.next()?.trim().parse().ok()
-    } else {
-        Some(first)
-    }
+    if first == 1 { parts.next()?.trim().parse().ok() } else { Some(first) }
 }
 
 #[cfg(test)]
@@ -1050,10 +860,7 @@ mod tests {
         let jdk17 = test_jdk(&home, 17, ".version-fox/cache/java/v-17.0.9/java-17.0.9");
         test_jdk(&home, 11, ".vfox/cache/java/current/java-11");
         let found = |env: &dyn Fn(&str) -> Option<std::ffi::OsString>| -> Vec<Jdk> {
-            vfox_jdk_homes(env, Some(&home))
-                .iter()
-                .filter_map(|h| jdk_at(h))
-                .collect()
+            vfox_jdk_homes(env, Some(&home)).iter().filter_map(|h| jdk_at(h)).collect()
         };
         // `~/.vfox` and the older `~/.version-fox`; only the `v-<version>` folders.
         assert_eq!(found(&|_| None), [jdk21.clone(), jdk17]);
@@ -1069,10 +876,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let jdk = test_jdk(tmp.path(), 21, "v-21.0.2/java-21.0.2");
         assert_eq!(jdk_at(&tmp.path().join("v-21.0.2")), None);
-        assert_eq!(
-            jdk_at_or_inside(&tmp.path().join("v-21.0.2")),
-            Some(jdk.clone())
-        );
+        assert_eq!(jdk_at_or_inside(&tmp.path().join("v-21.0.2")), Some(jdk.clone()));
         assert_eq!(jdk_at_or_inside(&jdk.home), Some(jdk));
         // Two folders: which one is meant is unknown.
         test_jdk(tmp.path(), 17, "v-21.0.2/other");
@@ -1097,15 +901,9 @@ mod tests {
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::create_dir_all(home.join("jre/lib")).unwrap();
         std::fs::write(home.join("bin").join(crate::exe("java")), "").unwrap();
-        let mut zip =
-            zip::ZipWriter::new(std::fs::File::create(home.join("jre/lib/rt.jar")).unwrap());
-        zip.start_file(
-            "META-INF/MANIFEST.MF",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
-        zip.write_all(b"Manifest-Version: 1.0\r\nSpecification-Version: 1.6\r\n\r\n")
-            .unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(home.join("jre/lib/rt.jar")).unwrap());
+        zip.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"Manifest-Version: 1.0\r\nSpecification-Version: 1.6\r\n\r\n").unwrap();
         zip.finish().unwrap();
         let jdk = jdk_at(&home).expect("JDK 6 has no release file");
         assert_eq!(jdk.major, 6);
@@ -1152,8 +950,7 @@ mod tests {
             std::os::unix::fs::symlink(home, &link).unwrap();
         };
         let workspace = |jdk: &Jdk, override_jvm: Option<&Jdk>, custom: bool| {
-            let mut cfg: LanguageServerConfig =
-                toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+            let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
             if custom {
                 cfg.args = vec!["-data".into(), "/custom".into()];
             }
@@ -1178,10 +975,7 @@ mod tests {
         let old = workspace(&eight, None, false);
         switch("9.9.4");
         let new = workspace(&latest, None, false);
-        assert_ne!(
-            old, new,
-            "Buildship retains the previous Java home in the workspace"
-        );
+        assert_ne!(old, new, "Buildship retains the previous Java home in the workspace");
         assert_eq!(new, workspace(&latest, None, false));
         assert_eq!(new, workspace(&eight, Some(&latest), false));
         assert_eq!(workspace(&latest, None, true), "/custom");
@@ -1191,22 +985,11 @@ mod tests {
     fn unmanaged_source_models_have_separate_jdtls_workspaces() {
         let data = tempfile::tempdir().unwrap();
         let workspace = |paths: Option<serde_json::Value>| {
-            let mut cfg: LanguageServerConfig =
-                toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+            let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
             if let Some(paths) = paths {
                 cfg.settings = Some(json!({"java": {"project": {"sourcePaths": paths}}}));
             }
-            configure_jdtls(
-                &mut cfg,
-                Path::new("/project"),
-                data.path(),
-                &[],
-                None,
-                None,
-                25,
-                &[],
-                None,
-            );
+            configure_jdtls(&mut cfg, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
             cfg.args.windows(2).find(|a| a[0] == "-data").unwrap()[1].clone()
         };
         let inferred = workspace(None);
@@ -1215,11 +998,7 @@ mod tests {
         assert_ne!(inferred, source);
         assert_ne!(source, tests);
         assert_eq!(source, workspace(Some(json!(["src/main/java"]))));
-        assert_eq!(
-            inferred,
-            workspace(None),
-            "build-tool projects retain their existing cache key"
-        );
+        assert_eq!(inferred, workspace(None), "build-tool projects retain their existing cache key");
     }
 
     #[test]
@@ -1236,11 +1015,7 @@ mod tests {
         write_test_java(&project_home);
         std::fs::write(project_home.join("bin").join(crate::exe("javac")), "").unwrap();
         let project = jdk_at(&project_home).unwrap();
-        let discover = || {
-            jdk_homes(&project_root)
-                .filter_map(|home| jdk_at(&home))
-                .collect::<Vec<_>>()
-        };
+        let discover = || jdk_homes(&project_root).filter_map(|home| jdk_at(&home)).collect::<Vec<_>>();
         let installed = discover();
         assert_eq!(pick_jdk(&installed, None), Some(&project));
         assert!(jdtls_runtime(&runtime_candidates(&installed, data.path()), 25).is_none());
@@ -1258,29 +1033,12 @@ mod tests {
         assert_eq!(jdtls_runtime(&candidates, 21), Some(&project));
         assert_eq!(pick_jdk(&discover(), None), Some(&project));
         let explicit = jdk_at(&home).unwrap();
-        assert_eq!(
-            pick_jdk(std::slice::from_ref(&explicit), None),
-            Some(&explicit)
-        );
-        let mut cfg: LanguageServerConfig =
-            serde_json::from_value(json!({"name":"jdtls", "command":"jdtls"})).unwrap();
-        configure_jdtls(
-            &mut cfg,
-            data.path(),
-            data.path(),
-            &candidates,
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
+        assert_eq!(pick_jdk(std::slice::from_ref(&explicit), None), Some(&explicit));
+        let mut cfg: LanguageServerConfig = serde_json::from_value(json!({"name":"jdtls", "command":"jdtls"})).unwrap();
+        configure_jdtls(&mut cfg, data.path(), data.path(), &candidates, None, None, 25, &[], None);
         assert_eq!(cfg.env["JAVA_HOME"], explicit.home.to_string_lossy());
         let options = serde_json::to_string(&cfg.initialization_options).unwrap();
-        assert!(
-            !options.contains("temurin-25"),
-            "runtime-only JDK must not become a compiler runtime"
-        );
+        assert!(!options.contains("temurin-25"), "runtime-only JDK must not become a compiler runtime");
         assert_eq!(
             cfg.initialization_options.as_ref().unwrap()["settings"]["java"]["configuration"]["runtimes"][0]["default"]
                 .as_bool(),
@@ -1292,11 +1050,7 @@ mod tests {
     fn jdtls_rejects_jre_for_auto_explicit_and_managed_runtimes() {
         let tmp = tempfile::tempdir().unwrap();
         let jre = test_jdk(tmp.path(), 25, "jre");
-        std::fs::write(
-            jre.home.join("release"),
-            "JAVA_VERSION=\"25\"\nMODULES=\"java.base java.compiler\"\n",
-        )
-        .unwrap();
+        std::fs::write(jre.home.join("release"), "JAVA_VERSION=\"25\"\nMODULES=\"java.base java.compiler\"\n").unwrap();
         let jdk = test_jdk(tmp.path(), 25, "jdk");
         let installed = [jre.clone(), jdk.clone()];
         assert_eq!(jdtls_runtime(&installed, 25), Some(&jdk));
@@ -1307,23 +1061,11 @@ mod tests {
         assert!(jdtls_runtime(&runtime_candidates(&[], tmp.path()), 25).is_none());
         let jre = jdk_at(&managed).unwrap();
         for env_override in [false, true] {
-            let mut cfg: LanguageServerConfig =
-                toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+            let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
             if env_override {
-                cfg.env
-                    .insert("JAVA_HOME".into(), jre.home.to_string_lossy().into_owned());
+                cfg.env.insert("JAVA_HOME".into(), jre.home.to_string_lossy().into_owned());
             }
-            configure_jdtls(
-                &mut cfg,
-                tmp.path(),
-                tmp.path(),
-                &installed[1..],
-                None,
-                Some(&jre),
-                25,
-                &[],
-                None,
-            );
+            configure_jdtls(&mut cfg, tmp.path(), tmp.path(), &installed[1..], None, Some(&jre), 25, &[], None);
             let err = cfg.launch_error.unwrap();
             assert!(
                 err.contains("full JDK with jdk.compiler, jdk.jdi and jdk.unsupported")
@@ -1343,24 +1085,10 @@ mod tests {
     #[test]
     fn implicit_compiler_default_matches_project_pick_with_duplicate_versions() {
         let fixtures = tempfile::tempdir().unwrap();
-        let installed = [
-            test_jdk(fixtures.path(), 21, "/jdk21a"),
-            test_jdk(fixtures.path(), 21, "/jdk21b"),
-        ];
+        let installed = [test_jdk(fixtures.path(), 21, "/jdk21a"), test_jdk(fixtures.path(), 21, "/jdk21b")];
         let server = test_jdk(fixtures.path(), 25, "/custom-server-runtime");
-        let mut cfg: LanguageServerConfig =
-            toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &installed,
-            None,
-            Some(&server),
-            25,
-            &[],
-            None,
-        );
+        let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &installed, None, Some(&server), 25, &[], None);
         let opts = serde_json::to_value(cfg.initialization_options.unwrap()).unwrap();
         assert_eq!(
             opts["settings"]["java"]["configuration"]["runtimes"],
@@ -1373,10 +1101,7 @@ mod tests {
 
     #[test]
     fn release_versions() {
-        assert_eq!(
-            parse_release("IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"21.0.3\"\n"),
-            Some(21)
-        );
+        assert_eq!(parse_release("IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"21.0.3\"\n"), Some(21));
         assert_eq!(parse_release("JAVA_VERSION=\"1.8.0_372\""), Some(8));
         assert_eq!(parse_release("JAVA_VERSION=\"25\""), Some(25));
         assert_eq!(parse_release("OTHER=1"), None);
@@ -1390,36 +1115,19 @@ mod tests {
         let broken = test_jdk(tmp.path(), 8, "jdk1.8.0_202.jdk/Contents/Home");
         std::fs::write(broken.home.join("release"), "JAVA_VERSION=\"1.8.0_202\"\n").unwrap();
         std::fs::write(java_executable(&broken.home), "#!/bin/sh\nexit 126\n").unwrap();
-        std::fs::set_permissions(
-            java_executable(&broken.home),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(java_executable(&broken.home), std::fs::Permissions::from_mode(0o755)).unwrap();
         let working = test_jdk(tmp.path(), 8, "working8");
         std::fs::write(working.home.join("release"), "JAVA_VERSION=\"1.8.0_372\"\n").unwrap();
         let server = test_jdk(tmp.path(), 25, "jdk25");
         let installed = [broken.clone(), working.clone(), server.clone()];
         for project in [None, Some(&broken)] {
             for explicit in [None, Some(&server)] {
-                let mut cfg: LanguageServerConfig =
-                    toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
-                configure_jdtls(
-                    &mut cfg,
-                    tmp.path(),
-                    tmp.path(),
-                    &installed,
-                    project,
-                    explicit,
-                    25,
-                    &[],
-                    None,
-                );
+                let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+                configure_jdtls(&mut cfg, tmp.path(), tmp.path(), &installed, project, explicit, 25, &[], None);
                 assert_eq!(cfg.launch_error, None);
                 assert_eq!(cfg.env["JAVA_HOME"], server.home.to_string_lossy());
                 let options = serde_json::to_value(cfg.initialization_options.unwrap()).unwrap();
-                let runtimes = options["settings"]["java"]["configuration"]["runtimes"]
-                    .as_array()
-                    .unwrap();
+                let runtimes = options["settings"]["java"]["configuration"]["runtimes"].as_array().unwrap();
                 assert_eq!(runtimes[0]["path"], json!(working.home));
                 assert!(!runtimes.iter().any(|r| r["path"] == json!(broken.home)));
             }
@@ -1432,90 +1140,39 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let server = test_jdk(tmp.path(), 25, "good25");
-        for failure in [
-            "exit126",
-            "not-executable",
-            "missing-javac",
-            "jre",
-            "timeout",
-        ] {
+        for failure in ["exit126", "not-executable", "missing-javac", "jre", "timeout"] {
             let bad = test_jdk(tmp.path(), 25, failure);
             let java = java_executable(&bad.home);
             match failure {
                 "exit126" => std::fs::write(&java, "#!/bin/sh\nexit 126\n").unwrap(),
-                "not-executable" => {
-                    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap()
-                }
+                "not-executable" => std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap(),
                 "missing-javac" => std::fs::remove_file(bad.home.join("bin/javac")).unwrap(),
-                "jre" => std::fs::write(
-                    bad.home.join("release"),
-                    "JAVA_VERSION=\"25\"\nIMAGE_TYPE=\"JRE\"\n",
-                )
-                .unwrap(),
+                "jre" => std::fs::write(bad.home.join("release"), "JAVA_VERSION=\"25\"\nIMAGE_TYPE=\"JRE\"\n").unwrap(),
                 "timeout" => std::fs::write(&java, "#!/bin/sh\nexec /bin/sleep 10\n").unwrap(),
                 _ => unreachable!(),
             }
             let installed = [bad.clone(), server.clone()];
             assert_eq!(jdtls_runtime(&installed, 25), Some(&server), "{failure}");
-            assert_eq!(
-                runtimes(&installed)[0]["path"],
-                json!(server.home),
-                "{failure}"
-            );
+            assert_eq!(runtimes(&installed)[0]["path"], json!(server.home), "{failure}");
             for env_override in [false, true] {
-                let mut cfg: LanguageServerConfig =
-                    toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+                let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
                 if env_override {
-                    cfg.env
-                        .insert("JAVA_HOME".into(), bad.home.to_string_lossy().into_owned());
+                    cfg.env.insert("JAVA_HOME".into(), bad.home.to_string_lossy().into_owned());
                 }
-                configure_jdtls(
-                    &mut cfg,
-                    tmp.path(),
-                    tmp.path(),
-                    &installed,
-                    None,
-                    Some(&bad),
-                    25,
-                    &[],
-                    None,
-                );
+                configure_jdtls(&mut cfg, tmp.path(), tmp.path(), &installed, None, Some(&bad), 25, &[], None);
                 let error = cfg.launch_error.unwrap();
-                assert!(
-                    error.contains(bad.home.to_string_lossy().as_ref()),
-                    "{error}"
-                );
-                assert!(
-                    !error.contains(server.home.to_string_lossy().as_ref()),
-                    "{error}"
-                );
+                assert!(error.contains(bad.home.to_string_lossy().as_ref()), "{error}");
+                assert!(!error.contains(server.home.to_string_lossy().as_ref()), "{error}");
             }
             write_test_java(&bad.home);
             if matches!(failure, "exit126" | "not-executable" | "timeout") {
-                assert!(
-                    java_runs(&java),
-                    "a replaced or repaired executable is probed again"
-                );
+                assert!(java_runs(&java), "a replaced or repaired executable is probed again");
             }
         }
-        let mut cfg: LanguageServerConfig =
-            toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
         cfg.launch_error = Some("invalid selected JDK /outside/scan".into());
-        configure_jdtls(
-            &mut cfg,
-            tmp.path(),
-            tmp.path(),
-            &[],
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
-        assert_eq!(
-            cfg.launch_error.as_deref(),
-            Some("invalid selected JDK /outside/scan")
-        );
+        configure_jdtls(&mut cfg, tmp.path(), tmp.path(), &[], None, None, 25, &[], None);
+        assert_eq!(cfg.launch_error.as_deref(), Some("invalid selected JDK /outside/scan"));
     }
 
     #[cfg(unix)]
@@ -1542,11 +1199,7 @@ mod tests {
         JAVA_PROBES.lock().unwrap().get_mut(&java).unwrap().at = long_ago;
         assert!(java_runs(&java), "a JDK that ran stays usable");
         assert!(java_execution_error(&java).is_none());
-        assert_eq!(
-            std::fs::read_to_string(&probes).unwrap().lines().count(),
-            1,
-            "probed once"
-        );
+        assert_eq!(std::fs::read_to_string(&probes).unwrap().lines().count(), 1, "probed once");
     }
 
     #[cfg(unix)]
@@ -1566,14 +1219,7 @@ echo 'openjdk version 1.8'
         .unwrap();
         let rt = runtimes(&[jdk8.clone(), jdk25.clone()]);
         assert_eq!(rt[0], json!({ "name": "JavaSE-1.8", "path": jdk8.home }));
-        for (i, profile) in [
-            "JavaSE/compact1-1.8",
-            "JavaSE/compact2-1.8",
-            "JavaSE/compact3-1.8",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (i, profile) in ["JavaSE/compact1-1.8", "JavaSE/compact2-1.8", "JavaSE/compact3-1.8"].iter().enumerate() {
             assert_eq!(rt[1 + i], json!({ "name": profile, "path": jdk8.home }));
         }
         assert_eq!(rt[4]["name"], "JavaSE-25");
@@ -1587,10 +1233,7 @@ echo 'openjdk version 1.8'
         let ready = tmp.path().join("ready");
         std::fs::write(
             java_executable(&jdk.home),
-            format!(
-                "#!/bin/sh\ntouch '{}'\nexec /bin/sleep 2\n",
-                ready.display()
-            ),
+            format!("#!/bin/sh\ntouch '{}'\nexec /bin/sleep 2\n", ready.display()),
         )
         .unwrap();
         std::thread::scope(|scope| {
@@ -1616,63 +1259,27 @@ echo 'openjdk version 1.8'
         let server = test_jdk(tmp.path(), 25, "server25");
         let other_server = test_jdk(tmp.path(), 26, "server26");
         let workspace = |jdks: &[Jdk], server: &Jdk, custom: bool| {
-            let mut cfg: LanguageServerConfig =
-                toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+            let mut cfg: LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
             if custom {
                 cfg.args.extend(["-data".into(), "/own/workspace".into()]);
             }
-            configure_jdtls(
-                &mut cfg,
-                tmp.path(),
-                tmp.path(),
-                jdks,
-                Some(&project),
-                Some(server),
-                25,
-                &[],
-                None,
-            );
+            configure_jdtls(&mut cfg, tmp.path(), tmp.path(), jdks, Some(&project), Some(server), 25, &[], None);
             cfg.args.windows(2).find(|a| a[0] == "-data").unwrap()[1].clone()
         };
         let installed = [project.clone(), server.clone()];
         let before = workspace(&installed, &server, false);
         let original = tmp.path().join("lsp/jdtls").join(path_key(tmp.path()));
-        assert_eq!(
-            before,
-            original.to_string_lossy(),
-            "working JDKs retain the pre-existing workspace"
-        );
-        assert_eq!(
-            before,
-            workspace(&[], &other_server, false),
-            "installing or removing working JDKs keeps the path"
-        );
+        assert_eq!(before, original.to_string_lossy(), "working JDKs retain the pre-existing workspace");
+        assert_eq!(before, workspace(&[], &other_server, false), "installing or removing working JDKs keeps the path");
         std::fs::write(java_executable(&project.home), "#!/bin/sh\nexit 126\n").unwrap();
         let after = workspace(&installed, &server, false);
-        assert_ne!(
-            before, after,
-            "the workspace holding the now-invalid JDK must not be reused"
-        );
+        assert_ne!(before, after, "the workspace holding the now-invalid JDK must not be reused");
         assert_eq!(after, workspace(&installed, &server, false));
-        assert_eq!(
-            after,
-            workspace(std::slice::from_ref(&other_server), &other_server, false)
-        );
-        assert_eq!(
-            after,
-            workspace(
-                &[server.clone(), project.clone(), project.clone()],
-                &server,
-                false
-            )
-        );
+        assert_eq!(after, workspace(std::slice::from_ref(&other_server), &other_server, false));
+        assert_eq!(after, workspace(&[server.clone(), project.clone(), project.clone()], &server, false));
         assert_eq!(workspace(&installed, &server, true), "/own/workspace");
         write_test_java(&project.home);
-        assert_eq!(
-            before,
-            workspace(&installed, &server, false),
-            "repairing the JDK restores the original path"
-        );
+        assert_eq!(before, workspace(&installed, &server, false), "repairing the JDK restores the original path");
     }
 
     #[test]
@@ -1681,17 +1288,14 @@ echo 'openjdk version 1.8'
         if cfg!(windows) {
             return; // Unix paths and shells
         }
-        let mut cfg: LanguageServerConfig =
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
+        let mut cfg: LanguageServerConfig = toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
         let jdks = [
             test_jdk(fixtures.path(), 25, "/jdk25"),
             test_jdk(fixtures.path(), 21, "/jdk21a"),
             test_jdk(fixtures.path(), 21, "/jdk21b"),
             test_jdk(fixtures.path(), 8, "/jdk8"),
         ];
-        let bundles = [PathBuf::from(
-            "/tools/java-debug/bin/com.microsoft.java.debug.plugin.jar",
-        )];
+        let bundles = [PathBuf::from("/tools/java-debug/bin/com.microsoft.java.debug.plugin.jar")];
         configure_jdtls(
             &mut cfg,
             Path::new("/p/demo"),
@@ -1703,26 +1307,14 @@ echo 'openjdk version 1.8'
             &bundles,
             None,
         );
-        let defaults: Vec<String> = crate::jdtls::DEFAULT_VM_ARGS
-            .iter()
-            .map(|a| format!("--jvm-arg={a}"))
-            .collect();
+        let defaults: Vec<String> = crate::jdtls::DEFAULT_VM_ARGS.iter().map(|a| format!("--jvm-arg={a}")).collect();
         let n = defaults.len();
         assert_eq!(cfg.args[..n], defaults, "our JVM options come first");
         assert_eq!(cfg.args[n], "-data");
+        assert!(cfg.args[n + 1].starts_with("/data/lsp/jdtls/"), "{}", cfg.args[n + 1]);
+        assert_eq!(cfg.args[n + 2], "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false");
         assert!(
-            cfg.args[n + 1].starts_with("/data/lsp/jdtls/"),
-            "{}",
-            cfg.args[n + 1]
-        );
-        assert_eq!(
-            cfg.args[n + 2],
-            "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false"
-        );
-        assert!(
-            cfg.args
-                .iter()
-                .any(|a| a == "--jvm-arg=-Djdk.util.zip.disableZip64ExtraFieldValidation=true"),
+            cfg.args.iter().any(|a| a == "--jvm-arg=-Djdk.util.zip.disableZip64ExtraFieldValidation=true"),
             "jars JDK 25 rejects must still load: {:?}",
             cfg.args
         );
@@ -1733,19 +1325,9 @@ echo 'openjdk version 1.8'
         assert_eq!(rt[2]["name"], "JavaSE/compact2-1.8");
         assert_eq!(rt[3]["name"], "JavaSE/compact3-1.8");
         assert_eq!(rt[4], json!({ "name": "JavaSE-21", "path": jdks[1].home }));
-        assert_eq!(
-            rt[5],
-            json!({ "name": "JavaSE-25", "path": jdks[0].home, "default": true })
-        );
-        assert_eq!(
-            opts["bundles"],
-            json!(["/tools/java-debug/bin/com.microsoft.java.debug.plugin.jar"])
-        );
-        assert_eq!(
-            cfg.env["JAVA_HOME"],
-            jdks[0].home.to_string_lossy(),
-            "first JDK new enough to run jdtls"
-        );
+        assert_eq!(rt[5], json!({ "name": "JavaSE-25", "path": jdks[0].home, "default": true }));
+        assert_eq!(opts["bundles"], json!(["/tools/java-debug/bin/com.microsoft.java.debug.plugin.jar"]));
+        assert_eq!(cfg.env["JAVA_HOME"], jdks[0].home.to_string_lossy(), "first JDK new enough to run jdtls");
         assert_eq!(cfg.launch_error, None);
 
         // Deterministic (reconfigure compares configs) and idempotent.
@@ -1765,8 +1347,7 @@ echo 'openjdk version 1.8'
 
         // The project JDK is the default runtime, and runs the server when new enough.
         let project = test_jdk(fixtures.path(), 21, "/jdk21b");
-        let mut cfg: LanguageServerConfig =
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
+        let mut cfg: LanguageServerConfig = toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
         configure_jdtls(
             &mut cfg,
             Path::new("/p"),
@@ -1780,14 +1361,10 @@ echo 'openjdk version 1.8'
         );
         let opts = serde_json::to_value(cfg.initialization_options.clone().unwrap()).unwrap();
         let rt = &opts["settings"]["java"]["configuration"]["runtimes"];
-        assert_eq!(
-            rt[4],
-            json!({ "name": "JavaSE-21", "path": project.home, "default": true })
-        );
+        assert_eq!(rt[4], json!({ "name": "JavaSE-21", "path": project.home, "default": true }));
         assert_eq!(cfg.env["JAVA_HOME"], project.home.to_string_lossy());
 
-        let mut other: LanguageServerConfig =
-            toml::from_str("name = \"pyright\"\ncommand = \"x\"").unwrap();
+        let mut other: LanguageServerConfig = toml::from_str("name = \"pyright\"\ncommand = \"x\"").unwrap();
         configure_jdtls(
             &mut other,
             Path::new("/p"),
@@ -1811,30 +1388,19 @@ echo 'openjdk version 1.8'
         // picks (eclipse-m2e/m2e-core#2273), so those modules compile against the
         // full SE packages again.
         let rt = runtimes(&[jdk8.clone(), jdk17.clone()]);
-        let mut compact: Vec<serde_json::Value> = rt
-            .iter()
-            .filter(|r| r["name"].as_str().unwrap().contains("compact"))
-            .cloned()
-            .collect();
+        let mut compact: Vec<serde_json::Value> =
+            rt.iter().filter(|r| r["name"].as_str().unwrap().contains("compact")).cloned().collect();
         compact.sort_by(|a, b| a["name"].as_str().unwrap().cmp(b["name"].as_str().unwrap()));
         assert_eq!(
             compact,
-            [
-                "JavaSE/compact1-1.8",
-                "JavaSE/compact2-1.8",
-                "JavaSE/compact3-1.8",
-            ]
-            .map(|name| json!({ "name": name, "path": jdk8.home }))
+            ["JavaSE/compact1-1.8", "JavaSE/compact2-1.8", "JavaSE/compact3-1.8",]
+                .map(|name| json!({ "name": name, "path": jdk8.home }))
         );
 
         // Without a JDK 8 there is nothing to map the compact profiles to; no entry
         // is invented.
         let rt = runtimes(&[jdk17.clone()]);
-        assert!(
-            rt.iter()
-                .all(|r| !r["name"].as_str().unwrap().contains("compact")),
-            "{rt:?}"
-        );
+        assert!(rt.iter().all(|r| !r["name"].as_str().unwrap().contains("compact")), "{rt:?}");
     }
 
     #[test]
@@ -1852,12 +1418,8 @@ echo 'openjdk version 1.8'
     #[test]
     fn jdtls_proxy_properties_respect_exact_user_overrides() {
         use ide_core::proxy_settings::{ProxyMode, ProxySettings};
-        let proxy = ProxySettings {
-            mode: ProxyMode::Manual,
-            host: "ide.proxy".into(),
-            port: 3128,
-            ..Default::default()
-        };
+        let proxy =
+            ProxySettings { mode: ProxyMode::Manual, host: "ide.proxy".into(), port: 3128, ..Default::default() };
         for (user_arg, overridden) in [
             ("--jvm-arg=-Dhttp.proxyHost=user.proxy", true),
             ("--jvm-arg=-Dhttp.proxyHost", true),
@@ -1873,11 +1435,7 @@ echo 'openjdk version 1.8'
                 let user_args = args.clone();
                 add_jdtls_proxy_args(&mut args, &proxy);
                 assert_eq!(args[..user_args.len()], user_args);
-                assert_eq!(
-                    args.contains(&"--jvm-arg=-Dhttp.proxyHost=ide.proxy".into()),
-                    !overridden,
-                    "{user_arg}"
-                );
+                assert_eq!(args.contains(&"--jvm-arg=-Dhttp.proxyHost=ide.proxy".into()), !overridden, "{user_arg}");
                 assert!(args.contains(&"--jvm-arg=-Dhttps.proxyHost=ide.proxy".into()));
                 let before = args.clone();
                 add_jdtls_proxy_args(&mut args, &proxy);
@@ -1892,10 +1450,7 @@ echo 'openjdk version 1.8'
         // JVM that runs jdtls that is a build path error in every project using it.
         let mut args = Vec::new();
         set_jvm_property(&mut args, ZIP64_LENIENCY);
-        assert_eq!(
-            args,
-            ["--jvm-arg=-Djdk.util.zip.disableZip64ExtraFieldValidation=true"]
-        );
+        assert_eq!(args, ["--jvm-arg=-Djdk.util.zip.disableZip64ExtraFieldValidation=true"]);
         set_jvm_property(&mut args, ZIP64_LENIENCY);
         assert_eq!(args.len(), 1, "added once");
         for user in [
@@ -1910,44 +1465,16 @@ echo 'openjdk version 1.8'
 
     #[test]
     fn jdtls_lombok_agent() {
-        let jdtls = || -> LanguageServerConfig {
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap()
-        };
+        let jdtls = || -> LanguageServerConfig { toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap() };
         let jar = Path::new("/m2/lombok-1.18.48.jar");
         let mut cfg = jdtls();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &[],
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            Some(jar),
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], Some(jar));
         let agent = format!("--jvm-arg=-javaagent:{}", jar.to_string_lossy());
         assert!(cfg.args.contains(&agent), "{:?}", cfg.args);
         let mut plain = jdtls();
-        configure_jdtls(
-            &mut plain,
-            Path::new("/p"),
-            Path::new("/data"),
-            &[],
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            None,
-        );
-        let data = |c: &LanguageServerConfig| {
-            c.args[c.args.iter().position(|a| a == "-data").unwrap() + 1].clone()
-        };
-        assert_ne!(
-            data(&cfg),
-            data(&plain),
-            "a separate workspace, so everything is rebuilt with the agent"
-        );
+        configure_jdtls(&mut plain, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], None);
+        let data = |c: &LanguageServerConfig| c.args[c.args.iter().position(|a| a == "-data").unwrap() + 1].clone();
+        assert_ne!(data(&cfg), data(&plain), "a separate workspace, so everything is rebuilt with the agent");
         let patched = Path::new("/managed/lombok-1.18.48-openidea.4.jar");
         let mut fixed = jdtls();
         configure_jdtls(
@@ -1961,11 +1488,7 @@ echo 'openjdk version 1.8'
             &[],
             Some(patched),
         );
-        assert_ne!(
-            data(&cfg),
-            data(&fixed),
-            "the patch must rebuild classes compiled with the official agent"
-        );
+        assert_ne!(data(&cfg), data(&fixed), "the patch must rebuild classes compiled with the official agent");
         let mut previous = jdtls();
         configure_jdtls(
             &mut previous,
@@ -1984,188 +1507,73 @@ echo 'openjdk version 1.8'
             "the new patch must rebuild classes compiled with the previous bundle"
         );
         let before = cfg.clone();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &[],
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            Some(jar),
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], Some(jar));
         assert_eq!(cfg, before, "idempotent");
 
         let mut cfg = jdtls();
         cfg.args.push("--jvm-arg=-javaagent:/own/lombok.jar".into());
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &[],
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            Some(jar),
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], Some(jar));
         assert!(!cfg.args.contains(&agent), "the user's agent wins");
         let mut own = jdtls();
         own.args.push("--jvm-arg=-javaagent:/own/lombok.jar".into());
-        configure_jdtls(
-            &mut own,
-            Path::new("/p"),
-            Path::new("/data"),
-            &[],
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut own, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], None);
         assert_eq!(cfg.args, own.args, "its workspace follows the agent in use");
     }
 
     #[test]
     fn jdtls_needs_a_new_enough_jdk_to_run() {
         let fixtures = tempfile::tempdir().unwrap();
-        let jdtls = || -> LanguageServerConfig {
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap()
-        };
-        let old = [
-            test_jdk(fixtures.path(), 17, "/jdk17"),
-            test_jdk(fixtures.path(), 8, "/jdk8"),
-        ];
+        let jdtls = || -> LanguageServerConfig { toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap() };
+        let old = [test_jdk(fixtures.path(), 17, "/jdk17"), test_jdk(fixtures.path(), 8, "/jdk8")];
         let mut cfg = jdtls();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &old,
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &old, None, None, JDTLS_MIN_JAVA, &[], None);
         assert!(!cfg.env.contains_key("JAVA_HOME"));
         let err = cfg.launch_error.unwrap();
-        assert!(
-            err.contains("JDK 21 or newer") && err.contains("found JDK 8, 17"),
-            "{err}"
-        );
+        assert!(err.contains("JDK 21 or newer") && err.contains("found JDK 8, 17"), "{err}");
         // The user cannot be sent to JAVA_HOME alone: the language server JDK is a setting.
-        assert!(
-            err.contains(SERVER_JDK_SETTING) && !err.contains("point JAVA_HOME at it"),
-            "{err}"
-        );
+        assert!(err.contains(SERVER_JDK_SETTING) && !err.contains("point JAVA_HOME at it"), "{err}");
 
         let mut cfg = jdtls();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &[],
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &[], None, None, JDTLS_MIN_JAVA, &[], None);
         assert!(cfg.launch_error.unwrap().contains("no JDK was found"));
 
         // An explicit JAVA_HOME is the user's call.
         let mut cfg = jdtls();
         cfg.env.insert("JAVA_HOME".into(), "/custom".into());
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &old,
-            None,
-            None,
-            JDTLS_MIN_JAVA,
-            &[],
-            None,
-        );
-        assert_eq!(
-            (cfg.env["JAVA_HOME"].as_str(), cfg.launch_error),
-            ("/custom", None)
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &old, None, None, JDTLS_MIN_JAVA, &[], None);
+        assert_eq!((cfg.env["JAVA_HOME"].as_str(), cfg.launch_error), ("/custom", None));
 
         let mixed = [old[0].clone(), test_jdk(fixtures.path(), 21, "/jdk21")];
         assert_eq!(jdtls_runtime(&mixed, 21).unwrap().major, 21);
 
         // A jdtls whose bundles need 25 doesn't start on 21, and says what it needs.
         let mut cfg = jdtls();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &mixed,
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &mixed, None, None, 25, &[], None);
         let err = cfg.launch_error.unwrap();
-        assert!(
-            err.contains("JDK 25 or newer") && err.contains("found JDK 17, 21"),
-            "{err}"
-        );
-        assert!(
-            err.contains("Download JDK 25"),
-            "offers the download: {err}"
-        );
+        assert!(err.contains("JDK 25 or newer") && err.contains("found JDK 17, 21"), "{err}");
+        assert!(err.contains("Download JDK 25"), "offers the download: {err}");
     }
 
     #[test]
     fn issue_49_jdtls_needs_25_with_8_17_21_installed() {
         let fixtures = tempfile::tempdir().unwrap();
-        let jdtls = || -> LanguageServerConfig {
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap()
-        };
+        let jdtls = || -> LanguageServerConfig { toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap() };
         let installed = [
             test_jdk(fixtures.path(), 21, "/jdk21"),
             test_jdk(fixtures.path(), 17, "/jdk17"),
             test_jdk(fixtures.path(), 8, "/jdk8"),
         ];
         let mut cfg = jdtls();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &installed,
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &installed, None, None, 25, &[], None);
         let err = cfg.launch_error.unwrap();
-        assert!(
-            err.starts_with("jdtls needs JDK 25 or newer to run (found JDK 8, 17, 21)"),
-            "{err}"
-        );
+        assert!(err.starts_with("jdtls needs JDK 25 or newer to run (found JDK 8, 17, 21)"), "{err}");
         assert!(err.contains("Download JDK 25"), "{err}");
 
         // Once a JDK 25 has been downloaded, Auto runs jdtls on it.
         let temurin = test_jdk(fixtures.path(), 25, "/tools/jdks/temurin-25");
         let downloaded = [installed.as_slice(), std::slice::from_ref(&temurin)].concat();
         let mut cfg = jdtls();
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &downloaded,
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &downloaded, None, None, 25, &[], None);
         assert_eq!(cfg.launch_error, None);
         assert_eq!(cfg.env["JAVA_HOME"], temurin.home.to_string_lossy());
     }
@@ -2175,18 +1583,13 @@ echo 'openjdk version 1.8'
         // A project's JAVA_HOME (JDK 8 for compilation) must not run jdtls when
         // the chosen server_jdk — or any usable JDK — is new enough.
         let fixtures = tempfile::tempdir().unwrap();
-        let jdtls = || -> LanguageServerConfig {
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap()
-        };
+        let jdtls = || -> LanguageServerConfig { toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap() };
         let project = test_jdk(fixtures.path(), 8, "/jdk8");
         let server = test_jdk(fixtures.path(), 25, "/jdk25");
 
         // The chosen server JDK overrides the project's JAVA_HOME.
         let mut cfg = jdtls();
-        cfg.env.insert(
-            "JAVA_HOME".into(),
-            project.home.to_string_lossy().into_owned(),
-        );
+        cfg.env.insert("JAVA_HOME".into(), project.home.to_string_lossy().into_owned());
         configure_jdtls(
             &mut cfg,
             Path::new("/p"),
@@ -2203,52 +1606,23 @@ echo 'openjdk version 1.8'
 
         // Auto picks any usable installed JDK over the stale JAVA_HOME.
         let mut cfg = jdtls();
-        cfg.env.insert(
-            "JAVA_HOME".into(),
-            project.home.to_string_lossy().into_owned(),
-        );
+        cfg.env.insert("JAVA_HOME".into(), project.home.to_string_lossy().into_owned());
         let installed = [project.clone(), server.clone()];
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &installed,
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &installed, None, None, 25, &[], None);
         assert_eq!(cfg.launch_error, None);
         assert_eq!(cfg.env["JAVA_HOME"], server.home.to_string_lossy());
 
         // A JAVA_HOME new enough for the server stays.
         let mut cfg = jdtls();
-        cfg.env.insert(
-            "JAVA_HOME".into(),
-            server.home.to_string_lossy().into_owned(),
-        );
-        configure_jdtls(
-            &mut cfg,
-            Path::new("/p"),
-            Path::new("/data"),
-            &installed,
-            None,
-            None,
-            25,
-            &[],
-            None,
-        );
+        cfg.env.insert("JAVA_HOME".into(), server.home.to_string_lossy().into_owned());
+        configure_jdtls(&mut cfg, Path::new("/p"), Path::new("/data"), &installed, None, None, 25, &[], None);
         assert_eq!(cfg.launch_error, None);
         assert_eq!(cfg.env["JAVA_HOME"], server.home.to_string_lossy());
 
         // Nothing usable to replace it with: the too-old JAVA_HOME loses to the
         // same missing-runtime error a missing JAVA_HOME gives.
         let mut cfg = jdtls();
-        cfg.env.insert(
-            "JAVA_HOME".into(),
-            project.home.to_string_lossy().into_owned(),
-        );
+        cfg.env.insert("JAVA_HOME".into(), project.home.to_string_lossy().into_owned());
         configure_jdtls(
             &mut cfg,
             Path::new("/p"),
@@ -2260,38 +1634,18 @@ echo 'openjdk version 1.8'
             &[],
             None,
         );
-        assert!(
-            cfg.launch_error.unwrap().contains("JDK 25 or newer"),
-            "auto must say what to install"
-        );
+        assert!(cfg.launch_error.unwrap().contains("JDK 25 or newer"), "auto must say what to install");
     }
 
     #[test]
     fn missing_jdk_for_the_project_release() {
-        let jdks = [
-            Jdk {
-                major: 17,
-                home: PathBuf::from("/jdk17"),
-            },
-            Jdk {
-                major: 8,
-                home: PathBuf::from("/jdk8"),
-            },
-        ];
+        let jdks = [Jdk { major: 17, home: PathBuf::from("/jdk17") }, Jdk { major: 8, home: PathBuf::from("/jdk8") }];
         assert_eq!(missing_jdk_message(&jdks, Some(17)), None);
         assert_eq!(missing_jdk_message(&jdks, Some(11)), None);
         assert_eq!(missing_jdk_message(&jdks, None), None);
         let msg = missing_jdk_message(&jdks, Some(21)).unwrap();
-        assert!(
-            msg.contains("needs JDK 21 or newer (found JDK 8, 17)")
-                && msg.contains("Download JDK 21"),
-            "{msg}"
-        );
-        assert!(
-            missing_jdk_message(&[], Some(8))
-                .unwrap()
-                .contains("no JDK was found")
-        );
+        assert!(msg.contains("needs JDK 21 or newer (found JDK 8, 17)") && msg.contains("Download JDK 21"), "{msg}");
+        assert!(missing_jdk_message(&[], Some(8)).unwrap().contains("no JDK was found"));
     }
 
     #[test]
@@ -2310,14 +1664,8 @@ echo 'openjdk version 1.8'
         let found = rescan_jdks();
         let home = dunce::canonicalize(&home).unwrap();
         let bundle = dunce::canonicalize(&bundle).unwrap();
-        assert!(
-            found.iter().any(|j| j.home == home && j.major == 25),
-            "{found:?}"
-        );
-        assert!(
-            found.iter().any(|j| j.home == bundle && j.major == 21),
-            "{found:?}"
-        );
+        assert!(found.iter().any(|j| j.home == home && j.major == 25), "{found:?}");
+        assert!(found.iter().any(|j| j.home == bundle && j.major == 21), "{found:?}");
         assert!(is_downloaded(&home) && !is_downloaded(Path::new("/elsewhere")));
     }
 
@@ -2328,25 +1676,14 @@ echo 'openjdk version 1.8'
         let bundle = tmp.path().join("odd place/my-jdk.jdk");
         let home = bundle.join("Contents/Home");
         std::fs::create_dir_all(home.join("bin")).unwrap();
-        std::fs::write(
-            home.join("release"),
-            "JAVA_VERSION=\"17.0.9\"\nIMPLEMENTOR=\"Acme\"\n",
-        )
-        .unwrap();
+        std::fs::write(home.join("release"), "JAVA_VERSION=\"17.0.9\"\nIMPLEMENTOR=\"Acme\"\n").unwrap();
         std::fs::write(home.join("bin").join(crate::exe("java")), "").unwrap();
         let home = dunce::canonicalize(&home).unwrap();
         set_added_jdks([bundle.clone()]);
-        assert!(
-            installed_jdks()
-                .iter()
-                .any(|j| j.home == home && j.major == 17)
-        );
+        assert!(installed_jdks().iter().any(|j| j.home == home && j.major == 17));
         assert!(is_added(&home));
         let sdk = crate::jdk_sdk(&jdk_at(&bundle).unwrap());
-        assert_eq!(
-            (sdk.name.as_str(), sdk.source.as_str()),
-            ("Acme 17.0.9", "added")
-        );
+        assert_eq!((sdk.name.as_str(), sdk.source.as_str()), ("Acme 17.0.9", "added"));
         set_added_jdks(Vec::new());
         assert!(!installed_jdks().iter().any(|j| j.home == home));
         assert!(!is_added(&home));
@@ -2355,9 +1692,7 @@ echo 'openjdk version 1.8'
     #[test]
     fn jdtls_runs_on_the_chosen_server_jdk() {
         let fixtures = tempfile::tempdir().unwrap();
-        let jdtls = || -> LanguageServerConfig {
-            toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap()
-        };
+        let jdtls = || -> LanguageServerConfig { toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap() };
         let jdk = |major: u32, home: &str| test_jdk(fixtures.path(), major, home);
         let installed = [jdk(25, "/jdk25"), jdk(21, "/jdk21"), jdk(17, "/jdk17")];
         let project = jdk(17, "/jdk17");
@@ -2392,10 +1727,7 @@ echo 'openjdk version 1.8'
         );
 
         // Not set: the first installed JDK new enough, as before.
-        assert_eq!(
-            run(None, JDTLS_MIN_JAVA).env["JAVA_HOME"],
-            jdk(25, "/jdk25").home.to_string_lossy()
-        );
+        assert_eq!(run(None, JDTLS_MIN_JAVA).env["JAVA_HOME"], jdk(25, "/jdk25").home.to_string_lossy());
 
         // A chosen JDK outside the scanned locations.
         let own = jdk(25, "/opt/own-jdk");
@@ -2410,27 +1742,15 @@ echo 'openjdk version 1.8'
         // The message embeds jdk.home as written to disk, so match that instead of the
         // "/jdk21" literal: its separators are platform-native since test_jdk
         // materializes real directories.
-        assert!(
-            err.contains(old.home.to_string_lossy().as_ref()) && err.contains("JDK 25 or newer"),
-            "{err}"
-        );
-        assert!(
-            err.contains(SERVER_JDK_SETTING),
-            "both messages point at the same setting: {err}"
-        );
+        assert!(err.contains(old.home.to_string_lossy().as_ref()) && err.contains("JDK 25 or newer"), "{err}");
+        assert!(err.contains(SERVER_JDK_SETTING), "both messages point at the same setting: {err}");
     }
 
     #[test]
     fn bundle_manifests_give_the_java_jdtls_needs() {
         let ee = |m: &str| manifest_min_java(m);
-        assert_eq!(
-            ee("Bundle-RequiredExecutionEnvironment: JavaSE-25\n"),
-            Some(25)
-        );
-        assert_eq!(
-            ee("Bundle-RequiredExecutionEnvironment: JavaSE-17, JavaSE-1.8\n"),
-            Some(8)
-        );
+        assert_eq!(ee("Bundle-RequiredExecutionEnvironment: JavaSE-25\n"), Some(25));
+        assert_eq!(ee("Bundle-RequiredExecutionEnvironment: JavaSE-17, JavaSE-1.8\n"), Some(8));
         // The capability wins, also when folded over continuation lines.
         let folded = "Require-Capability: osgi.service;filter:=\"(x=1)\",osgi.ee;filter:=\"(&(osgi.ee=Ja\r\n \
                       vaSE)(version=21))\"\r\nBundle-RequiredExecutionEnvironment: JavaSE-17\r\n";
@@ -2442,8 +1762,7 @@ echo 'openjdk version 1.8'
         std::fs::create_dir(&plugins).unwrap();
         let jar = |name: &str, manifest: &str| {
             let mut zip = zip::ZipWriter::new(std::fs::File::create(plugins.join(name)).unwrap());
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             zip.start_file("META-INF/MANIFEST.MF", opts).unwrap();
             std::io::Write::write_all(&mut zip, manifest.as_bytes()).unwrap();
             zip.finish().unwrap();
@@ -2452,10 +1771,7 @@ echo 'openjdk version 1.8'
             "org.eclipse.jdt.ls.core_1.63.0.jar",
             "Require-Capability: osgi.ee;filter:=\"(&(osgi.ee=JavaSE)(version=21))\"\n",
         );
-        jar(
-            "org.eclipse.core.filesystem_1.12.0.jar",
-            "Bundle-RequiredExecutionEnvironment: JavaSE-25\n",
-        );
+        jar("org.eclipse.core.filesystem_1.12.0.jar", "Bundle-RequiredExecutionEnvironment: JavaSE-25\n");
         jar("plain.jar", "Manifest-Version: 1.0\n");
         std::fs::write(plugins.join("notes.txt"), "not a jar").unwrap();
         assert_eq!(bundles_min_java(home.path()), Some(25));
@@ -2465,36 +1781,16 @@ echo 'openjdk version 1.8'
     #[test]
     fn picks_the_jdk_matching_the_project() {
         let jdks = [
-            Jdk {
-                major: 25,
-                home: PathBuf::from("/jdk25"),
-            },
-            Jdk {
-                major: 21,
-                home: PathBuf::from("/jdk21"),
-            },
-            Jdk {
-                major: 17,
-                home: PathBuf::from("/jdk17"),
-            },
+            Jdk { major: 25, home: PathBuf::from("/jdk25") },
+            Jdk { major: 21, home: PathBuf::from("/jdk21") },
+            Jdk { major: 17, home: PathBuf::from("/jdk17") },
         ];
         assert_eq!(pick_jdk(&jdks, Some(21)).unwrap().major, 21);
-        assert_eq!(
-            pick_jdk(&jdks, Some(19)).unwrap().major,
-            21,
-            "oldest newer one"
-        );
-        assert_eq!(
-            pick_jdk(&jdks, Some(26)).unwrap().major,
-            25,
-            "newest as last resort"
-        );
+        assert_eq!(pick_jdk(&jdks, Some(19)).unwrap().major, 21, "oldest newer one");
+        assert_eq!(pick_jdk(&jdks, Some(26)).unwrap().major, 25, "newest as last resort");
         assert_eq!(pick_jdk(&jdks, None).unwrap().major, 25);
         assert!(pick_jdk(&[], Some(21)).is_none());
-        assert_eq!(
-            java_executable(Path::new("/jdk21")),
-            Path::new("/jdk21/bin").join(crate::exe("java"))
-        );
+        assert_eq!(java_executable(Path::new("/jdk21")), Path::new("/jdk21/bin").join(crate::exe("java")));
     }
 
     #[test]
@@ -2502,17 +1798,9 @@ echo 'openjdk version 1.8'
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         assert_eq!(project_java_version(dir), None);
-        std::fs::write(
-            dir.join("pom.xml"),
-            "<properties>\n<java.version>21</java.version>\n</properties>",
-        )
-        .unwrap();
+        std::fs::write(dir.join("pom.xml"), "<properties>\n<java.version>21</java.version>\n</properties>").unwrap();
         assert_eq!(project_java_version(dir), Some(21));
-        std::fs::write(
-            dir.join("pom.xml"),
-            "<maven.compiler.source>1.8</maven.compiler.source>",
-        )
-        .unwrap();
+        std::fs::write(dir.join("pom.xml"), "<maven.compiler.source>1.8</maven.compiler.source>").unwrap();
         assert_eq!(project_java_version(dir), Some(8));
         // The compiler plugin's level, then `maven.compiler.*`; `java.version` reaches the compiler
         // only through a parent such as spring-boot-starter-parent.
@@ -2537,11 +1825,7 @@ echo 'openjdk version 1.8'
         )
         .unwrap();
         assert_eq!(project_java_version(dir), Some(17));
-        std::fs::write(
-            dir.join("build.gradle.kts"),
-            "java { sourceCompatibility = JavaVersion.VERSION_11 }",
-        )
-        .unwrap();
+        std::fs::write(dir.join("build.gradle.kts"), "java { sourceCompatibility = JavaVersion.VERSION_11 }").unwrap();
         assert_eq!(project_java_version(dir), Some(11));
         std::fs::write(dir.join("build.gradle.kts"), "sourceCompatibility = '1.8'").unwrap();
         assert_eq!(project_java_version(dir), Some(8));
@@ -2566,10 +1850,7 @@ pub fn kotlin_bridge_bundle(data_dir: &Path) -> Option<PathBuf> {
     let temporary = data_dir.join(format!(
         "kotlin-bridge-{}-{}.tmp",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()
     ));
     let result = std::fs::create_dir_all(data_dir)
         .and_then(|_| std::fs::write(&temporary, bytes))
@@ -2577,9 +1858,7 @@ pub fn kotlin_bridge_bundle(data_dir: &Path) -> Option<PathBuf> {
     if let Err(error) = result {
         let _ = std::fs::remove_file(temporary);
         tracing::warn!("Kotlin bridge extension unavailable: {error}");
-        return std::fs::read(&extension)
-            .is_ok_and(|old| old == bytes)
-            .then_some(extension);
+        return std::fs::read(&extension).is_ok_and(|old| old == bytes).then_some(extension);
     }
     Some(extension)
 }
@@ -2595,18 +1874,11 @@ mod kotlin_bridge_bundle_tests {
         for (class, major) in [("KotlinLibraries", 65), ("IsolatedOutput", 52)] {
             use std::io::Read;
             let mut bytes = Vec::new();
-            archive
-                .by_name(&format!("ai/openidea/kotlin/{class}.class"))
-                .unwrap()
-                .read_to_end(&mut bytes)
-                .unwrap();
+            archive.by_name(&format!("ai/openidea/kotlin/{class}.class")).unwrap().read_to_end(&mut bytes).unwrap();
             assert_eq!(u16::from_be_bytes([bytes[6], bytes[7]]), major);
         }
         std::fs::write(&path, "incomplete").unwrap();
-        assert_eq!(
-            super::kotlin_bridge_bundle(directory.path()),
-            Some(path.clone())
-        );
+        assert_eq!(super::kotlin_bridge_bundle(directory.path()), Some(path.clone()));
         assert_eq!(std::fs::read(path).unwrap(), expected);
     }
 }
@@ -2653,9 +1925,8 @@ pub fn java_build_jar(data_dir: &Path) -> Option<PathBuf> {
 /// Changes whenever the embedded Java build jar does (FNV-1a of its bytes), so build models
 /// recorded by an older extension are prepared again.
 pub fn java_build_version() -> String {
-    let hash = JAVA_BUILD.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
-    });
+    let hash =
+        JAVA_BUILD.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
     format!("{hash:016x}")
 }
 
@@ -2679,54 +1950,29 @@ pub enum JunitLauncher {
 /// (`…/junit-platform-engine/<v>/…jar`) and the Gradle cache (`…/junit-platform-engine/<v>/<sha1>/…jar`)
 /// keep the launcher in a sibling folder.
 pub fn junit_launcher(class_paths: &[String]) -> JunitLauncher {
-    let name = |p: &str| {
-        Path::new(p)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_owned()
-    };
-    if class_paths
-        .iter()
-        .any(|p| name(p).starts_with("junit-platform-launcher-"))
-    {
+    let name = |p: &str| Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+    if class_paths.iter().any(|p| name(p).starts_with("junit-platform-launcher-")) {
         return JunitLauncher::OnClasspath;
     }
     let Some((engine, version)) = class_paths.iter().find_map(|p| {
-        let version = name(p)
-            .strip_prefix("junit-platform-engine-")?
-            .strip_suffix(".jar")?
-            .to_owned();
+        let version = name(p).strip_prefix("junit-platform-engine-")?.strip_suffix(".jar")?.to_owned();
         Some((PathBuf::from(p), version))
     }) else {
         let junit4 = class_paths.iter().any(|p| {
             let name = name(p);
-            (name.starts_with("junit-4.") || name.starts_with("junit-dep-4."))
-                && name.ends_with(".jar")
+            (name.starts_with("junit-4.") || name.starts_with("junit-dep-4.")) && name.ends_with(".jar")
         });
-        return if junit4 {
-            JunitLauncher::Junit4
-        } else {
-            JunitLauncher::NoPlatform
-        };
+        return if junit4 { JunitLauncher::Junit4 } else { JunitLauncher::NoPlatform };
     };
     let jar = format!("junit-platform-launcher-{version}.jar");
-    let artifact = engine
-        .ancestors()
-        .find(|a| a.file_name().is_some_and(|n| n == "junit-platform-engine"));
-    let launcher_dir = artifact
-        .and_then(Path::parent)
-        .map(|d| d.join("junit-platform-launcher").join(&version));
+    let artifact = engine.ancestors().find(|a| a.file_name().is_some_and(|n| n == "junit-platform-engine"));
+    let launcher_dir = artifact.and_then(Path::parent).map(|d| d.join("junit-platform-launcher").join(&version));
     let found = launcher_dir.and_then(|dir| {
         let direct = dir.join(&jar);
         if direct.is_file() {
             return Some(direct);
         }
-        std::fs::read_dir(&dir)
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join(&jar))
-            .find(|p| p.is_file())
+        std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path().join(&jar)).find(|p| p.is_file())
     });
     match found {
         Some(path) => JunitLauncher::Found(path),
@@ -2743,49 +1989,25 @@ mod junit_launcher_tests {
         let dir = tempfile::tempdir().unwrap();
         let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
         let maven = dir.path().join("m2/org/junit/platform");
-        let maven_engine =
-            maven.join("junit-platform-engine/1.11.3/junit-platform-engine-1.11.3.jar");
-        let maven_launcher =
-            maven.join("junit-platform-launcher/1.11.3/junit-platform-launcher-1.11.3.jar");
+        let maven_engine = maven.join("junit-platform-engine/1.11.3/junit-platform-engine-1.11.3.jar");
+        let maven_launcher = maven.join("junit-platform-launcher/1.11.3/junit-platform-launcher-1.11.3.jar");
         let gradle = dir.path().join("gradle/files-2.1/org.junit.platform");
-        let gradle_engine =
-            gradle.join("junit-platform-engine/1.10.2/aaa/junit-platform-engine-1.10.2.jar");
-        let gradle_launcher =
-            gradle.join("junit-platform-launcher/1.10.2/bbb/junit-platform-launcher-1.10.2.jar");
-        for jar in [
-            &maven_engine,
-            &maven_launcher,
-            &gradle_engine,
-            &gradle_launcher,
-        ] {
+        let gradle_engine = gradle.join("junit-platform-engine/1.10.2/aaa/junit-platform-engine-1.10.2.jar");
+        let gradle_launcher = gradle.join("junit-platform-launcher/1.10.2/bbb/junit-platform-launcher-1.10.2.jar");
+        for jar in [&maven_engine, &maven_launcher, &gradle_engine, &gradle_launcher] {
             std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
             std::fs::write(jar, "").unwrap();
         }
-        assert_eq!(
-            junit_launcher(&["classes".into(), s(&maven_engine)]),
-            JunitLauncher::Found(maven_launcher)
-        );
-        assert_eq!(
-            junit_launcher(&[s(&gradle_engine)]),
-            JunitLauncher::Found(gradle_launcher)
-        );
+        assert_eq!(junit_launcher(&["classes".into(), s(&maven_engine)]), JunitLauncher::Found(maven_launcher));
+        assert_eq!(junit_launcher(&[s(&gradle_engine)]), JunitLauncher::Found(gradle_launcher));
         let other = dir.path().join("lib/junit-platform-engine-1.9.0.jar");
-        assert_eq!(
-            junit_launcher(&[s(&other)]),
-            JunitLauncher::Missing("1.9.0".into())
-        );
+        assert_eq!(junit_launcher(&[s(&other)]), JunitLauncher::Missing("1.9.0".into()));
         assert_eq!(
             junit_launcher(&[s(&other), "/x/junit-platform-launcher-1.9.0.jar".into()]),
             JunitLauncher::OnClasspath
         );
-        assert_eq!(
-            junit_launcher(&["/x/junit-4.13.2.jar".into()]),
-            JunitLauncher::Junit4
-        );
-        assert_eq!(
-            junit_launcher(&["/x/testng-7.10.2.jar".into()]),
-            JunitLauncher::NoPlatform
-        );
+        assert_eq!(junit_launcher(&["/x/junit-4.13.2.jar".into()]), JunitLauncher::Junit4);
+        assert_eq!(junit_launcher(&["/x/testng-7.10.2.jar".into()]), JunitLauncher::NoPlatform);
     }
 }
 
@@ -2800,22 +2022,14 @@ pub fn jvm_inspect_bundle(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// `version` must match the jar's `Bundle-Version`: jdtls (OSGi) caches bundles by it.
-fn install_bundle(
-    data_dir: &Path,
-    stem: &str,
-    version: &str,
-    bytes: &'static [u8],
-) -> Option<PathBuf> {
+fn install_bundle(data_dir: &Path, stem: &str, version: &str, bytes: &'static [u8]) -> Option<PathBuf> {
     let extension = data_dir.join(format!("{stem}-{version}.jar"));
     if std::fs::read(&extension).is_ok_and(|old| old == bytes) {
         clean_bundles(data_dir, stem, &extension);
         return Some(extension);
     }
     // Write then rename: another window must never read a partially written jar.
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let temporary = data_dir.join(format!("{stem}-{}-{nonce}.tmp", std::process::id()));
     let result = std::fs::create_dir_all(data_dir)
         .and_then(|_| std::fs::write(&temporary, bytes))
@@ -2883,21 +2097,10 @@ mod usages_bundle_tests {
             let stale = dir.path().join("java-usages-123-456.tmp");
             std::fs::write(&old, b"old").unwrap();
             std::fs::write(&stale, b"partial").unwrap();
-            let times = std::fs::FileTimes::new().set_modified(
-                std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60),
-            );
-            std::fs::File::options()
-                .write(true)
-                .open(&stale)
-                .unwrap()
-                .set_times(times)
-                .unwrap();
-            for name in [
-                "java-usages-123-789.tmp",
-                "java-usages-custom.jar",
-                "other.jar",
-                "java-usages-not-ours.tmp",
-            ] {
+            let times = std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60));
+            std::fs::File::options().write(true).open(&stale).unwrap().set_times(times).unwrap();
+            for name in ["java-usages-123-789.tmp", "java-usages-custom.jar", "other.jar", "java-usages-not-ours.tmp"] {
                 std::fs::write(dir.path().join(name), b"keep").unwrap();
             }
             let jar = super::usages_bundle(dir.path()).unwrap();
@@ -2916,25 +2119,16 @@ mod usages_bundle_tests {
         }
         let jar = super::jvm_inspect_bundle(dir.path()).unwrap();
         assert_eq!(jar, dir.path().join("jvm-inspect-1.2.0.jar"));
-        assert_eq!(
-            std::fs::read(&jar).unwrap(),
-            include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar")
-        );
+        assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"));
         assert!(!dir.path().join("jvm-inspect-0.9.0.jar").exists());
-        assert_eq!(
-            std::fs::read(dir.path().join("java-usages-1.7.0.jar")).unwrap(),
-            b"old"
-        );
+        assert_eq!(std::fs::read(dir.path().join("java-usages-1.7.0.jar")).unwrap(), b"old");
     }
 
     #[test]
     fn installs_the_exact_bundle_and_reuses_it() {
         let dir = tempfile::tempdir().unwrap();
         let jar = super::usages_bundle(dir.path()).unwrap();
-        assert_eq!(
-            std::fs::read(&jar).unwrap(),
-            include_bytes!("../../../java/java-usages/openidea-java-usages.jar")
-        );
+        assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/openidea-java-usages.jar"));
         assert_eq!(super::usages_bundle(dir.path()), Some(jar));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
