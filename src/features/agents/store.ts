@@ -739,10 +739,12 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   if (!resume && !keepDraft) restoreProjectDraft();
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
-  // Events can overtake a compressed snapshot while it is being decoded.
-  let pending: AgentEvent[] | null = resume || key ? [] : null;
+  // Events can overtake the snapshot reply; a compressed snapshot widens that window.
+  // Buffer every connect and replay after setState. Entry reloads stay resume-only.
+  let pending: AgentEvent[] | null = [];
+  let accepting = true;
   channel.onmessage = (e) => {
-    if (gen !== generation || resume?.aborted) return;
+    if (!accepting || gen !== generation || resume?.aborted) return;
     if (pending) pending.push(e);
     else onEvent(e);
   };
@@ -750,6 +752,9 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   try {
     tasks = await subscribeTasks(channel);
   } catch (e) {
+    // The callback outlives this function. Drop the buffer so a failed subscribe cannot retain later events.
+    accepting = false;
+    pending = null;
     if (resume) throw e;
     if (gen === generation)
       useAgents.setState({
@@ -758,7 +763,11 @@ export async function connect(resume?: AbortSignal): Promise<void> {
       });
     return;
   }
-  if (gen !== generation || resume?.aborted) return;
+  if (gen !== generation || resume?.aborted) {
+    accepting = false;
+    pending = null;
+    return;
+  }
   const root = useProject.getState().project?.root;
   const location = key ?? projectLocation(root);
   // Only the main desktop window has a project-local list to seed the host.
