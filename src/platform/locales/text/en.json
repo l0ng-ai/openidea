@@ -8058,5 +8058,8 @@
   "No @Preview functions found in compiled classes": "No @Preview functions found in compiled classes",
   "Compile the module so OpenIDEA can scan @Preview and Multipreview annotations from compiled bytecode.": "Compile the module so OpenIDEA can scan @Preview and Multipreview annotations from compiled bytecode.",
   "Compiling & scanning previews…": "Compiling & scanning previews…",
-  "Jetpack Compose preview": "Jetpack Compose preview"
+  "Jetpack Compose preview": "Jetpack Compose preview",
+  "Project data sources found": "Project data sources found",
+  ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml lists data sources this project doesn't have: {names}",
+  "Cannot import data sources": "Cannot import data sources"
 }

@@ -14870,5 +14870,8 @@
   "No @Preview functions found in compiled classes": "编译产物中未找到 @Preview 函数",
   "Compile the module so OpenIDEA can scan @Preview and Multipreview annotations from compiled bytecode.": "请先编译当前模块，以便 OpenIDEA 从编译后的字节码中扫描 @Preview 和 Multipreview 注解。",
   "Compiling & scanning previews…": "正在编译并扫描预览…",
-  "Jetpack Compose preview": "Jetpack Compose 预览"
+  "Jetpack Compose preview": "Jetpack Compose 预览",
+  "Project data sources found": "发现项目数据源",
+  ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml 中有本项目尚未添加的数据源：{names}",
+  "Cannot import data sources": "无法导入数据源"
 }
