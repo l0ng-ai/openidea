@@ -1,6 +1,5 @@
 import { EditorState } from "@codemirror/state";
 import { afterEach, expect, it, vi } from "vitest";
-import { useDocMeta } from "@/editor/core/model/document";
 import { commands } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -8,7 +7,13 @@ import { DEFAULT_EXTERNAL_TOOL, EXTERNAL_TOOL_MACROS } from "@/platform/workflow
 import { externalToolConfig, runExternalTool } from "./externalTools";
 import { runBeforeLaunch } from "./beforeLaunch";
 
-const mock = vi.hoisted(() => ({ prompt: vi.fn(), start: vi.fn(), remote: false, notify: vi.fn() }));
+const mock = vi.hoisted(() => ({
+  prompt: vi.fn(),
+  start: vi.fn(),
+  remote: false,
+  notify: vi.fn(),
+  encodings: {} as Record<string, string>,
+}));
 vi.mock("./dialogs", () => ({ promptValue: mock.prompt }));
 vi.mock("./store", async (orig) => ({ ...(await orig<typeof import("./store")>()), startRun: mock.start }));
 vi.mock("@/platform/remote", async (orig) => ({
@@ -18,6 +23,7 @@ vi.mock("@/platform/remote", async (orig) => ({
 vi.mock("@/workbench/contributions", async (orig) => ({
   ...(await orig<typeof import("@/workbench/contributions")>()),
   notifications: () => ({ notify: mock.notify }),
+  maybeEditorService: () => ({ openEncoding: (file: string) => mock.encodings[file] }),
 }));
 vi.mock("@/editor/api", async (orig) => ({
   ...(await orig<typeof import("@/editor/api")>()),
@@ -50,7 +56,7 @@ const tool = {
 };
 function setup() {
   useProject.setState({ project: { root: "/p", name: "demo" } as never, settings: { externalTools: [tool] } as never });
-  useDocMeta.setState({ [path]: { encoding: "utf-8" } as never });
+  mock.encodings = { [path]: "utf-8" };
   vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
     status: "ok",
     data: paths.map((p) => (p === "/p/app/pom.xml" ? "<project/>" : null)),
@@ -64,7 +70,7 @@ afterEach(() => {
   vi.clearAllMocks();
   mock.remote = false;
   useProject.setState({ project: null, settings: null });
-  useDocMeta.setState({}, true);
+  mock.encodings = {};
 });
 it("resolves every external tool menu entry including parameterized and remote macros", async () => {
   setup();
@@ -155,7 +161,7 @@ it("keeps prompt values intact, reuses repeated prompts and cancels before launc
 });
 it("resolves nested paths and reads the BOM of a closed file without opening it", async () => {
   setup();
-  useDocMeta.setState({}, true);
+  mock.encodings = {};
   vi.spyOn(commands, "fsReadRange").mockResolvedValue({ status: "ok", data: { offset: 0, total: 5, data: "//5B" } });
   const config = await externalToolConfig({
     ...tool,

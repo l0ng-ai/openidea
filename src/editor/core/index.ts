@@ -12,6 +12,7 @@ import {
   useContributions,
 } from "@/workbench/contributions";
 import { _provideCodePreview, _provideCopyPathChooser, _provideDocumentAttacher, editorsFor } from "@/editor/api";
+import { useDocMeta } from "./model/document";
 import { openCopyPathChooser } from "./copyPathChooser";
 import { isUntitledUri } from "@/platform/virtualDocs";
 import { formatDocument } from "@/editor/lsp/format";
@@ -62,6 +63,7 @@ export function activate(): void | (() => void) {
     activeCursor: () => ctrl.activeCursor(),
     saveAll: (opts) => ctrl.saveAll(opts),
     copyAs: (path, target) => ctrl.copyAs(path, target),
+    openEncoding: (path) => useDocMeta.getState()[path]?.encoding,
     dirtyDocumentIds: () => [...ctrl.manager.byId.values()].filter((m) => m.getMeta().dirty).map((m) => m.doc),
     untitledDirtyDocumentIds: () =>
       [...ctrl.manager.byId.values()].filter((m) => isUntitledUri(m.path) && m.getMeta().dirty).map((m) => m.doc),
