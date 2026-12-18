@@ -2845,6 +2845,7 @@
   "Importing": "Importing",
   "Importing {done} of {total}…": "Importing {done} of {total}…",
   "Imports": "Imports",
+  "Import…": "Import…",
   "In Global": "In Global",
   "In Project": "In Project",
   "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.": "In Settings › Languages & Frameworks › Language Servers, select arkts and set Executable › Path to your server.",
