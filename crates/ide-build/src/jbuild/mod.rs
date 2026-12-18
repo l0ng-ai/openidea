@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_name, constant_fields};
+pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
 pub(crate) use javac::with_heap_limit;
 pub use javac::{JavacPool, Reply, ServerKey};
 

@@ -1,4 +1,5 @@
 {
+  "The Java language server uses another JDK than this library. Choose the project JDK in Project Structure.": "Языковой сервер Java использует другой JDK, не тот, что у этой библиотеки. Выберите JDK проекта в структуре проекта.",
   "The saved DuckDB driver is unavailable.": "Сохранённый драйвер DuckDB недоступен.",
   "SQL aliases": "SQL-алиасы",
   "Workspace Settings…": "Настройки рабочей области…",
@@ -634,6 +635,7 @@
   "Computing retained sizes…": "Вычисление удерживаемых размеров…",
   "Finding paths to GC roots…": "Поиск путей к корням GC…",
   "Saving the index…": "Сохранение индекса…",
+  "JDK classes open from Java {version}": "Классы JDK открываются из Java {version}",
   "JDK {v} cannot write a heap dump while suspended. Resume the program, then capture again.": "JDK {v} не может записать дамп кучи при приостановке. Возобновите программу и повторите снимок.",
   "This JDK cannot write a heap dump while suspended. Resume the program, then capture again.": "Эта версия JDK не может записать дамп кучи при приостановке. Возобновите программу и повторите снимок.",
   "The JVM could not write the heap dump: {message}": "JVM не смогла записать дамп кучи: {message}",

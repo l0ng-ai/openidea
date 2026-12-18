@@ -1139,6 +1139,11 @@ export const commands = {
 	 */
 	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
+	/**
+	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
+	 *  it, preferring one that also has the longer package `within`.
+	 */
+	fsFindPackageDir: (roots: string[], name: string, within: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_find_package_dir", { roots, name, within })),
 	/**  Whether this host, where the window's file commands run, has a Trash for [`fs_delete`]. */
 	fsHasTrash: () => __TAURI_INVOKE<boolean>("fs_has_trash"),
 	/**
@@ -1603,6 +1608,11 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("lsp_resolve_command", { request, doc, server, command, answers })),
 	lspResolveCompletion: (doc: DocId, item: CompletionItem_Deserialize) => typedError<CompletionItem_Serialize, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
 	lspResolveEnum: (request: RequestId, doc: DocId, server: ServerId, query: EnumQuery) => typedError<FormEnumEntry[], IdeError>(__TAURI_INVOKE("lsp_resolve_enum", { request, doc, server, query })),
+	/**
+	 *  The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).
+	 *  The entry itself is no file a server knows, so nothing in it can be navigated.
+	 */
+	lspResolveLibrarySource: (path: string) => typedError<LibrarySourceDocument, IdeError>(__TAURI_INVOKE("lsp_resolve_library_source", { path })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
 	/**  Restarts the language servers named `name` in every open project (after a tool update). */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
@@ -14766,6 +14776,14 @@ export type LibraryRoot = {
 	name: string,
 	/**  A folder, or an archive's root (`<archive>!`). */
 	path: IpcPath,
+};
+
+/**  A library source as the Java server shows it. */
+export type LibrarySourceDocument = {
+	/**  A path, or a `jdt://` URI. */
+	uri: string,
+	/**  The Java version it is from, when the server uses another one than the JDK asked for. */
+	otherJava: number | null,
 };
 
 /**  The archive entry a library file in java-analyzer's cache was extracted or generated from. */

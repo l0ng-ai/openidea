@@ -12,7 +12,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 pub const PREFIX_BYTES: u64 = 64 * 1024;
@@ -41,11 +41,10 @@ struct Cached {
 
 fn prefix(path: &Path) -> std::io::Result<String> {
     let bytes = match ide_vfs::split_archive_path(path) {
-        // JDK sources live in `src.zip!/java.base/...`: read the entry like a plain file.
         Some((archive, entry)) => {
-            let (all, _) =
-                ide_vfs::read_archive_entry(&archive, &entry).map_err(|e| std::io::Error::other(e.to_string()))?;
-            all.into_iter().take(PREFIX_BYTES as usize).collect()
+            let mut bytes = ide_vfs::read_archive_entry(&archive, &entry).map_err(std::io::Error::other)?.0;
+            bytes.truncate(PREFIX_BYTES as usize);
+            bytes
         }
         None => {
             let mut bytes = Vec::new();
@@ -78,36 +77,55 @@ fn read_presentation(
     Ok(presentation)
 }
 
+/// The presentation of a compiled class, from its header.
+fn read_class(path: &Path) -> Option<JvmPresentation> {
+    let bytes = match ide_vfs::split_archive_path(path) {
+        Some((archive, entry)) => ide_vfs::read_archive_entry(&archive, &entry).ok()?.0,
+        None => std::fs::read(path).ok()?,
+    };
+    let (access, base) = ide_build::jbuild::class_file_header(&bytes)?;
+    let kind = match (access, base.as_deref()) {
+        (a, _) if a & 0x2000 != 0 => JvmTypeKind::Annotation,
+        (a, _) if a & 0x0200 != 0 => JvmTypeKind::Interface,
+        (a, _) if a & 0x4000 != 0 => JvmTypeKind::Enum,
+        (_, Some("java/lang/Record")) => JvmTypeKind::Record,
+        // Only the platform's own bases tell: any other class may be named `…Exception`.
+        (_, Some(base))
+            if base.starts_with("java/") && ["Throwable", "Exception", "Error"].iter().any(|s| base.ends_with(s)) =>
+        {
+            JvmTypeKind::Exception
+        }
+        (a, _) if a & 0x0400 != 0 => JvmTypeKind::AbstractClass,
+        _ => JvmTypeKind::Class,
+    };
+    Some(JvmPresentation { kind: Some(kind), ..Default::default() })
+}
+
 // Cache only syntax for one file. Resolved ancestry belongs to this project's current index.
 fn declaration(structure: &StructureService, path: &Path) -> Option<Cached> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let language = match path.extension()?.to_str()? {
-        "java" => LanguageId::new("java"),
-        "kt" => LanguageId::new("kotlin"),
+        "java" => Some(LanguageId::new("java")),
+        "kt" => Some(LanguageId::new("kotlin")),
+        "class" => None,
         _ => return None,
     };
-    // An archive entry has no fs metadata: its archive's mtime and the entry's size act as the
-    // cache key, so a reopened/rebuilt src.zip invalidates the cached presentation.
-    let (modified, size) = match ide_vfs::split_archive_path(path) {
-        Some((archive, entry)) => {
-            let (_, mtime_ms) = ide_vfs::read_archive_entry(&archive, &entry).ok()?;
-            let modified = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(mtime_ms as u64))?;
-            let size = ide_vfs::probe(path).ok()?.size;
-            (modified, size)
-        }
-        None => {
-            let meta = path.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
-            (meta.modified().ok()?, meta.len())
-        }
-    };
+    // An archive's entries change with it.
+    let file = ide_vfs::split_archive_path(path).map_or_else(|| path.to_owned(), |(archive, _)| archive);
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let size = meta.len();
     if let Some(hit) = cache.lock().unwrap().get(path).filter(|c| c.modified == modified && c.size == size) {
         return Some(hit.clone());
     }
-    let (presentation, names) = read_presentation(structure, path, &language).ok()?;
+    let (presentation, names) = match &language {
+        Some(language) => read_presentation(structure, path, language).ok()?,
+        None => (read_class(path)?, JvmTypeNames::default()),
+    };
     let entry = Cached { modified, size, presentation, names };
     let mut cache = cache.lock().unwrap();
     if cache.len() >= MAX_CACHE {
@@ -344,6 +362,61 @@ mod tests {
         file.set_len(100 * 1024 * 1024).unwrap();
         assert_eq!(prefix(&path).unwrap().len(), PREFIX_BYTES as usize);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// A class file with nothing but its header.
+    fn class_bytes(access: u16, base: &str) -> Vec<u8> {
+        let mut out = vec![0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 61, 0, 5];
+        for (i, name) in ["p/Lib", base].iter().enumerate() {
+            out.push(1);
+            out.extend(u16::try_from(name.len()).unwrap().to_be_bytes());
+            out.extend(name.as_bytes());
+            out.extend([7, 0, 2 * i as u8 + 1]);
+        }
+        out.extend(access.to_be_bytes());
+        out.extend([0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out
+    }
+
+    #[test]
+    fn library_archives_show_the_kinds_of_their_sources_and_classes() {
+        use JvmTypeKind::*;
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("lib.jar");
+        let mut zip = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for (name, bytes) in [
+            ("p/Api.java", b"package p; public interface Api {}".to_vec()),
+            ("p/Plain.class", class_bytes(0x0021, "java/lang/Object")),
+            ("p/Base.class", class_bytes(0x0421, "java/lang/Object")),
+            ("p/Face.class", class_bytes(0x0601, "java/lang/Object")),
+            ("p/Note.class", class_bytes(0x2601, "java/lang/Object")),
+            ("p/Color.class", class_bytes(0x4031, "java/lang/Enum")),
+            ("p/Point.class", class_bytes(0x0031, "java/lang/Record")),
+            ("p/Broken.class", class_bytes(0x0021, "java/io/IOException")),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let syntax = std::sync::Arc::new(ide_language::Syntax::new());
+        let structure = StructureService::new(std::sync::Arc::new(ide_language::SyntaxCache::new(syntax)));
+        let kind = |entry: &str| {
+            declaration(&structure, &ide_vfs::archive_entry_path(&jar, entry)).and_then(|d| d.presentation.kind)
+        };
+        for (entry, expected) in [
+            ("p/Api.java", Interface),
+            ("p/Plain.class", Class),
+            ("p/Base.class", AbstractClass),
+            ("p/Face.class", Interface),
+            ("p/Note.class", Annotation),
+            ("p/Color.class", Enum),
+            ("p/Point.class", Record),
+            ("p/Broken.class", Exception),
+        ] {
+            assert_eq!(kind(entry), Some(expected), "{entry}");
+        }
+        assert_eq!(kind("p/Missing.class"), None);
     }
 
     #[test]

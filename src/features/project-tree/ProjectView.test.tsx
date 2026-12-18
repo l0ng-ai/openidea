@@ -1433,6 +1433,42 @@ describe("ProjectView", () => {
     }
   });
 
+  it("names the sources and compiled classes of libraries like classes", async () => {
+    const jar = "/m2/lib.jar!";
+    const labels = [
+      [`${jar}/List.java`, "List"],
+      [`${jar}/Lib.class`, "Lib"],
+      [`${jar}/Other$Inner.class`, "Other$Inner"],
+      [`${jar}/package-info.class`, "package-info.class"],
+      [`${jar}/Util.kt`, "Util.kt"],
+    ] as const;
+    fs.nodes.set(jar, { kind: "dir" });
+    for (const [path] of labels) fs.nodes.set(path, { kind: "file", size: 1 });
+    const remove = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [{ label: "lib.jar", icon: "file-archive", path: jar }],
+    });
+    try {
+      const { tree, row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("External Libraries"));
+      fireEvent.mouseDown(row("External Libraries"));
+      tree.focus();
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(rows()).toContain("lib.jar"));
+      fireEvent.mouseDown(row("lib.jar"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => {
+        for (const [path, label] of labels)
+          expect(tree.querySelector(`[data-project-path="${path}"]`)?.textContent).toBe(label);
+      });
+    } finally {
+      act(() => remove());
+    }
+  });
+
   it("tells same-named library roots apart with their parent folder (#7444)", async () => {
     for (const d of ["/base/Lib", "/p/.venv/Lib", "/p/.venv/Lib/site-packages"]) fs.nodes.set(d, { kind: "dir" });
     const remove = registerProjectViewRoot({
