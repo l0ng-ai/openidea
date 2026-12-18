@@ -107,6 +107,7 @@ function childrenOf(
   gradle: readonly GradleModel[],
   configs: readonly RunConfig[],
   root: string,
+  basicPhasesOnly: boolean,
 ) {
   const cache = new Map<string, BuildNode[] | undefined>();
   return (n: BuildNode) => {
@@ -114,7 +115,7 @@ function childrenOf(
     const kids =
       tool === "maven"
         ? maven
-          ? mavenChildren(n, maven, configs)
+          ? mavenChildren(n, maven, configs, basicPhasesOnly)
           : undefined
         : gradle
           ? gradleChildren(n, gradle, configs, root)
@@ -359,6 +360,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
   const loading = useBuild((s) => s.loading);
   const error = useBuild((s) => s.error);
   const expanded = useBuild((s) => s.expanded[tool]);
+  const basicPhasesOnly = useBuild((s) => s.settings.basicPhasesOnly);
   const root = useProject((s) => s.project?.root ?? "");
   const [selection, setSelection] = useState<BuildNode[]>([]);
   const maven = model?.maven ?? null;
@@ -369,8 +371,8 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     [tool, maven, gradle],
   );
   const getChildren = useMemo(
-    () => childrenOf(tool, maven, gradle ?? [], configs, root),
-    [tool, maven, gradle, configs, root],
+    () => childrenOf(tool, maven, gradle ?? [], configs, root, basicPhasesOnly),
+    [tool, maven, gradle, configs, root, basicPhasesOnly],
   );
 
   const hasModel = tool === "maven" ? !!maven : !!gradle?.length;

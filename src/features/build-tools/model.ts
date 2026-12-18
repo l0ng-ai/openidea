@@ -202,6 +202,7 @@ export function mavenChildren(
   node: BuildNode,
   model: MavenModel,
   configs: readonly RunConfig[],
+  basicPhasesOnly = true,
 ): BuildNode[] | undefined {
   switch (node.kind) {
     case "profiles":
@@ -231,7 +232,12 @@ export function mavenChildren(
       return out;
     }
     case "lifecycle":
-      return LIFECYCLE.map((phase) => ({ kind: "phase", key: `${node.key}:${phase}`, project: node.project, phase }));
+      return (basicPhasesOnly ? LIFECYCLE : ALL_PHASES).map((phase) => ({
+        kind: "phase",
+        key: `${node.key}:${phase}`,
+        project: node.project,
+        phase,
+      }));
     case "plugins":
       return node.project.plugins.map((plugin) => ({
         kind: "plugin",
