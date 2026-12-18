@@ -6219,7 +6219,34 @@ impl Task {
             }
         };
         let (before, saved_baseline, turn) = match captured {
-            InitialCapture::Unread => (backend_changes::unread(), false, None),
+            InitialCapture::Unread => {
+                // Keep the task baseline marked unread while still attempting Turn 0's own
+                // checkpoint so a transient working-copy failure on task creation does not
+                // forfeit per-turn rollback if the working copy is readable now.
+                let (cwd_retry, dir_retry, cancel_retry, kept) =
+                    (cwd.clone(), turn_dir.clone(), cancel.clone(), earlier.clone());
+                let turn = match checkout(&self.shared, cwd_retry.clone(), move |wc| {
+                    let turn = match wc {
+                        Some(wc) => backend_changes::start_turn(wc, &dir_retry, Some(&cancel_retry))?,
+                        None => worktree::start_turn_cancellable(&cwd_retry, &dir_retry, Some(&cancel_retry))?,
+                    };
+                    worktree::prune_turn_copies(&dir_retry, kept.iter().flatten().map(|t| &**t).chain([&turn]));
+                    Ok(turn)
+                })
+                .await
+                {
+                    Ok(turn) => Some(Arc::new(turn)),
+                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                        cleanup_partial();
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("recording the checkout as a turn of agent task {} starts: {e}", self.id);
+                        None
+                    }
+                };
+                (backend_changes::unread(), false, turn)
+            }
             InitialCapture::Snapshot(None) => {
                 (BTreeMap::new(), false, Some(Arc::new(worktree::TurnStart { stamped: true, ..Default::default() })))
             }

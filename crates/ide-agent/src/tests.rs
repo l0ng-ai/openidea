@@ -7658,6 +7658,40 @@ async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_nex
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn transient_working_copy_lookup_failure_still_records_turn_zero_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let mgr = manager(&dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked_hook = asked.clone();
+    mgr.set_working_copy_hook(Arc::new(move |_| match asked_hook.fetch_add(1, Ordering::SeqCst) {
+        0 => Err(IdeError::internal("transient lookup failure")),
+        _ => Ok(None),
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let handle = mgr.task(&task.id).unwrap();
+    let state = handle.state.lock();
+    assert!(!state.baseline_pending);
+    assert!(state.before.contains_key(""), "failed baseline must remain marked unread");
+    assert_eq!(state.history.turns.len(), 1);
+    assert!(state.history.turns[0].is_some(), "Turn 0 must still record its checkpoint after transient failure");
+    assert!(asked.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reopening_prunes_inactive_checkpoints_and_preserves_fork_baselines() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("a.txt", "base\n");
