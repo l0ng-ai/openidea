@@ -72,6 +72,7 @@ fn entry(path: String, name: String, attrs: &FileAttributes, target_is_dir: bool
 struct UploadDest {
     path: String,
     permissions: Option<u32>,
+    exists: bool,
 }
 
 fn not_found(e: &SftpError) -> bool {
@@ -274,7 +275,27 @@ impl SftpFs {
                     tracing::debug!("SFTP: cannot set the time of {temp}: {e}");
                 }
             }
-            self.rename(&temp, &dest.path).await?;
+            // SFTP v3 rename refuses an existing destination (OpenSSH): move the old file aside
+            // first, and put it back if the completed upload cannot take its name.
+            let backup = dest
+                .exists
+                .then(|| if folder == "." { staged_upload_name() } else { join(folder, &staged_upload_name()) });
+            if let Some(backup) = &backup {
+                self.rename(&dest.path, backup).await?;
+            }
+            if let Err(error) = self.rename(&temp, &dest.path).await {
+                if let Some(backup) = &backup
+                    && self.rename(backup, &dest.path).await.is_err()
+                {
+                    return Err(IdeError::invalid(format!("{error}; the original file is preserved at {backup}")));
+                }
+                return Err(error);
+            }
+            if let Some(backup) = backup
+                && let Err(e) = self.sftp.remove_file(&backup).await
+            {
+                tracing::debug!("SFTP: cannot remove the replaced file {backup}: {e}");
+            }
             Ok(())
         }
         .await;
@@ -301,8 +322,8 @@ impl SftpFs {
                     };
                 }
                 Ok(attrs) if attrs.is_dir() => return Err(IdeError::invalid(format!("{path} is a folder"))),
-                Ok(attrs) => return Ok(UploadDest { path, permissions: attrs.permissions }),
-                Err(e) if not_found(&e) => return Ok(UploadDest { path, permissions: None }),
+                Ok(attrs) => return Ok(UploadDest { path, permissions: attrs.permissions, exists: true }),
+                Err(e) if not_found(&e) => return Ok(UploadDest { path, permissions: None, exists: false }),
                 Err(e) => return Err(err(&path, e)),
             }
         }

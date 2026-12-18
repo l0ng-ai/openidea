@@ -505,41 +505,12 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn rename(&mut self, id: u32, oldpath: String, newpath: String) -> Result<Status, Self::Error> {
-        // Unix `std::fs::rename` replaces a file. That is not SFTP `posix-rename`, and it does
-        // not show what a server does when `SSH_FXP_RENAME` refuses an existing destination.
-        rename_replacing(&self.local(&oldpath), &self.local(&newpath)).map_err(code)?;
+        // Like OpenSSH's `SSH_FXP_RENAME`: an existing destination is refused, never replaced.
+        let to = self.local(&newpath);
+        if to.symlink_metadata().is_ok() {
+            return Err(StatusCode::Failure);
+        }
+        std::fs::rename(self.local(&oldpath), to).map_err(code)?;
         Ok(ok(id))
-    }
-}
-
-fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(from, to)
-    }
-    #[cfg(windows)]
-    {
-        // `std::fs::rename` on Windows fails when `to` exists. Replace the file without deleting it first.
-        windows_replace(from, to)
-    }
-}
-
-#[cfg(windows)]
-fn windows_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    const MOVEFILE_REPLACE_EXISTING: u32 = 1;
-    extern "system" {
-        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-    }
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-    }
-    let from = wide(from);
-    let to = wide(to);
-    // SAFETY: both buffers are NUL-terminated UTF-16 paths and live for the call.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
     }
 }
