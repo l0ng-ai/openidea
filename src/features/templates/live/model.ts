@@ -244,6 +244,68 @@ export function formatDate(d: Date, format?: string): string {
   );
 }
 
+/**
+ * Java's `String.replaceAll` (IDEA's `regularExpression()`): in the replacement `$n` and `${name}`
+ * insert groups and `\` quotes the next character. Throws on an invalid pattern or replacement.
+ */
+function replaceAll(text: string, pattern: string, replacement: string): string {
+  // Java's leading inline flags (`(?i)`), which JavaScript only takes as RegExp flags.
+  const inline = /^\(\?([ims]+)\)/.exec(pattern);
+  const re = new RegExp(inline ? pattern.slice(inline[0].length) : pattern, `g${inline?.[1] ?? ""}`);
+  return text.replace(re, (...match: unknown[]) => {
+    const named = typeof match.at(-1) === "object" ? (match.pop() as Record<string, string | undefined>) : undefined;
+    const groups = match.slice(0, -2) as (string | undefined)[];
+    let out = "";
+    for (let i = 0; i < replacement.length; i++) {
+      const c = replacement[i]!;
+      if (c === "\\") {
+        if (++i === replacement.length) throw new Error("character to be escaped is missing");
+        out += replacement[i];
+      } else if (c !== "$") {
+        out += c;
+      } else if (replacement[i + 1] === "{") {
+        const end = replacement.indexOf("}", i);
+        const name = end < 0 ? "" : replacement.slice(i + 2, end);
+        if (!named || !(name in named)) throw new Error(`no group ${name}`);
+        out += named[name] ?? "";
+        i = end;
+      } else {
+        // Java takes further digits only while they still name an existing group.
+        let n = Number.parseInt(replacement[i + 1] ?? "", 10);
+        if (!(n < groups.length)) throw new Error("no such group");
+        for (i++; /\d/.test(replacement[i + 1] ?? "") && n * 10 + Number(replacement[i + 1]) < groups.length; i++)
+          n = n * 10 + Number(replacement[i + 1]);
+        out += groups[n] ?? "";
+      }
+    }
+    return out;
+  });
+}
+
+/** IntelliJ's `StringUtil.isPrintableUnicode`, for one UTF-16 code unit. */
+const NOT_PRINTABLE = /^[\p{Cn}\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\uFE00-\uFE0F]$/u;
+const STRING_ESCAPES: Record<string, string> = {
+  "\b": "b",
+  "\t": "t",
+  "\n": "n",
+  "\f": "f",
+  "\r": "r",
+  "\\": "\\",
+  '"': '"',
+};
+
+/** IDEA's `escapeString()`: the text as the body of a Java string literal. */
+function escapeString(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (c in STRING_ESCAPES) out += `\\${STRING_ESCAPES[c]}`;
+    else if (NOT_PRINTABLE.test(c)) out += `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
+}
+
 const PURE_FUNCTIONS: TemplateFunctions = {
   capitalize,
   decapitalize,
@@ -258,6 +320,25 @@ const PURE_FUNCTIONS: TemplateFunctions = {
   lowerCase: (s) => s.toLowerCase(),
   concat: (...a) => a.join(""),
   substringBefore: (s, d) => (d && s.includes(d) ? s.slice(0, s.indexOf(d)) : s),
+  regularExpression: (...a) => (a.length === 3 ? replaceAll(a[0]!, a[1]!, a[2]!) : ""),
+  // IDEA lower-cases each part and drops a part that does not start with a letter or digit.
+  underscoresToCamelCase: (s) =>
+    s
+      .split("_")
+      .map((w, i) => (i === 0 ? w.toLowerCase() : /^[\p{L}\p{Nd}]/u.test(w) ? capitalize(w.toLowerCase()) : ""))
+      .join(""),
+  // Words as `snakeCase` splits them, for any script; their case is kept.
+  spaceSeparated: (s) =>
+    s
+      .replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2")
+      .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
+      .split(/[^\p{L}\p{Nd}]+/u)
+      .filter(Boolean)
+      .join(" "),
+  spacesToUnderscores: (s) => s.replaceAll(" ", "_"),
+  underscoresToSpaces: (s) => s.replaceAll("_", " "),
+  firstWord: (s) => s.split(" ", 1)[0]!,
+  escapeString,
   date: (f) => formatDate(new Date(), f || undefined),
   time: (f) => formatDate(new Date(), f || "HH:mm"),
   // Interactive helpers: no value, the field stays a plain tab stop.

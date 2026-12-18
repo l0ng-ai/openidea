@@ -140,6 +140,16 @@ OpenIDEA indexes Spring Web endpoints (`@RestController` / `@Controller` classes
 - Search Everywhere has an **Endpoints** tab.
 - In a `.http` file, URL completion after the method suggests known endpoints.
 
+### JAX-RS
+
+JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are indexed next to Spring:
+
+- Classes annotated with `@Path` (as well as unimplemented JAX-RS interfaces such as OpenAPI-generated APIs, and resource classes inheriting method annotations or `default` methods from an interface or base class) and their methods annotated with `@GET`, `@POST`, `@PUT`, `@DELETE`, `@PATCH`, `@HEAD`, `@OPTIONS` or custom `@HttpMethod` meta-annotations are indexed with the class and method paths joined.
+- `@ApplicationPath` on an `Application` (or Jersey `ResourceConfig`) subclass and Quarkus's `quarkus.rest.path` / `quarkus.resteasy*.path` properties in `application.properties` or `application.yml` prefix every path in that module.
+- Sub-resource locators (`@Path` methods without an HTTP method) are followed to the returned class (including `Class<T>` and nested locators).
+- Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
+- The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
+
 ### Flask and FastAPI
 
 Flask and FastAPI routes are indexed too, from the Python files that import either framework (virtualenvs and excluded folders are skipped):

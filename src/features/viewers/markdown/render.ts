@@ -577,6 +577,21 @@ function decodeLenient(s: string): string {
   }
 }
 
+/** Normalizes an http(s) or protocol-relative image URL for opt-in remote loading, or null otherwise. */
+export function remoteImageUrl(source: string): { url: string; host: string } | null {
+  const src = source.trim();
+  if (!src || [...src].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
+  if (!/^https?:\/\//i.test(src) && !src.startsWith("//")) return null;
+  const candidate = src.startsWith("//") ? `https:${src}` : src;
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) return null;
+    return { url: parsed.href, host: parsed.host };
+  } catch {
+    return null;
+  }
+}
+
 /** Where a link in the Markdown file `file` points. */
 export function resolveLink(file: string, href: string): LinkTarget | null {
   const h = href.trim();

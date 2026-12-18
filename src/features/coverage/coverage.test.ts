@@ -146,6 +146,32 @@ describe("coverage tree", () => {
     expect([chain!.linesCovered, chain!.linesTotal]).toEqual([1, 2]);
   });
 
+  it("shows only modified files, alone or with Hide Fully Covered, keeping directory sums", () => {
+    const files = suite([
+      file("/p/src/a/x.rs", 1, 2),
+      file("/p/src/a/y.rs", 3, 3),
+      file("/p/src/b.rs", 2, 4),
+      file("/p/lib/c.rs", 5, 5),
+    ]);
+    const modified = new Set(["/p/src/a/y.rs", "/p/lib/c.rs", "/p/src/a", "/p/gone.rs"]);
+    const tree = coverageTree(files, "/p", true, false, modified);
+    expect(tree.map((n) => n.name)).toEqual(["src/a", "lib"]);
+    expect(tree[0]!.children.map((n) => n.name)).toEqual(["y.rs"]);
+    expect(tree[1]!.children.map((n) => n.name)).toEqual(["c.rs"]);
+    // Directories still sum all their files, as with Hide Fully Covered.
+    expect([tree[0]!.linesCovered, tree[0]!.linesTotal]).toEqual([4, 5]);
+
+    // Both filters: modified and not fully covered.
+    const both = suite([...files.files, file("/p/src/z.rs", 0, 3)]);
+    const changed = new Set(["/p/src/a/y.rs", "/p/src/z.rs"]);
+    expect(coverageTree(both, "/p", true, true, changed).map((n) => n.name)).toEqual(["src"]);
+    expect(coverageTree(both, "/p", true, true, changed)[0]!.children.map((n) => n.name)).toEqual(["z.rs"]);
+    expect(coverageTree(files, "/p", true, true, new Set(["/p/src/a/y.rs"]))).toEqual([]);
+
+    expect(coverageTree(files, "/p", true, false, new Set())).toEqual([]);
+    expect(coverageTree(files, "/p", true, false, null)).toEqual(coverageTree(files, "/p"));
+  });
+
   it("badges every directory and file of the project tree", () => {
     const badges = coverageBadges(coverageTree(data, "/p", false));
     expect(badges.get("/p/src")).toBe("72% lines");

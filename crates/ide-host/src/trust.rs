@@ -481,8 +481,9 @@ impl crate::Host {
             return Ok(());
         }
         match self.project(window) {
+            Ok(project) if project.light && trust == TrustClass::OutsideProject => Ok(()),
             Ok(project) => project.require_trust(),
-            Err(_) if trust == TrustClass::OutsideRestricted => Ok(()),
+            Err(_) if matches!(trust, TrustClass::OutsideRestricted | TrustClass::OutsideProject) => Ok(()),
             Err(error) => Err(error),
         }
     }

@@ -1,7 +1,7 @@
 //! The running Unity Editor. It is reached from the project host, where Unity runs too.
 use crate::Host;
 use ide_command::command;
-use ide_core::event::{UnityEditorState, UnityPipelineState, UnityRecompileResult};
+use ide_core::event::{UnityEditorState, UnityPipelineState, UnityRecompileResult, UnityTestMode, UnityTestRun};
 use ide_core::{FileEdit, IdeError, IdeResult, RequestId, WorkspaceEdit};
 use ide_workspace::unity::{
     self,
@@ -39,6 +39,23 @@ pub async fn unity_recompile_scripts(host: &Host, window: &str, request: Request
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = super::blocking(move || project.unity_pipeline.recompile_scripts(&cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// Runs Unity EditMode or PlayMode tests, optionally filtered by test name, follows their progress
+/// through Editor reloads, publishes failed tests to Problems and returns the completed run.
+#[command(trust = trusted)]
+pub async fn unity_run_tests(
+    host: &Host,
+    window: &str,
+    mode: UnityTestMode,
+    filter: Option<String>,
+    request: RequestId,
+) -> IdeResult<UnityTestRun> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = super::blocking(move || project.unity_pipeline.run_tests_with_cancel(mode, filter, &cancel)).await;
     host.end_request(request);
     result
 }
@@ -94,5 +111,6 @@ ide_command::domain!(
     unity_add_package,
     unity_project_model,
     unity_pipeline_state,
-    unity_recompile_scripts
+    unity_recompile_scripts,
+    unity_run_tests
 );

@@ -285,7 +285,7 @@ function pythonDoctestTargets(lines: string[], strings = inTripleQuotes(lines)):
     if (strings[i] || !line.trim() || /^\s*#/.test(line)) continue;
     const indent = indentOf(line);
     while (scopes.length && scopes[scopes.length - 1]!.indent >= indent) scopes.pop();
-    const m = /^\s*(?:async\s+)?(def|class)\s+(\w+)/.exec(line);
+    const m = /^\s*(?:async\s+)?(def|class)\s+([\p{XID_Start}_]\p{XID_Continue}*)/u.exec(line);
     if (!m) continue;
     const cls = m[1] === "class";
     const reachable = scopes.every((s) => s.cls);
@@ -742,6 +742,8 @@ export function targetConfig(
           : [target.path.join(".")];
       return { ...named(file.args), params: { ...file.params, testMethods: JSON.stringify(methods) } };
     }
+    case "unity-test":
+      return { ...named(file.args), params: { ...file.params, filter: target.path.join(".") } };
     case "npm":
     case "bun":
     case "deno":

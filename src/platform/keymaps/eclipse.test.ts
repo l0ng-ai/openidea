@@ -54,7 +54,7 @@ const shared = [
   ["navigate.fileStructure", "db.goToColumn"],
   ["find.replaceInFile", "agents.findInConversation", "vcs.log.goToRef"],
   ["find.next", "find.popup.nextResult"],
-  ["navigate.toggleBookmark", "vcs.log.toggleBookmark"],
+  ["navigate.toggleBookmark", "vcs.log.toggleBookmark", "debug.markObject"],
   ["navigate.toggleBookmarkWithMnemonic", "vcs.log.toggleBookmarkWithMnemonic"],
   ["find.previous", "find.popup.previousResult"],
   ["find.usages", "project.findUsages"],

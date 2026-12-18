@@ -278,6 +278,18 @@ mod tests {
         }
     }
 
+    /// The only command a window editing loose files gets beyond Restricted Mode's: a plugin's page
+    /// comes from its package, never from the folder of the file.
+    #[test]
+    fn loose_files_allow_plugin_pages_only() {
+        let allowed: Vec<_> = super::declarations()
+            .iter()
+            .filter(|c| c.trust == super::TrustClass::OutsideProject)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(allowed, ["plugin_web_page"]);
+    }
+
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the
     /// desktop declares, with the same trust class, so a browser window is gated like a desktop one.
     #[test]

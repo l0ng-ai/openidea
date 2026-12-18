@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Compartment, EditorState, Prec, type StateEffect } from "@codemirror/state";
+import { Compartment, EditorState, Transaction, Prec, type StateEffect } from "@codemirror/state";
 import { EditorView, highlightSpecialChars, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from "@codemirror/commands";
 import { syntaxHighlighting } from "@codemirror/language";
@@ -53,6 +53,7 @@ interface ContentSession {
   currentText: string;
   readOnly: boolean;
   closing: boolean;
+  requestedLoad?: boolean;
   view: EditorView | null;
   pending?: Promise<void>;
   invokeAction?: (id: string, fromSave: boolean) => Promise<void>;
@@ -153,7 +154,12 @@ export const pluginContentEditorDocument: EditorDocumentLifecycle = {
     }
   },
   close: async (input) => {
+    const s = sessions.get(input.key);
     closeContentSession(input.key);
+    if (s?.data.session) {
+      // Never send the buffer during close, particularly after Discard.
+      void dispatchContentTabAction(s.data, s.data.session.closeAction, "").catch(() => {});
+    }
   },
   undo: async (input) => {
     const v = sessions.get(input.key)?.view;
@@ -197,8 +203,9 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
   const [find, setFind] = useState<{ replace: boolean; seq: number } | null>(null);
   const [viewGen, setViewGen] = useState(0);
   // Markdown tabs show a preview; read-only ones (a review's description) open on it.
+  const lifecycle = data.session;
   const markdown = isMarkdownContent(data);
-  const [layout, setLayout] = useState<MarkdownLayout>(() => (session.readOnly ? "preview" : "editor"));
+  const [layout, setLayout] = useState<MarkdownLayout>(() => (session.readOnly && !lifecycle ? "preview" : "editor"));
   const shownLayout: MarkdownLayout = markdown ? layout : "editor";
   const previewShownRef = useRef(false);
   previewShownRef.current = shownLayout !== "editor";
@@ -287,7 +294,10 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
       if (view && view.state.doc.toString() !== nextText) {
         suppressDirtyRef.current = true;
         try {
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: nextText } });
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: nextText },
+            annotations: session.data.session ? Transaction.addToHistory.of(false) : undefined,
+          });
         } finally {
           suppressDirtyRef.current = false;
         }
@@ -346,6 +356,12 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
     },
     [applyDocText, session],
   );
+
+  useEffect(() => {
+    if (!lifecycle || session.requestedLoad) return;
+    session.requestedLoad = true;
+    void invokeAction(lifecycle.loadAction);
+  }, [lifecycle, session, invokeAction]);
 
   saveShortcutRef.current = () => {
     const saveAction =
@@ -655,18 +671,20 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
             actionArg={findId}
           />
         )}
-        {data.actions.map((action) => (
-          <Button
-            key={action.id}
-            variant={action.primary ? "primary" : "secondary"}
-            size="small"
-            disabled={busy || session.closing}
-            onClick={() => void executeAction("plugins.content.action", { target: findId, id: action.id })}
-          >
-            {action.icon && <Icon name={action.icon} size={14} />}
-            {action.label}
-          </Button>
-        ))}
+        {data.actions
+          .filter((a) => !lifecycle || (a.id !== lifecycle.closeAction && (a.id !== lifecycle.loadAction || readOnly)))
+          .map((action) => (
+            <Button
+              key={action.id}
+              variant={action.primary ? "primary" : "secondary"}
+              size="small"
+              disabled={busy || session.closing || (lifecycle && readOnly && !!action.save)}
+              onClick={() => void executeAction("plugins.content.action", { target: findId, id: action.id })}
+            >
+              {action.icon && <Icon name={action.icon} size={14} />}
+              {action.label}
+            </Button>
+          ))}
       </div>
       {find && (
         <FindPanel

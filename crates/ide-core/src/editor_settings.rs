@@ -79,6 +79,8 @@ pub struct EditorAppearanceSettings {
     /// Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere).
     pub line_number_mode: String,
     pub method_separators: bool,
+    /// Paint color values in style sheets with their own color behind the text.
+    pub color_preview_background: bool,
     /// Sub-options of `editor.showWhitespace`.
     pub whitespace_leading: bool,
     pub whitespace_inner: bool,
@@ -111,6 +113,7 @@ impl Default for EditorAppearanceSettings {
             line_numbers: true,
             line_number_mode: "absolute".into(),
             method_separators: false,
+            color_preview_background: false,
             whitespace_leading: true,
             whitespace_inner: true,
             whitespace_trailing: true,

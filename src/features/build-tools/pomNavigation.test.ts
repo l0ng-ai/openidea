@@ -34,7 +34,13 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import type { ContributedDefinition } from "@/editor/api";
-import { inArtifactElement, placeManagedMarks, pomNavigationExtension, propertyRefAt } from "./pomNavigation";
+import {
+  inArtifactElement,
+  inModuleEntry,
+  placeManagedMarks,
+  pomNavigationExtension,
+  propertyRefAt,
+} from "./pomNavigation";
 
 const DEFINITION = "openideaDefinition";
 let view: EditorView | null = null;
@@ -98,6 +104,12 @@ const pom = `<?xml version="1.0" encoding="UTF-8"?>
       </plugin>
     </plugins>
   </build>
+  <modules>
+    <module>core</module>
+  </modules>
+  <subprojects>
+    <subproject>tools</subproject>
+  </subprojects>
 </project>`;
 
 describe("POM property references", () => {
@@ -141,13 +153,30 @@ describe("POM artifact elements", () => {
   });
 });
 
+describe("POM module entries", () => {
+  it("sees a module or subproject entry around the caret", () => {
+    expect(inModuleEntry(pom, pom.indexOf("core</module>"))).toBe(true);
+    expect(inModuleEntry(pom, pom.indexOf("core</module>") + "core".length)).toBe(true);
+    expect(inModuleEntry(pom, pom.indexOf("tools</subproject>"))).toBe(true);
+  });
+
+  it("sees no entry on the lists themselves or elsewhere", () => {
+    expect(inModuleEntry(pom, pom.indexOf("<modules>"))).toBe(false);
+    expect(inModuleEntry(pom, pom.indexOf("</modules>"))).toBe(false);
+    expect(inModuleEntry(pom, pom.indexOf("<subprojects>") + 1)).toBe(false);
+    expect(inModuleEntry(pom, pom.indexOf("<artifactId>app"))).toBe(false);
+  });
+});
+
 describe("POM go to declaration", () => {
-  it("contributes a definition on a property reference and an artifact element only", () => {
+  it("contributes a definition on a property reference, an artifact element and a module entry only", () => {
     const s = state(pom);
     expect(definitionAt(s, pom.indexOf("${example.version}"))).toBeDefined();
     expect(definitionAt(s, pom.indexOf("<artifactId>other-lib"))).toBeDefined();
     expect(definitionAt(s, pom.indexOf("<artifactId>maven-compiler-plugin"))).toBeDefined();
+    expect(definitionAt(s, pom.indexOf("core</module>"))).toBeDefined();
     expect(definitionAt(s, pom.indexOf("<properties>"))).toBeUndefined();
+    expect(definitionAt(s, pom.indexOf("<modules>"))).toBeUndefined();
     expect(definitionAt(s, pom.indexOf("<parent>"))).toBeUndefined();
   });
 

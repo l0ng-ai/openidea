@@ -35,7 +35,7 @@ const ALIAS: Record<string, LogLevel> = {
   FINE: "trace",
 };
 
-function detectLogLevel(text: string): LogLevel | null {
+export function detectLogLevel(text: string): LogLevel | null {
   // An explicit declaration is the most trusted, then a marker, then a bare word.
   const m = KEY_RE.exec(text) ?? MARK_RE.exec(text) ?? BARE_RE.exec(text);
   return m ? (ALIAS[m[1]!.toUpperCase()] ?? null) : null;

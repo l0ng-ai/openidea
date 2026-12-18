@@ -43,7 +43,7 @@ export function matchRoutes(
   if (!text || !routes.length) return { items: [], hasMore: false };
   const words = text.split(/\s+/);
   const head = (words[0] ?? "").toUpperCase();
-  const method = HTTP_METHODS.has(head) ? head : null;
+  const method = HTTP_METHODS.has(head) || (words.length > 1 && routes.some((r) => r.method === head)) ? head : null;
   const rest = (method ? words.slice(1).join(" ") : text).trim();
   const wantPath = lower(strip(rest));
   const wantName = lower(rest);

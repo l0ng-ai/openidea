@@ -14,7 +14,14 @@ import type { DocId } from "@/platform/ipc";
 import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { heavyExtension } from "../cm/setup";
-import { DocModel, DocumentManager, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
+import {
+  DocModel,
+  DocumentManager,
+  HIGHLIGHTS_RETRY_DELAY,
+  ModifiedRanges,
+  saveCleanupChanges,
+  useDocMeta,
+} from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
 import { formatOptionsOf } from "@/editor/lsp/format";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
@@ -65,6 +72,57 @@ function setup(files: Record<string, string>, settings = {}) {
 }
 
 afterEach(() => useDocMeta.setState({}, true));
+
+describe("plugin syntax provider retry (#11157)", () => {
+  it("re-asks the backend when a plugin language's provider answered empty, and stops once it answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, manager } = setup({});
+      const open = backend.open.bind(backend);
+      vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), language: "starlark" }));
+      const highlights = vi
+        .spyOn(backend, "highlights")
+        .mockResolvedValueOnce({ kinds: [], data: [] })
+        .mockResolvedValue({ kinds: ["function"], data: [0, 5, 0] });
+      try {
+        const model = await manager.acquire("/p/BUILD.bazel");
+        expect(model.desc).toBeNull();
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(highlights).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(HIGHLIGHTS_RETRY_DELAY);
+        expect(highlights).toHaveBeenCalledTimes(2);
+        // The provider answered: no further re-asks.
+        await vi.advanceTimersByTimeAsync(HIGHLIGHTS_RETRY_DELAY * 3);
+        expect(highlights).toHaveBeenCalledTimes(2);
+      } finally {
+        manager.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up after a bounded number of re-asks when the provider never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, manager } = setup({});
+      const open = backend.open.bind(backend);
+      vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), language: "starlark" }));
+      const highlights = vi.spyOn(backend, "highlights").mockResolvedValue({ kinds: [], data: [] });
+      try {
+        await manager.acquire("/p/BUILD.bazel");
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(highlights).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(HIGHLIGHTS_RETRY_DELAY * 10);
+        expect(highlights).toHaveBeenCalledTimes(6);
+      } finally {
+        manager.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("DocumentManager + slots", () => {
   it("keeps a mounted editor and its offline typing when a host assigns a new document id", async () => {

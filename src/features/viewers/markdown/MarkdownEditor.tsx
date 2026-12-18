@@ -94,6 +94,7 @@ import {
   isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
+  remoteImageUrl,
   resolveLink,
   slugify,
 } from "./render";
@@ -703,6 +704,10 @@ function MarkdownPreview({
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
   const ref = useRef<HTMLDivElement>(null);
+  const approvedRemoteImagesRef = useRef(new Set<string>());
+  useEffect(() => {
+    approvedRemoteImagesRef.current.clear();
+  }, [path]);
   useSelectionBoundary(ref);
   const nextSource = text ?? Text.empty;
   useEffect(() => {
@@ -1020,10 +1025,30 @@ function MarkdownPreview({
         setGraphicsDrawn((n) => n + 1);
       },
     );
+    const held: HTMLButtonElement[] = [];
+    const loadRemoteImage = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
+      img.classList.remove(styles.blocked!);
+      img.removeAttribute("title");
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.onerror = () => {
+        if (!live) return;
+        img.onload = null;
+        img.onerror = null;
+        resetImageSize(img);
+        img.removeAttribute("src");
+        img.classList.add(styles.blocked!);
+        img.title = tx`Unable to load image: ${url}`;
+        setGraphicsDrawn((n) => n + 1);
+      };
+      bindImageUrl(img, url, asyncLoad);
+    };
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
     imgs.forEach((img) => {
       attachImagePanZoom(img);
       size(img);
+      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      box.hidden = false;
+      img.hidden = false;
       const src = img.dataset.src ?? "";
       if (/^data:image\//i.test(src)) {
         bindImageUrl(img, src, false);
@@ -1044,8 +1069,35 @@ function MarkdownPreview({
       }
       const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
+        const remote = remoteImageUrl(src);
+        if (remote) {
+          if (approvedRemoteImagesRef.current.has(remote.url)) {
+            loadRemoteImage(img, remote.url, img.getAttribute("src") !== remote.url);
+            return;
+          }
+          const load = document.createElement("button");
+          load.type = "button";
+          load.className = styles.loadImage!;
+          load.textContent = tx`Load image from ${remote.host}`;
+          load.title = remote.url;
+          load.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!live) return;
+            approvedRemoteImagesRef.current.add(remote.url);
+            load.remove();
+            box.hidden = false;
+            img.hidden = false;
+            loadRemoteImage(img, remote.url, true);
+          };
+          box.hidden = true;
+          img.hidden = true;
+          box.before(load);
+          held.push(load);
+          return;
+        }
         img.classList.add(styles.blocked!);
-        img.title = "Remote images are not loaded";
+        img.title = tx("Remote images are not loaded");
         return;
       }
       images.load(img, target.path);
@@ -1120,7 +1172,11 @@ function MarkdownPreview({
       live = false;
       highlighting.dispose();
       images.dispose();
-      for (const img of imgs) img.onload = null;
+      for (const load of held) load.remove();
+      for (const img of imgs) {
+        img.onload = null;
+        img.onerror = null;
+      }
     };
   }, [allowedRoots, filePath, markup, shown]);
 

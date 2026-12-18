@@ -44,6 +44,9 @@ pub struct AdapterSpec {
     pub env: Vec<(String, String)>,
     /// Host of an adapter that is already running (`debugServer`); `None` is the loopback interface.
     pub server_host: Option<String>,
+    /// What a connection to that running adapter sends before its first message (java-debug
+    /// 0.60.1+ authenticates each connection with a session token).
+    pub server_preamble: Option<String>,
     /// `host:port` of an adapter inside another program (the Godot editor): connected to
     /// when it accepts, else `command` is started.
     pub connect: Option<String>,
@@ -192,6 +195,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         cwd,
         env: Vec::new(),
         server_host: None,
+        server_preamble: None,
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
@@ -690,7 +694,13 @@ impl AdapterLauncher for ProcessLauncher {
                     Some(host) => (host, CONNECT_TIMEOUT),
                     None => (LOOPBACK, Duration::from_secs(5)),
                 };
-                let stream = connect_with_retries(host, port, None, timeout).await?;
+                let mut stream = connect_with_retries(host, port, None, timeout).await?;
+                if let Some(preamble) = &spec.server_preamble {
+                    use tokio::io::AsyncWriteExt;
+                    stream.write_all(preamble.as_bytes()).await.map_err(|e| {
+                        IdeError::unavailable(format!("could not connect to debug adapter at {host}:{port}: {e}"))
+                    })?;
+                }
                 let (r, w) = stream.into_split();
                 return Ok(AdapterIo {
                     launch_after_configuration: false,
@@ -1108,6 +1118,24 @@ mod tests {
         assert!(gdb.install_hint.as_deref().is_some_and(|h| h.contains("14")), "{gdb:?}");
         assert_eq!(default_type("gdb"), Some("gdb"));
         assert!(builtin("nope").is_none());
+    }
+
+    /// java-debug 0.60.1+ reads a `JavaDebug-Auth` line before the first DAP message.
+    #[tokio::test]
+    async fn a_running_adapter_gets_the_preamble_before_any_message() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut spec = resolve(&builtin("java-debug").unwrap(), PathBuf::new());
+        spec.server_preamble = Some("JavaDebug-Auth: abc123\r\n\r\n".into());
+        let (io, accepted) = tokio::join!(ProcessLauncher.launch(spec, Some(port)), listener.accept());
+        let mut io = io.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut io.writer, b"Content-Length: 2\r\n\r\n{}").await.unwrap();
+        let (mut server, _) = accepted.unwrap();
+        let expected = b"JavaDebug-Auth: abc123\r\n\r\nContent-Length: 2\r\n\r\n{}";
+        let mut received = vec![0; expected.len()];
+        server.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, expected);
     }
 
     #[cfg(unix)]

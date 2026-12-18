@@ -342,7 +342,9 @@ public final class OpenIdeaJdbc {
                 int n = 0;
                 while (rs.next() && n < 20000) {
                     if (!inNamespace(rs, scope, name)) continue;
-                    String type = rs.getString("TABLE_TYPE").toLowerCase(Locale.ROOT);
+                    String type = rs.getString("TABLE_TYPE");
+                    if (type == null) type = ""; // Some drivers (Dameng) answer null for unknown types.
+                    type = type.toLowerCase(Locale.ROOT);
                     if (!Set.of("table","base table","view","materialized view","system table","local temporary","foreign table").contains(type)) continue;
                     row(out, rs.getString("TABLE_NAME"), type, rs.getString("REMARKS"));
                     n++;

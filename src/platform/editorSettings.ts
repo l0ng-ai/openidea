@@ -167,6 +167,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     lineNumbers: true,
     lineNumberMode: "absolute",
     methodSeparators: false,
+    colorPreviewBackground: false,
     whitespaceLeading: true,
     whitespaceInner: true,
     whitespaceTrailing: true,

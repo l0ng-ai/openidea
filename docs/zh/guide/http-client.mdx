@@ -141,6 +141,16 @@ OpenIDEA 会为 Java 和 Kotlin 中的 Spring Web 端点（带 `@RequestMapping`
 - 随处搜索中有 **端点** 标签页。
 - 在 `.http` 文件中，方法后面的 URL 补全会提示已知端点。
 
+### JAX-RS
+
+Java 和 Kotlin 中的 JAX-RS（`jakarta.ws.rs` 与 `javax.ws.rs`）资源也会与 Spring 一并建立索引：
+
+- 带 `@Path` 注解的资源类（以及未被实现的 JAX-RS 接口，如 OpenAPI 生成的 API 接口，以及从接口或基类继承方法注解或 `default` 方法的资源类）及其带 `@GET`、`@POST`、`@PUT`、`@DELETE`、`@PATCH`、`@HEAD`、`@OPTIONS` 或自定义 `@HttpMethod` 元注解的方法会按类路径与方法路径拼接建立索引。
+- `Application`（或 Jersey `ResourceConfig`）子类上的 `@ApplicationPath`，以及 `application.properties` / `application.yml` 中 Quarkus 的 `quarkus.rest.path` / `quarkus.resteasy*.path` 属性会作为该模块所有端点的路径前缀。
+- 子资源定位方法（带 `@Path` 但没有 HTTP 方法注解的方法）会沿返回类型（含 `Class<T>` 与多级嵌套定位器）继续追踪到子资源类。
+- 正则路径模板（如 `{id: \d+}`）会规范为 `{id}`，`@Consumes` / `@Produces`、`@QueryParam` / `@HeaderParam` / `@DefaultValue` 以及请求体类型会一并用于生成 HTTP 请求（并读取 `quarkus.http.port` / `quarkus.http.root-path` 或 `server.port`）。
+- 这些端点会出现在 **端点** 工具窗口（**JAX-RS** 框架筛选项下）与随处搜索的 **端点** 标签页中，支持 `.http` 文件 URL 补全与跳转，并在 `@Path` 路径字面量旁提供边栏图标与 **URL 操作**。
+
 ### Flask 和 FastAPI
 
 Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框架之一的 Python 文件（跳过虚拟环境和排除的文件夹）：

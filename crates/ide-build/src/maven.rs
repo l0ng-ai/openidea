@@ -718,9 +718,7 @@ pub fn default_local_repo() -> Option<PathBuf> {
 pub fn user_settings_file(root: &Path, settings: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
     let configured = settings.user_settings.trim();
     if configured.is_empty() {
-        let config = MavenConfig::file(root);
-        return MavenConfig::read(&config)
-            .user_settings(&config)
+        return MavenConfig::user_settings_in(root)
             .or_else(|| Some(dirs::home_dir()?.join(".m2").join("settings.xml")));
     }
     let path = match configured.strip_prefix("~/") {
@@ -1919,10 +1917,7 @@ fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]
             if module.contains("${") {
                 continue;
             }
-            let mut mp = crate::gradle::normalize(&dir.join(module));
-            if mp.is_dir() || mp.extension().is_none_or(|e| e != "xml") {
-                mp.push("pom.xml");
-            }
+            let mp = module_pom(&dir, &module);
             scan.stamps.push((mp.clone(), file_stamp(&mp)));
             if mp.is_file() {
                 pending.push(mp);
@@ -2056,10 +2051,7 @@ pub(crate) fn load_from_poms(
         model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
-            let mut mp = crate::gradle::normalize(&dir.join(i(&m)));
-            if mp.is_dir() || mp.extension().is_none_or(|e| e != "xml") {
-                mp.push("pom.xml");
-            }
+            let mp = module_pom(&dir, &i(&m));
             if mp.is_file() && !modules.contains(&mp) {
                 modules.push(mp);
             }
@@ -2694,8 +2686,8 @@ fn coordinates(e: &Element, props: &HashMap<String, String>) -> Option<(String, 
 /// `${property}` reference to the `<properties>` entry that defines it along the
 /// parent chain, or a dependency / plugin to the `<dependencyManagement>` /
 /// `<pluginManagement>` entry that provides its version (a parent POM, followed into
-/// the local repository when it is not in the project). `None` when there is no
-/// resolvable declaration here.
+/// the local repository when it is not in the project), or a `<module>` entry to the
+/// module's POM. `None` when there is no resolvable declaration here.
 pub fn goto_declaration(text: &str, path: &Path, pos: Pos, local_repo: Option<PathBuf>) -> Option<PomGoto> {
     goto_declaration_with(
         text,
@@ -2762,6 +2754,9 @@ pub fn goto_declaration_with(
     let elements = element_path(&root, at);
     if elements.get(1).is_some_and(|e| e.name == "parent") {
         return parent_target(elements[1], path, text, &options, &mut module_poms);
+    }
+    if let Some(module) = module_entry(&elements) {
+        return module_target(module, path, text, &options);
     }
     let e = elements.iter().rev().find(|e| e.name == "dependency" || e.name == "plugin")?;
     if elements.iter().any(|a| a.name == "dependencyManagement" || a.name == "pluginManagement") {
@@ -2880,6 +2875,47 @@ fn parent_target(
     let pom = options.resolver().repo_pom(&group, &artifact, &version)?;
     let parent_text = xml::read_text(&pom)?;
     Some(pom_goto(pom, &parent_text, artifact))
+}
+
+/// The `<module>` / `<subproject>` entry the path ends in: one of the project's own
+/// list or of a profile's, not an element of the same name in plugin configuration.
+fn module_entry<'a>(elements: &[&'a Element]) -> Option<&'a Element> {
+    let names: Vec<&str> = elements.iter().map(|e| e.name.as_str()).collect();
+    let list = match names[1..] {
+        [list, _] | ["profiles", "profile", list, _] => list,
+        _ => return None,
+    };
+    let entry = elements.last()?;
+    matches!((list, entry.name.as_str()), ("modules", "module") | ("subprojects", "subproject")).then_some(*entry)
+}
+
+/// The POM file of the module `name` (already interpolated) of the POM in `dir`: the
+/// folder's `pom.xml`, or the file itself when the name is a path to an `.xml` file.
+fn module_pom(dir: &Path, name: &str) -> PathBuf {
+    let mut pom = crate::gradle::normalize(&dir.join(name));
+    if pom.is_dir() || pom.extension().is_none_or(|e| e != "xml") {
+        pom.push("pom.xml");
+    }
+    pom
+}
+
+/// The POM a module entry names: `<module>core</module>` is `core/pom.xml` beside the
+/// POM, a path to an `.xml` file is that file itself, as for Maven's reactor.
+fn module_target(module: &Element, path: &Path, text: &str, options: &PomNavigationOptions) -> Option<PomGoto> {
+    let name = module.text.trim();
+    if name.is_empty() {
+        return None; // Not the POM itself.
+    }
+    let name = if name.contains("${") {
+        let mut resolver = options.resolver();
+        let chain = parent_chain(path, text, options.local_repo.clone());
+        interpolate(name, &properties_at(&mut resolver, &chain, 0))
+    } else {
+        name.to_owned()
+    };
+    let pom = module_pom(path.parent().unwrap_or(Path::new("")), &name);
+    let pom_text = xml::read_text(&pom)?;
+    Some(pom_goto(pom, &pom_text, name))
 }
 
 /// The artifact's own POM for a dependency or plugin element `e`.
@@ -5596,6 +5632,83 @@ mod tests {
         assert_eq!(links[0].version.as_deref(), Some("2.0"));
         assert_eq!(links[0].target.path, canon(&tmp.path().join("pom.xml")));
         assert_eq!(links[0].target.kind, PomGotoKind::ManagedDependency);
+    }
+
+    /// A POM at `tmp/<rel>` with `artifactId`.
+    fn write_pom(tmp: &Path, rel: &str, artifact_id: &str) -> PathBuf {
+        let pom = tmp.join(rel);
+        std::fs::create_dir_all(pom.parent().unwrap()).unwrap();
+        std::fs::write(&pom, format!("<project>\n  <artifactId>{artifact_id}</artifactId>\n</project>")).unwrap();
+        canon(&pom)
+    }
+
+    #[test]
+    fn a_module_entry_opens_the_modules_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = write_pom(tmp.path(), "core/pom.xml", "core");
+        let alt = write_pom(tmp.path(), "tools/pom-alt.xml", "tools");
+        let sibling = write_pom(tmp.path(), "sibling/pom.xml", "sibling");
+        let util = write_pom(tmp.path(), "root/libs/util/pom.xml", "util");
+        let next = write_pom(tmp.path(), "root/next/pom.xml", "next");
+        let text = r#"<project>
+  <artifactId>root</artifactId>
+  <properties><libs.dir>libs</libs.dir></properties>
+  <modules>
+    <module>../core</module>
+    <module>../tools/pom-alt.xml</module>
+    <module>../sibling/</module>
+    <module>missing</module>
+  </modules>
+  <subprojects><subproject>next</subproject></subprojects>
+  <profiles>
+    <profile>
+      <id>extra</id>
+      <modules><module>${libs.dir}/util</module></modules>
+    </profile>
+  </profiles>
+</project>"#;
+        let path = write_pom(tmp.path(), "root/pom.xml", "root");
+        std::fs::write(&path, text).unwrap();
+        let goto = |needle: &str| {
+            goto_declaration(text, &path, at(text, needle), None).map(|g| PomGoto { path: canon(&g.path), ..g })
+        };
+
+        let found = goto("core</module>").unwrap();
+        assert_eq!((found.path.as_path(), found.kind), (core.as_path(), PomGotoKind::ArtifactPom));
+        assert_eq!(found.label, "../core");
+        let artifact_id = "<artifactId>core</artifactId>";
+        assert_eq!(found.range.start, at(&std::fs::read_to_string(&core).unwrap(), artifact_id));
+        assert_eq!(goto("pom-alt.xml</module>").unwrap().path, alt);
+        assert_eq!(goto("sibling/</module>").unwrap().path, sibling);
+        assert_eq!(goto("next</subproject>").unwrap().path, next);
+        // A profile's module, interpolated with the POM's properties; the reference itself
+        // still goes to the property.
+        assert_eq!(goto("/util</module>").unwrap().path, util);
+        assert_eq!(goto("libs.dir}/util").unwrap().kind, PomGotoKind::Property);
+        // A module whose POM does not exist has nothing to open, and an empty entry is not
+        // the POM itself.
+        assert_eq!(goto("missing</module>"), None);
+        let empty = text.replace("<module>missing</module>", "<module> </module>");
+        assert_eq!(goto_declaration(&empty, &path, at(&empty, " </module>"), None), None);
+    }
+
+    #[test]
+    fn a_module_element_outside_the_modules_list_is_not_a_module_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pom(tmp.path(), "core/pom.xml", "core");
+        let text = r#"<project>
+  <artifactId>root</artifactId>
+  <build><plugins><plugin>
+    <artifactId>some-plugin</artifactId>
+    <configuration><modules><module>core</module></modules></configuration>
+  </plugin></plugins></build>
+  <module>core</module>
+</project>"#;
+        let path = tmp.path().join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let goto = |needle: &str| goto_declaration(text, &path, at(text, needle), None);
+        assert_eq!(goto("core</module></modules></configuration>"), None);
+        assert_eq!(goto("core</module>\n</project>"), None);
     }
 
     #[test]

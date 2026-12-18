@@ -231,6 +231,12 @@ pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
 pub(crate) const WARNING_NOTIFICATION: &str = "_openidea/warning";
+/// The agent took a steered message (`{ sessionId, id }`) that waited for it into its turn.
+pub(crate) const STEER_TAKEN_NOTIFICATION: &str = "_openidea/steer_taken";
+/// The agent dropped a steered message (`{ sessionId, id }`) that waited for it.
+pub(crate) const STEER_DROPPED_NOTIFICATION: &str = "_openidea/steer_dropped";
+/// Asks the agent to take the steered message `id` that waits for it at once.
+const STEER_NOW_METHOD: &str = "_openidea/steer_now";
 /// Referenced files up to this size are embedded in the prompt (when the agent takes it).
 const MAX_EMBED: u64 = 256 * 1024;
 /// How long a probe waits for the agent to answer `initialize`.
@@ -447,6 +453,10 @@ struct Shared {
     all_tasks: std::sync::OnceLock<Weak<TaskRegistry>>,
     /// Serializes claiming `pending_judge` across concurrent attempt completions or deletions.
     judge_claim_lock: Mutex<()>,
+    /// While turns of two tasks sharing the checkout overlap, the task that changed a file
+    /// first keeps it (`(checkout, relative path) -> task id`), so neither attributes the
+    /// other's work. Files a turn's own tool calls reported never need the tie-break.
+    local_change_claims: Mutex<HashMap<(PathBuf, String), String>>,
     /// Bumped on every [`AgentManager::shutdown`]: in-flight turns, session opens,
     /// permissions, notifications and delayed saves started before a shutdown check
     /// their captured epoch and exit quietly instead of failing the task or overwriting
@@ -948,6 +958,10 @@ struct TaskFile {
     /// created after a historical task finished are never falsely labeled `LoadedOnly`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     startup_memory_ids: Option<Vec<String>>,
+    /// Deferred task baseline capture: the first turn captures both `.before` and `.turn` in a
+    /// single VCS pass concurrently with agent startup instead of scanning twice.
+    #[serde(default, skip_serializing_if = "is_false")]
+    baseline_pending: bool,
 }
 
 /// A task file with its history left unread: what is decoded for every task at startup.
@@ -1220,6 +1234,8 @@ struct TaskState {
     ide_mcp_invocations: Vec<McpInvocationRecord>,
     /// See `TaskFile::startup_memory_ids`.
     startup_memory_ids: Option<Vec<String>>,
+    /// See `TaskFile::baseline_pending`.
+    baseline_pending: bool,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
     autonomous: AutonomousTurn,
@@ -1238,9 +1254,46 @@ struct TaskState {
     /// When the live session entered idle with no background tasks running, so live changes
     /// to the idle-release timeout measure elapsed idle time accurately.
     idle_since: Option<std::time::Instant>,
+    /// Steered messages the agent dropped this turn, now first in the queue: that turn's end
+    /// leaves them for the user.
+    steers_requeued: Vec<String>,
+    /// Steered messages whose request the agent has not answered yet: that call settles them.
+    steers_unconfirmed: HashSet<String>,
+    /// The waiting message the user asked to send now when the agent couldn't take it at once.
+    steer_sent_now: Option<String>,
 }
 
 impl TaskState {
+    /// Moves waiting message `index` to the queue, after those moved before it this turn.
+    fn requeue_steered(&mut self, index: usize) {
+        let item = self.task.steering.remove(index);
+        let at = self.task.queue.iter().take_while(|q| self.steers_requeued.contains(&q.id)).count();
+        self.steers_requeued.push(item.id.clone());
+        self.task.queue.insert(at, item);
+    }
+
+    /// Moves the messages still waiting to the queue at the turn's end. Whether the queue
+    /// must wait for the user: it holds messages the agent dropped, unless the user asked to
+    /// send one now (it goes first), or that one was taken meanwhile.
+    fn requeue_steering(&mut self) -> bool {
+        let mut index = 0;
+        while index < self.task.steering.len() {
+            if self.steers_unconfirmed.contains(&self.task.steering[index].id) {
+                index += 1;
+            } else {
+                self.requeue_steered(index);
+            }
+        }
+        let requeued = std::mem::take(&mut self.steers_requeued);
+        let Some(sent_now) = self.steer_sent_now.take() else {
+            return self.task.queue.iter().any(|q| requeued.contains(&q.id));
+        };
+        let Some(index) = self.task.queue.iter().position(|q| q.id == sent_now) else { return true };
+        let item = self.task.queue.remove(index);
+        self.task.queue.insert(0, item);
+        false
+    }
+
     fn require_interactive(&self) -> IdeResult<()> {
         if self.prompt_optimization.is_some() {
             return Err(IdeError::invalid("Prompt optimization does not accept interactive changes."));
@@ -1367,6 +1420,59 @@ struct Live {
 
 static NEXT_TASK_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
+enum BatchBaselineState {
+    Pending,
+    Ready(Option<Arc<worktree::TurnSnapshot>>),
+    Unread,
+}
+
+/// Shared initial checkout snapshot for local `create_batch` attempts so parallel attempts run
+/// at most one workspace status scan before Turn 0.
+struct BatchBaseline {
+    slot: tokio::sync::Mutex<BatchBaselineState>,
+}
+
+impl BatchBaseline {
+    fn new() -> Self {
+        Self { slot: tokio::sync::Mutex::new(BatchBaselineState::Pending) }
+    }
+
+    async fn get_or_capture(
+        &self,
+        shared: &Shared,
+        cwd: &Path,
+        cancel: &ide_core::CancellationToken,
+    ) -> IdeResult<InitialCapture> {
+        let mut guard = tokio::select! {
+            guard = self.slot.lock() => guard,
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+        };
+        match &*guard {
+            BatchBaselineState::Ready(snap) => return Ok(InitialCapture::Snapshot(snap.clone())),
+            BatchBaselineState::Unread => return Ok(InitialCapture::Unread),
+            BatchBaselineState::Pending => {}
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let hook = shared.working_copy.read().clone();
+        let enabled = git_enabled(shared);
+        let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+        let cwd = cwd.to_path_buf();
+        let captured = blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd, None)).await?;
+        match captured {
+            InitialCapture::Snapshot(snap) => {
+                *guard = BatchBaselineState::Ready(snap.clone());
+                Ok(InitialCapture::Snapshot(snap))
+            }
+            InitialCapture::Unread => {
+                *guard = BatchBaselineState::Unread;
+                Ok(InitialCapture::Unread)
+            }
+        }
+    }
+}
+
 struct Task {
     id: String,
     instance_id: u64,
@@ -1376,6 +1482,10 @@ struct Task {
     /// Peer currently running `open_session` before it is published to `live`, so `kill()`
     /// can terminate it immediately during shutdown, archive or delete.
     connecting_peer: Mutex<Option<Peer>>,
+    /// Active pre-turn checkout checkpoint token, cancelled immediately on stop or shutdown.
+    checkpoint_cancel: Mutex<Option<ide_core::CancellationToken>>,
+    /// Shared initial snapshot for local `create_batch` attempts (consumed on Turn 0).
+    shared_baseline: Mutex<Option<Arc<BatchBaseline>>>,
     /// Rejects late messages from the previous provider after a handoff.
     provider_generation: AtomicU64,
     /// Serializes starting the agent.
@@ -1611,6 +1721,7 @@ impl AgentManager {
             attention_seq: AtomicU64::new(0),
             all_tasks: std::sync::OnceLock::new(),
             judge_claim_lock: Mutex::new(()),
+            local_change_claims: Mutex::new(HashMap::new()),
             shutdown_epoch: AtomicU64::new(0),
         });
         shared.paths.catalogs.subscribe(&shared);
@@ -2335,6 +2446,7 @@ impl AgentManager {
             commands: self.shared.known_commands(&spec.id),
             usage: None,
             queue: Vec::new(),
+            steering: Vec::new(),
             capabilities: self.shared.probes.lock().get(&spec.id).map(|p| p.capabilities).unwrap_or_default(),
             resets_ms: None,
             retry: None,
@@ -2376,6 +2488,7 @@ impl AgentManager {
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
+            baseline_pending: false,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2445,6 +2558,7 @@ impl AgentManager {
             commands: self.shared.known_commands(&spec.id),
             usage: None,
             queue: Vec::new(),
+            steering: Vec::new(),
             capabilities: self.shared.probes.lock().get(&spec.id).map(|p| p.capabilities).unwrap_or_default(),
             resets_ms: None,
             retry: None,
@@ -2486,6 +2600,7 @@ impl AgentManager {
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
+            baseline_pending: false,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2555,11 +2670,12 @@ impl AgentManager {
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
         let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
-        let (cwd, branch, base, base_commit, snapshot) = match req.isolation {
+        let can_defer_baseline = !req.idle && !req.ephemeral;
+        let (cwd, branch, base, base_commit, snapshot, baseline_pending) = match req.isolation {
             Isolation::Local if scratch => {
                 let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
                 tokio::fs::create_dir_all(&cwd).await?;
-                (cwd, None, None, None, worktree::CheckoutSnapshot::default())
+                (cwd, None, None, None, worktree::CheckoutSnapshot::default(), false)
             }
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
@@ -2584,25 +2700,63 @@ impl AgentManager {
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
                 if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
-                    let (c, before) = vcs(&self.shared, move || {
-                        let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
-                        let before = worktree::snapshot_with_untracked(&c.cwd).unwrap_or_default();
-                        Ok((c, before))
-                    })
-                    .await?;
-                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before)
+                    if can_defer_baseline {
+                        let c = vcs(&self.shared, move || worktree::reuse_for_task(&root, &dir, &wt_path)).await?;
+                        (
+                            c.cwd,
+                            Some(c.branch),
+                            Some(c.base),
+                            Some(c.base_commit),
+                            worktree::CheckoutSnapshot::default(),
+                            true,
+                        )
+                    } else {
+                        let ephemeral = req.ephemeral;
+                        let (c, before) = vcs(&self.shared, move || {
+                            let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
+                            let before = if ephemeral {
+                                worktree::CheckoutSnapshot::default()
+                            } else {
+                                worktree::snapshot_with_untracked(&c.cwd).unwrap_or_default()
+                            };
+                            Ok((c, before))
+                        })
+                        .await?;
+                        (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before, false)
+                    }
                 } else {
                     let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
                     let c =
                         vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
                             .await?;
-                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), worktree::CheckoutSnapshot::default())
+                    (
+                        c.cwd,
+                        Some(c.branch),
+                        Some(c.base),
+                        Some(c.base_commit),
+                        worktree::CheckoutSnapshot::default(),
+                        false,
+                    )
                 }
             }
             Isolation::Local => {
-                let (head, before) = local_baseline(&self.shared, root.clone()).await?;
-                let (base, commit) = head.unzip();
-                (root, None, base, commit, before)
+                if req.ephemeral {
+                    let head = local_head(&self.shared, root.clone()).await;
+                    let (base, commit) = head.unzip();
+                    (root, None, base, commit, worktree::CheckoutSnapshot::default(), false)
+                } else if can_defer_baseline {
+                    // Defer the full VCS scan and `.before` copy into Turn 0 so the task opens
+                    // and launches its agent immediately while capturing `.before` and `.turn`
+                    // together in a single pass.
+                    let head = local_head(&self.shared, root.clone()).await;
+                    let (base, commit) = head.unzip();
+                    let pending = git_enabled(&self.shared) || self.shared.working_copy.read().is_some();
+                    (root, None, base, commit, worktree::CheckoutSnapshot::default(), pending)
+                } else {
+                    let (head, before) = local_baseline(&self.shared, root.clone()).await?;
+                    let (base, commit) = head.unzip();
+                    (root, None, base, commit, before, false)
+                }
             }
         };
         // A member on another machine works in a checkout of its branch there.
@@ -2704,6 +2858,7 @@ impl AgentManager {
             commands: self.shared.known_commands(&spec.id),
             usage: None,
             queue: Vec::new(),
+            steering: Vec::new(),
             capabilities: self.shared.probes.lock().get(&spec.id).map(|p| p.capabilities).unwrap_or_default(),
             resets_ms: None,
             retry: None,
@@ -2751,6 +2906,7 @@ impl AgentManager {
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
+            baseline_pending,
         };
         let handle = Task::restore(file, self.shared.clone());
         {
@@ -2845,10 +3001,20 @@ impl AgentManager {
             Isolation::Local => None,
         };
 
+        let defer_local_baseline = req.isolation == Isolation::Local && !req.idle;
+        let local_baseline_pending =
+            defer_local_baseline && (git_enabled(&self.shared) || self.shared.working_copy.read().is_some());
+        let shared_batch_baseline = local_baseline_pending.then(|| Arc::new(BatchBaseline::new()));
         let local_start = if req.isolation == Isolation::Local {
-            let (head, before) = local_baseline(&self.shared, root.clone()).await?;
-            let (base, commit) = head.unzip();
-            Some((base, commit, before))
+            if defer_local_baseline {
+                let head = local_head(&self.shared, root.clone()).await;
+                let (base, commit) = head.unzip();
+                Some((base, commit, worktree::CheckoutSnapshot::default()))
+            } else {
+                let (head, before) = local_baseline(&self.shared, root.clone()).await?;
+                let (base, commit) = head.unzip();
+                Some((base, commit, before))
+            }
         } else {
             None
         };
@@ -3002,6 +3168,7 @@ impl AgentManager {
                 commands: self.shared.known_commands(&item.spec.id),
                 usage: None,
                 queue: Vec::new(),
+                steering: Vec::new(),
                 capabilities: self.shared.probes.lock().get(&item.spec.id).map(|p| p.capabilities).unwrap_or_default(),
                 resets_ms: None,
                 retry: None,
@@ -3044,8 +3211,12 @@ impl AgentManager {
                 pending_judge: pending_judge.clone(),
                 ide_mcp_invocations: Vec::new(),
                 startup_memory_ids: None,
+                baseline_pending: local_baseline_pending,
             };
             let handle = Task::restore(file, self.shared.clone());
+            if let Some(batch_baseline) = &shared_batch_baseline {
+                *handle.shared_baseline.lock() = Some(batch_baseline.clone());
+            }
             {
                 let mut s = handle.state.lock();
                 s.busy = !req.idle;
@@ -3123,7 +3294,7 @@ impl AgentManager {
         // An agent that takes messages mid-turn gets it right away (never for scheduled turns,
         // which must run their own dispatch trust and permission checks).
         let prompt = match now && scheduled.is_none() {
-            true => match task.steer(prompt).await {
+            true => match task.steer(prompt, false).await {
                 Ok(()) => return Ok(()),
                 Err(prompt) => prompt,
             },
@@ -3207,6 +3378,10 @@ impl AgentManager {
     /// messages mid-turn, else next, cancelling the current turn if there is one.
     pub async fn send_queued_now(&self, id: &str, queued: &str) -> IdeResult<()> {
         let task = self.task(id)?;
+        if task.state.lock().task.steering.iter().any(|item| item.id == queued) {
+            task.steer_now(queued).await;
+            return Ok(());
+        }
         let (item, busy, epoch) = task.take_queued(queued, true)?;
         let scheduled = item.scheduled;
         if !busy {
@@ -3217,7 +3392,7 @@ impl AgentManager {
         // Out of the queue while it is steered, so the turn ending meanwhile doesn't send it twice.
         // Scheduled items never steer mid-turn so their dispatch trust & ceiling checks run first.
         let prompt = if scheduled.is_none() {
-            match task.steer(item.prompt).await {
+            match task.steer(item.prompt, true).await {
                 Ok(()) => return Ok(()),
                 Err(prompt) => prompt,
             }
@@ -3547,6 +3722,7 @@ impl AgentManager {
                 updated_ms: now,
                 usage: None,
                 queue: Vec::new(),
+                steering: Vec::new(),
                 resets_ms: None,
                 retry: None,
                 background: Box::default(),
@@ -3599,6 +3775,7 @@ impl AgentManager {
                 pending_judge: None,
                 ide_mcp_invocations: Vec::new(),
                 startup_memory_ids: None,
+                baseline_pending: s.baseline_pending,
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
@@ -4293,7 +4470,7 @@ impl AgentManager {
             Some(answer) => {
                 let (text, record) = async_questions::reply(&questions, &answer)?;
                 let prompt = AgentPrompt { text, ..Default::default() };
-                if let Err(prompt) = task.steer(prompt).await {
+                if let Err(prompt) = task.steer(prompt, false).await {
                     if task.state.lock().busy {
                         return Err(IdeError::unavailable("the reply could not join the running turn; try again"));
                     }
@@ -5077,6 +5254,8 @@ impl AgentManager {
         }
         // The list drops the task now; removing a large worktree's folder can take a while.
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
+        // Its change claims go with it: a new task may claim the files it left in the checkout.
+        self.shared.local_change_claims.lock().retain(|_, task| task != id);
     }
 
     fn store_contains(store: &Path, path: &Path) -> bool {
@@ -5786,6 +5965,8 @@ impl AgentTask {
             }
             self.retry = None;
             self.background.clear();
+            let waiting = std::mem::take(&mut self.steering);
+            self.queue.splice(0..0, waiting);
         }
         // Archived tasks' next sessions report their own commands.
         if self.status == AgentStatus::Archived {
@@ -5972,6 +6153,7 @@ impl Task {
                 pending_judge: file.pending_judge,
                 ide_mcp_invocations: file.ide_mcp_invocations,
                 startup_memory_ids: file.startup_memory_ids,
+                baseline_pending: file.baseline_pending,
                 busy: false,
                 autonomous: AutonomousTurn::Idle,
                 pending_prompt: None,
@@ -5979,9 +6161,14 @@ impl Task {
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
                 idle_since: None,
+                steers_requeued: Vec::new(),
+                steers_unconfirmed: HashSet::new(),
+                steer_sent_now: None,
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
+            checkpoint_cancel: Mutex::new(None),
+            shared_baseline: Mutex::new(None),
             provider_generation: AtomicU64::new(0),
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
@@ -6045,18 +6232,30 @@ impl Task {
 
     /// Records the checkout as a turn starts (its message shown): what the turn's changes are
     /// compared with, and what rolling back to its message puts back.
-    async fn checkout_before_turn(self: &Arc<Self>, epoch: u64) {
-        let (cwd, dir, index, earlier) = {
+    async fn checkout_before_turn(self: &Arc<Self>, epoch: u64, cancel: ide_core::CancellationToken) {
+        let (ephemeral, baseline_pending, cwd, baseline_dir, dir, index, earlier) = {
             let s = self.state.lock();
+            if s.ephemeral {
+                return;
+            }
             let index = turn_starts(&s.history.conversation.main.entries).len().saturating_sub(1);
             let earlier: Vec<_> = s.history.turns.iter().take(index).cloned().collect();
-            (s.task.cwd.0.clone(), self.turn_dir(), index, earlier)
+            let baseline_dir = self.shared.paths.store_dir.join(format!("{}.before", self.id));
+            (s.ephemeral, s.baseline_pending, s.task.cwd.0.clone(), baseline_dir, self.turn_dir(), index, earlier)
         };
+        if ephemeral || cancel.is_cancelled() || self.shared.shut_down_since(epoch) {
+            return;
+        }
+        if baseline_pending {
+            self.checkout_initial_baseline_and_turn(epoch, cancel, cwd, baseline_dir, dir, index, earlier).await;
+            return;
+        }
         let kept = earlier.clone();
+        let cancel_for_work = cancel.clone();
         let turn = match checkout(&self.shared, cwd.clone(), move |wc| {
             let turn = match wc {
-                Some(wc) => backend_changes::start_turn(wc, &dir)?,
-                None => worktree::start_turn(&cwd, &dir)?,
+                Some(wc) => backend_changes::start_turn(wc, &dir, Some(&cancel_for_work))?,
+                None => worktree::start_turn_cancellable(&cwd, &dir, Some(&cancel_for_work))?,
             };
             worktree::prune_turn_copies(&dir, kept.iter().flatten().map(|t| &**t).chain([&turn]));
             Ok(turn)
@@ -6064,6 +6263,7 @@ impl Task {
         .await
         {
             Ok(turn) => Some(Arc::new(turn)),
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => return,
             Err(e) => {
                 tracing::warn!("recording the checkout as a turn of agent task {} starts: {e}", self.id);
                 None
@@ -6071,13 +6271,137 @@ impl Task {
         };
         {
             let mut s = self.state.lock();
-            if self.shared.shut_down_since(epoch) {
+            if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
                 return;
             }
             s.history.turns = earlier;
             s.history.turns.resize(index, None);
             s.history.turns.push(turn);
         }
+        self.persist_soon_for_epoch(epoch);
+    }
+
+    /// Captures both the task's `.before` baseline and its first turn's `.turn` checkpoint from a
+    /// single VCS pass and a single copy pass (hard-linking `.before` into `.turn`).
+    #[allow(clippy::too_many_arguments)]
+    async fn checkout_initial_baseline_and_turn(
+        self: &Arc<Self>,
+        epoch: u64,
+        cancel: ide_core::CancellationToken,
+        cwd: PathBuf,
+        baseline_dir: PathBuf,
+        turn_dir: PathBuf,
+        index: usize,
+        earlier: Vec<Option<Arc<worktree::TurnStart>>>,
+    ) {
+        let shared_batch = self.shared_baseline.lock().clone();
+        let captured = match shared_batch {
+            Some(batch) => batch.get_or_capture(&self.shared, &cwd, &cancel).await,
+            None => {
+                let hook = self.shared.working_copy.read().clone();
+                let enabled = git_enabled(&self.shared);
+                let git = self.shared.git_executable.read().as_ref().and_then(|hook| hook());
+                let cancel_scan = cancel.clone();
+                let cwd_scan = cwd.clone();
+                blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd_scan, Some(&cancel_scan))).await
+            }
+        };
+        let cleanup_partial = || {
+            let should_remove_baseline = {
+                let s = self.state.lock();
+                s.saved.is_none() && s.baseline_pending
+            };
+            if should_remove_baseline {
+                let _ = std::fs::remove_dir_all(&baseline_dir);
+            }
+            if earlier.is_empty() {
+                let _ = std::fs::remove_dir_all(&turn_dir);
+            }
+        };
+        let captured = match captured {
+            Ok(c) => c,
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                cleanup_partial();
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("recording the baseline of agent task {}: {e}", self.id);
+                InitialCapture::Unread
+            }
+        };
+        let (before, saved_baseline, turn) = match captured {
+            InitialCapture::Unread => {
+                // Keep the task baseline marked unread while still attempting Turn 0's own
+                // checkpoint so a transient working-copy failure on task creation does not
+                // forfeit per-turn rollback if the working copy is readable now.
+                let (cwd_retry, dir_retry, cancel_retry, kept) =
+                    (cwd.clone(), turn_dir.clone(), cancel.clone(), earlier.clone());
+                let turn = match checkout(&self.shared, cwd_retry.clone(), move |wc| {
+                    let turn = match wc {
+                        Some(wc) => backend_changes::start_turn(wc, &dir_retry, Some(&cancel_retry))?,
+                        None => worktree::start_turn_cancellable(&cwd_retry, &dir_retry, Some(&cancel_retry))?,
+                    };
+                    worktree::prune_turn_copies(&dir_retry, kept.iter().flatten().map(|t| &**t).chain([&turn]));
+                    Ok(turn)
+                })
+                .await
+                {
+                    Ok(turn) => Some(Arc::new(turn)),
+                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                        cleanup_partial();
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("recording the checkout as a turn of agent task {} starts: {e}", self.id);
+                        None
+                    }
+                };
+                (backend_changes::unread(), false, turn)
+            }
+            InitialCapture::Snapshot(None) => {
+                (BTreeMap::new(), false, Some(Arc::new(worktree::TurnStart { stamped: true, ..Default::default() })))
+            }
+            InitialCapture::Snapshot(Some(snap)) => {
+                let (snap_for_save, b_dir, t_dir, cancel_copy) =
+                    (snap.clone(), baseline_dir.clone(), turn_dir.clone(), cancel.clone());
+                let kept = earlier.clone();
+                match blocking(move || {
+                    let initial =
+                        worktree::save_initial_checkpoint(&snap_for_save, &b_dir, &t_dir, Some(&cancel_copy))?;
+                    worktree::prune_turn_copies(&t_dir, kept.iter().flatten().map(|t| &**t).chain([&initial.turn]));
+                    Ok(initial)
+                })
+                .await
+                {
+                    Ok(initial) => (initial.before, initial.saved_baseline, Some(Arc::new(initial.turn))),
+                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                        cleanup_partial();
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("saving the changed files of agent task {}: {e}", self.id);
+                        (snap.baseline_before.clone(), false, None)
+                    }
+                }
+            }
+        };
+        {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
+                drop(s);
+                cleanup_partial();
+                return;
+            }
+            if s.baseline_pending {
+                s.before = Arc::new(before);
+                s.saved = saved_baseline.then(|| format!("{}.before", self.id));
+                s.baseline_pending = false;
+            }
+            s.history.turns = earlier;
+            s.history.turns.resize(index, None);
+            s.history.turns.push(turn);
+        }
+        *self.shared_baseline.lock() = None;
         self.persist_soon_for_epoch(epoch);
     }
 
@@ -6169,12 +6493,47 @@ impl Task {
         }
     }
 
+    /// Claims `rel` in the checkout at `cwd` for this task: true when this task (or an earlier
+    /// turn of it) changed the file first, so its changes list is the only one to show it.
+    /// Only a tie-break for files changed while two turns ran together: a turn whose tool
+    /// calls reported their files never gets here, so a later task that edits a file an
+    /// earlier task's turn had claimed still lists its own edit.
+    fn claim_change(&self, cwd: &Path, rel: &str) -> bool {
+        let mut claims = self.shared.local_change_claims.lock();
+        claims.entry((cwd.to_path_buf(), rel.to_owned())).or_insert_with(|| self.id.clone()).as_str() == self.id
+    }
+
+    /// The files the turn's own tool calls reported (diff paths and locations), relative to
+    /// the checkout at `cwd`: when an agent reports them, attribute exactly those, and fall
+    /// back to the whole-checkout diff only when the turn reported none.
+    fn reported_turn_files(&self, cwd: &Path) -> Vec<String> {
+        let s = self.state.lock();
+        let entries = &s.history.conversation.main.entries;
+        let Some(index) = turn_starts(entries).last().copied() else { return Vec::new() };
+        let mut reported = BTreeSet::new();
+        for entry in &entries[index..] {
+            let AgentEntry::Tool { locations, diffs, status, .. } = entry else { continue };
+            if *status == AgentToolStatus::Failed {
+                continue;
+            }
+            let paths = diffs.iter().map(|d| d.path.0.clone()).chain(locations.iter().map(|p| p.0.clone()));
+            for path in paths {
+                if let Ok(rel) = worktree::rel_in(cwd, &cwd.join(path)) {
+                    reported.insert(rel);
+                }
+            }
+        }
+        reported.into_iter().collect()
+    }
+
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
     async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
+        // The files this turn's tool calls reported: they attribute exactly when present.
+        let reported = self.reported_turn_files(&cwd);
         let (before, handed) = {
             let s = self.state.lock();
             (s.before.clone(), s.saved.clone())
@@ -6184,9 +6543,10 @@ impl Task {
         // A fork reads its source's copies until it has some of its own to add.
         let handed = handed.filter(|name| *name != kept_in).map(|name| self.shared.paths.store_dir.join(name));
         let forked = handed.is_some();
+        let checkout_cwd = cwd.clone();
         let read = checkout(&self.shared, cwd.clone(), move |wc| {
             let Some(wc) = wc else {
-                let (in_worktree, all) = worktree::changed_in_turn(&cwd, &start)?;
+                let (in_worktree, all) = worktree::changed_in_turn(&checkout_cwd, &start)?;
                 return Ok((in_worktree, all, Vec::new()));
             };
             let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
@@ -6212,7 +6572,20 @@ impl Task {
                 && let Some(touched) = &s.touched
             {
                 let mut touched = (**touched).clone();
-                touched.extend(in_worktree);
+                if reported.is_empty() {
+                    // Two turns ran together and the tools reported nothing: the file stays
+                    // with whichever task's turn changed it first, so neither lists the
+                    // other's work.
+                    for rel in in_worktree {
+                        if self.claim_change(&cwd, &rel) {
+                            touched.insert(rel);
+                        }
+                    }
+                } else {
+                    // The turn's own tool calls reported these files: attribute exactly them,
+                    // so a file another task's earlier turn claimed still counts as ours.
+                    touched.extend(reported);
+                }
                 s.touched = Some(Arc::new(touched));
             }
             if !kept.is_empty() {
@@ -6255,6 +6628,7 @@ impl Task {
             return Err(IdeError::new(ErrorKind::OutOfSync, "Message is no longer queued"));
         };
         let item = s.task.queue.remove(index);
+        s.steers_requeued.retain(|requeued| requeued != id);
         let was_busy = s.busy;
         let epoch = self.shared.shutdown_epoch();
         s.busy |= for_send;
@@ -6357,7 +6731,8 @@ impl Task {
             let dirty = self.end_turn(&mut s, Some(now_ms()));
             s.busy = false;
             s.active_scheduled_turn = None;
-            let next = if stopped || s.task.queue.is_empty() {
+            let held = s.requeue_steering();
+            let next = if stopped || held || s.task.queue.is_empty() {
                 s.change_status(AgentStatus::Ready, None);
                 if !stopped {
                     s.task.unread = true;
@@ -6574,6 +6949,7 @@ impl Task {
                 pending_judge: s.pending_judge.clone(),
                 ide_mcp_invocations: s.ide_mcp_invocations.clone(),
                 startup_memory_ids: s.startup_memory_ids.clone(),
+                baseline_pending: s.baseline_pending,
             }
         };
         let bytes = serde_json::to_vec(&copy);
@@ -6598,6 +6974,7 @@ impl Task {
                     || matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting));
             if was_live || s.busy || in_flight {
                 let was_waiting_for_input = s.task.status == AgentStatus::NeedsInput;
+                s.requeue_steering();
                 s.busy = false;
                 s.autonomous = AutonomousTurn::Idle;
                 if let Some(unsent) = s.pending_prompt.take()
@@ -7007,15 +7384,11 @@ impl Task {
                     return self.fail(Failure::from(reason), epoch);
                 }
             }
-            // The message shows before the checkout is recorded, which can take a while in a large repository.
+            // The message shows before the agent starts and the checkout is recorded, which run concurrently.
             let retry_attempt = (recovery == Some(InterruptionReason::CursorCapacity) && capacity_retries > 0)
                 .then_some(capacity_retries as u32);
             if !self.show_prompt(&prompt, recovery.take(), retry_attempt, epoch) {
                 self.state.lock().active_scheduled_turn = None;
-                return;
-            }
-            self.checkout_before_turn(epoch).await;
-            if self.shared.shut_down_since(epoch) {
                 return;
             }
             let mut result = tokio::select! {
@@ -7125,7 +7498,9 @@ impl Task {
                 }
                 let changed = self.end_turn(&mut s, Some(now_ms()));
                 let archived = s.task.status == AgentStatus::Archived;
+                let held = s.requeue_steering();
                 let go_on = !archived
+                    && !held
                     && match &result {
                         Ok(stop) => stop != "cancelled" || send_now,
                         Err(_) => false,
@@ -7357,6 +7732,7 @@ impl Task {
             let now = now_ms();
             let dirty = s.history.conversation.settle(now);
             let approval_mode = config::approval_fingerprint(&s.task.config);
+            s.requeue_steering();
             s.busy = false;
             s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
@@ -7719,6 +8095,7 @@ impl Task {
             let i = s.history.conversation.main.push(AgentEntry::Error { message: failure.message.clone() });
             dirty.push((None, i));
             s.task.background.clear();
+            s.requeue_steering();
             s.busy = false;
             s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
@@ -7809,7 +8186,9 @@ impl Task {
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
-    async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
+    /// `now` asks the agent to take it at once instead of at its next step. An agent that
+    /// says the message waits for it keeps it in `steering` until it reports taking it.
+    async fn steer(self: &Arc<Self>, prompt: AgentPrompt, now: bool) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
         if !prompt.target_config.is_empty() || prompt.target_provider.as_ref().is_some_and(|target| target != &provider)
@@ -7830,22 +8209,117 @@ impl Task {
             return Err(prompt);
         };
         let content = self.content(&live, &prompt).await;
-        let sent: Result<Value, RpcError> =
-            live.peer.request(method, json!({ "sessionId": live.session, "prompt": content }), None).await;
+        let mut params = json!({ "sessionId": live.session, "prompt": content });
+        // In `steering` before the request: the agent may report taking it before it answers.
+        let id = steer_waits(&live.init).then(|| {
+            let item =
+                AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt: prompt.clone(), scheduled: None };
+            params["id"] = json!(item.id);
+            let id = item.id.clone();
+            let mut s = self.state.lock();
+            s.steers_unconfirmed.insert(id.clone());
+            s.task.steering.push(item);
+            id
+        });
+        if now {
+            params["now"] = json!(true);
+        }
+        let sent: Result<Value, RpcError> = live.peer.request(method, params, None).await;
         // `_session/steering` answers with an outcome: only `injected` joined the turn
         // (`promptRequired`: no turn is running any more).
         let sent = match sent {
             Ok(reply) => match reply.get("outcome").and_then(Value::as_str) {
-                None | Some("injected") => Ok(()),
+                None | Some("injected") => Ok(reply.get("waits").and_then(Value::as_bool) == Some(true)),
                 Some(outcome) => Err(reply.get("reason").and_then(Value::as_str).unwrap_or(outcome).to_owned()),
             },
             Err(e) => Err(e.to_string()),
         };
-        if let Err(e) = sent {
-            // The turn ended meanwhile: the message waits for the next one instead.
-            tracing::debug!("agent task {}: steering failed: {e}", self.id);
-            return Err(prompt);
+        let Some(id) = id else {
+            return match sent {
+                Ok(_) => {
+                    self.push_steered(prompt);
+                    Ok(())
+                }
+                Err(e) => {
+                    // The turn ended meanwhile: the message waits for the next one instead.
+                    tracing::debug!("agent task {}: steering failed: {e}", self.id);
+                    Err(prompt)
+                }
+            };
+        };
+        {
+            let mut s = self.state.lock();
+            s.steers_unconfirmed.remove(&id);
+            // Settled meanwhile: taken, or dropped into the queue.
+            let Some(index) = s.task.steering.iter().position(|item| item.id == id) else { return Ok(()) };
+            if sent == Ok(true) {
+                drop(s);
+                self.persist();
+                self.emit_task();
+                return Ok(());
+            }
+            s.task.steering.remove(index);
         }
+        match sent {
+            Ok(_) => {
+                self.push_steered(prompt);
+                Ok(())
+            }
+            Err(e) => {
+                tracing::debug!("agent task {}: steering failed: {e}", self.id);
+                Err(prompt)
+            }
+        }
+    }
+
+    /// Asks the agent to take waiting message `id` at once. An agent that can't is stopped,
+    /// and the message is sent next unless the agent took it meanwhile.
+    async fn steer_now(self: &Arc<Self>, id: &str) {
+        let live = self.live.lock().clone().filter(|l| !l.peer.is_closed());
+        let taken: Result<Value, String> = match live {
+            Some(live) => live
+                .peer
+                .request(STEER_NOW_METHOD, json!({ "sessionId": live.session, "id": id }), None)
+                .await
+                .map_err(|e| e.to_string()),
+            None => Err("the agent is not running".into()),
+        };
+        let Err(e) = taken else { return };
+        {
+            let mut s = self.state.lock();
+            // Taken or dropped meanwhile.
+            if !s.task.steering.iter().any(|item| item.id == id) {
+                return;
+            }
+            tracing::debug!("agent task {}: sending a steered message now failed: {e}", self.id);
+            s.steer_sent_now = Some(id.to_owned());
+        }
+        self.send_now.store(true, Ordering::Release);
+        self.cancel();
+    }
+
+    /// Settles waiting message `id`: taken, it joins the conversation here; dropped, it
+    /// waits in the queue for the user.
+    fn settle_steer(self: &Arc<Self>, id: &str, taken: bool) -> bool {
+        let prompt = {
+            let mut s = self.state.lock();
+            let Some(index) = s.task.steering.iter().position(|item| item.id == id) else { return false };
+            if taken {
+                Some(s.task.steering.remove(index).prompt)
+            } else {
+                s.requeue_steered(index);
+                None
+            }
+        };
+        if let Some(prompt) = prompt {
+            self.push_steered(prompt);
+        }
+        self.emit_task();
+        true
+    }
+
+    /// Adds a message the agent took into its running turn to the conversation.
+    fn push_steered(self: &Arc<Self>, prompt: AgentPrompt) {
         let attachments = prompt
             .files
             .iter()
@@ -7864,7 +8338,6 @@ impl Task {
             turn_tokens: None,
             turn_diffs: Vec::new(),
         });
-        Ok(())
     }
 
     /// Adds the user's message to the conversation and shows the task starting.
@@ -7922,7 +8395,30 @@ impl Task {
             s.task.resets_ms = None;
             s.idle_since = None;
         }
-        let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
+        // Start the agent session and record the pre-turn checkout checkpoint concurrently. Both
+        // finish before `session/prompt` runs so the agent cannot modify files before they are
+        // captured, without stalling agent launch behind a large repository scan.
+        let checkpoint_cancel = ide_core::CancellationToken::new();
+        *self.checkpoint_cancel.lock() = Some(checkpoint_cancel.clone());
+        struct ClearCheckpointCancel<'a>(&'a Task);
+        impl Drop for ClearCheckpointCancel<'_> {
+            fn drop(&mut self) {
+                *self.0.checkpoint_cancel.lock() = None;
+            }
+        }
+        let _clear_checkpoint_cancel = ClearCheckpointCancel(self);
+
+        let ensure = async {
+            let result = self.ensure_session(epoch).await;
+            if result.is_err() || self.shared.shut_down_since(epoch) || self.cancel_pending.load(Ordering::Acquire) {
+                checkpoint_cancel.cancel();
+            }
+            result
+        };
+        let checkpoint = self.checkout_before_turn(epoch, checkpoint_cancel.clone());
+        let (live, ()) = tokio::join!(ensure, checkpoint);
+        drop(_clear_checkpoint_cancel);
+        let mut live = live.map_err(Failure::from)?;
         if self.shared.shut_down_since(epoch) {
             return Ok("cancelled".into());
         }
@@ -9859,6 +10355,9 @@ impl Task {
         if self.state.lock().busy {
             self.cancel_pending.store(true, Ordering::Release);
         }
+        if let Some(cancel) = self.checkpoint_cancel.lock().as_ref() {
+            cancel.cancel();
+        }
         self.network_poke.notify_waiters();
         // A subagent that works on keeps its requests until it stops.
         self.cancel_requests_of(&None);
@@ -9870,6 +10369,9 @@ impl Task {
     /// Detaches the live session so the caller can send `session/close` before stopping the peer.
     fn take_live_for_close(&self) -> Option<Live> {
         self.cancel_permissions();
+        if let Some(cancel) = self.checkpoint_cancel.lock().as_ref() {
+            cancel.cancel();
+        }
         if let Some(peer) = self.connecting_peer.lock().take() {
             peer.kill();
         }
@@ -9948,6 +10450,16 @@ impl Client {
 
 impl Handler for Client {
     fn on_notification(&self, method: &str, params: Value) {
+        if matches!(method, STEER_TAKEN_NOTIFICATION | STEER_DROPPED_NOTIFICATION) {
+            if let Some(task) = self.active_task()
+                && !task.shared.shut_down_since(self.epoch)
+                && let Some(id) = params.get("id").and_then(Value::as_str)
+                && task.settle_steer(id, method == STEER_TAKEN_NOTIFICATION)
+            {
+                task.persist();
+            }
+            return;
+        }
         if method == WARNING_NOTIFICATION {
             if let Some(task) = self.active_task()
                 && !task.shared.shut_down_since(self.epoch)
@@ -10429,6 +10941,12 @@ fn shown_background(tasks: &[Value], known: &[AgentBackgroundTask]) -> Vec<Agent
 /// The method that adds a message to the running turn: OpenIDEA's own, or the
 /// `_session/steering` extension an agent advertises in the response's top-level `_meta`
 /// (OMP).
+/// Whether the agent's steer reply may say the message waits for it, with `_openidea/steer_taken`
+/// or `_openidea/steer_dropped` naming the request's `id` later.
+fn steer_waits(init: &acp::Negotiated) -> bool {
+    init.meta("/openidea/steerWaits").and_then(Value::as_bool) == Some(true)
+}
+
 fn steer_method(init: &acp::Negotiated) -> Option<&'static str> {
     let supported = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(true);
     if supported(init.meta("/openidea/steer")) {
@@ -11084,6 +11602,7 @@ async fn start_judge_task(
         commands: shared.known_commands(&spec.id),
         usage: None,
         queue: Vec::new(),
+        steering: Vec::new(),
         capabilities: shared.probes.lock().get(&spec.id).map(|p| p.capabilities).unwrap_or_default(),
         resets_ms: None,
         retry: None,
@@ -11138,6 +11657,7 @@ async fn start_judge_task(
         pending_judge: None,
         ide_mcp_invocations: Vec::new(),
         startup_memory_ids: None,
+        baseline_pending: false,
     };
     let handle = Task::restore(file, shared.clone());
     {
@@ -11213,6 +11733,60 @@ async fn checkout<T: Send + 'static>(
         ide_vcs::with_git_executable(git.as_deref(), || f(wc.as_deref()))
     })
     .await
+}
+
+enum InitialCapture {
+    Snapshot(Option<Arc<worktree::TurnSnapshot>>),
+    Unread,
+}
+
+fn capture_initial_snapshot(
+    hook: Option<backend_changes::WorkingCopyHook>,
+    enabled: bool,
+    git: Option<PathBuf>,
+    cwd: &Path,
+    cancel: Option<&ide_core::CancellationToken>,
+) -> IdeResult<InitialCapture> {
+    if cancel.is_some_and(ide_core::CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
+    match hook.map(|hook| backend_changes::find(&hook, enabled, cwd)) {
+        Some(Err(e)) => {
+            tracing::warn!("reading the working copy as an agent task starts: {e}");
+            Ok(InitialCapture::Unread)
+        }
+        Some(Ok(Some(wc))) => match backend_changes::capture_turn_snapshot(&*wc, cancel) {
+            Ok(snap) => Ok(InitialCapture::Snapshot(Some(Arc::new(snap)))),
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => Err(e),
+            Err(e) => {
+                tracing::warn!("reading the changes there as an agent task starts: {e}");
+                Ok(InitialCapture::Unread)
+            }
+        },
+        _ if enabled => {
+            ide_vcs::with_git_executable(git.as_deref(), || match worktree::capture_turn_snapshot(cwd, cancel) {
+                Ok(snap) => Ok(InitialCapture::Snapshot(snap.map(Arc::new))),
+                Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => Err(e),
+                Err(e) => {
+                    tracing::warn!("reading the checkout as an agent task starts: {e}");
+                    Ok(InitialCapture::Snapshot(None))
+                }
+            })
+        }
+        _ => Ok(InitialCapture::Snapshot(None)),
+    }
+}
+
+/// A local task's initial branch/commit without running a full working-tree status scan.
+async fn local_head(shared: &Shared, root: PathBuf) -> Option<(String, String)> {
+    if !git_enabled(shared) {
+        return None;
+    }
+    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    blocking(move || Ok(ide_vcs::with_git_executable(git.as_deref(), || worktree::head_of(&root).ok())))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// A local task's start: the commit (in Git) and the files already changed.

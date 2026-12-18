@@ -16,7 +16,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
-import { logLineColor } from "@/ui/logColors";
+import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
   compileConsoleRules,
@@ -45,6 +45,12 @@ import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions } from
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => !!line.continues;
+
+/** A line's filterable level: explicit (Unity Console) or recognised in its text. */
+export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
+  if (line.level) return line.level;
+  return line.kind === "system" ? null : detectLogLevel(line.text);
+}
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
@@ -380,6 +386,8 @@ export interface ConsoleViewProps {
   onFindOpenChange?: (open: boolean) => void;
   /** Tool window whose Previous / Next Occurrence step through the file links in the output. */
   occurrences?: string;
+  /** Levels to show; absent shows every line. Lines without a level are always shown. */
+  levels?: ReadonlySet<LogLevel>;
   "aria-label"?: string;
 }
 
@@ -397,6 +405,7 @@ export function ConsoleView({
   findOpen: controlledFindOpen,
   onFindOpenChange,
   occurrences,
+  levels,
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -405,7 +414,17 @@ export function ConsoleView({
   // writing; resuming shows everything that arrived meanwhile.
   const [, setPauseChanged] = useState(0);
   const paused = model.paused;
-  const lines = paused ?? model.lines;
+  const allLines = paused ?? model.lines;
+  const lines = useMemo(
+    () =>
+      levels
+        ? allLines.filter((line) => {
+            const level = consoleLineLevel(line);
+            return !level || levels.has(level);
+          })
+        : allLines,
+    [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
+  );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
     model.paused = snapshot;
     setPauseChanged((n) => n + 1);
@@ -854,7 +873,6 @@ export function ConsoleView({
         icon: "trash",
         disabled: !onClear,
         run: () => {
-          setPaused(null);
           onClear?.();
         },
       },
@@ -1049,7 +1067,15 @@ export function ConsoleView({
             // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
             const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
-            const color = ruled?.line ? ruled.line.fg : logLineColor(line.text, line.kind, logColors);
+            const color = ruled?.line
+              ? ruled.line.fg
+              : line.level === "error"
+                ? "var(--danger)"
+                : line.level === "warn"
+                  ? "var(--warning)"
+                  : line.level && logColors.enabled
+                    ? logColors[line.level]
+                    : logLineColor(line.text, line.kind, logColors);
             return (
               <div
                 key={item.key}

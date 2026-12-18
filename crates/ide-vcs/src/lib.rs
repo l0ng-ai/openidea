@@ -267,6 +267,11 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
+    /// Local and remote branches whose tip reaches this commit, computed without the visible
+    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+    /// branches share takes the colour of the branch that outranks the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containing_branches: Vec<String>,
     pub author: String,
     pub email: String,
     #[serde(default)]

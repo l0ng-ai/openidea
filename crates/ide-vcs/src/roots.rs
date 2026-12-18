@@ -122,11 +122,17 @@ impl IgnoreRules {
                 |e| tracing::debug!(root = %repo.root().display(), error = %e.message, "cannot read ignore rules"),
             )
             .ok()?;
-        let index = git.index_or_empty().ok()?;
-        let excludes = git
-            .excludes(&index, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped)
-            .ok()?
-            .detach();
+        let source = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+        // `WorktreeThenIdMappingIfNotSkipped` only reads index entries carrying `SKIP_WORKTREE`.
+        // Outside sparse checkouts no entry carries that bit, so an empty index builds the exact
+        // same worktree exclude stack without parsing large `.git/index` files.
+        let excludes = if git.config_snapshot().boolean("core.sparseCheckout").unwrap_or(false) {
+            let index = git.index_or_empty().ok()?;
+            git.excludes(&index, None, source).ok()?.detach()
+        } else {
+            let empty = gix::index::State::new(git.object_hash());
+            git.excludes(&empty, None, source).ok()?.detach()
+        };
         Some(Self { git, excludes })
     }
 
@@ -136,6 +142,12 @@ impl IgnoreRules {
             .at_path(gix::bstr::BStr::new(rel.as_bytes()), Some(gix::index::entry::Mode::DIR), &self.git.objects)
             .is_ok_and(|platform| platform.is_excluded())
     }
+}
+
+enum RepoRules {
+    Disabled,
+    Pending,
+    Loaded(Option<Box<IgnoreRules>>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -188,16 +200,18 @@ impl Repos {
     }
 
     fn discover_nested(project_root: &Path, skip: &dyn Fn(&Path) -> bool, respect_ignores: bool) -> IdeResult<Self> {
-        let with_rules = |repo: Repo| {
-            let rules = if respect_ignores { IgnoreRules::read(&repo) } else { None };
-            (repo, rules)
-        };
-        let mut repos: Vec<_> = Repo::discover(project_root)?.into_iter().map(with_rules).collect();
+        let initial_rules = || if respect_ignores { RepoRules::Pending } else { RepoRules::Disabled };
+        let mut repos: Vec<_> = Repo::discover(project_root)?.into_iter().map(|repo| (repo, initial_rules())).collect();
         let enclosing = (!repos.is_empty()).then_some(0usize);
         walk_nested(project_root, skip, enclosing, |path, owner| {
             if let Some(owner) = owner {
                 let (repo, rules) = &mut repos[owner];
-                if rules.as_mut().is_some_and(|rules| rules.ignores(repo, path)) {
+                if matches!(rules, RepoRules::Pending) {
+                    *rules = RepoRules::Loaded(IgnoreRules::read(repo).map(Box::new));
+                }
+                if let RepoRules::Loaded(Some(rules)) = rules
+                    && rules.ignores(repo, path)
+                {
                     return None;
                 }
             }
@@ -207,7 +221,7 @@ impl Repos {
                 && !repos.iter().any(|(repo, _)| repo.root() == r.root())
             {
                 let owner = repos.len();
-                repos.push(with_rules(r));
+                repos.push((r, initial_rules()));
                 return Some(Some(owner));
             }
             Some(owner)
@@ -939,6 +953,30 @@ mod tests {
         let found: Vec<&Path> = unignored.all().iter().map(|r| r.root()).collect();
         assert!(!found.contains(&workspace.join("api-wt").as_path()), "{found:?}");
         assert!(found.contains(&workspace.join("api").as_path()), "{found:?}");
+    }
+
+    #[test]
+    fn unignored_discovery_reads_sparse_skip_worktree_gitignore_from_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join(".gitignore"), "/ignored-sub/\n").unwrap();
+        git(&root, &["add", ".gitignore"]);
+        git(&root, &["commit", "-qm", "init"]);
+
+        // Enable sparse checkout and mark `.gitignore` skip-worktree, then remove it from disk:
+        // `discover_unignored` must still load the index in sparse checkouts and honor it.
+        git(&root, &["config", "core.sparseCheckout", "true"]);
+        git(&root, &["update-index", "--skip-worktree", ".gitignore"]);
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+
+        let kept = root.join("kept");
+        let ignored = root.join("ignored-sub/nested");
+        git_init(&kept);
+        git_init(&ignored);
+
+        let found = Repos::discover_unignored(&root, &|_| false).unwrap().roots();
+        assert_eq!(found, [root, kept]);
     }
 
     #[test]

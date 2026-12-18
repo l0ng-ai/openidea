@@ -38,8 +38,10 @@ import {
 } from "../state";
 import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
-import { openEvaluateDialog, openTableView, useOverlays } from "./popoverStore";
+import { openEvaluateDialog, openMarkObjectDialog, openTableView, useOverlays } from "./popoverStore";
+import { isJvmDebugAdapter, markableObject, markForValue, unmarkObject, useObjectMarks } from "../objectMarks";
 import { isTableType } from "../tableView";
+import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
 import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
 import { stringText, valueText } from "../valueText";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -249,6 +251,11 @@ export function VariablesView({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(defaultExpanded));
   const loading = useRef(new Set<string>());
   const tree = useRef<TreeHandle>(null);
+  const sessionMarks = useObjectMarks((s) => (session != null ? s.bySession[session] : undefined));
+  const sessionAdapter = useDebug((s) =>
+    session != null && s.sessions[session] ? rootOf(s.sessions[session]!).adapter : null,
+  );
+  const jvmSession = isJvmDebugAdapter(sessionAdapter);
 
   const nodes = useMemo(
     () =>
@@ -366,14 +373,16 @@ export function VariablesView({
   };
 
   // The view's commands are taken when it gets focus: read the rows and the editor as they are now.
-  const latest = useRef({ byKey, editing });
+  const latest = useRef({ byKey, editing, session, sessionAdapter });
   useLayoutEffect(() => {
-    latest.current = { byKey, editing };
+    latest.current = { byKey, editing, session, sessionAdapter };
   });
   const leadNode = () => {
     const lead = tree.current?.leadKey();
     return lead ? latest.current.byKey.get(lead) : undefined;
   };
+  const markTarget = (node: VarNode, s: DebugSessionId | null, adapter: string | null) =>
+    s != null && pausedIn(s) ? markableObject(node, adapter) : null;
   const viewCommands = () => ({
     view: "variables" as const,
     setValue: () => {
@@ -384,9 +393,24 @@ export function VariablesView({
       const node = leadNode();
       if (node) void jumpToDeclaration(node);
     },
+    jumpToTypeSource: () => {
+      const typeName = typeSourceOf(leadNode());
+      if (typeName) void jumpToTypeSource(typeName);
+    },
     moveWatch: (delta: -1 | 1) => {
       const node = leadNode();
       if (node?.kind === "watch" && !latest.current.editing) moveWatchRow(node, delta);
+    },
+    markObject: () => {
+      if (latest.current.editing) return;
+      const node = leadNode();
+      const s = latest.current.session;
+      if (!node || s == null) return;
+      const target = markTarget(node, s, latest.current.sessionAdapter);
+      if (!target) return;
+      const marks = useObjectMarks.getState().bySession[s];
+      if (marks && Object.hasOwn(marks, target.id)) unmarkObject(s, target.id);
+      else openMarkObjectDialog({ session: s, objectId: target.id, display: target.display });
     },
     evaluateSeed: () => leadNode()?.evaluateName ?? undefined,
   });
@@ -510,6 +534,25 @@ export function VariablesView({
         icon: "breakpoint-field",
         run: () => void addWatchpointFor(session!, node),
       });
+    const markable = markTarget(node, session, sessionAdapter);
+    if (markable) {
+      const marked = !!sessionMarks && Object.hasOwn(sessionMarks, markable.id);
+      expressionActions.push(
+        marked
+          ? {
+              label: "Unmark Object",
+              icon: "tag",
+              shortcut: shortcutLabel("debug.markObject"),
+              run: () => unmarkObject(session!, markable.id),
+            }
+          : {
+              label: "Mark Object…",
+              icon: "tag",
+              shortcut: shortcutLabel("debug.markObject"),
+              run: () => openMarkObjectDialog({ session: session!, objectId: markable.id, display: markable.display }),
+            },
+      );
+    }
     if (expressionActions.length) items.push({ kind: "separator" }, ...expressionActions);
     const memoryReference = node.memoryReference;
     if (memoryReference && sessionSupports("readMemory"))
@@ -527,6 +570,13 @@ export function VariablesView({
         run: () => void jumpToDeclaration(node),
       },
     );
+    const typeName = typeSourceOf(node);
+    if (typeName)
+      items.push({
+        label: "Jump to Type Source",
+        shortcut: shortcutLabel("debug.jumpToTypeSource"),
+        run: () => void jumpToTypeSource(typeName),
+      });
     showContextMenu(e, items);
   };
 
@@ -579,7 +629,13 @@ export function VariablesView({
               }}
             />
           ) : (
-            <VarRow node={n} changed={isChanged(n)} onShowValue={setValuePopup} onResolve={(n) => void resolve(n)} />
+            <VarRow
+              node={n}
+              changed={isChanged(n)}
+              mark={!n.error ? markForValue(sessionMarks, n.value, n.typeName, jvmSession) : null}
+              onShowValue={setValuePopup}
+              onResolve={(n) => void resolve(n)}
+            />
           )
         }
       />
@@ -769,11 +825,13 @@ function VarPrefix({ node, changed, showName = true }: { node: VarNode; changed:
 function VarRow({
   node,
   changed,
+  mark,
   onShowValue,
   onResolve,
 }: {
   node: VarNode;
   changed: boolean;
+  mark: string | null;
   onShowValue: (node: VarNode) => void;
   onResolve: (node: VarNode) => void;
 }) {
@@ -794,7 +852,7 @@ function VarRow({
     observer.observe(group);
     observer.observe(text);
     return () => observer.disconnect();
-  }, [node.value, node.typeName, node.error]);
+  }, [node.value, node.typeName, node.error, mark]);
   if (node.kind === "message") return <span className={styles.message}>{node.name}</span>;
   if (node.kind === "scope")
     return (
@@ -815,6 +873,11 @@ function VarRow({
           {shown.label && (
             <span className={styles.type} title={shown.label}>
               {shown.label}
+            </span>
+          )}
+          {mark && (
+            <span className={styles.mark} title={mark}>
+              [{mark}]
             </span>
           )}
           <span className={styles.valueGroup}>
@@ -881,6 +944,11 @@ async function addWatchpointFor(session: DebugSessionId, node: VarNode) {
       body: e instanceof Error ? e.message : String(e),
     });
   }
+}
+
+/** The type name of an object value (one with children; not null or a primitive) that names a declaration. */
+function typeSourceOf(node: VarNode | undefined): string | null {
+  return node?.typeName && node.reference > 0 && typeSourceName(node.typeName) ? node.typeName : null;
 }
 
 /**

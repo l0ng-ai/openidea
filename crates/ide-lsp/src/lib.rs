@@ -55,6 +55,7 @@ mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
+mod unity_asmdef;
 mod unity_shaders;
 mod unity_ui;
 mod uri;
@@ -490,8 +491,9 @@ pub struct LspManager {
     shutting_down: AtomicBool,
     execution_allowed: AtomicBool,
     java_usages_warned: AtomicBool,
-    /// java-debug DAP port → the module path whose jdtls serves it.
-    debug_servers: Mutex<HashMap<u16, PathBuf>>,
+    /// java-debug DAP port → the module path whose jdtls serves it, and the session token
+    /// java-debug 0.60.1+ requires on each connection.
+    debug_servers: Mutex<HashMap<u16, (PathBuf, Option<String>)>>,
     configuration_cache: Arc<Mutex<jdtls::configuration::ConfigurationCache>>,
     /// Generated Java sources last reported per Maven root; see
     /// [`LspManager::notify_generated_sources`].
@@ -501,6 +503,12 @@ pub struct LspManager {
     /// go.mod files whose upgrades gopls has been asked to check this session.
     go_mod_checked: Mutex<HashSet<PathBuf>>,
     go_mod_queries: Mutex<go_mod::Queries>,
+    /// Incremented when project files that Unity assembly definitions depend on change.
+    workspace_revision: std::sync::atomic::AtomicU64,
+    /// Cached shared Unity project model, keyed by workspace revision and exclusions.
+    asmdef_cache: Mutex<unity_asmdef::Cache>,
+    /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
+    asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
     virtual_origins: Mutex<HashMap<String, ide_core::ServerId>>,
     /// The provider of the last cached text for each `jdt:` URI.
@@ -853,6 +861,9 @@ impl LspManager {
             shown_messages: Mutex::new(HashSet::new()),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
+            workspace_revision: Default::default(),
+            asmdef_cache: Mutex::new(unity_asmdef::Cache::default()),
+            asmdef_diagnostics: Mutex::new(HashMap::new()),
             virtual_origins: Mutex::new(HashMap::new()),
             jdt_text_servers: Mutex::new(HashMap::new()),
             virtual_docs: Mutex::new(HashMap::new()),
@@ -1966,6 +1977,10 @@ impl LspManager {
             self.open_razor_document(uri.as_str(), true);
         }
         self.attach(doc, path.to_owned(), uri, language, version, text, servers);
+        if ide_language::unity_asmdef::kind_for_path(path).is_some() {
+            self.bump_workspace_revision();
+            self.refresh_asmdef_diagnostics();
+        }
         self.wake_joined(language, path);
         self.schedule_injections(doc);
     }
@@ -2254,6 +2269,15 @@ impl LspManager {
                 }
             }
         }
+        let asmdef_doc = self
+            .docs
+            .lock()
+            .get(&doc)
+            .filter(|d| ide_language::unity_asmdef::kind_for_path(&d.path).is_some())
+            .map(|d| (d.path.clone(), d.text.as_str().to_owned()));
+        if let Some((path, text)) = asmdef_doc {
+            self.publish_asmdef_diagnostics(&path, &text);
+        }
         if compose_changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
@@ -2342,7 +2366,12 @@ impl LspManager {
                 tracing::debug!("{}: didSave: {e}", a.server.name);
             }
         }
+        let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
         drop(docs);
+        if let Some(path) = asmdef_path {
+            self.bump_workspace_revision();
+            self.publish_asmdef_diagnostics(&path, text);
+        }
         self.schedule_pull(doc, None, Duration::ZERO);
         self.pull_dependents(doc);
         self.go_mod_saved(doc);
@@ -2377,6 +2406,7 @@ impl LspManager {
             self.swapped.lock().remove(&d.path);
             self.served.lock().remove(&d.path);
             self.revision_versions.lock().remove(&d.path);
+            self.clear_asmdef_diagnostics(&d.path);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -2550,16 +2580,21 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<CompletionList> {
         let snap = self.snapshot(doc)?;
-        if snap.servers.is_empty() {
-            let text = snap.text.as_str();
-            let offset = snap.text.byte_offset(pos);
-            if let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
+        let text = snap.text.as_str();
+        let offset = snap.text.byte_offset(pos);
+        let asmdef = self.asmdef_completion(&snap.path, text, offset);
+        if snap.servers.is_empty()
+            && let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
                 .or_else(|| unity_ui::completion(&snap.language, text, offset, pos))
-            {
-                return Ok(list);
-            }
+                .or_else(|| asmdef.clone())
+        {
+            return Ok(list);
         }
-        let (snap, targets) = self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await?;
+        let (snap, targets) = match self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await {
+            Ok(found) => found,
+            Err(_error) if asmdef.is_some() => return Ok(asmdef.expect("checked above")),
+            Err(error) => return Err(error),
+        };
         let requests = targets.iter().filter(|t| snap.asks(t, pos)).map(|t| {
             let context = match &trigger {
                 Some(ch) if t.caps().completion_triggers().contains(ch) => {
@@ -2576,6 +2611,13 @@ impl LspManager {
             }
         });
         let mut out = Outcome::new();
+        let asmdef_labels: HashSet<String> = asmdef
+            .as_ref()
+            .map(|list| list.items.iter().map(|item| item.label.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        if let Some(list) = asmdef {
+            out.value = Some(list);
+        }
         for (t, result) in join_all(requests).await {
             match result {
                 Ok(v) => {
@@ -2584,6 +2626,9 @@ impl LspManager {
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;
                     list.items.extend(items.into_iter().filter_map(|i| {
+                        if !asmdef_labels.is_empty() && asmdef_labels.contains(&i.label.to_ascii_lowercase()) {
+                            return None;
+                        }
                         let mut item = convert::completion_item(&conv, &snap.path, i, t.server.id);
                         self.bound_completion(doc, &mut item).then_some(item)
                     }));
@@ -3247,7 +3292,8 @@ impl LspManager {
             .await;
             match r {
                 Ok(Some(r)) => {
-                    let locs = convert::goto_response(&self.conv(t.enc()), r);
+                    let mut locs = convert::goto_response(&self.conv(t.enc()), r);
+                    locs.iter_mut().for_each(|l| self.use_open_jdt_source(snap, l));
                     let locs = library_sources(snap, &self.project_root, pos, locs).await;
                     // Only explicit Go to Implementation: gutter markers ask for every line.
                     let locs = if method == "textDocument/implementation" && partial.is_some() {
@@ -3402,12 +3448,9 @@ impl LspManager {
                     Ok(rows
                         .into_iter()
                         .filter_map(|r| {
-                            conv.location(&r.location).map(|location| ClassifiedReference {
-                                location,
-                                kind: r.kind,
-                                access: r.access,
-                                text: r.text,
-                            })
+                            let mut location = conv.location(&r.location)?;
+                            self.use_open_jdt_source(snap, &mut location);
+                            Some(ClassifiedReference { location, kind: r.kind, access: r.access, text: r.text })
                         })
                         .collect::<Vec<_>>())
                 };
@@ -3428,6 +3471,7 @@ impl LspManager {
                                 classified: first.clone(),
                                 incomplete: None,
                                 libraries_skipped: false,
+                                libraries_searched: libraries,
                             });
                         }
                     };
@@ -3455,6 +3499,7 @@ impl LspManager {
                                 classified: found.clone(),
                                 incomplete: sources.incomplete,
                                 libraries_skipped: false,
+                                libraries_searched: true,
                             });
                         }
                         query(false).await?
@@ -3488,7 +3533,13 @@ impl LspManager {
                 let locations: Vec<Location> = classified.iter().map(|r| r.location.clone()).collect();
                 self.note_virtual(&t.server, locations.iter().map(|l| l.uri.as_deref()));
                 self.note_arduino_sources(&t.server, &locations);
-                Ok(References { locations, classified, incomplete: widened.incomplete, libraries_skipped })
+                Ok(References {
+                    locations,
+                    classified,
+                    incomplete: widened.incomplete,
+                    libraries_skipped,
+                    libraries_searched: !libraries_skipped,
+                })
             }
             .await;
             match classified {
@@ -3519,6 +3570,7 @@ impl LspManager {
                 // The Angular server searches the file's own project only: more open
                 // files don't widen it.
                 let angular = t.server.name == angular::SERVER;
+                let in_libraries = java && libraries && java_library_usages::supported(t);
                 let query = || async move {
                     let mut params = snap.pos_params(t, pos);
                     params["context"] = json!({ "includeDeclaration": include_declaration });
@@ -3538,7 +3590,11 @@ impl LspManager {
                         && !first.is_empty()
                     {
                         self.note_virtual(&t.server, first.iter().map(|l| l.uri.as_deref()));
-                        partial(References { locations: first.clone(), ..Default::default() });
+                        partial(References {
+                            locations: first.clone(),
+                            libraries_searched: in_libraries,
+                            ..Default::default()
+                        });
                     }
                 };
                 let mut result = if project_wide && !angular {
@@ -3549,17 +3605,13 @@ impl LspManager {
                         scope::Widened::only(first, empty, &t.server)
                     })
                 };
-                if java
-                    && libraries
-                    && java_library_usages::supported(t)
-                    && let Ok(found) = result
-                {
+                if in_libraries && let Ok(found) = result {
                     if single && partial.is_some() {
                         let mut first = found.first.clone();
                         first.extend(found.second.iter().flatten().cloned());
                         shown(&first);
                     }
-                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
+                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found, &shown).await;
                 }
                 (t, result)
             }
@@ -3585,7 +3637,10 @@ impl LspManager {
             match r {
                 Ok(w) => {
                     let acc = out.value.get_or_insert_with(References::default);
-                    acc.libraries_skipped |= java && !libraries && java_library_usages::supported(t);
+                    if java && java_library_usages::supported(t) {
+                        acc.libraries_skipped |= !libraries;
+                        acc.libraries_searched |= libraries;
+                    }
                     let mut locs: Vec<Location> = w.first.into_iter().chain(w.second.into_iter().flatten()).collect();
                     if t.server.name == angular::SERVER {
                         locs.retain(|l| !declarations.contains(l));
@@ -4642,6 +4697,19 @@ impl LspManager {
         [ignored_created, ignored_modified, ignored_removed]: [&[PathBuf]; 3],
     ) {
         use file_watch::Change;
+        let asmdefs_changed = created
+            .iter()
+            .chain(modified)
+            .chain(removed)
+            .chain(excluded_dirs)
+            .chain(ignored_created)
+            .chain(ignored_modified)
+            .chain(ignored_removed)
+            .any(|path| unity_asmdef::is_project_file_change(path));
+        if asmdefs_changed {
+            self.bump_workspace_revision();
+            self.refresh_asmdef_diagnostics();
+        }
         if !created.is_empty()
             || !removed.is_empty()
             || !excluded_dirs.is_empty()
@@ -5352,6 +5420,29 @@ impl LspManager {
 
     /// Remembers which server returned virtual URIs, so their contents and
     /// requests inside them go back to it.
+    /// A library source that is open keeps its URI in jdtls' answers, which can come from another
+    /// project of the workspace: the declaration at the caret would be a jump to itself in a
+    /// second tab, and the file's own usages would be another file's.
+    fn use_open_jdt_source(&self, snap: &DocSnap, location: &mut Location) {
+        let Some(uri) = location.uri.as_deref().filter(|u| u.starts_with("jdt:") && *u != snap.uri.as_str()) else {
+            return;
+        };
+        let open = if virtual_doc::same_jdt_source(snap.uri.as_str(), uri) {
+            snap.uri.to_string()
+        } else {
+            let docs = self.docs.lock();
+            let mut same = docs.values().map(|d| d.uri.as_str()).filter(|u| virtual_doc::same_jdt_source(u, uri));
+            let Some(first) = same.next() else { return };
+            // The one it names comes first when several are open.
+            if first == uri || same.any(|u| u == uri) {
+                return;
+            }
+            first.to_owned()
+        };
+        location.path = PathBuf::from(&open).into();
+        location.uri = Some(open);
+    }
+
     fn note_virtual<'u>(&self, server: &Arc<Server>, uris: impl Iterator<Item = Option<&'u str>>) {
         let mut origins = None;
         for uri in uris.flatten() {
@@ -6230,6 +6321,7 @@ impl LspManager {
                 self.emit_diagnostics(&server, path, items, encoding);
             }
         }
+        self.resend_asmdef_diagnostics();
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
@@ -6366,6 +6458,18 @@ impl LspManager {
         peer.kill();
         if is_local_jdtls(&server.config) && peer.pid().is_some() {
             peer.exited().await;
+        }
+    }
+
+    /// Force-kills every running server. Called after a graceful `shutdown_all`
+    /// timed out, so a hung language server cannot keep the process alive (the
+    /// remote daemon never drops the manager, so its `Drop` would not run).
+    pub fn kill_all(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        for s in self.servers.lock().iter() {
+            if let Some(run) = s.running() {
+                run.peer.kill();
+            }
         }
     }
 

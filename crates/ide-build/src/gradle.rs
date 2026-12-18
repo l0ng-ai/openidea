@@ -101,6 +101,10 @@ pub struct GradleModel {
     pub synced_at: Option<f64>,
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// Linked in IntelliJ IDEA (`.idea/gradle.xml`) and not found by discovery.
+    #[serde(default)]
+    #[specta(optional)]
+    pub linked_in_idea: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -319,32 +323,74 @@ pub fn build_dir(root: &Path) -> Option<PathBuf> {
     build_dirs(root).into_iter().next()
 }
 
-/// How long [`cached_build_dirs`] reuses a walk. Project roots, content roots and the index
+/// How long [`cached_builds`] reuses a walk. Project roots, content roots and the index
 /// ask for the builds many times while a project opens; on a network share each walk is
 /// thousands of round trips. A build file changing in a project calls [`forget_build_dirs`].
 const BUILD_DIRS_TTL: Duration = Duration::from_secs(30);
 
-type BuildDirsCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+/// The builds of a project whose settings link none.
+#[derive(Clone, Default)]
+struct Builds {
+    discovered: Vec<PathBuf>,
+    /// Further builds IntelliJ IDEA links ([`idea_links`]), e.g. one nested in a discovered build.
+    idea: Vec<PathBuf>,
+}
+
+type BuildDirsCache = HashMap<PathBuf, (Instant, Builds)>;
 
 static BUILD_DIRS: Mutex<Option<BuildDirsCache>> = Mutex::new(None);
 
-/// Walks for builds now; the result also refreshes [`cached_build_dirs`].
+/// Build folders `.idea/gradle.xml` links (`GradleProjectSettings`), without those that hold no
+/// build now; in the form [`normalize_linked_projects`] saves them.
+fn idea_links(root: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(root.join(".idea/gradle.xml")) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(&text) else { return Vec::new() };
+    let mut out = Vec::new();
+    for option in doc.descendants().filter(|n| n.attribute("name") == Some("externalProjectPath")) {
+        let Some(value) = option.attribute("value") else { continue };
+        let dir = value.replace("$PROJECT_DIR$", &root.to_string_lossy());
+        let dir = match dirs::home_dir() {
+            Some(home) => dir.replace("$USER_HOME$", &home.to_string_lossy()),
+            None => dir,
+        };
+        for dir in normalize_linked_projects(root, &[dir]).unwrap_or_default() {
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+    }
+    out
+}
+
 fn build_dirs(root: &Path) -> Vec<PathBuf> {
+    let builds = builds(root);
+    builds.discovered.into_iter().chain(builds.idea).collect()
+}
+
+/// Walks for builds now; the result also refreshes [`cached_builds`].
+fn builds(root: &Path) -> Builds {
     let markers: Vec<_> = SETTINGS_FILES.iter().chain(BUILD_FILES).copied().collect();
-    let dirs = ide_core::project_roots::discover_jvm(root, &markers, |_| false);
+    let discovered = ide_core::project_roots::discover_jvm(root, &markers, |_| false);
+    let idea = idea_links(root).into_iter().map(|dir| root.join(dir)).filter(|dir| !discovered.contains(dir)).collect();
+    let builds = Builds { discovered, idea };
     let now = Instant::now();
     let mut guard = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     map.retain(|_, (at, _)| now.duration_since(*at) < BUILD_DIRS_TTL);
-    map.insert(root.to_path_buf(), (now, dirs.clone()));
-    dirs
+    map.insert(root.to_path_buf(), (now, builds.clone()));
+    builds
 }
 
 fn cached_build_dirs(root: &Path) -> Vec<PathBuf> {
+    let builds = cached_builds(root);
+    builds.discovered.into_iter().chain(builds.idea).collect()
+}
+
+fn cached_builds(root: &Path) -> Builds {
     let cached = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(root)).cloned();
     match cached {
-        Some((at, dirs)) if at.elapsed() < BUILD_DIRS_TTL => dirs,
-        _ => build_dirs(root),
+        Some((at, builds)) if at.elapsed() < BUILD_DIRS_TTL => builds,
+        _ => builds(root),
     }
 }
 
@@ -741,6 +787,17 @@ pub fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSett
     linked_dirs_from(root, settings, cached_build_dirs)
 }
 
+/// The build folders to import one by one instead of leaving it to a tool's own discovery: the ones
+/// the settings link or, when they link none, all builds once IntelliJ IDEA links one that
+/// discovery does not find.
+pub fn explicit_links(root: &Path, settings: &ide_core::settings::GradleSettings) -> Option<Vec<String>> {
+    settings.linked_projects.clone().or_else(|| {
+        let builds = cached_builds(root);
+        (!builds.idea.is_empty())
+            .then(|| builds.discovered.iter().chain(&builds.idea).map(|dir| rel(root, dir)).collect())
+    })
+}
+
 fn linked_dirs_from(
     root: &Path,
     settings: &ide_core::settings::GradleSettings,
@@ -775,11 +832,16 @@ pub fn load_linked_skipping(
     settings: &ide_core::settings::GradleSettings,
     skip_dir: impl Fn(&Path) -> bool,
 ) -> Vec<GradleModel> {
-    linked_dirs(root, settings)
-        .iter()
-        .filter(|dir| settings.linked_projects.is_some() || dir.is_empty() || !skip_dir(&root.join(dir)))
-        .filter_map(|dir| load_build(root, Path::new(dir)))
-        .collect()
+    if settings.linked_projects.is_some() {
+        return linked_dirs(root, settings).iter().filter_map(|dir| load_build(root, Path::new(dir))).collect();
+    }
+    let builds = builds(root);
+    let discovered = builds.discovered.iter().filter(|dir| dir.as_path() == root || !skip_dir(dir));
+    let mut models: Vec<GradleModel> = discovered.filter_map(|dir| load_build(root, dir)).collect();
+    models.extend(
+        builds.idea.iter().filter_map(|dir| Some(GradleModel { linked_in_idea: true, ..load_build(root, dir)? })),
+    );
+    models
 }
 
 /// A build's task paths are local to it, so sync caches must be local to its identity too.
@@ -1528,6 +1590,56 @@ mod tests {
         let models = super::load_linked(root, &Default::default());
         assert_eq!(models.len(), 1);
         assert!(models[0].dir.is_empty());
+    }
+
+    #[test]
+    fn builds_linked_in_idea_join_the_discovered_ones_until_the_settings_link_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        for dir in ["workspace", "workspace/mc/1.7.10", "workspace/mc/1.12.2", "workspace/mc/other", "external"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+            std::fs::write(base.join(dir).join("settings.gradle"), "").unwrap();
+        }
+        let settings = ide_core::settings::GradleSettings::default();
+        let dirs = || {
+            let models = super::load_linked(&root, &settings);
+            models.into_iter().map(|m| (m.dir, m.linked_in_idea)).collect::<Vec<_>>()
+        };
+        assert_eq!(dirs(), [(String::new(), false)], "a build nested in another is not discovered");
+        assert_eq!(super::explicit_links(&root, &settings), None);
+
+        let link = |path: &str| {
+            format!(
+                r#"<GradleProjectSettings><option name="externalProjectPath" value="{path}" /><option name="modules">
+                   <set><option value="$PROJECT_DIR$/mc/other" /></set></option></GradleProjectSettings>"#
+            )
+        };
+        let links =
+            ["$PROJECT_DIR$", "$PROJECT_DIR$/mc/1.12.2", "$PROJECT_DIR$/mc/1.7.10", "$PROJECT_DIR$/../external"];
+        let links = links.into_iter().chain(["$PROJECT_DIR$/gone"]).map(link).collect::<String>();
+        std::fs::create_dir(root.join(".idea")).unwrap();
+        std::fs::write(
+            root.join(".idea/gradle.xml"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><project version="4"><component name="GradleSettings">
+                   <option name="linkedExternalProjectsSettings">{links}</option></component></project>"#
+            ),
+        )
+        .unwrap();
+        let external = super::rel(&root, &base.join("external"));
+        let expected =
+            [(String::new(), false), ("mc/1.12.2".into(), true), ("mc/1.7.10".into(), true), (external.clone(), true)];
+        assert_eq!(dirs(), expected);
+        let all = ["", "mc/1.12.2", "mc/1.7.10", external.as_str()];
+        assert_eq!(super::linked_dirs_cached(&root, &settings), all);
+        assert_eq!(super::explicit_links(&root, &settings).unwrap(), all);
+
+        let unlinked =
+            ide_core::settings::GradleSettings { linked_projects: Some(vec!["".into()]), ..settings.clone() };
+        assert_eq!(super::load_linked(&root, &unlinked).len(), 1, "the project's own links win");
+        std::fs::write(root.join(".idea/gradle.xml"), "<project").unwrap();
+        assert_eq!(dirs().len(), 1);
     }
 
     #[test]

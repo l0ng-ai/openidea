@@ -46,6 +46,7 @@ import {
   useBreakpoints,
 } from "../breakpoints/store";
 import { activeSession, addWatch, evaluate, isLive, startSession, useDebug } from "../state";
+import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
 import {
@@ -82,7 +83,7 @@ import { AnyExceptionDetail, ExceptionClassDetail } from "./ExceptionClassDetail
 import { EventBreakpointsSection } from "../js/EventBreakpointsSection";
 import { StreamChainChooser } from "../streams/StreamChainChooser";
 import { StreamAbortDialog } from "../streams/StreamAbortDialog";
-import { closeBreakpointPopover, useOverlays } from "./popoverStore";
+import { closeBreakpointPopover, closeMarkObjectDialog, useOverlays } from "./popoverStore";
 import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { breakpointCompletionSource } from "../conditionCompletion";
@@ -98,6 +99,7 @@ export function DebuggerOverlays() {
       <BreakpointPopover />
       <BreakpointsDialog />
       <EvaluateDialog />
+      <MarkObjectDialog />
       <ConfigChooser />
       <AttachPopup />
       <SmartStepChooser />
@@ -992,6 +994,66 @@ function EvaluateDialog() {
   const state = useOverlays((s) => s.evaluate);
   if (!state) return null;
   return <EvaluateDialogInner initial={state.expression} />;
+}
+
+function MarkObjectDialog() {
+  const state = useOverlays((s) => s.markObject);
+  const live = useDebug((s) => state != null && isLive(s.sessions[state.session]));
+  useEffect(() => {
+    if (state && !live) closeMarkObjectDialog();
+  }, [state, live]);
+  if (!state || !live) return null;
+  return <MarkObjectDialogInner key={`${state.session}:${state.objectId}`} target={state} />;
+}
+
+function MarkObjectDialogInner({ target }: { target: { session: number; objectId: string; display: string } }) {
+  const fieldId = useId();
+  const [label, setLabel] = useState("");
+  const trimmed = label.trim();
+  const save = () => {
+    if (!trimmed) return;
+    markObject(target.session, target.objectId, trimmed);
+    closeMarkObjectDialog();
+  };
+  return (
+    <Dialog
+      open
+      onClose={closeMarkObjectDialog}
+      title="Mark Object"
+      width={380}
+      aria-label="Mark Object"
+      buttons={[
+        { label: "Cancel", role: "cancel" },
+        { label: "OK", role: "default", disabled: !trimmed, onClick: save },
+      ]}
+    >
+      <form
+        className={styles.field}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label className={styles.label} htmlFor={fieldId}>
+          {tx`Label for ${target.display}`}
+        </label>
+        <Input
+          id={fieldId}
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onKeyDown={(e) => {
+            if (!isImeKey(e.nativeEvent) && e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+          placeholder="e.g. order"
+          data-autofocus=""
+          aria-label="Object label"
+        />
+      </form>
+    </Dialog>
+  );
 }
 
 /**

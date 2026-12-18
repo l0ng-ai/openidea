@@ -556,6 +556,13 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
                 break;
             }
         }
+        // Which branches contain each row, so the graph can colour a shared stretch by the branch
+        // that outranks the others even when that branch's own commits are outside the page.
+        let ids: Vec<ObjectId> = view.rows.iter().skip(start).take(result.len()).map(|row| row.id).collect();
+        let containing = index.mainline_branches_batch(&repo, &ids, &shallow, cancel)?;
+        for (commit, branches) in result.iter_mut().zip(containing) {
+            commit.containing_branches = branches;
+        }
         Ok(result)
     } else {
         log_indexed(r, q, cancel, &r.log_index)
@@ -727,6 +734,10 @@ fn log_indexed(
         commit.refs = decorations.get(&id).cloned().unwrap_or_default();
         commit.message = index.message(&repo, id)?;
         commit.message_truncated = false;
+        // The same projection the paged path applies, so a single-commit query carries the
+        // branches that colour it too.
+        commit.containing_branches =
+            index.mainline_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
         return Ok(vec![commit]);
     }
     let rows = log_indexed_rows(r, q, head, cancel, shared)?;
@@ -741,6 +752,13 @@ fn log_indexed(
             return Err(IdeError::cancelled());
         }
         out.push(materialize_row(&repo, index, table.as_ref(), row, &shallow, &decorations, q.summary_only, None)?);
+    }
+    // Which branches contain each row, so the graph can colour a shared stretch by the branch that
+    // outranks the others even when that branch's own commits are outside the visible page.
+    let ids: Vec<ObjectId> = rows.iter().map(|row| row.id).collect();
+    let containing = index.mainline_branches_batch(&repo, &ids, &shallow, cancel)?;
+    for (commit, branches) in out.iter_mut().zip(containing) {
+        commit.containing_branches = branches;
     }
     Ok(out)
 }
@@ -1608,9 +1626,6 @@ pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<(RefLabels, Optio
     let platform = repo.references().map_err(gx)?;
     for reference in platform.all().map_err(gx)? {
         let Ok(mut reference) = reference else { continue };
-        if reference.target().try_name().is_some() {
-            continue;
-        }
         let full = reference.name().as_bstr().to_owned();
         let label = if let Some(n) = full.strip_prefix(b"refs/heads/").or_else(|| full.strip_prefix(b"refs/remotes/")) {
             to_string(n.as_bstr())
@@ -1619,6 +1634,11 @@ pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<(RefLabels, Optio
         } else {
             continue;
         };
+        // Symbolic references are aliases of the branches they point at, not branches of their
+        // own; the graph takes a remote's `HEAD` from the branches that reach a commit instead.
+        if reference.target().try_name().is_some() {
+            continue;
+        }
         let Ok(id) = reference.peel_to_id() else { continue };
         map.entry(id.detach()).or_default().push(label);
     }

@@ -1,6 +1,7 @@
 //! The pipeline client against a mock loopback HTTP server and the compiler error parser.
 use super::*;
 use ide_core::EventSink;
+use ide_core::event::{UnityConsoleEntry, UnityConsoleLevel};
 use std::collections::VecDeque;
 use std::net::{Shutdown, TcpListener};
 
@@ -10,10 +11,16 @@ struct MockState {
     recompile_trigger: Value,
     recompile_statuses: VecDeque<Value>,
     last_recompile_status: Value,
+    test_trigger: Value,
+    test_statuses: VecDeque<Value>,
+    last_test_status: Value,
+    console_responses: VecDeque<Value>,
+    last_console_response: Value,
     requests: Vec<Value>,
     authorizations: Vec<String>,
     drop_trigger: bool,
     drop_status_responses: usize,
+    drop_test_status_responses: usize,
     chunked: bool,
 }
 
@@ -47,10 +54,38 @@ impl MockServer {
             last_recompile_status: json!({
                 "status": "completed", "failed": false, "errors": [], "compilationFailed": false
             }),
+            test_trigger: json!({
+                "success": true,
+                "result": "running",
+                "statusPath": "Temp/pipeline_test_status.json",
+            }),
+            test_statuses: VecDeque::from([json!({
+                "status": "completed",
+                "duration": 0.0,
+                "summary": {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "inconclusive": 0},
+                "results": [],
+            })]),
+            last_test_status: json!({
+                "status": "completed",
+                "duration": 0.0,
+                "summary": {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "inconclusive": 0},
+                "results": [],
+            }),
+            console_responses: VecDeque::new(),
+            last_console_response: json!({
+                "entries": [],
+                "cursor": 0,
+                "session": "console-session",
+                "returned": 0,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
+            }),
             requests: Vec::new(),
             authorizations: Vec::new(),
             drop_trigger: false,
             drop_status_responses: 0,
+            drop_test_status_responses: 0,
             chunked: false,
         }));
         let stop = CancellationToken::new();
@@ -64,6 +99,21 @@ impl MockServer {
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
+                        }
+                        // A client cancelled mid-request on Windows (e.g. a test run stop)
+                        // can abort its pending connection; that must not stop the server.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            if stop.is_cancelled() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
                         }
                         Err(_) => break,
                     }
@@ -171,6 +221,28 @@ fn handle_connection(stream: &mut TcpStream, state: &Arc<Mutex<MockState>>) -> i
                             }
                             (Some(json!({"success": true, "result": value})), false)
                         }
+                    }
+                    "script run_tests" | "run_tests" => (Some(state.test_trigger.clone()), false),
+                    "script test_status" | "test_status" => {
+                        if state.drop_test_status_responses > 0 {
+                            state.drop_test_status_responses -= 1;
+                            (None, true)
+                        } else {
+                            let value =
+                                state.test_statuses.pop_front().unwrap_or_else(|| state.last_test_status.clone());
+                            if state.test_statuses.is_empty() {
+                                state.last_test_status = value.clone();
+                            }
+                            (Some(json!({"success": true, "result": value})), false)
+                        }
+                    }
+                    "console get" => {
+                        let value =
+                            state.console_responses.pop_front().unwrap_or_else(|| state.last_console_response.clone());
+                        if state.console_responses.is_empty() {
+                            state.last_console_response = value.clone();
+                        }
+                        (Some(json!({"success": true, "result": value})), false)
                     }
                     _ => (Some(json!({"success": false, "error": "Command not found"})), false),
                 }
@@ -381,6 +453,8 @@ fn parses_compiler_messages_into_problems_diagnostics() {
 struct Events {
     states: Mutex<Vec<UnityPipelineState>>,
     diagnostics: Mutex<Vec<(PathBuf, String, Vec<Diagnostic>)>>,
+    tests: Mutex<Vec<UnityTestRun>>,
+    console: Mutex<Vec<UnityConsoleEntry>>,
 }
 
 impl EventSink for Events {
@@ -390,6 +464,8 @@ impl EventSink for Events {
             IdeEvent::Diagnostics { path, source, items } => {
                 self.diagnostics.lock().push((path.to_path_buf(), source, items));
             }
+            IdeEvent::UnityTests { run } => self.tests.lock().push(run),
+            IdeEvent::UnityConsole { entries } => self.console.lock().extend(entries),
             _ => {}
         }
     }
@@ -593,6 +669,356 @@ fn cancelling_while_waiting_does_not_publish_results() {
 }
 
 #[test]
+fn runs_unity_tests_with_filters_and_publishes_failed_tests() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([
+            json!({"status": "running"}),
+            json!(
+                r#"{"status":"completed","duration":2.5,"summary":{"total":2,"passed":1,"failed":1,"skipped":0,"inconclusive":0},"results":[{"FullName":"Game.Tests.PlayerTests.PlayerMoves","Status":"Passed","Duration":0.5},{"FullName":"Game.Tests.PlayerTests.EnemyDies","Status":"Failed","Duration":2.0,"Message":"Expected true\nExpected: True","StackTrace":"Game.Tests.PlayerTests.EnemyDies () (at Assets/Tests/PlayerTests.cs:42)\n"}]}"#
+            ),
+        ]);
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+
+    let run = pipeline.run_tests(UnityTestMode::EditMode, Some(" Player ".into())).unwrap();
+    assert_eq!(run.mode, UnityTestMode::EditMode);
+    assert_eq!(run.filter.as_deref(), Some("Player"));
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.summary, UnityTestSummary { total: 2, passed: 1, failed: 1, skipped: 0, inconclusive: 0 });
+    assert_eq!(run.duration_ms, 2500);
+    assert_eq!(run.results.len(), 2);
+    assert_eq!(run.results[0].full_name, "Game.Tests.PlayerTests.PlayerMoves");
+    assert_eq!(run.results[0].status, UnityTestOutcome::Passed);
+    assert_eq!(run.results[0].duration_ms, 500);
+    assert_eq!(run.results[1].full_name, "Game.Tests.PlayerTests.EnemyDies");
+    assert_eq!(run.results[1].status, UnityTestOutcome::Failed);
+    assert_eq!(run.results[1].message.as_deref(), Some("Expected true\nExpected: True"));
+    assert_eq!(
+        run.results[1].location,
+        Some(UnityTestLocation {
+            file: root.join("Assets/Tests/PlayerTests.cs").to_string_lossy().into_owned(),
+            line: 42,
+            column: 1,
+        })
+    );
+
+    let test_events = events.tests.lock();
+    assert_eq!(test_events.len(), 2);
+    assert_eq!(test_events[0].status, UnityTestRunStatus::Running);
+    assert_eq!(test_events[1].status, UnityTestRunStatus::Completed);
+    drop(test_events);
+
+    let diagnostics = events.diagnostics.lock();
+    assert_eq!(diagnostics.len(), 1);
+    let (path, source, items) = &diagnostics[0];
+    assert_eq!(path, &root.join("Assets/Tests/PlayerTests.cs"));
+    assert_eq!(source, TEST_DIAGNOSTICS_SOURCE);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].severity, Severity::Error);
+    assert_eq!(items[0].range, Range::new(Pos::new(41, 0), Pos::new(41, 1)));
+    assert_eq!(items[0].message, "Game.Tests.PlayerTests.EnemyDies: Expected true");
+    assert_eq!(items[0].source.as_deref(), Some(TEST_DIAGNOSTICS_SOURCE));
+    drop(diagnostics);
+
+    let requests = server.state.lock().requests.clone();
+    assert_eq!(requests[0]["command"], "script run_tests");
+    assert_eq!(
+        requests[0]["parameters"],
+        json!({
+            "mode": "editor",
+            "filter": "Player",
+            "filter_type": "testName",
+            "include_explicit": false,
+            "async_tests": true,
+            "timeout": 300,
+        })
+    );
+    assert_eq!(requests[1]["command"], "script test_status");
+    assert_eq!(requests[1]["parameters"], json!({}));
+
+    // A passing run without a filter omits the filter and clears the old problems.
+    {
+        let mut state = server.state.lock();
+        state.requests.clear();
+        state.test_statuses = VecDeque::from([json!({
+            "status": "completed",
+            "duration": 0.25,
+            "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "inconclusive": 0},
+            "results": [{
+                "fullName": "Game.Tests.PlayerTests.PlayerMoves",
+                "status": "Passed",
+                "duration": 0.25,
+            }],
+        })]);
+    }
+    let run = pipeline.run_tests(UnityTestMode::PlayMode, None).unwrap();
+    assert_eq!(run.mode, UnityTestMode::PlayMode);
+    assert_eq!(run.filter, None);
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.summary.passed, 1);
+    assert_eq!(run.duration_ms, 250);
+    let requests = server.state.lock().requests.clone();
+    assert_eq!(requests[0]["parameters"]["mode"], "playmode");
+    assert!(requests[0]["parameters"].get("filter").is_none());
+
+    let diagnostics = events.diagnostics.lock();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[1].0, root.join("Assets/Tests/PlayerTests.cs"));
+    assert!(diagnostics[1].2.is_empty());
+}
+
+#[test]
+fn reconnects_to_test_status_after_a_dropped_response() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.drop_test_status_responses = 1;
+        state.test_statuses = VecDeque::from([
+            json!({"status": "running"}),
+            json!({
+                "status": "completed",
+                "duration": 0.5,
+                "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "inconclusive": 0},
+                "results": [{"fullName": "Game.Tests.PlayModeTest", "status": "Passed", "duration": 0.5}],
+            }),
+        ]);
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let run = pipeline.run_tests(UnityTestMode::PlayMode, None).unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.summary.passed, 1);
+    assert_eq!(run.duration_ms, 500);
+    assert_eq!(events.tests.lock().last().unwrap().status, UnityTestRunStatus::Completed);
+}
+
+#[test]
+fn reports_a_disconnect_while_polling_tests_and_recovers_for_the_next_run() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.drop_test_status_responses = usize::MAX;
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let error = pipeline
+        .run_tests_until(
+            UnityTestMode::PlayMode,
+            None,
+            &CancellationToken::new(),
+            Duration::from_secs(2),
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unavailable);
+    assert_eq!(error.message, "The Unity Editor disconnected before the tests finished");
+    let test_events = events.tests.lock();
+    assert_eq!(test_events.first().unwrap().status, UnityTestRunStatus::Running);
+    assert_eq!(test_events.last().unwrap().status, UnityTestRunStatus::Failed);
+    assert_eq!(test_events.last().unwrap().message.as_deref(), Some(error.message.as_str()));
+    drop(test_events);
+
+    {
+        let mut state = server.state.lock();
+        state.drop_test_status_responses = 0;
+        state.requests.clear();
+        state.test_statuses = VecDeque::from([json!({
+            "status": "completed",
+            "duration": 0.1,
+            "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "inconclusive": 0},
+            "results": [{"fullName": "Game.Tests.PlayModeTest", "status": "Passed", "duration": 0.1}],
+        })]);
+    }
+    let run = pipeline.run_tests(UnityTestMode::PlayMode, None).unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    let requests = server.state.lock().requests.clone();
+    assert_eq!(requests[0]["parameters"]["mode"], "playmode");
+}
+
+#[test]
+fn follows_console_entries_deduplicates_and_clears_diagnostics() {
+    let temp = project();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("Assets/Scripts")).unwrap();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let error_entry = json!({
+        "seq": 1,
+        "timestampUtc": "2026-01-02T03:04:05Z",
+        "level": "error",
+        "logType": "Error",
+        "message": "NullReferenceException: Object reference not set",
+        "stackTrace": "UnityEngine.Debug:LogError (object)\nPlayer.Update () (at Assets/Scripts/Player.cs:25)",
+        "seeded": false,
+    });
+    {
+        let mut state = server.state.lock();
+        state.console_responses = VecDeque::from([
+            json!({
+                "entries": [error_entry],
+                "cursor": 1,
+                "session": "session-1",
+                "returned": 1,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 1, "warn": 0, "log": 0},
+            }),
+            // The same entry returned again is deduplicated.
+            json!({
+                "entries": [error_entry],
+                "cursor": 1,
+                "session": "session-1",
+                "returned": 1,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 1, "warn": 0, "log": 0},
+            }),
+            // Clearing the Console makes the next poll clean.
+            json!({
+                "entries": [],
+                "cursor": 1,
+                "session": "session-1",
+                "returned": 0,
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
+            }),
+        ]);
+    }
+    let opened = Opened::new(root);
+    opened.wait_for(connected(UnityPlayMode::Stopped, false, false));
+    eventually(
+        || opened.events.console.lock().iter().any(|entry| entry.message.contains("NullReferenceException")),
+        || "a console entry event".into(),
+    );
+    {
+        let entries = opened.events.console.lock();
+        assert_eq!(entries.len(), 1, "a repeated poll of the same seq is deduplicated");
+        let entry = &entries[0];
+        assert_eq!(entry.seq, 1);
+        assert_eq!(entry.level, UnityConsoleLevel::Error);
+        assert_eq!(entry.timestamp.as_deref(), Some("2026-01-02T03:04:05Z"));
+        assert!(entry.stack_trace.as_deref().unwrap().contains("Player.Update"));
+        let location = entry.location.as_ref().unwrap();
+        assert_eq!(location.file, root.join("Assets/Scripts/Player.cs").to_string_lossy());
+        assert_eq!((location.line, location.column), (25, 1));
+    }
+    let player = root.join("Assets/Scripts/Player.cs");
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE
+                    && path == &player
+                    && items.len() == 1
+                    && items[0].severity == Severity::Error
+                    && items[0].range == Range::new(Pos::new(24, 0), Pos::new(24, 1))
+                    && items[0].source.as_deref() == Some(CONSOLE_DIAGNOSTICS_SOURCE)
+            })
+        },
+        || "console diagnostics".into(),
+    );
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.is_empty()
+            })
+        },
+        || "cleared console diagnostics".into(),
+    );
+    let requests: Vec<Value> =
+        server.state.lock().requests.iter().filter(|request| request["command"] == "console get").cloned().collect();
+    assert!(requests.len() >= 3);
+    assert_eq!(requests[0]["parameters"]["level"], "log");
+    assert_eq!(requests[0]["parameters"]["tail"], CONSOLE_TAIL);
+    assert!(requests[0]["parameters"].get("since").is_none());
+    assert_eq!(requests[1]["parameters"]["since"], 1);
+    assert_eq!(requests[1]["parameters"]["since-session"], "session-1");
+}
+
+#[test]
+fn repeated_console_warning_reports_one_diagnostic_and_clears_it() {
+    let temp = project();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("Assets/Scripts")).unwrap();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    let warnings: Vec<Value> = (1..=200u64)
+        .map(|seq| {
+            json!({
+                "seq": seq,
+                "level": "warn",
+                "logType": "Warning",
+                "message": "Player health is low",
+                "stackTrace": "Player.Update () (at Assets/Scripts/Player.cs:12)",
+                "seeded": false,
+            })
+        })
+        .collect();
+    {
+        let mut state = server.state.lock();
+        state.console_responses = VecDeque::from([
+            json!({
+                "entries": warnings,
+                "cursor": 200,
+                "session": "session-1",
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 1, "log": 0},
+            }),
+            json!({
+                "entries": [],
+                "cursor": 200,
+                "session": "session-1",
+                "dropped": false,
+                "reset": false,
+                "counts": {"error": 0, "warn": 0, "log": 0},
+            }),
+        ]);
+    }
+    let opened = Opened::new(root);
+    opened.wait_for(connected(UnityPlayMode::Stopped, false, false));
+    let player = root.join("Assets/Scripts/Player.cs");
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.len() == 1
+            })
+        },
+        || "one console diagnostic".into(),
+    );
+    eventually(
+        || {
+            let diagnostics = opened.events.diagnostics.lock();
+            diagnostics.iter().any(|(path, source, items)| {
+                source == CONSOLE_DIAGNOSTICS_SOURCE && path == &player && items.is_empty()
+            })
+        },
+        || "cleared console diagnostic".into(),
+    );
+}
+
+#[test]
 fn stops_sending_after_close() {
     let temp = project();
     let root = temp.path();
@@ -644,4 +1070,133 @@ fn completed_compile_with_compilation_failed_is_a_failure() {
         opened.pipeline.recompile_scripts(&CancellationToken::new()).unwrap(),
         UnityRecompileResult::Failed { errors: 1 }
     );
+}
+
+#[test]
+fn emits_test_progress_incrementally_as_results_arrive() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([
+            json!({
+                "status": "running",
+                "results": [{"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25}],
+            }),
+            json!({
+                "status": "completed",
+                "duration": 0.5,
+                "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "inconclusive": 0},
+                "results": [
+                    {"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25},
+                    {
+                        "fullName": "Game.Tests.PlayerTests.PlayerDies",
+                        "status": "Failed",
+                        "duration": 0.25,
+                        "message": "Expected true",
+                    },
+                ],
+            }),
+        ]);
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let run = pipeline.run_tests(UnityTestMode::EditMode, None).unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.results.len(), 2);
+    let emitted = events.tests.lock();
+    assert_eq!(emitted[0].status, UnityTestRunStatus::Running);
+    assert!(emitted[0].results.is_empty());
+    let partial = emitted
+        .iter()
+        .find(|run| run.status == UnityTestRunStatus::Running && run.results.len() == 1)
+        .expect("the running snapshot with the first result was emitted");
+    assert_eq!(partial.results[0].full_name, "Game.Tests.PlayerTests.PlayerMoves");
+    assert_eq!(emitted.last().unwrap().status, UnityTestRunStatus::Completed);
+    assert_eq!(emitted.last().unwrap().results.len(), 2);
+}
+
+#[test]
+fn cancelling_a_test_request_emits_cancelled_and_keeps_partial_results() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        let running = json!({
+            "status": "running",
+            "results": [{"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25}],
+        });
+        state.test_statuses = VecDeque::from([running.clone()]);
+        state.last_test_status = running;
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let cancel = CancellationToken::new();
+    let worker = {
+        let pipeline = pipeline.clone();
+        let token = cancel.clone();
+        std::thread::spawn(move || pipeline.run_tests_with_cancel(UnityTestMode::EditMode, None, &token))
+    };
+    eventually(
+        || events.tests.lock().iter().any(|run| run.status == UnityTestRunStatus::Running && run.results.len() == 1),
+        || "the first test result to arrive".into(),
+    );
+    cancel.cancel();
+    let run = worker.join().unwrap().unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Cancelled);
+    assert_eq!(run.results.len(), 1);
+    let emitted = events.tests.lock();
+    assert_eq!(emitted.last().unwrap().status, UnityTestRunStatus::Cancelled);
+    assert!(emitted.iter().all(|run| run.status != UnityTestRunStatus::Failed));
+    drop(emitted);
+
+    // The next run is not blocked by the cancelled one.
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([json!({
+            "status": "completed",
+            "duration": 0.1,
+            "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "inconclusive": 0},
+            "results": [{"fullName": "Game.Tests.EditModeTest", "status": "Passed", "duration": 0.1}],
+        })]);
+    }
+    let run = pipeline.run_tests(UnityTestMode::EditMode, None).unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+}
+
+#[test]
+fn closing_the_project_during_a_test_run_emits_cancelled() {
+    let temp = project();
+    let root = temp.path();
+    let server = MockServer::start(root);
+    write_descriptor(root, server.port, &server.token, &root.to_string_lossy());
+    {
+        let mut state = server.state.lock();
+        state.test_statuses = VecDeque::from([json!({"status": "running"})]);
+        state.last_test_status = json!({"status": "running"});
+    }
+    let events = Arc::new(Events::default());
+    let trusted = Arc::new(AtomicBool::new(true));
+    let closed = CancellationToken::new();
+    let pipeline = UnityPipeline::new(root.to_path_buf(), events.clone(), trusted, closed.clone());
+    let worker = {
+        let pipeline = pipeline.clone();
+        std::thread::spawn(move || pipeline.run_tests(UnityTestMode::EditMode, None))
+    };
+    eventually(
+        || server.state.lock().requests.iter().any(|request| request["command"] == "script test_status"),
+        || "the test status poll".into(),
+    );
+    closed.cancel();
+    let run = worker.join().unwrap().unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Cancelled);
+    assert_eq!(events.tests.lock().last().unwrap().status, UnityTestRunStatus::Cancelled);
 }

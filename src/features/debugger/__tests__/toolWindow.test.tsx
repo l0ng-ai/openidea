@@ -81,6 +81,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
+const jumpToTypeSource = vi.hoisted(() => vi.fn(async (_typeName: string) => true));
+vi.mock("../memory/jumpToClass", async (orig) => ({
+  ...(await orig<typeof import("../memory/jumpToClass")>()),
+  jumpToTypeSource,
+}));
+
 const confirmTerminate = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/workbench/confirmTerminate", () => ({ confirmTerminate }));
 
@@ -621,6 +627,62 @@ describe("variables the adapter computes after the stop", () => {
     }
   });
 
+  describe("Jump to Type Source", () => {
+    const labels = (text: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      act(() => hideContextMenu());
+      return items;
+    };
+    const typeSourceItem = (text: string) =>
+      labels(text).find((i) => "label" in i && i.label === "Jump to Type Source") as
+        | { run: () => void; shortcut?: string }
+        | undefined;
+
+    it("opens the type of an object value from its menu, as IDEA's Variables view does", async () => {
+      adapterData.rows = true;
+      try {
+        // New frames: the frame's locals are memoized per stack.
+        setup({ ...session, frames: [...session.frames] });
+        await screen.findByText("rows");
+        const item = typeSourceItem("rows")!;
+        expect(item).toBeTruthy();
+        expect(item.shortcut).toBe("⇧F4");
+        expect(
+          labels("rows")
+            .map((i) => ("label" in i ? i.label : "|"))
+            .slice(-3),
+        ).toEqual(["|", "Jump to Source", "Jump to Type Source"]);
+        act(() => item.run());
+        expect(jumpToTypeSource).toHaveBeenLastCalledWith("list");
+        // A primitive or a null has no type to open.
+        expect(typeSourceItem("count")).toBeUndefined();
+        expect(typeSourceItem("label")).toBeUndefined();
+      } finally {
+        adapterData.rows = false;
+      }
+    });
+
+    it("opens the selected value's type from the focused Variables view (Shift+F4)", async () => {
+      adapterData.rows = true;
+      try {
+        jumpToTypeSource.mockClear();
+        setup({ ...session, frames: [...session.frames] });
+        const row = (await screen.findByText("rows")).closest("[role=treeitem]")! as HTMLElement;
+        fireEvent.mouseDown(row, { button: 0 });
+        fireEvent.focusIn(row);
+        act(() => focusedDebugView()!.jumpToTypeSource!());
+        expect(jumpToTypeSource).toHaveBeenCalledWith("list");
+        jumpToTypeSource.mockClear();
+        fireEvent.mouseDown(screen.getByText("count").closest("[role=treeitem]")!, { button: 0 });
+        act(() => focusedDebugView()!.jumpToTypeSource!());
+        expect(jumpToTypeSource).not.toHaveBeenCalled();
+      } finally {
+        adapterData.rows = false;
+      }
+    });
+  });
+
   describe("Compare Value with Clipboard", () => {
     const compare = async (text: string) => {
       fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
@@ -796,6 +858,112 @@ describe("variables the adapter computes after the stop", () => {
     } finally {
       useDebug.setState({ watches: [] });
       useProject.setState({ settings });
+    }
+  });
+
+  it("offers Mark Object on a JVM object, labels matching instances across frames/watches/evaluate, and unmarks them", async () => {
+    adapterData.library = "com.example.Library@1234";
+    const javaSession: DebugSession = {
+      ...session,
+      id: 1,
+      adapter: "java-debug",
+      frames: [
+        { id: 7, name: "process", path: "/p/app/Main.java", line: 11, column: 0, presentationHint: null },
+        { id: 8, name: "main", path: "/p/app/Main.java", line: 5, column: 0, presentationHint: null },
+      ],
+      selectedFrame: 7,
+    };
+    const contextItems = (row: Element) => {
+      fireEvent.contextMenu(row);
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      act(() => hideContextMenu());
+      return items;
+    };
+    debugEvaluateIn.mockImplementation(async (...args: unknown[]) => ({
+      status: "ok" as const,
+      data: {
+        name: String(args[2]),
+        value: args[2] === "missing" ? "null" : "Library@1234",
+        typeName: "Library",
+        variablesReference: args[2] === "missing" ? 0 : 10,
+        evaluateName: null,
+      },
+    }));
+    try {
+      useDebug.setState({
+        sessions: { 1: javaSession },
+        active: 1,
+        watches: ["this.library", "missing"],
+        stopSeq: 1,
+        variablesEpoch: 0,
+      });
+      render(
+        <>
+          <DebugToolWindow />
+          <DebuggerOverlays />
+        </>,
+      );
+      await screen.findByText("this.library");
+      const libraryRow = (await screen.findByText("library")).closest("[role=treeitem]")!;
+      const countRow = screen.getByText("count").closest("[role=treeitem]")!;
+      const nullWatchRow = screen.getByText("missing").closest("[role=treeitem]")!;
+
+      // Primitive and null values don't offer Mark Object….
+      expect(contextItems(countRow).map((i) => ("label" in i ? i.label : "|"))).not.toContain("Mark Object…");
+      expect(contextItems(nullWatchRow).map((i) => ("label" in i ? i.label : "|"))).not.toContain("Mark Object…");
+
+      // JVM object offers Mark Object….
+      const markItem = contextItems(libraryRow).find((i) => "label" in i && i.label === "Mark Object…") as
+        | { run: () => void }
+        | undefined;
+      expect(markItem).toBeTruthy();
+      act(() => markItem!.run());
+
+      const input = await screen.findByRole("textbox", { name: "Object label" });
+      const okButton = screen.getByRole("button", { name: "OK" });
+      expect(okButton.hasAttribute("disabled")).toBe(true);
+      fireEvent.change(input, { target: { value: "mainLib" } });
+      expect(okButton.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(okButton);
+
+      // Same instance shows [mainLib] in both Variables and Watch rows.
+      await waitFor(() => expect(screen.getAllByText("[mainLib]")).toHaveLength(2));
+
+      // Evaluate dialog result for the same instance also shows [mainLib].
+      act(() => useOverlays.setState({ evaluate: { expression: "library" } }));
+      fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+      await waitFor(() => expect(screen.getAllByText("[mainLib]")).toHaveLength(3));
+      act(() => useOverlays.setState({ evaluate: null }));
+
+      // Switching to another frame keeps the label on the same instance.
+      act(() =>
+        useDebug.setState((s) => ({
+          sessions: { ...s.sessions, 1: { ...s.sessions[1]!, selectedFrame: 8 } },
+        })),
+      );
+      await waitFor(() => expect(screen.getAllByText("[mainLib]")).toHaveLength(2));
+
+      // Keyboard toggle from focused Variables view unmarks the marked row, and opens the dialog when unmarked.
+      const frameLibraryRow = (await screen.findByText("library")).closest("[role=treeitem]")!;
+      fireEvent.mouseDown(frameLibraryRow, { button: 0 });
+      fireEvent.focusIn(frameLibraryRow);
+      act(() => focusedDebugView()!.markObject!());
+      await waitFor(() => expect(screen.queryByText("[mainLib]")).toBeNull());
+      act(() => focusedDebugView()!.markObject!());
+      expect(await screen.findByRole("textbox", { name: "Object label" })).toBeTruthy();
+
+      // Session termination auto-closes the Mark Object dialog.
+      act(() => handleDebugEvent(1, { kind: "terminated" }));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "Object label" })).toBeNull());
+    } finally {
+      blurDebugView("variables");
+      adapterData.library = null;
+      debugEvaluateIn.mockImplementation(async () => ({
+        status: "ok" as const,
+        data: { name: "result", value: "4", typeName: "int", variablesReference: 0, evaluateName: null },
+      }));
+      useDebug.setState({ watches: [] });
+      useOverlays.setState({ evaluate: null, markObject: null });
     }
   });
 });
