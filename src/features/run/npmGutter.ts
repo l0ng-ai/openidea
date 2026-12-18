@@ -274,6 +274,7 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     );
   }
   const label = matched?.name ?? `${pm} run ${entry.name}`;
+  const isTest = isTestScript(entry.name);
   const config = matched ?? {
     id: `context:npm:${dir || "root"}:${entry.name}`,
     name: label,
@@ -283,11 +284,9 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     cwd: dir || null,
     env: {},
     detected: true,
-    isTest: isTestScript(entry.name),
+    isTest,
     debugAdapter: "js-debug",
-    // npm scripts prompt like a shell command: run them on a PTY so an interactive
-    // script asks instead of erroring on a pipe stdin (see detect.rs).
-    emulateTerminal: true,
+    ...(isTest ? {} : { emulateTerminal: true }),
   };
   return entryMenuItems(config, !!matched);
 }

@@ -272,6 +272,28 @@ describe("scriptMenuItems", () => {
     expect(commands.fsReadDir).not.toHaveBeenCalled();
   });
 
+  it("enables terminal emulation for undetected non-test scripts, not test scripts", async () => {
+    const exec = vi.spyOn(actions, "executeAction").mockResolvedValue(true);
+    const releaseItems = await scriptMenuItems({ name: "release", line: 0 }, "/project/package.json", "{}");
+    const runRelease = releaseItems[0];
+    if (runRelease && "run" in runRelease) runRelease.run?.();
+    expect(exec).toHaveBeenCalledWith("run.runConfig", {
+      config: expect.objectContaining({ kind: "npm", args: ["run", "release"], isTest: false, emulateTerminal: true }),
+      temporary: true,
+    });
+
+    exec.mockClear();
+    const testItems = await scriptMenuItems({ name: "test", line: 0 }, "/project/package.json", "{}");
+    const runTest = testItems[0];
+    if (runTest && "run" in runTest) runTest.run?.();
+    expect(exec).toHaveBeenCalledWith("run.runConfig", {
+      config: expect.objectContaining({ kind: "npm", args: ["run", "test"], isTest: true }),
+      temporary: true,
+    });
+    const testArg = exec.mock.calls[0]![1] as { config: RunConfig };
+    expect(testArg.config.emulateTerminal).toBeFalsy();
+  });
+
   it("renders a native button and opens its menu on keyboard-style activation after Unicode text", async () => {
     const show = vi.spyOn(ui, "showContextMenu").mockImplementation(() => {});
     const text = '{\r\n  "description": "中文 🚀",\r\n  "scripts": {\r\n    "dev": "echo ok"\r\n  }\r\n}';
