@@ -7,6 +7,7 @@ import { muteKey, pendingCount, toggleTaskMute, usePhoneInbox, type InboxItem } 
 import { tx, useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import {
+  Badge,
   Button,
   EmptyState,
   HighlightedText,
@@ -307,7 +308,9 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
         <footer className={styles.footer}>
           {count > 0 && (
             <>
-              <Icon name="warning" size={14} />
+              <Badge dot tone="warning">
+                {tx("Needs Input")}
+              </Badge>
               <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
             </>
           )}

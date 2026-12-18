@@ -202,9 +202,6 @@
 }
 .state > span > svg,
 .notice > svg,
-.footer > svg {
-  color: var(--warning);
-}
 .current {
   color: var(--link);
 }
