@@ -30,6 +30,7 @@ import {
   useAutomations,
 } from "./automationsModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import {
   entriesKey,
   findSubagent,
@@ -164,7 +165,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
-  const { fontZoom, zoomStyle } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
+  const { fontZoom, zoomStyle, indicator } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
     () => ({
@@ -265,6 +266,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           </>
         )}
       </div>
+      <AgentFontZoomIndicator indicator={indicator} />
     </div>
   );
 }

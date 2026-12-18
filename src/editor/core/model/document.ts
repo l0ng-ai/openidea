@@ -147,6 +147,9 @@ export const useDocMeta = create<Record<string, DocMeta>>(() => ({}));
 export const useOutline = create<Record<string, OutlineItem[]>>(() => ({}));
 
 const REFRESH_DELAY = 450;
+/** Pacing of the re-asks when a plugin syntax provider missed the ask (#11157: empty answer kept forever). */
+export const HIGHLIGHTS_RETRY_DELAY = 3000;
+export const HIGHLIGHTS_RETRY_MAX = 5;
 /**
  * Languages whose stream mode works from word lists, so the grammar's highlights are drawn
  * over it: Kotlin declaration roles, Shell commands, function names and `local`, F#
@@ -321,6 +324,9 @@ export class DocModel {
   /** Opens under another spelling of the path whose caller has not attached yet (see `acquire`). */
   joining = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Re-ask timer for a plugin syntax provider that answered empty (see `refresh`). */
+  private highlightsRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private highlightRetries = 0;
   private saving: Promise<void> = Promise.resolve();
   private backendDirty: DocDirtyEvent | null = null;
   private meta: DocMeta;
@@ -582,6 +588,7 @@ export class DocModel {
     this.desc = this.large ? null : findLanguageDescription(uiMode, this.path);
     this.language = loadedSupport(this.desc);
     this.highlights = null;
+    this.highlightRetries = 0;
     this.setMeta({ language, uiMode: uiMode ?? this.desc?.name ?? null });
     for (const s of this.slots) {
       s.reconfigure([compartments.language.reconfigure(this.language ?? [])]);
@@ -785,12 +792,37 @@ export class DocModel {
     if (highlights.status === "fulfilled" && highlights.value) {
       this.highlights = { counter, value: highlights.value };
       for (const s of this.slots) s.reconfigure([setSyntaxHighlights.of(highlights.value)]);
+      if (highlights.value.data.length) this.highlightRetries = 0;
+      // A plugin language whose syntax provider did not answer yet (the plugin is not
+      // installed/usable, e.g. behind a cold start or a remote sync): the empty answer
+      // must not stick until the next edit, so re-ask a few times.
+      else if (!this.desc) this.scheduleHighlightsRetry();
     }
     if (outline.status === "fulfilled") {
       useOutline.setState(this.perPath(outline.value));
       const lines = methodLines(outline.value);
       for (const s of this.slots) s.reconfigure([setMethodLines.of(lines)]);
     }
+  }
+
+  /** Re-asks the backend for highlights when a plugin syntax provider missed the last ask. */
+  private scheduleHighlightsRetry() {
+    if (this.closed || this.highlightRetries >= HIGHLIGHTS_RETRY_MAX) return;
+    this.highlightRetries++;
+    clearTimeout(this.highlightsRetryTimer);
+    this.highlightsRetryTimer = setTimeout(() => void this.recheckHighlights(), HIGHLIGHTS_RETRY_DELAY);
+  }
+
+  /** Only the highlights ask, outside the debounced refresh: a provider that is installing answers late. */
+  private async recheckHighlights() {
+    if (this.closed) return;
+    const counter = this.changeCounter;
+    const value = await this.manager.backend.highlights(this.doc).catch(() => null);
+    if (this.closed || counter !== this.changeCounter || !value) return;
+    this.highlights = { counter, value };
+    for (const s of this.slots) s.reconfigure([setSyntaxHighlights.of(value)]);
+    if (value.data.length) this.highlightRetries = 0;
+    else this.scheduleHighlightsRetry();
   }
 
   /** Code Folding › "Fold by default". */
@@ -959,6 +991,7 @@ export class DocModel {
   dispose() {
     this.closed = true;
     clearTimeout(this.refreshTimer);
+    clearTimeout(this.highlightsRetryTimer);
     this.sync.dispose();
   }
 }

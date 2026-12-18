@@ -272,6 +272,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   "XDebugger.MoveWatchUp": "debug.moveWatchUp",
   "XDebugger.JumpToTypeSource": "debug.jumpToTypeSource",
   "XDebugger.MoveWatchDown": "debug.moveWatchDown",
+  "Debugger.MarkObject": "debug.markObject",
   FindNext: "find.next",
   FindPrevious: "find.previous",
   CompileDirty: "build.buildProject",

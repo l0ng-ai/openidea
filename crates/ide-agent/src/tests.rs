@@ -92,6 +92,12 @@ struct FakeAgent {
     go: AtomicU32,
     /// Answers `session/list` with these (and advertises it) when not empty.
     listed: Vec<Value>,
+    /// Says steered messages wait until it reports taking them, as the native Claude agent does.
+    steer_waits: bool,
+    /// Refuses `_openidea/steer_now`, as the native Claude agent does on an older Claude Code.
+    refuses_steer_now: bool,
+    /// The params of every `_openidea/steer`.
+    steers: Mutex<Vec<Value>>,
 }
 
 impl FakeAgent {
@@ -341,7 +347,7 @@ impl Handler for FakeAgent {
                         "_meta": {"steering": {"supported": true}}}));
                 }
                 let mut reply = json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
-                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}});
+                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "steerWaits": self.steer_waits, "backgroundTasks": true}}}});
                 if !self.listed.is_empty() {
                     reply["agentCapabilities"]["sessionCapabilities"]["list"] = json!({});
                 }
@@ -389,7 +395,18 @@ impl Handler for FakeAgent {
             "_openidea/rollback" | "_openidea/steer" => {
                 let detail = params.get("turns").cloned().unwrap_or_else(|| params["prompt"][0]["text"].clone());
                 self.calls.lock().push(format!("{method} {detail}"));
+                if method == "_openidea/steer" {
+                    self.steers.lock().push(params.clone());
+                    return Ok(json!({ "waits": self.steer_waits }));
+                }
                 Ok(json!({}))
+            }
+            "_openidea/steer_now" => {
+                self.calls.lock().push(format!("{method} {}", params["id"].as_str().unwrap_or_default()));
+                if self.refuses_steer_now {
+                    return Err((codes::INVALID_PARAMS, "Claude Code can't take a waiting message at once".into()));
+                }
+                Ok(json!({ "send_now": "delivering" }))
             }
             "_session/steering" => {
                 let text = params["prompt"][0]["text"].clone();
@@ -696,6 +713,14 @@ impl Handler for FakeAgent {
                     let answers = answer.get("answers").cloned().unwrap_or(Value::Null);
                     self.say(&session, &format!("answered {outcome} {option} {answers}"));
                     return Ok(json!({ "stopReason": "end_turn" }));
+                }
+                if text == "hold" {
+                    // Works until the test lets it finish (see `go`), or until cancelled.
+                    self.wait_until(|agent| {
+                        agent.go.load(Ordering::Acquire) >= 1
+                            || agent.calls.lock().iter().any(|c| c == "session/cancel")
+                    });
+                    return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "wait" {
                     // Works until cancelled or the client closes the connection.
@@ -3006,6 +3031,172 @@ async fn an_idle_task_starts_no_turn_until_its_first_message() {
     let sent = agent.prompts.lock().last().cloned().unwrap();
     assert!(sent.pointer("/0/text").and_then(Value::as_str).is_some_and(|t| t.contains("echo first")));
     assert_eq!(sent.pointer("/1/text").and_then(Value::as_str), Some("again"));
+}
+
+/// A task of a native Claude-like agent, working on `prompt`.
+async fn steering_task(tmp: &Path, agent: &Arc<FakeAgent>, prompt: &str) -> (AgentManager, String) {
+    let mgr = manager(tmp, agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text(prompt),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    (mgr, task.id)
+}
+
+fn waiting(mgr: &AgentManager, id: &str) -> Vec<AgentQueued> {
+    mgr.task(id).unwrap().state.lock().task.steering.clone()
+}
+
+fn queued_texts(mgr: &AgentManager, id: &str) -> Vec<String> {
+    mgr.task(id).unwrap().state.lock().task.queue.iter().map(|q| q.prompt.text.clone()).collect()
+}
+
+fn steered_entries(mgr: &AgentManager, id: &str) -> Vec<String> {
+    let entries = mgr.entries(id, None).unwrap();
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::User { text, steered: true, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steered_message_waits_until_the_agent_takes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+
+    mgr.prompt(&id, text("also this"), true).await.unwrap();
+    let held = waiting(&mgr, &id);
+    assert_eq!(held.iter().map(|q| q.prompt.text.as_str()).collect::<Vec<_>>(), ["also this"]);
+    assert!(queued_texts(&mgr, &id).is_empty());
+    assert!(steered_entries(&mgr, &id).is_empty(), "not in the conversation before the agent takes it");
+    let sent = agent.steers.lock()[0].clone();
+    assert_eq!(sent["id"], held[0].id.as_str());
+    assert!(sent.get("now").is_none(), "the agent takes it at its next step");
+    let saved: Value = serde_json::from_slice(&std::fs::read(task_file(tmp.path(), &id)).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/task/steering/0/id").and_then(Value::as_str), Some(held[0].id.as_str()));
+
+    agent.latest().notify("_openidea/steer_taken", json!({ "sessionId": "s1", "id": held[0].id })).unwrap();
+    until(|| waiting(&mgr, &id).is_empty()).await;
+    assert_eq!(steered_entries(&mgr, &id), ["also this"]);
+    assert!(queued_texts(&mgr, &id).is_empty());
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steered_messages_the_agent_drops_wait_in_the_queue_for_the_user() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "hold").await;
+    mgr.prompt(&id, text("queued"), false).await.unwrap();
+    for steer in ["first", "second", "third"] {
+        mgr.prompt(&id, text(steer), true).await.unwrap();
+    }
+    let held = waiting(&mgr, &id);
+
+    // Dropped ones go first in the queue, in the order they were sent.
+    for item in &held[..2] {
+        agent.latest().notify("_openidea/steer_dropped", json!({ "sessionId": "s1", "id": item.id })).unwrap();
+    }
+    until(|| waiting(&mgr, &id).len() == 1).await;
+    assert_eq!(queued_texts(&mgr, &id), ["first", "second", "queued"]);
+
+    // One still waiting when the turn ends joins them, and none of them is sent on its own.
+    let turns = agent.prompts.lock().len();
+    agent.go.store(1, Ordering::Release);
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert!(waiting(&mgr, &id).is_empty());
+    assert_eq!(queued_texts(&mgr, &id), ["first", "second", "third", "queued"]);
+    assert_eq!(agent.prompts.lock().len(), turns);
+    assert!(steered_entries(&mgr, &id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_on_a_waiting_message_asks_the_agent_to_take_it_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    mgr.prompt(&id, text("also this"), true).await.unwrap();
+    let held = waiting(&mgr, &id);
+
+    mgr.send_queued_now(&id, &held[0].id).await.unwrap();
+    let calls = agent.calls.lock().clone();
+    assert!(calls.contains(&format!("_openidea/steer_now {}", held[0].id)), "{calls:?}");
+    assert!(!calls.contains(&"session/cancel".to_owned()));
+    // It waits until the agent reports taking it.
+    assert_eq!(waiting(&mgr, &id), held);
+    assert!(mgr.unqueue(&id, &held[0].id).is_err(), "a waiting message can't be taken back");
+    agent.latest().notify("_openidea/steer_taken", json!({ "sessionId": "s1", "id": held[0].id })).unwrap();
+    until(|| waiting(&mgr, &id).is_empty()).await;
+    assert_eq!(steered_entries(&mgr, &id), ["also this"]);
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_on_a_waiting_message_stops_an_agent_that_cant_take_it_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, refuses_steer_now: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    mgr.prompt(&id, text("also this"), true).await.unwrap();
+    let held = waiting(&mgr, &id);
+
+    mgr.send_queued_now(&id, &held[0].id).await.unwrap();
+    // The fake agent's next turn asks for permission.
+    wait_for(&mgr, &id, AgentStatus::NeedsInput).await;
+    assert!(agent.calls.lock().contains(&"session/cancel".to_owned()));
+    assert!(waiting(&mgr, &id).is_empty() && queued_texts(&mgr, &id).is_empty());
+    let entries = mgr.entries(&id, None).unwrap();
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::User { text, steered: false, .. } if text == "also this")));
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_on_a_queued_message_asks_the_agent_to_take_it_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+    let queued = mgr.task(&id).unwrap().state.lock().task.queue[0].id.clone();
+
+    mgr.send_queued_now(&id, &queued).await.unwrap();
+    assert_eq!(agent.steers.lock()[0]["now"], true);
+    assert!(queued_texts(&mgr, &id).is_empty());
+    assert_eq!(waiting(&mgr, &id).iter().map(|q| q.prompt.text.as_str()).collect::<Vec<_>>(), ["again"]);
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_messages_are_queued_after_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    mgr.prompt(&id, text("also this"), true).await.unwrap();
+    // As saved before the app quit without stopping the agent.
+    let saved = std::fs::read(task_file(tmp.path(), &id)).unwrap();
+    shut_down(&mgr, &agent).await;
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    assert_eq!(queued_texts(&restored, &id), ["also this"], "stopped with the app");
+    assert!(waiting(&restored, &id).is_empty());
+    restored.shutdown();
+
+    std::fs::write(task_file(tmp.path(), &id), saved).unwrap();
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    assert_eq!(queued_texts(&restored, &id), ["also this"], "after a crash");
+    assert!(waiting(&restored, &id).is_empty());
+    restored.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7432,6 +7623,266 @@ async fn checkpoint_copy_budget_keeps_tracked_edits_then_smallest_untracked_file
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn turn_checkpoint_runs_concurrently_with_session_startup_but_completes_before_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    mgr.set_working_copy_hook(Arc::new(move |_| {
+        if let Some(tx) = entered_tx.lock().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = release_rx.lock().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(None)
+    }));
+
+    // Creating a non-idle local task must not block on the VCS checkpoint scan.
+    let task = tokio::time::timeout(
+        Duration::from_secs(2),
+        mgr.create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("create() must return without blocking on the VCS scan")
+    .unwrap();
+
+    // Wait until the checkpoint scan has started.
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("checkpoint scan must start during Turn 0");
+
+    // Session initialization must proceed concurrently while the checkpoint scan is still blocked,
+    // yet `session/prompt` must wait until the checkpoint finishes.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let calls = agent.calls.lock().clone();
+        if calls.iter().any(|c| c == "session/new") {
+            assert!(
+                !calls.iter().any(|c| c == "session/prompt"),
+                "prompt arrived before checkpoint finished: {calls:?}"
+            );
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "session/new did not start concurrently with checkpoint");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    assert!(agent.calls.lock().iter().any(|c| c == "session/prompt"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_turn_hard_links_baseline_copies_without_duplicating_disk_blocks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("tracked.txt", "base\n");
+    repo.commit("init");
+    repo.write("tracked.txt", "user edit\n");
+    repo.write("untracked.txt", "user new\n");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("Hello"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+
+    let store = repo.dir.join("store");
+    let before_dir = store.join(format!("{}.before", task.id));
+    let turn_dir = store.join(format!("{}.turn", task.id));
+    assert!(worktree::saved_copy(&before_dir, "tracked.txt").is_some());
+    assert!(worktree::saved_copy(&before_dir, "untracked.txt").is_some());
+    let before_inos: BTreeSet<u64> =
+        std::fs::read_dir(&before_dir).unwrap().map(|e| e.unwrap().metadata().unwrap().ino()).collect();
+    let turn_meta: Vec<_> = std::fs::read_dir(&turn_dir).unwrap().map(|e| e.unwrap().metadata().unwrap()).collect();
+    assert!(before_inos.len() >= 2);
+    assert_eq!(turn_meta.len(), before_inos.len());
+    for meta in turn_meta {
+        assert!(before_inos.contains(&meta.ino()), "turn copy should share inode with baseline copy");
+        assert_eq!(meta.nlink(), 2);
+    }
+
+    // Both SinceStart and LastTurn rollbacks still restore the user's pre-task edits.
+    one_turn(&mgr, &task.id, None, || repo.write("tracked.txt", "agent edit\n")).await;
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("tracked.txt"), "user edit\n");
+    assert_eq!(repo.read("untracked.txt"), "user new\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_tasks_skip_file_checkpoints() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    repo.write("a.txt", "dirty\n");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let store = repo.dir.join("store");
+    assert!(!store.join(format!("{}.before", task.id)).exists());
+    assert!(!store.join(format!("{}.turn", task.id)).exists());
+    assert!(mgr.task(&task.id).unwrap().state.lock().history.turns.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_create_batch_shares_one_initial_workspace_scan_across_attempts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let mgr = manager(&dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+
+    let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scans_hook = scans.clone();
+    mgr.set_working_copy_hook(Arc::new(move |_| {
+        scans_hook.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }));
+
+    let batch = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("again"),
+            isolation: Isolation::Local,
+            targets: vec![
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "codex".into(), ..Default::default() },
+                NewAgentBatchTarget { provider: "claude".into(), ..Default::default() },
+            ],
+            idle: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(batch.tasks.len(), 3);
+    for task in &batch.tasks {
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let handle = mgr.task(&task.id).unwrap();
+        let state = handle.state.lock();
+        assert!(!state.baseline_pending);
+        assert_eq!(state.history.turns.len(), 1);
+    }
+    // 1 shared initial baseline+Turn-0 scan across all 3 attempts + 3 post-turn `record_turn_changes`
+    // scans (vs 1 + 3 + 3 = 7 without sharing and Turn-0 reuse).
+    assert_eq!(scans.load(Ordering::SeqCst), 4, "all local attempts must share one initial scan");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_next_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scans_hook = scans.clone();
+    mgr.set_working_copy_hook(Arc::new(move |_| {
+        scans_hook.fetch_add(1, Ordering::SeqCst);
+        if let Some(tx) = entered_tx.lock().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = release_rx.lock().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(None)
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("initial checkpoint entered");
+
+    mgr.cancel(&task.id, None).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    assert!(mgr.task(&task.id).unwrap().state.lock().baseline_pending);
+    assert!(!dir.join("store").join(format!("{}.before", task.id)).exists());
+
+    // Next turn still runs initial baseline capture cleanly.
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&task.id).unwrap().state.lock().baseline_pending);
+    assert!(scans.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transient_working_copy_lookup_failure_still_records_turn_zero_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let mgr = manager(&dir, Arc::new(FakeAgent::default()));
+    let _shutdown = ShutDown(&mgr);
+
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked_hook = asked.clone();
+    mgr.set_working_copy_hook(Arc::new(move |_| match asked_hook.fetch_add(1, Ordering::SeqCst) {
+        0 => Err(IdeError::internal("transient lookup failure")),
+        _ => Ok(None),
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let handle = mgr.task(&task.id).unwrap();
+    let state = handle.state.lock();
+    assert!(!state.baseline_pending);
+    assert!(state.before.contains_key(""), "failed baseline must remain marked unread");
+    assert_eq!(state.history.turns.len(), 1);
+    assert!(state.history.turns[0].is_some(), "Turn 0 must still record its checkpoint after transient failure");
+    assert!(asked.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reopening_prunes_inactive_checkpoints_and_preserves_fork_baselines() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("a.txt", "base\n");
@@ -11384,4 +11835,66 @@ echo '{"plan":"pro","windows":[{"label":"5h","used_percent":25}],"account":"priv
     )));
     assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
     mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_still_lists_a_file_another_task_edited_in_an_earlier_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("Foo.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+
+    // Task A edits Foo.txt, its tool reporting the diff.
+    let a = mgr
+        .create(NewAgentTask {
+            prompt: text("edit Foo.txt"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let a = a.id;
+    wait_for(&mgr, &a, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(&a).unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-a", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"Foo.txt","oldText":"base\n","newText":"a edit\n"}]}),
+    );
+    repo.write("Foo.txt", "a edit\n");
+    mgr.cancel(&a, None).unwrap();
+    wait_for(&mgr, &a, AgentStatus::Ready).await;
+    assert_eq!(changed(&mgr, &a).await, ["Foo.txt"]);
+
+    // Task B, run after A finished, edits the same file. Its tool reports the diff too, so
+    // B lists the edit even though A's earlier turn claimed the file first.
+    let b = mgr
+        .create(NewAgentTask {
+            prompt: text("edit Foo.txt again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let b = b.id;
+    wait_for(&mgr, &b, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(&b).unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"edit-b", "kind":"edit",
+        "status":"completed", "content":[{"type":"diff","path":"Foo.txt","oldText":"a edit\n","newText":"a edit\nb edit\n"}]}),
+    );
+    repo.write("Foo.txt", "a edit\nb edit\n");
+    mgr.cancel(&b, None).unwrap();
+    wait_for(&mgr, &b, AgentStatus::Ready).await;
+    assert_eq!(changed(&mgr, &b).await, ["Foo.txt"]);
+
+    // B rolls its own edit back to what A left, without losing A's work.
+    mgr.rollback_changes(&b, Some(vec!["Foo.txt".into()]), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("Foo.txt"), "a edit\n");
+    assert!(changed(&mgr, &b).await.is_empty());
+    mgr.delete(&a, false, false).await.unwrap();
+    mgr.delete(&b, false, false).await.unwrap();
 }

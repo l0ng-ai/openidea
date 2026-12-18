@@ -88,7 +88,7 @@ impl<R> Widened<R> {
 }
 
 /// The name a search is about: the word at `pos` (a PHP `$` sigil dropped).
-fn search_word(snap: &DocSnap, pos: Pos) -> Option<String> {
+pub(crate) fn search_word(snap: &DocSnap, pos: Pos) -> Option<String> {
     let r = snap.text.word_range_at(pos)?;
     let text = snap.text.as_str();
     let word = text.get(snap.text.byte_offset(r.start)..snap.text.byte_offset(r.end))?.trim_start_matches('$');
@@ -509,7 +509,12 @@ impl LspManager {
     /// Opens `files` on `t` (read from disk) unless the user has them open;
     /// they are closed when the returned guard drops. Files too large or not
     /// readable as text are left out and flagged on the guard.
-    async fn open_transient(&self, t: &Target, files: Vec<PathBuf>, cancel: &CancellationToken) -> TransientFiles<'_> {
+    pub(crate) async fn open_transient(
+        &self,
+        t: &Target,
+        files: Vec<PathBuf>,
+        cancel: &CancellationToken,
+    ) -> TransientFiles<'_> {
         // The server already sees the user's files, however large.
         let open: HashSet<PathBuf> = self.docs.lock().values().map(|d| d.canonical.clone()).collect();
         let (read, skipped) = {

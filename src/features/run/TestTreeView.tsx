@@ -14,7 +14,8 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
-import { useOccurrenceNavigator } from "@/workbench/contributions";
+import { shortcutLabel } from "@/platform/keymap";
+import { useOccurrenceNavigator, type RunExecutorContribution } from "@/workbench/contributions";
 import { openTarget, resolveTarget } from "./navigate";
 import {
   formatDuration,
@@ -215,8 +216,13 @@ export interface TestTreeViewProps {
   /** Update Snapshot: reruns the selection's Jest / Vitest snapshot mismatches with `-u`. */
   onUpdateSnapshots?: (ids: string[]) => void;
   canUpdateSnapshots?: (ids: string[]) => boolean;
-  /** Run / Debug the selected tests (context menu); absent when the configuration can't be narrowed. */
-  onRunTests?: (ids: string[], debug: boolean) => void;
+  /**
+   * Run / Debug the selected tests (context menu), or run them with one of `executors`;
+   * absent when the configuration can't be narrowed.
+   */
+  onRunTests?: (ids: string[], debug: boolean, executor?: string) => void;
+  /** Executors beside Run and Debug that can run the configuration (Run with Coverage, Profile…). */
+  executors?: readonly Pick<RunExecutorContribution, "id" | "label" | "icon" | "action">[];
   canRunTests?: (ids: string[]) => boolean | Promise<boolean>;
   /** Jest / Vitest runs: the "Rerun Automatically" (watch mode) toggle. */
   /** `delayed`: the IDE reruns after saves, with a settable delay (not a runner's watch mode). */
@@ -237,6 +243,7 @@ export function TestTreeView({
   canUpdateSnapshots,
   onRunTests,
   canRunTests,
+  executors,
   rerunAutomatically,
 }: TestTreeViewProps) {
   const [filters, setFilters] = useState(loadTestFilters);
@@ -330,6 +337,14 @@ export function TestTreeView({
             disabled: !enabled,
             run: () => onRunTests(ids, true),
           },
+          ...(executors ?? []).map((executor): MenuItem => ({
+            label: executor.label(name),
+            verbatim: true,
+            icon: executor.icon,
+            shortcut: shortcutLabel(executor.action),
+            disabled: !enabled,
+            run: () => onRunTests(ids, false, executor.id),
+          })),
           { kind: "separator" },
         );
       }

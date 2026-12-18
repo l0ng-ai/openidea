@@ -68,6 +68,11 @@
   font: inherit;
   cursor: default;
 }
+/* A dormant tab keeps its text as legible as any other; only its marker is quieter. */
+.dormantIcon {
+  flex: none;
+  color: var(--fg-subtle);
+}
 .name {
   flex: 0 1 auto;
   min-width: 0;

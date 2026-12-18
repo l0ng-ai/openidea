@@ -4,6 +4,7 @@ import { executeAction, executeActionOrThrow } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
 import { pluginsBackend } from "../backend";
+import { itemsOf } from "../projection";
 import { usePlugins } from "../store";
 import { onViewMessage } from "./viewStore";
 
@@ -21,7 +22,14 @@ export interface PluginContentActionSpec {
   save?: boolean;
 }
 
+export interface DocumentSessionDecl {
+  loadAction: string;
+  closeAction: string;
+  label?: { editor: string; setting: string; suffix: string };
+}
+
 export interface PluginContentEditorData {
+  session?: DocumentSessionDecl;
   pluginId: string;
   view: string;
   key: string;
@@ -111,7 +119,16 @@ export function contentTabData(pluginId: string, view: string, value: object, le
   if (!plugin?.enabled) {
     throw new Error(tx("Invalid content editor configuration"));
   }
+  // Capture the contract at open time. Other commands of the same plugin
+  // may open ordinary tabs, even with similarly named toolbar actions.
+  const session =
+    readOnly && content === "" && saveCount === 1
+      ? itemsOf<DocumentSessionDecl>(usePlugins.getState().ui, "documentSessions", pluginId).find(({ decl }) =>
+          [decl.loadAction, decl.closeAction].every((id) => parsedActions.some((a) => a.id === id && !a.save)),
+        )?.decl
+      : undefined;
   return {
+    ...(session ? { session } : {}),
     pluginId,
     view,
     key,

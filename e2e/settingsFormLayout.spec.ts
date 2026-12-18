@@ -137,7 +137,15 @@ for (const locale of ["en", "zh"]) {
       const path = "/src/platform/i18n.ts";
       await (await import(/* @vite-ignore */ path)).setLocale(locale);
     }, locale);
-    for (const id of ["appearance", "editor.font", "general", "general.httpProxy", "vcs.log", "agents.chat"]) {
+    for (const id of [
+      "appearance",
+      "editor.font",
+      "general",
+      "general.httpProxy",
+      "build.compiler",
+      "vcs.log",
+      "agents.chat",
+    ]) {
       await selectPage(page, id);
       const body = page.locator("[class*='pageBody']");
       for (const width of [1000, 784, 640, 520]) {

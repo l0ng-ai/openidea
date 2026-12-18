@@ -996,6 +996,15 @@ it("syncs builds at the project root and builds the user linked without asking",
   act(() => useProject.setState({ settings: null }));
 });
 
+it("syncs a nested Gradle build linked in IntelliJ IDEA without asking", async () => {
+  const root = unsynced({ maven: null, gradle: [{ ...gradleBuild("mc/1.7.10"), linkedInIdea: true }] });
+  mocks.sync.mockResolvedValue(root);
+  act(() => useBuild.setState({ root: "/idea", model: root }));
+  await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+  expect(mocks.sync.mock.calls.map((c) => [c[0], c[4]])).toEqual([["gradle", "mc/1.7.10"]]);
+  expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ key: "build-found-gradle" }));
+});
+
 async function folderActions(...paths: string[]) {
   const ctx = { paths, dirs: paths.map(() => true) };
   await prepareMenuGroups("projectView", ctx);

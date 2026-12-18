@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
+  archiveContainerPath,
   canOpenWithSystemApp,
   canRevealInFileManager,
   fileManagerName,
@@ -111,6 +112,37 @@ describe("revealInFileManager", () => {
     useRemote.setState({ session: { target: ssh, root: "/p", host: "h", os: "linux", commands: [] } });
     expect(await revealInFileManager("/Users/me/Library/Logs/openidea.log", null)).toBe(true);
     expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/Users/me/Library/Logs/openidea.log");
+  });
+
+  it("reveals the archive instead of a virtual library entry", async () => {
+    usePlatform.setState({ os: "macos" });
+    expect(await revealInFileManager("/m2/lib.jar!/p/C.class")).toBe(true);
+    expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/m2/lib.jar");
+  });
+});
+
+describe("archiveContainerPath", () => {
+  it("maps library entry paths to the real file or directory on disk", () => {
+    expect(archiveContainerPath("/m2/lib.jar!/p/C.class")).toBe("/m2/lib.jar");
+    expect(archiveContainerPath("/jdk/lib/src.zip!/java.base/java/lang/String.java")).toBe("/jdk/lib/src.zip");
+    expect(archiveContainerPath("/libs/classes!/org/demo/Baz.class")).toBe("/libs/classes");
+    expect(archiveContainerPath("/m2/lib.jar!")).toBe("/m2/lib.jar");
+  });
+
+  it("understands Windows separators and library document URIs", () => {
+    expect(archiveContainerPath(raw`C:\m2\lib.jar!\p\C.class`)).toBe(raw`C:\m2\lib.jar`);
+    expect(archiveContainerPath("jar:file:///m2/my%20lib.jar!/org/x/Y.java")).toBe("/m2/my lib.jar");
+    expect(
+      archiveContainerPath(
+        "jdt://contents/java.base/java.lang/String.class?=demo/%5C/jdk%5C/lib%5C/jrt-fs.jar%60java.base=x",
+      ),
+    ).toBe("/jdk/lib/src.zip");
+  });
+
+  it("leaves ordinary paths and unrelated URI schemes alone", () => {
+    expect(archiveContainerPath("/p/src/A.java")).toBeNull();
+    expect(archiveContainerPath("/p/my!folder/A.java")).toBeNull();
+    expect(archiveContainerPath("untitled:Untitled-1")).toBeNull();
   });
 });
 

@@ -418,6 +418,7 @@ fs_delete                                    always             project_host bin
 fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
+fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
@@ -505,6 +506,7 @@ jdtls_required_java                          always             project_host bin
 jupyter_server_add                           trusted            project_host bindings async
 jupyter_server_remove                        always             project_host bindings sync
 jupyter_servers                              trusted            project_host bindings async
+jvm_class_kinds                              always             project_host bindings async
 jvm_file_presentations                       always             project_host bindings async
 languages                                    always             desktop      bindings sync
 light_edit_open                              always             desktop      bindings async
@@ -566,6 +568,7 @@ lsp_resolve_code_action                      trusted            project_host bin
 lsp_resolve_command                          trusted            project_host bindings async
 lsp_resolve_completion                       trusted            project_host bindings async
 lsp_resolve_enum                             trusted            project_host bindings async
+lsp_resolve_library_source                   trusted            project_host bindings async
 lsp_restart                                  trusted            project_host bindings async
 lsp_restart_named                            trusted            desktop      bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
@@ -752,7 +755,7 @@ plugin_unpack_package                        always             desktop      bin
 plugin_view_badges                           trusted            project_host bindings sync
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
-plugin_web_page                              outside_restricted desktop      bindings sync
+plugin_web_page                              outside_project    desktop      bindings sync
 plugin_web_pty_spawn                         trusted            desktop      bindings async
 plugin_web_read_file                         trusted            desktop      bindings async
 plugin_web_save_file                         trusted            desktop      bindings async
@@ -1001,6 +1004,7 @@ unity_editor_state                           trusted            project_host bin
 unity_pipeline_state                         trusted            project_host bindings async
 unity_project_model                          always             project_host bindings async
 unity_recompile_scripts                      trusted            project_host bindings async
+unity_run_tests                              trusted            project_host bindings async
 user_font_data                               always             desktop      -        async
 vcs_accept_conflict_side                     trusted            project_host bindings async
 vcs_add_to_ignore                            trusted            project_host bindings async
@@ -1178,7 +1182,7 @@ window_end_prompt                            always             desktop      bin
 window_flash_taskbar                         always             desktop      bindings sync
 window_group_cancel_close                    always             desktop      bindings sync
 window_group_close                           always             desktop      bindings sync
-window_group_close_tabs                      always             desktop      bindings sync
+window_group_close_tabs                      always             desktop      bindings async
 window_group_current                         always             desktop      bindings sync
 window_group_detach                          always             desktop      bindings async
 window_group_join                            always             desktop      bindings async

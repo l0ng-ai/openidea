@@ -6,6 +6,7 @@ import { useProject } from "@/platform/project";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { useContextMenuStore } from "@/ui/Menu";
 import { ProjectWindowRail } from "./ProjectWindowRail";
+import styles from "./ProjectWindowRail.module.css";
 
 vi.mock("@/platform/actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/actions")>()),
@@ -64,4 +65,30 @@ it("offers the tab row's actions on the clicked project window", () => {
   expect(item("Close Tabs to the Right").disabled).toBe(false);
   void item("Close Other Tabs").run?.();
   expect(executeAction).toHaveBeenLastCalledWith("window.closeOtherTabs", "project-1");
+});
+
+it("marks a dormant project window with a Sleeping tooltip and keeps its name visible", () => {
+  useWindowGroup.setState({
+    tabs: [
+      { label: "main", name: "Frontend", root: "/front", current: true },
+      { label: "dormant-1", name: "Backend", root: "/back", current: false, dormant: true },
+    ],
+  });
+  render(<ProjectWindowRail showNames />);
+  const backend = screen.getByRole("button", { name: "Backend" });
+  expect(backend).toHaveAttribute("data-dormant", "");
+  expect(backend).toHaveClass(styles.dormant!);
+  expect(backend).toHaveAttribute("data-tooltip", "/back (Sleeping)");
+  expect(backend.textContent).toContain("Backend");
+  const front = screen.getByRole("button", { name: "Frontend" });
+  expect(front).toHaveAttribute("data-tooltip", "/front");
+  expect(front.hasAttribute("data-dormant")).toBe(false);
+  expect(front).not.toHaveClass(styles.dormant!);
+
+  fireEvent.click(backend);
+  expect(executeAction).toHaveBeenLastCalledWith("window.selectTab", "dormant-1");
+  fireEvent.contextMenu(backend);
+  const items = useContextMenuStore.getState().menu!.items;
+  expect(items.some((i) => "label" in i && i.label === "Hibernate Tab")).toBe(false);
+  expect(items.some((i) => "label" in i && i.label === "Close Tab")).toBe(true);
 });

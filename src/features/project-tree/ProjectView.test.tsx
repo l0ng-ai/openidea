@@ -7,6 +7,8 @@ import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/pla
 import { usePlatform } from "@/platform/platformInfo";
 import {
   provideEditorService,
+  registerDocumentLabel,
+  registerFileEditorProvider,
   registerExternalFileOpenHandler,
   registerProjectViewRoot,
   setFileDecorations,
@@ -162,6 +164,32 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("displays the original name, preserves the archive path and honors the suffix setting", async () => {
+    const path = ROOT + "/Plan.md.packed";
+    fs = new MemoryFs({ [path]: "archive" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme");
+    const release = registerFileEditorProvider({
+      id: "editor",
+      order: 1,
+      matches: (p) => p === path,
+      resolve: () => null,
+    });
+    const off = registerDocumentLabel("editor", { pluginId: "sample", setting: "shortNames", suffix: ".packed" });
+    try {
+      const { rows, row } = setup();
+      await waitFor(() => expect(rows()).toContain("Plan.md"));
+      expect(row("Plan.md").querySelector('[title="Plan.md.packed"]')).toBeTruthy();
+      fireEvent.doubleClick(row("Plan.md"));
+      expect(openFile).toHaveBeenLastCalledWith(path, { focus: true, preview: undefined });
+      act(() => useProject.setState({ settings: { plugins: { sample: { shortNames: false } } } }));
+      await waitFor(() => expect(rows()).toContain("Plan.md.packed"));
+    } finally {
+      act(off);
+      release();
+    }
+  });
+
   it("uses the native pane menu, icons and file opening for a plugin's Go groups", async () => {
     const path = `${ROOT}/src/mod_A_1.go`;
     fs = new MemoryFs({ [path]: "package demo", [`${ROOT}/src/mod_A_2.go`]: "package demo" }, ROOT);
@@ -1428,6 +1456,42 @@ describe("ProjectView", () => {
       await waitFor(() => expect(rows()).toContain("note.txt"));
       fireEvent.mouseDown(row("note.txt"));
       expect(getContext().focusedDirectory).toBe("/scratches");
+    } finally {
+      act(() => remove());
+    }
+  });
+
+  it("names the sources and compiled classes of libraries like classes", async () => {
+    const jar = "/m2/lib.jar!";
+    const labels = [
+      [`${jar}/List.java`, "List"],
+      [`${jar}/Lib.class`, "Lib"],
+      [`${jar}/Other$Inner.class`, "Other$Inner"],
+      [`${jar}/package-info.class`, "package-info.class"],
+      [`${jar}/Util.kt`, "Util.kt"],
+    ] as const;
+    fs.nodes.set(jar, { kind: "dir" });
+    for (const [path] of labels) fs.nodes.set(path, { kind: "file", size: 1 });
+    const remove = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [{ label: "lib.jar", icon: "file-archive", path: jar }],
+    });
+    try {
+      const { tree, row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("External Libraries"));
+      fireEvent.mouseDown(row("External Libraries"));
+      tree.focus();
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(rows()).toContain("lib.jar"));
+      fireEvent.mouseDown(row("lib.jar"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => {
+        for (const [path, label] of labels)
+          expect(tree.querySelector(`[data-project-path="${path}"]`)?.textContent).toBe(label);
+      });
     } finally {
       act(() => remove());
     }

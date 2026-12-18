@@ -34,7 +34,8 @@ function results() {
 }
 
 function Host(props: {
-  onRunTests?: (ids: string[], debug: boolean) => void;
+  onRunTests?: (ids: string[], debug: boolean, executor?: string) => void;
+  executors?: { id: string; label: (name: string) => string; icon: string; action: string }[];
   canRunTests?: (ids: string[]) => boolean | Promise<boolean>;
   onUpdateSnapshots?: (ids: string[]) => void;
   canUpdateSnapshots?: (ids: string[]) => boolean;
@@ -103,6 +104,50 @@ describe("TestTreeView", () => {
       "diff.compareTexts",
       expect.objectContaining({ left: { text: "1", label: "Expected" }, right: { text: "2", label: "Actual" } }),
     );
+  });
+
+  it("context menu: runs the selection with the configuration's executors, after Run and Debug", () => {
+    const onRunTests = vi.fn();
+    const executors = [
+      {
+        id: "coverage",
+        label: (n: string) => `Run '${n}' with Coverage`,
+        icon: "run-coverage",
+        action: "run.coverage",
+      },
+      { id: "profiler", label: (n: string) => `Profile '${n}'`, icon: "profiler", action: "profiler.cpu" },
+    ];
+    render(<Host onRunTests={onRunTests} executors={executors} />);
+    fireEvent.contextMenu(screen.getByText("subs()"));
+    const labels = screen.getAllByRole("menuitem").map((i) => i.textContent);
+    expect(labels.slice(0, 4)).toEqual([
+      expect.stringContaining("Run 'subs()'"),
+      expect.stringContaining("Debug 'subs()'"),
+      expect.stringContaining("Run 'subs()' with Coverage"),
+      expect.stringContaining("Profile 'subs()'"),
+    ]);
+    fireEvent.click(screen.getByText("Run 'subs()' with Coverage"));
+    expect(onRunTests).toHaveBeenCalledWith(["MathTest\u0000subs()"], false, "coverage");
+  });
+
+  it("context menu: no executor entries when no executor supports the configuration", () => {
+    render(<Host onRunTests={vi.fn()} />);
+    fireEvent.contextMenu(screen.getByText("subs()"));
+    expect(screen.queryByText(/with Coverage/)).toBeNull();
+  });
+
+  it("context menu: executor entries are disabled when the framework can't narrow the selection", () => {
+    const executors = [
+      {
+        id: "coverage",
+        label: (n: string) => `Run '${n}' with Coverage`,
+        icon: "run-coverage",
+        action: "run.coverage",
+      },
+    ];
+    render(<Host onRunTests={vi.fn()} canRunTests={() => false} executors={executors} />);
+    fireEvent.contextMenu(screen.getByText("subs()"));
+    expect(screen.getByRole("menuitem", { name: /with Coverage/ })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("context menu: Show Diff of the expected and actual values the runner reported (PHPUnit)", () => {

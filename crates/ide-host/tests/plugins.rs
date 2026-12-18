@@ -9551,3 +9551,95 @@ fn disabled_project_loses_plugin_language_and_server_while_other_project_keeps_b
     host.set_enabled_for_project("language-toy", &key, None, false).unwrap();
     assert!(has_server(&first));
 }
+
+#[test]
+fn document_sessions_fixture_loads_saves_and_releases_slot_on_close() {
+    let f = Arc::new(fixture(Limits::default()));
+    f.host.install_from_dir(&sample("document-sessions"), &Consent::default()).unwrap();
+    let sessions = f.host.ui_items("documentSessions");
+    let decl = sessions
+        .iter()
+        .find(|item| item.plugin_id == "document-sessions")
+        .expect("documentSessions UI contribution should be registered");
+    assert_eq!(decl.decl["loadAction"], "fetch");
+    assert_eq!(decl.decl["closeAction"], "release");
+    assert_eq!(decl.decl["label"]["suffix"], ".packed");
+
+    f.take_events();
+    let runner = f.clone();
+    let worker = std::thread::spawn(move || runner.run("document-sessions", "open", Some("session-1")));
+    let mut opened = None;
+    assert!(eventually(|| {
+        for (client, event) in f.take_events() {
+            if let PluginEvent::WindowRequest { request_id, request, .. } = event {
+                assert_eq!(client.as_deref(), Some("main"));
+                opened = Some((request_id, request));
+            }
+        }
+        opened.is_some()
+    }));
+    let (request_id, request) = opened.unwrap();
+    assert!(matches!(
+        request,
+        WindowRequest::ContentTab { tab } if tab.key == "session-1" && tab.read_only && tab.content.is_empty()
+    ));
+    assert!(f.host.answer_command("main", &request_id, CommandAnswer::Value(None)));
+    assert_eq!(worker.join().unwrap().unwrap(), None);
+
+    let send = |request_id: &str, action: &str, content: &str| {
+        f.host.content_tab_action(
+            "main",
+            "document-sessions",
+            ide_plugin::ContentTabAction {
+                request_id: request_id.into(),
+                key: "session-1".into(),
+                action: action.into(),
+                content: content.into(),
+            },
+        )
+    };
+
+    send("req-load", "fetch", "").unwrap();
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
+    assert!(eventually(|| {
+        f.events.lock().iter().any(|(client, event)| {
+            client.as_deref() == Some("main")
+                && matches!(
+                    event,
+                    PluginEvent::ContentTabReply { request_id, reply, .. }
+                        if request_id == "req-load"
+                            && reply.content.as_deref() == Some("loaded body")
+                            && reply.read_only == Some(false)
+                )
+        })
+    }));
+
+    send("req-save", "save", "edited body").unwrap();
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
+    assert!(eventually(|| {
+        f.events.lock().iter().any(|(client, event)| {
+            client.as_deref() == Some("main")
+                && matches!(
+                    event,
+                    PluginEvent::ContentTabReply { request_id, reply, .. }
+                        if request_id == "req-save" && reply.saved == Some(true)
+                )
+        })
+    }));
+
+    send("req-close", "release", "").unwrap();
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
+    assert!(eventually(|| {
+        f.events.lock().iter().any(|(client, event)| {
+            client.as_deref() == Some("main")
+                && matches!(
+                    event,
+                    PluginEvent::ContentTabReply { request_id, reply, .. }
+                        if request_id == "req-close" && reply.saved == Some(true)
+                )
+        })
+    }));
+
+    // The close action must release the content tab slot.
+    assert!(send("req-after-close", "save", "stale").is_err());
+}

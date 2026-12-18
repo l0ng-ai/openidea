@@ -2946,22 +2946,49 @@ fn zig_env_is_parsed_from_json_and_struct_literals() {
 }
 
 #[test]
-fn jdk_library_is_the_jdk_home() {
+fn jdk_library_lists_modules_under_full_name() {
+    use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("temurin-21.jdk/Contents/Home");
     std::fs::create_dir_all(&home).unwrap();
+
+    // The SDK keeps its full name (`< temurin-21 >`), resolved from the home folder.
     assert_eq!(crate::libraries::jdk_name(&home).as_deref(), Some("temurin-21"));
     assert_eq!(crate::libraries::jdk_name(&tmp.path().join("jdk-17")).as_deref(), Some("jdk-17"));
+
+    // No sources archive: the JDK home stays browsable.
     let group = crate::libraries::jdk_library(&crate::java::Jdk { major: 21, home: home.clone() }).unwrap();
     assert_eq!((group.name.as_str(), group.kind.as_str()), ("temurin-21", "jdk"));
+    assert_eq!(group.roots.len(), 1);
     assert_eq!(group.roots[0].path, ide_core::IpcPath::from(home.clone()));
-    assert_eq!(group.roots.len(), 1, "no sources archive");
 
+    // With sources, each top-level module is a direct root - no home / src.zip container rows.
     std::fs::create_dir_all(home.join("lib")).unwrap();
-    std::fs::write(home.join("lib/src.zip"), "").unwrap();
+    let src = home.join("lib/src.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+    for entry in ["java.base/java/lang/Object.java", "java.se/module-info.java", "java.desktop/java/awt/Button.java"] {
+        zip.start_file(entry, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"// source").unwrap();
+    }
+    zip.finish().unwrap();
+
     let group = crate::libraries::jdk_library(&crate::java::Jdk { major: 21, home: home.clone() }).unwrap();
-    assert_eq!(group.roots[1].name, "src.zip");
-    assert_eq!(group.roots[1].path, ide_core::IpcPath::from(ide_vfs::archive_root(&home.join("lib/src.zip"))));
+    assert_eq!(group.name, "temurin-21");
+    assert_eq!(group.roots.len(), 3, "one root per module, sorted by name");
+    let names: Vec<_> = group.roots.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["java.base", "java.desktop", "java.se"]);
+    assert_eq!(group.roots[0].path, ide_core::IpcPath::from(ide_vfs::archive_entry_path(&src, "java.base")));
+
+    // Java 8's src.zip top level is package folders (no modules); name still comes from the home.
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+    for entry in ["java/lang/Object.java", "javax/crypto/AES.java"] {
+        zip.start_file(entry, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"// source").unwrap();
+    }
+    zip.finish().unwrap();
+    let group = crate::libraries::jdk_library(&crate::java::Jdk { major: 8, home: home.clone() }).unwrap();
+    assert_eq!(group.name, "temurin-21");
+    assert_eq!(group.roots.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["java", "javax"]);
 }
 
 #[test]

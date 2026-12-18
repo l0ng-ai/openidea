@@ -467,7 +467,8 @@
 }
 
 .imageWrap[data-selected="true"] .image,
-.imageWrap[data-selected="true"] .imageFallback {
+.imageWrap[data-selected="true"] .imageFallback,
+.imageWrap[data-selected="true"] .loadImage {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -495,6 +496,24 @@
   background: var(--bg-editor-inline, var(--bg-elev));
   color: var(--fg-secondary);
   font-size: 12px;
+}
+
+.loadImage {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font: inherit;
+}
+
+.loadImage:hover {
+  background: var(--bg-toolbar-hover);
+}
+
+.loadImage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Math */

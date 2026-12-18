@@ -417,9 +417,14 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
     );
     // Members of a tab group asking to close together are one window closing: the first of them
     // is the last window left (the frontend may return it to the welcome screen); the others just close.
+    let dormant = if windows.is_whole_window_close(window.label()) {
+        windows.dormant_count_outside_group(window.label())
+    } else {
+        windows.dormant_count()
+    };
     let count = match pending.first() {
-        Some(keeper) if pending.len() > 1 && keeper == window.label() => all.len() - pending.len() + 1,
-        _ => all.len(),
+        Some(keeper) if pending.len() > 1 && keeper == window.label() => all.len() - pending.len() + 1 + dormant,
+        _ => all.len() + dormant,
     };
     let quitting = windows.quitting();
     let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();

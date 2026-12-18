@@ -1,6 +1,6 @@
 use crate::{window_groups as groups, windows::WindowsState};
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::IdeResult;
 use tauri::{Manager, WebviewWindow};
 
 #[desktop_command(trust = always)]
@@ -49,19 +49,14 @@ pub async fn window_group_detach(window: WebviewWindow, label: String) -> IdeRes
 #[tauri::command]
 #[specta::specta]
 pub fn window_group_close(window: WebviewWindow, label: String) -> IdeResult<()> {
-    window
-        .app_handle()
-        .get_webview_window(&label)
-        .ok_or_else(|| IdeError::not_found("Window closed"))?
-        .close()
-        .map_err(|e| IdeError::internal(e.to_string()))
+    groups::close(window.app_handle(), &label)
 }
 
 /// Closes several project tabs one by one (each asks about its own unsaved changes), then selects `keep`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn window_group_close_tabs(window: WebviewWindow, keep: String, labels: Vec<String>) -> IdeResult<()> {
+pub async fn window_group_close_tabs(window: WebviewWindow, keep: String, labels: Vec<String>) -> IdeResult<()> {
     groups::close_tabs(window.app_handle(), window.label(), &keep, labels)
 }
 

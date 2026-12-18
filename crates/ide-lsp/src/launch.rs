@@ -99,33 +99,62 @@ impl Launcher for ProcessLauncher {
             return Err(LaunchError::Missing);
         }
         let search = server_search_path(config, root);
-        let binary = match &config.pinned {
-            // A plugin's server: the approved program, unchanged since.
-            Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
-            None => ide_core::tool_path::find_command(&config.command, &search, root)
-                .and_then(|b| resolve_rustup_proxy(&config.command, b, root)),
-        };
         let mut env: Vec<(String, String)> = vec![("PATH".into(), search.to_string_lossy().into_owned())];
         env.extend(config.env.iter().filter(|(k, _)| !is_path_var(k)).map(|(k, v)| (k.clone(), v.clone())));
         #[cfg(windows)]
         let mut config = std::borrow::Cow::Borrowed(config);
-        let binary = if config.pinned.is_none() {
-            binary.and_then(|binary| {
-                #[cfg(windows)]
-                if let Some(program) = ide_core::process::resolve_mise_program(&binary, root, &mut env, Some(cancel)) {
-                    return Some(program.prepend_to(&mut config.to_mut().args));
-                }
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                match reject_dead_shim(binary, &search, root) {
+        let binary = match &config.pinned {
+            // A plugin's server: the approved program, unchanged since.
+            Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
+            None => {
+                let mut remaining = search.clone();
+                let is_explicit = Path::new(&config.command).parent().is_some_and(|p| !p.as_os_str().is_empty());
+                let resolved = loop {
+                    let Some(binary) = ide_core::tool_path::find_command(&config.command, &remaining, root)
+                        .and_then(|b| resolve_rustup_proxy(&config.command, b, root))
+                    else {
+                        break None;
+                    };
+                    #[cfg(windows)]
+                    if let Some(program) =
+                        ide_core::process::resolve_mise_program(&binary, root, &mut env, Some(cancel))
+                    {
+                        break Some(program.prepend_to(&mut config.to_mut().args));
+                    }
+                    if cancel.is_cancelled() {
+                        break None;
+                    }
+                    let binary_dir = binary.parent().map(Path::to_path_buf);
+                    if let Some(live) = reject_dead_shim(binary, &search, root) {
+                        break Some(live);
+                    }
+                    // A dead version-manager shim must not hide a real binary (such as an
+                    // IDE-managed install) later on PATH.
+                    if is_explicit {
+                        break None;
+                    }
+                    let Some(dead_dir) = binary_dir else {
+                        break None;
+                    };
+                    let prev: Vec<PathBuf> =
+                        std::env::split_paths(&remaining).filter(|d| !d.as_os_str().is_empty()).collect();
+                    let next: Vec<PathBuf> = prev.iter().filter(|d| root.join(d) != dead_dir).cloned().collect();
+                    if next.is_empty() || next.len() == prev.len() {
+                        break None;
+                    }
+                    let Ok(joined) = std::env::join_paths(next) else {
+                        break None;
+                    };
+                    remaining = joined;
+                };
+                match resolved {
                     // mise can delegate to rustup, which tries the same shim again.
-                    None if config.command == "rust-analyzer" => installed_rustup_tool(&config.command),
+                    None if !cancel.is_cancelled() && config.command == "rust-analyzer" => {
+                        installed_rustup_tool(&config.command)
+                    }
                     other => other,
                 }
-            })
-        } else {
-            binary
+            }
         };
         if cancel.is_cancelled() {
             return Err(LaunchError::Failed("language server launch cancelled".into()));
@@ -459,6 +488,38 @@ mod tests {
         // The process's own `PATH` starts the search, then per-user and system dirs.
         let first_env = std::env::split_paths(&std::env::var_os("PATH").unwrap()).find(|d| d.is_absolute()).unwrap();
         assert_eq!(dirs.first(), Some(&first_env), "{dirs:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dead_shim_falls_through_to_later_path_entry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let shims = tmp.path().join("shims");
+        let managed = tmp.path().join("managed");
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::create_dir_all(&managed).unwrap();
+
+        let dead = shims.join("vue-language-server");
+        std::fs::write(&dead, "#!/bin/sh\necho 'No version is set for command vue-language-server' >&2\nexit 1\n")
+            .unwrap();
+        std::fs::set_permissions(&dead, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let real = managed.join("vue-language-server");
+        std::fs::write(&real, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut config: LanguageServerConfig =
+            toml::from_str("name = \"vue-language-server\"\ncommand = \"vue-language-server\"").unwrap();
+        let path = std::env::join_paths([&shims, &managed]).unwrap();
+        config.env.insert("PATH".into(), path.to_string_lossy().into_owned());
+
+        let handler: Arc<dyn Handler> = Arc::new(ide_jsonrpc::NoopHandler);
+        let cancel = CancellationToken::new();
+        let launched = ProcessLauncher.launch_resolved(&config, tmp.path(), handler, Box::new(|_| {}), &cancel);
+        let (_peer, resolved) = launched.expect("should fall through past dead shim to managed binary");
+        assert_eq!(resolved, Some(real));
     }
 }
 

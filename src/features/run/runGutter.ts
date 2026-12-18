@@ -19,6 +19,7 @@ import { notifications, runExecutors } from "@/workbench/contributions";
 import {
   canDebugProduced,
   choiceItems,
+  directPytestRun,
   executeContext,
   fuzzItems,
   launchProduced,
@@ -107,11 +108,13 @@ export function targetMenuItems(target: RunTarget, path: string, content: string
   const p = choices[0] ?? null;
   const name = p?.name ?? label(target);
   const context = { path, line: target.line, content: content.slice(0, 400_000) };
-  // Several test configurations match: one entry per configuration, as IDEA's gutter does.
-  const pick = (debug: boolean): Partial<MenuItem> =>
-    choices.length > 1
+  const pick = (debug: boolean): Partial<MenuItem> => {
+    const direct = !debug && directPytestRun(choices);
+    if (direct) return { run: () => void launchProduced(direct, false) };
+    return choices.length > 1
       ? { submenu: choiceItems(choices, debug).filter((i) => i.kind !== "header") }
       : { run: () => void launch(target, path, debug, content) };
+  };
   const debuggable = !p || canDebugProduced(p);
   const snapshots = gutterTestState(target, path) === "failed" ? snapshotFailuresAt(stateQuery(target, path)) : null;
   return [

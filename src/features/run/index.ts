@@ -182,7 +182,8 @@ import { selectedTarget } from "./sessionTargets";
 import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
-import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
+import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
+import { registerUnityTestActions } from "./unityActions";
 
 function trackFailedTestSelection(): () => void {
   let signature = "";
@@ -310,7 +311,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     : show === false
       ? { config, show: false }
       : config;
-  if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
+  if (config.kind === UNITY_CONFIG_KIND || config.kind === UNITY_TEST_KIND) return showUnityAttach(config);
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
@@ -750,6 +751,7 @@ export function activate(): () => void {
     watchPackageBinsChanges(),
     registerBuiltinTypes(),
     registerRunConfigType(junitType),
+    registerUnityTestActions(),
     registerGoActions(),
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),

@@ -27,6 +27,7 @@ import { stripSwarmCommand } from "./swarm";
 const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import { HOME_KEY, providerIcon } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
@@ -263,7 +264,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   ]);
   const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
   const homeRoot = useRef<HTMLDivElement>(null);
-  const { zoomStyle } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
+  const { zoomStyle, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
   const unavailableModel = config.some(
     (o) =>
       o.category === "model" &&
@@ -764,6 +765,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           )}
         </div>
       </div>
+      <AgentFontZoomIndicator indicator={indicator} />
     </div>
   );
 }

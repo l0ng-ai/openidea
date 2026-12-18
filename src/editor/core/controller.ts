@@ -92,6 +92,7 @@ import {
   splitAtEdge,
   sortTabs,
   splitPane,
+  replaceTab,
   swapPane,
   tabOptions,
   togglePin,
@@ -126,7 +127,7 @@ import {
   type FileViewState,
 } from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
-import { isClassFile } from "@/platform/classFiles";
+import { isClassFile, isLibraryJavaSource } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
@@ -247,6 +248,20 @@ function isTextTab(tab: Tab | null | undefined): tab is Tab & { input: { path: s
   return !!tab && isTextInput(tab.input);
 }
 
+/** How long (ms) opening a library source waits for the Java server before it shows the archive's own file. */
+const LIBRARY_SOURCE_WAIT = 2000;
+
+/**
+ * The document a server answered for the class or source `path`, as editors name it. The file a
+ * server keeps for a library class (an entry of an archive) is read-only.
+ */
+function libraryTarget(path: string, target: string): string {
+  if (isVirtualUri(target)) return target;
+  const file = ipcPath(target);
+  if (path.includes("!/")) markLibraryFile(file);
+  return file;
+}
+
 /** Remembered view states of closed files, least-recently-used evicted past this. */
 const CLOSED_VIEWS_CAP = 200;
 
@@ -359,6 +374,10 @@ export class EditorController implements SlotHost {
   private sessionTimer: ReturnType<typeof setTimeout> | undefined;
   /** Restored caret / scroll per path, applied when the file's first slot is created. */
   private restoredViews = new Map<string, FileViewState>();
+  /** Library sources being looked up in the Java server. */
+  private librarySources = new Map<string, Promise<string | null>>();
+  /** The project that was told its Java server uses another JDK. */
+  private otherJavaNoticed: number | null = null;
   /** Last caret / scroll of files whose tab is no longer open (LRU-bounded), restored once on reopen. */
   private closedViews = new Map<string, FileViewState>();
   /** Tabs created by session restore; dropped silently if their file is gone. */
@@ -954,6 +973,7 @@ export class EditorController implements SlotHost {
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();
     if (active?.id === tabId) this.setActiveSlot(slot);
+    if (isLibraryJavaSource(model.path)) void this.upgradeLibrarySource(tabId, model.path).catch(() => {});
     return slot;
   }
 
@@ -1383,13 +1403,27 @@ export class EditorController implements SlotHost {
       await this.projectTransition;
       this.checkOpening(generation);
       try {
-        const target = await call(commands.lspResolveClassFile(path));
+        const target = libraryTarget(path, await call(commands.lspResolveClassFile(path)));
         this.checkOpening(generation);
+        // A library class can resolve to a real file (a sources jar entry materialised on disk,
+        // or a server-kept source copy) rather than a virtual URI. Those must stay read-only too:
+        // mark the resolved path so isLibraryPath() keeps the document uneditable, just like the
+        // decompiled `jdt://` target. A project's own class resolving to its source is untouched.
+        if (isLibraryPath(path) && !isVirtualUri(target)) markLibraryFile(target);
         return this.openFileRequest(target, o, generation);
       } catch (e) {
         notifications().notify({ level: "warning", title: "Cannot open library class", body: String(e), group: "lsp" });
         return;
       }
+    }
+    if (isLibraryJavaSource(path)) {
+      await this.projectTransition;
+      this.checkOpening(generation);
+      // A server still starting doesn't hold the file back: its tab is replaced later (createSlot).
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), LIBRARY_SOURCE_WAIT));
+      const target = await Promise.race([this.librarySource(path), late]);
+      this.checkOpening(generation);
+      if (target) return this.openFileRequest(target, o, generation);
     }
     await this.projectTransition;
     this.checkOpening(generation);
@@ -1411,6 +1445,59 @@ export class EditorController implements SlotHost {
       }
     }
     await this.admitInput(fileInput(path), o, generation);
+  }
+
+  /** Says once per project that JDK classes open from another Java version than the one chosen in the tree. */
+  private noticeOtherJava(version: number) {
+    if (this.otherJavaNoticed === this.projectGeneration) return;
+    this.otherJavaNoticed = this.projectGeneration;
+    notifications().notify({
+      level: "info",
+      title: tx`JDK classes open from Java ${version}`,
+      body: tx(
+        "The Java language server uses another JDK than this library. Choose the project JDK in Project Structure.",
+      ),
+      group: "lsp",
+    });
+  }
+
+  /** The Java server's document of a library source, or null when no server has it. */
+  private librarySource(path: string): Promise<string | null> {
+    let request = this.librarySources.get(path);
+    if (!request) {
+      request = call(commands.lspResolveLibrarySource(path))
+        .then(({ uri, otherJava }) => {
+          if (otherJava) this.noticeOtherJava(otherJava);
+          return libraryTarget(path, uri);
+        })
+        // Without a server the source still opens, as a plain file.
+        .catch(() => null)
+        .finally(() => this.librarySources.delete(path));
+      this.librarySources.set(path, request);
+    }
+    return request;
+  }
+
+  /**
+   * Replaces the tab of a library source that opened as a plain archive entry (the Java server was
+   * starting, or the tab is from a saved session) with the server's document, where it can be navigated.
+   */
+  private async upgradeLibrarySource(tabId: string, path: string) {
+    const project = this.projectGeneration;
+    const target = await this.librarySource(path);
+    if (!target) return;
+    const input = isVirtualUri(target) ? virtualInput(await virtualDocument(target)) : fileInput(target);
+    const slot = this.slots.get(tabId);
+    const at = this.locateTab(tabId);
+    if (project !== this.projectGeneration || !slot || !at || at.tab.input.path !== path) return;
+    const focused = !!slot.view && slot.view.contentDOM === document.activeElement;
+    const s = useTabs.getState();
+    if (!findTab(s, input.key)) this.restoredViews.set(target, slot.viewState());
+    const replaced = replaceTab(s, at.paneId, tabId, input);
+    useTabs.setState(replaced.state, true);
+    if (replaced.state.panes[at.paneId]!.active !== replaced.tabId) return;
+    await this.ensureSlot(replaced.tabId);
+    if (focused && this.activeTabOf()?.id === replaced.tabId) this.focus();
   }
 
   /** Opens the library class (or other server-provided document) behind `uri` read-only. */
@@ -1437,7 +1524,8 @@ export class EditorController implements SlotHost {
   }
 
   async openInput(input: EditorInput, o: OpenOptions = {}) {
-    if (input.path && isClassFile(input.path)) return this.openFile(input.path, o);
+    const { kind, path } = input;
+    if (path && (isClassFile(path) || (kind === "file" && isLibraryJavaSource(path)))) return this.openFile(path, o);
     this.recordLeaving();
     return this.admitInput(input, o, this.openingGeneration(o));
   }

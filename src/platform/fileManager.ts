@@ -2,6 +2,7 @@ import type { RemoteTarget } from "./ipc";
 import { call, commands, isTauri } from "./ipc";
 import { usePlatform } from "./platformInfo";
 import { useRemote } from "./remote";
+import { libraryArchiveRoot } from "./virtualDocs";
 import { isWebMode } from "./webBridge";
 
 function wslSharePath(path: string, target: RemoteTarget | null): string {
@@ -11,6 +12,24 @@ function wslSharePath(path: string, target: RemoteTarget | null): string {
 
 function windowTarget(): RemoteTarget | null {
   return useRemote.getState().session?.target ?? null;
+}
+
+/**
+ * The real file or directory behind a library entry path shown under External
+ * Libraries (`lib.jar!/p/C.class`, `C:\lib.jar!\p\C.class`, `classes!`, or a
+ * `jdt:` / `jar:` URI). Those paths do not exist on disk: the OS can only
+ * reveal the archive or class directory that contains the entry.
+ */
+export function archiveContainerPath(path: string): string | null {
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(path)?.[1]?.toLowerCase();
+  if (scheme === "jar" || scheme === "jdt" || scheme === "file") {
+    const root = libraryArchiveRoot(path);
+    return root?.endsWith("!") ? root.slice(0, -1) : null;
+  }
+  // A drive letter (`C:`) is not a URI scheme; other schemes are left alone.
+  if (scheme && scheme.length > 1) return null;
+  const match = /^([^!]+)!(?:[\\/]|$)/.exec(path);
+  return match?.[1] ?? null;
 }
 
 /**
@@ -85,7 +104,9 @@ export async function revealInFileManager(
   target = windowTarget(),
 ): Promise<boolean> {
   if (!isTauri() || isWebMode() || !canRevealInFileManager(target)) return false;
-  const list = (typeof paths === "string" ? [paths] : paths).map((path) => fileManagerPath(path, undefined, target));
+  const list = (typeof paths === "string" ? [paths] : paths).map((path) =>
+    fileManagerPath(archiveContainerPath(path) ?? path, undefined, target),
+  );
   if (!list.length) return false;
   const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
   await revealItemInDir(list.length === 1 ? list[0]! : [...list]);

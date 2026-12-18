@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const ipc = vi.hoisted(() => ({
@@ -29,6 +29,7 @@ import { useDebug, type DebugSession } from "../state";
 import { closeInstances, showInstances, showReferrers, useInstances } from "../memory/instancesState";
 import { InstancesPane } from "../memory/InstancesPane";
 import { jumpToClass, jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
+import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
 
 const CLASS = "com.x.Order";
 
@@ -285,6 +286,20 @@ describe("InstancesPane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close Instances" }));
     expect(useInstances.getState().bySession[1]).toBeUndefined();
     expect(screen.queryByRole("tree")).toBeNull();
+  });
+
+  it("shows and clears marked object labels on matching instances", async () => {
+    try {
+      await open();
+      expect(screen.queryByText("[primary]")).toBeNull();
+      act(() => markObject(1, "12", "primary"));
+      expect(await screen.findByText("[primary]")).toBeTruthy();
+      expect(item("Order@12").textContent).toContain("[primary]");
+      act(() => unmarkObject(1, "12"));
+      expect(screen.queryByText("[primary]")).toBeNull();
+    } finally {
+      clearObjectMarks();
+    }
   });
 
   it("shows Chinese text in zh", async () => {

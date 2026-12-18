@@ -48,7 +48,7 @@ afterEach(() => {
   cleanup();
   closeContentSession(contentTabKey("probe", "inspector", "service-config"));
   stopActions();
-  usePlugins.setState({ plugins: [] });
+  usePlugins.setState({ plugins: [], ui: [] });
   vi.restoreAllMocks();
 });
 
@@ -79,6 +79,60 @@ function setup(overrides: Partial<typeof spec> = {}) {
 }
 
 describe("plugin-backed content editor tabs", () => {
+  it("requires the tab owner to opt in and keeps prefilled tabs ordinary", () => {
+    const decl = { loadAction: "reload", closeAction: "diff" };
+    const rule = { pluginId: "foreign", point: "documentSessions", key: "session", decl };
+    usePlugins.setState({ plugins: [plugin], ui: [rule] });
+    const shell = { ...spec, content: "", readOnly: true };
+    expect(contentTabData("probe", "inspector", shell, 100).session).toBeUndefined();
+    usePlugins.setState({ ui: [{ ...rule, pluginId: "probe" }] });
+    expect(contentTabData("probe", "inspector", shell, 100).session).toEqual(decl);
+    expect(contentTabData("probe", "inspector", { ...shell, content: "preset" }, 100).session).toBeUndefined();
+    expect(
+      contentTabData("probe", "inspector", { ...shell, actions: spec.actions.slice(1) }, 100).session,
+    ).toBeUndefined();
+  });
+
+  it("loads a protected buffer once, keeps it out of session data and closes without sending plaintext", async () => {
+    usePlugins.setState({
+      ui: [
+        {
+          pluginId: "probe",
+          point: "documentSessions",
+          key: "session",
+          decl: { loadAction: "fetch", closeAction: "release" },
+        },
+      ],
+    });
+    const f = setup({
+      readOnly: true,
+      content: "",
+      actions: [{ ...spec.actions[0]!, id: "fetch" }, { ...spec.actions[1]!, id: "release" }, spec.actions[2]!],
+    });
+    try {
+      await waitFor(() => expect(f.sent[0]).toMatchObject({ action: "fetch", content: "" }));
+      f.reply({ requestId: f.sent[0]!.requestId, content: "secret text", readOnly: false });
+      await waitFor(() => expect(f.view().state.doc.toString()).toBe("secret text"));
+      expect(JSON.stringify(f.input)).not.toContain("secret text");
+      expect(pluginContentEditorDocument.isDirty(f.input)).toBe(false);
+      act(() => f.view().dispatch({ changes: { from: 0, insert: "new " } }));
+      expect(pluginContentEditorDocument.isDirty(f.input)).toBe(true);
+      const save = pluginContentEditorDocument.save!(f.input);
+      await waitFor(() => expect(f.sent[1]).toMatchObject({ action: "save", content: "new secret text" }));
+      f.reply({ requestId: f.sent[1]!.requestId, saved: true });
+      await act(async () => {
+        await save;
+      });
+      expect(pluginContentEditorDocument.isDirty(f.input)).toBe(false);
+      expect(JSON.stringify(f.input)).not.toContain("secret text");
+      await pluginContentEditorDocument.close!(f.input);
+      expect(f.sent[2]).toMatchObject({ action: "release", content: "" });
+      f.reply({ requestId: f.sent[2]!.requestId, saved: true });
+    } finally {
+      f.offSender();
+    }
+  });
+
   it("validates open-content-tab requests and rejects invalid icons, duplicate actions, path separators and disabled plugins", () => {
     usePlugins.setState({ plugins: [plugin] });
     for (const bad of [
