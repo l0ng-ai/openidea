@@ -1113,16 +1113,23 @@ mod tests {
     }
 
     #[test]
-    fn recent_labels_tildify_home() {
-        let recent = vec![ide_workspace::RecentProject {
-            path: "/home/me/code/openidea".into(),
-            name: "openidea".into(),
+    fn recent_labels_name_the_project_and_its_branch_and_show_the_path_only_for_a_shared_name() {
+        let project = |path: &str, branch: Option<&str>| ide_workspace::RecentProject {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: 0.0,
-            branch: None,
+            branch: branch.map(Into::into),
             missing: false,
-        }];
+        };
+        let recent = vec![
+            project("/home/me/code/openidea", Some("main")),
+            project("/home/me/work/api", Some("develop")),
+            project("/srv/api", None),
+            project("/home/me/notes", Some("")),
+        ];
         let items = recent_items(&recent, &[], Some(Path::new("/home/me")));
-        assert_eq!(items[0].label, "openidea  —  ~/code/openidea");
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["openidea [main]", "~/work/api [develop]", "/srv/api", "notes"]);
         assert_eq!(items[0].path, "/home/me/code/openidea");
     }
 
@@ -1184,14 +1191,14 @@ mod tests {
                 MenuNode::Placeholder { id: "recent.local".into(), label: "本地".into() },
                 MenuNode::Action {
                     id: OPEN_RECENT_ACTION.into(),
-                    label: "new  —  ~/new".into(),
+                    label: "new".into(),
                     hint: None,
                     arg: Some("/home/me/new".into()),
                     checked: None,
                 },
                 MenuNode::Action {
                     id: OPEN_RECENT_ACTION.into(),
-                    label: "old  —  ~/old".into(),
+                    label: "old".into(),
                     hint: None,
                     arg: Some("/home/me/old".into()),
                     checked: None,
