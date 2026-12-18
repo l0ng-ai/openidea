@@ -764,7 +764,8 @@ describe("read-only results with a reason", () => {
     await act(async () => render(<ResultsView />));
     expect(await screen.findByRole("note")).toHaveTextContent(expected);
     fireEvent.doubleClick(screen.getByRole("gridcell", { name: String(rows[0]![0]) }));
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
     expect(backend.applyEdits).not.toHaveBeenCalled();
   });
