@@ -38,6 +38,7 @@ async function flush() {
   if (!batch.length) return;
   running = true;
   const gen = epoch;
+  let ok = false;
   try {
     const kinds = await call(commands.jvmClassKinds(batch));
     if (gen !== epoch) return;
@@ -45,11 +46,12 @@ async function flush() {
     for (let i = 0; i < batch.length; i++) next.set(batch[i]!, kinds[i] ?? null);
     while (next.size > MAX_CACHE) next.delete(next.keys().next().value!);
     cache.setState({ kinds: next });
+    ok = true;
   } catch {
     // Keep the default icon for files whose bytes can't be read.
   } finally {
     running = false;
-    for (const path of visible.keys()) if (!cache.getState().kinds.has(path)) enqueue(path);
+    if (ok) for (const path of visible.keys()) if (!cache.getState().kinds.has(path)) enqueue(path);
   }
 }
 
