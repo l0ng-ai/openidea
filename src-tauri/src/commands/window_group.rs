@@ -56,7 +56,7 @@ pub fn window_group_close(window: WebviewWindow, label: String) -> IdeResult<()>
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn window_group_close_tabs(window: WebviewWindow, keep: String, labels: Vec<String>) -> IdeResult<()> {
+pub async fn window_group_close_tabs(window: WebviewWindow, keep: String, labels: Vec<String>) -> IdeResult<()> {
     groups::close_tabs(window.app_handle(), window.label(), &keep, labels)
 }
 
