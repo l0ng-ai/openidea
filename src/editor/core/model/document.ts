@@ -27,7 +27,6 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
-import { isJavaAnalyzerCachePath } from "@/platform/libraryOrigin";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
@@ -148,6 +147,9 @@ export const useDocMeta = create<Record<string, DocMeta>>(() => ({}));
 export const useOutline = create<Record<string, OutlineItem[]>>(() => ({}));
 
 const REFRESH_DELAY = 450;
+/** Pacing of the re-asks when a plugin syntax provider missed the ask (#11157: empty answer kept forever). */
+export const HIGHLIGHTS_RETRY_DELAY = 3000;
+export const HIGHLIGHTS_RETRY_MAX = 5;
 /**
  * Languages whose stream mode works from word lists, so the grammar's highlights are drawn
  * over it: Kotlin declaration roles, Shell commands, function names and `local`, F#
@@ -155,17 +157,6 @@ const REFRESH_DELAY = 450;
  * headers, document markers, IDs and GUIDs over the YAML mode.
  */
 const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "scala", "shellscript", "fsharp", "fsharp.signature", "unity-yaml"]);
-
-/**
- * A materialized library source is read-only even though it is a real, writable file on disk:
- * java-analyzer extracts JDK and Maven sources (and decompiles stubs) into its cache, and those
- * copies must stay uneditable just like an archive-backed External Libraries entry. This must not
- * depend on the navigation path calling `markLibraryFile` — a tab restored from a session, opened
- * from search, or reloaded after a source attachment can reach the same file without that call.
- */
-function isForcedReadOnlyPath(path: string): boolean {
-  return isJavaAnalyzerCachePath(path) || isLibraryPath(path);
-}
 function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
@@ -173,7 +164,7 @@ function bannerFor(info: DocumentInfo): Banner {
   if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
   if (info.large) return "codeInsightDisabled";
   // Library sources are read-only without a notice, as in IDEA; the status bar's lock shows it.
-  return info.readOnly && !isForcedReadOnlyPath(info.path) ? "readOnly" : null;
+  return info.readOnly && !isLibraryPath(info.path) ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */
@@ -333,6 +324,9 @@ export class DocModel {
   /** Opens under another spelling of the path whose caller has not attached yet (see `acquire`). */
   joining = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Re-ask timer for a plugin syntax provider that answered empty (see `refresh`). */
+  private highlightsRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private highlightRetries = 0;
   private saving: Promise<void> = Promise.resolve();
   private backendDirty: DocDirtyEvent | null = null;
   private meta: DocMeta;
@@ -360,9 +354,8 @@ export class DocModel {
       encoding: info.encoding,
       hasBom: info.hasBom,
       lineEnding: info.lineEnding,
-      // Library sources (External Libraries) open read-only, like IDEA's — including sources
-      // java-analyzer materialized to real files in its cache (JDK / Maven / decompiled stubs).
-      readOnly: info.readOnly || (!this.virtual && isForcedReadOnlyPath(info.path)),
+      // Library sources (External Libraries) open read-only, like IDEA's.
+      readOnly: info.readOnly || (!this.virtual && isLibraryPath(info.path)),
       dirty: info.dirty,
       canReloadEncoding: info.canReloadEncoding,
       banner: bannerFor(info),
@@ -454,9 +447,8 @@ export class DocModel {
 
   /** The file was made read-only or writable outside the IDE. */
   onBackendReadOnly(readOnly: boolean) {
-    // Library sources stay read-only, as when they open — a backend "writable" event for a
-    // materialized library source must not let the user edit it.
-    this.setReadOnly(readOnly || (!this.virtual && isForcedReadOnlyPath(this.path)));
+    // Library sources stay read-only, as when they open.
+    this.setReadOnly(readOnly || (!this.virtual && isLibraryPath(this.path)));
   }
 
   private applyBackendClean() {
@@ -596,6 +588,7 @@ export class DocModel {
     this.desc = this.large ? null : findLanguageDescription(uiMode, this.path);
     this.language = loadedSupport(this.desc);
     this.highlights = null;
+    this.highlightRetries = 0;
     this.setMeta({ language, uiMode: uiMode ?? this.desc?.name ?? null });
     for (const s of this.slots) {
       s.reconfigure([compartments.language.reconfigure(this.language ?? [])]);
@@ -731,7 +724,7 @@ export class DocModel {
     this.setMeta({
       readOnly,
       banner: readOnly
-        ? (banner ?? (this.virtual || isForcedReadOnlyPath(this.path) ? null : "readOnly"))
+        ? (banner ?? (this.virtual || isLibraryPath(this.path) ? null : "readOnly"))
         : banner === "readOnly"
           ? null
           : banner,
@@ -799,12 +792,37 @@ export class DocModel {
     if (highlights.status === "fulfilled" && highlights.value) {
       this.highlights = { counter, value: highlights.value };
       for (const s of this.slots) s.reconfigure([setSyntaxHighlights.of(highlights.value)]);
+      if (highlights.value.data.length) this.highlightRetries = 0;
+      // A plugin language whose syntax provider did not answer yet (the plugin is not
+      // installed/usable, e.g. behind a cold start or a remote sync): the empty answer
+      // must not stick until the next edit, so re-ask a few times.
+      else if (!this.desc) this.scheduleHighlightsRetry();
     }
     if (outline.status === "fulfilled") {
       useOutline.setState(this.perPath(outline.value));
       const lines = methodLines(outline.value);
       for (const s of this.slots) s.reconfigure([setMethodLines.of(lines)]);
     }
+  }
+
+  /** Re-asks the backend for highlights when a plugin syntax provider missed the last ask. */
+  private scheduleHighlightsRetry() {
+    if (this.closed || this.highlightRetries >= HIGHLIGHTS_RETRY_MAX) return;
+    this.highlightRetries++;
+    clearTimeout(this.highlightsRetryTimer);
+    this.highlightsRetryTimer = setTimeout(() => void this.recheckHighlights(), HIGHLIGHTS_RETRY_DELAY);
+  }
+
+  /** Only the highlights ask, outside the debounced refresh: a provider that is installing answers late. */
+  private async recheckHighlights() {
+    if (this.closed) return;
+    const counter = this.changeCounter;
+    const value = await this.manager.backend.highlights(this.doc).catch(() => null);
+    if (this.closed || counter !== this.changeCounter || !value) return;
+    this.highlights = { counter, value };
+    for (const s of this.slots) s.reconfigure([setSyntaxHighlights.of(value)]);
+    if (value.data.length) this.highlightRetries = 0;
+    else this.scheduleHighlightsRetry();
   }
 
   /** Code Folding › "Fold by default". */
@@ -973,6 +991,7 @@ export class DocModel {
   dispose() {
     this.closed = true;
     clearTimeout(this.refreshTimer);
+    clearTimeout(this.highlightsRetryTimer);
     this.sync.dispose();
   }
 }
