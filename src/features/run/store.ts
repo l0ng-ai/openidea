@@ -17,12 +17,14 @@ import {
   isTauri,
   isCancelled,
   nextRequestId,
+  onIdeEvent,
   type RequestId,
   type OutputChunk,
   type RunConfig,
   type RunId,
   type RunImportSource,
   type TestCaseReport,
+  type UnityTestRun,
 } from "@/platform/ipc";
 import {
   findJavaModule,
@@ -110,7 +112,15 @@ import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRu
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { followLaunchBuild } from "@/workbench/contributions";
-import { UNITY_CONFIG_KIND } from "./unity";
+import { UnityTestRunEvents } from "./testing/unity";
+import {
+  UNITY_CONFIG_KIND,
+  UNITY_TEST_KIND,
+  unityTestConfig,
+  unityTestConfigId,
+  unityTestFilter,
+  unityTestMode,
+} from "./unity";
 
 /** The permanent "Current File" pseudo-configuration of the chooser (runs the active file's context). */
 export const CURRENT_FILE = "current-file";
@@ -196,6 +206,8 @@ interface SessionRuntime {
   terminal: TerminalOutput | null;
   /** Last size the terminal console reported (sent once the process has an id). */
   terminalSize: { cols: number; rows: number } | null;
+  /** An in-host Unity test run: snapshots from `unityTests` are folded into the session's results. */
+  unityTests?: { events: UnityTestRunEvents };
 }
 
 interface RunState {
@@ -254,6 +266,8 @@ export const useRun = create<RunState>(() => ({
 }));
 
 const runtimes = new Map<string, SessionRuntime>();
+/** The Unity test session whose `unityTests` snapshots the Editor's single run belongs to. */
+let activeUnityRun: { sessionId: string; events: UnityTestRunEvents } | null = null;
 let sessionSeq = 0;
 
 export function runtime(sessionId: string): SessionRuntime | undefined {
@@ -308,21 +322,29 @@ export async function loadConfigs(): Promise<void> {
     const temps = kept.length ? await call(commands.runApplySettings(kept)).catch(() => kept) : kept;
     if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     const configs = [...saved, ...temps];
-    if (useProject.getState().project?.unity && !configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
-      let id = "unity-editor";
-      while (configs.some((config) => config.id === id)) id += "-attach";
-      configs.push({
-        id,
-        name: "Unity Editor",
-        kind: UNITY_CONFIG_KIND,
-        command: "",
-        args: [],
-        cwd: null,
-        env: {},
-        detected: true,
-        isTest: false,
-        debugAdapter: null,
-      });
+    if (useProject.getState().project?.unity) {
+      if (!configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
+        let id = "unity-editor";
+        while (configs.some((config) => config.id === id)) id += "-attach";
+        configs.push({
+          id,
+          name: "Unity Editor",
+          kind: UNITY_CONFIG_KIND,
+          command: "",
+          args: [],
+          cwd: null,
+          env: {},
+          detected: true,
+          isTest: false,
+          debugAdapter: null,
+        });
+      }
+      for (const mode of ["editMode", "playMode"] as const) {
+        if (configs.some((config) => config.kind === UNITY_TEST_KIND && unityTestMode(config) === mode)) continue;
+        let id = unityTestConfigId(mode);
+        while (configs.some((config) => config.id === id)) id += "-unity";
+        configs.push({ ...unityTestConfig(mode), id });
+      }
     }
     const cmake = configs.some(isCMakeProjectConfig);
     const available = cmake ? cmakeChooserConfigs(configs) : configs;
@@ -1093,6 +1115,126 @@ interface StartRunOptions {
   noDevice?: boolean;
 }
 
+/** Finishes an in-host Unity test session, recording its results for the test tree and gutter. */
+function finishUnityTestSession(
+  sessionId: string,
+  rt: SessionRuntime,
+  generation: number,
+  outcome: {
+    status: "finished" | "failed";
+    exitCode: number | null;
+    stopped?: boolean;
+    message?: string;
+  },
+) {
+  if (runtimes.get(sessionId) !== rt || rt.generation !== generation) return;
+  const current = getSession(sessionId);
+  if (!current) return;
+  const tests = rt.tests;
+  if (tests) {
+    if (outcome.stopped || outcome.status === "failed") tests.apply([{ type: "end" }]);
+    tests.finish(outcome.stopped ? 1 : outcome.status === "finished" ? (outcome.exitCode ?? 0) : 1);
+    recordTestStates(tests);
+  }
+  if (outcome.message) {
+    const kind = outcome.status === "failed" ? "stderr" : "system";
+    enqueue(sessionId, {
+      kind,
+      text: outcome.message.endsWith("\n") ? outcome.message : `${outcome.message}\n`,
+    });
+    flush(sessionId);
+  }
+  if (outcome.stopped) {
+    patchSession(sessionId, { status: "finished", stopped: true, exitCode: outcome.exitCode, endedAt: Date.now() });
+  } else if (outcome.status === "failed") {
+    patchSession(sessionId, { status: "failed", exitCode: outcome.exitCode, endedAt: Date.now() });
+  } else {
+    patchSession(sessionId, { status: "finished", exitCode: outcome.exitCode, endedAt: Date.now() });
+  }
+  bump(sessionId);
+  if (!current.backgroundCheck && !outcome.stopped && outcome.status === "finished" && outcome.exitCode)
+    notifyExit(sessionId, outcome.exitCode);
+  try {
+    rt.onExit?.(outcome.exitCode, !!outcome.stopped);
+  } catch (e) {
+    console.error("run exit listener failed", e);
+  }
+}
+
+/** Runs a Unity EditMode / PlayMode test configuration through the Editor pipeline. */
+async function runUnityTestsSession(sessionId: string, generation: number, config: RunConfig, rt: SessionRuntime) {
+  const mode = unityTestMode(config);
+  const filter = unityTestFilter(config);
+  const root = useProject.getState().project?.root ?? null;
+  const events = new UnityTestRunEvents(root);
+  rt.unityTests = { events };
+  activeUnityRun ??= { sessionId, events };
+  const request = { id: nextRequestId(), controller: new AbortController() };
+  rt.resolveRequest = request;
+  const apply = (run: UnityTestRun) => {
+    if (activeUnityRun?.events !== events) return;
+    if (runtimes.get(sessionId) !== rt || rt.generation !== generation) return;
+    const testEvents = events.apply(run);
+    if (!rt.tests || !testEvents.length) return;
+    rt.tests.apply(testEvents);
+    bump(sessionId);
+  };
+  const off = onIdeEvent("unityTests", (event) => apply(event.run));
+  patchSession(sessionId, { status: "running" });
+  const header = mode === "editMode" ? tx("Running EditMode tests…") : tx("Running PlayMode tests…");
+  enqueue(sessionId, { kind: "system", text: `${header}\n` });
+  flush(sessionId);
+  try {
+    const run = await call(commands.unityRunTests(mode, filter, request.id));
+    if (runtimes.get(sessionId) !== rt || rt.generation !== generation) return;
+    apply(run);
+    const current = getSession(sessionId);
+    const stopped = request.controller.signal.aborted || !!current?.stopped || run.status === "cancelled";
+    if (stopped) {
+      finishUnityTestSession(sessionId, rt, generation, {
+        status: "finished",
+        exitCode: null,
+        stopped: true,
+        message: tx("Unity tests were cancelled"),
+      });
+    } else if (run.status === "failed") {
+      finishUnityTestSession(sessionId, rt, generation, {
+        status: "failed",
+        exitCode: null,
+        message: run.message ?? tx("Unity tests failed to run"),
+      });
+    } else {
+      finishUnityTestSession(sessionId, rt, generation, {
+        status: "finished",
+        exitCode: run.summary.failed > 0 ? 1 : 0,
+      });
+    }
+  } catch (error) {
+    if (runtimes.get(sessionId) !== rt || rt.generation !== generation) return;
+    const current = getSession(sessionId);
+    if (request.controller.signal.aborted || current?.stopped || isCancelled(error)) {
+      finishUnityTestSession(sessionId, rt, generation, {
+        status: "finished",
+        exitCode: null,
+        stopped: true,
+        message: tx("Unity tests were cancelled"),
+      });
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      finishUnityTestSession(sessionId, rt, generation, {
+        status: "failed",
+        exitCode: null,
+        message: tx`Error running '${config.name}': ${message}\n`,
+      });
+    }
+  } finally {
+    off();
+    if (activeUnityRun?.events === events) activeUnityRun = null;
+    if (rt.resolveRequest === request) delete rt.resolveRequest;
+    if (rt.unityTests?.events === events) delete rt.unityTests;
+  }
+}
+
 /** Starts `config`, reusing the tab of a finished (or the given) session (see `reusableTab`). */
 export async function startRun(
   config: RunConfig,
@@ -1297,6 +1439,11 @@ async function startRunIn(
     enqueue(sessionId, { kind: "system", text: "Running processes requires the desktop app.\n" });
     flush(sessionId);
     patchSession(sessionId, { status: "failed", endedAt: Date.now() });
+    return getSession(sessionId) ?? null;
+  }
+
+  if (config.kind === UNITY_TEST_KIND && !options.launch) {
+    void runUnityTestsSession(sessionId, generation, config, rt);
     return getSession(sessionId) ?? null;
   }
 
@@ -1816,10 +1963,15 @@ export async function stopSession(sessionId: string): Promise<void> {
   const session = getSession(sessionId);
   if (!session) return;
   const request = runtimes.get(sessionId)?.resolveRequest;
-  if (session.status === "starting" && request) {
+  if (session.runId === null && request && isLive(session)) {
+    if (session.status === "stopping") return;
     request.controller.abort();
-    patchSession(sessionId, { stopped: true, status: "finished", endedAt: Date.now() });
-    await commands.cancelRequest(request.id);
+    if (session.status === "starting") {
+      patchSession(sessionId, { stopped: true, status: "finished", endedAt: Date.now() });
+    } else {
+      patchSession(sessionId, { stopped: true, status: "stopping" });
+    }
+    await commands.cancelRequest(request.id).catch(() => undefined);
     return;
   }
   if (session.runId === null || !isLive(session)) return;
@@ -1933,7 +2085,7 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
   const live = () =>
     sessionIds.some((id) => {
       const s = getSession(id);
-      return !!s && s.runId !== null && isLive(s);
+      return !!s && isLive(s) && (s.runId !== null || runtimes.get(id)?.resolveRequest !== undefined);
     });
   if (!live()) return Promise.resolve();
   return new Promise((resolve) => {
@@ -2256,6 +2408,7 @@ export function resetRuns(stopBackend = true) {
   if (stopBackend) for (const s of runningSessions()) void stopSession(s.id);
   for (const rt of runtimes.values()) cancelFlush(rt);
   runtimes.clear();
+  activeUnityRun = null;
   pendingExits.clear();
   resetTomcatSessions();
   useRun.setState({

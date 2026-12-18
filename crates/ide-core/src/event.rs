@@ -169,6 +169,10 @@ pub enum IdeEvent {
     UnityPipeline {
         state: UnityPipelineState,
     },
+    /// The Unity Test Runner's current run started, progressed or finished.
+    UnityTests {
+        run: UnityTestRun,
+    },
     /// Files or directories changed on disk (after debouncing, ignore rules applied).
     FsChanged {
         created: Vec<crate::IpcPath>,
@@ -533,6 +537,79 @@ pub enum UnityRecompileResult {
         /// Number of compiler errors Unity reported.
         errors: u32,
     },
+}
+
+/// Which Unity test suite to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityTestMode {
+    EditMode,
+    PlayMode,
+}
+
+/// A single Unity test's outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityTestOutcome {
+    Passed,
+    Failed,
+    Skipped,
+    Inconclusive,
+}
+
+/// Aggregate counts for a Unity test run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestSummary {
+    pub total: u32,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub inconclusive: u32,
+}
+
+/// A source location reported for a Unity test failure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestLocation {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// The result of one Unity test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestCase {
+    pub full_name: String,
+    pub status: UnityTestOutcome,
+    pub duration_ms: u64,
+    pub message: Option<String>,
+    pub stack_trace: Option<String>,
+    pub location: Option<UnityTestLocation>,
+}
+
+/// The lifecycle state of a Unity test run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityTestRunStatus {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// A snapshot of the current or last Unity test run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestRun {
+    pub mode: UnityTestMode,
+    pub filter: Option<String>,
+    pub status: UnityTestRunStatus,
+    pub summary: UnityTestSummary,
+    pub results: Vec<UnityTestCase>,
+    pub duration_ms: u64,
+    pub message: Option<String>,
 }
 
 /// See [`IdeEvent::Direnv`].

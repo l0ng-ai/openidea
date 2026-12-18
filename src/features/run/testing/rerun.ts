@@ -27,6 +27,7 @@ import { withNodeTestNamePattern } from "./nodeTest";
 import { doctestRerunArgs } from "./pythonDoctest";
 import { unittestRerunArgs } from "./pythonUnittest";
 import { nodeStatus, type TestNode, type TestResults } from "./results";
+import { unityTestFilterForPaths } from "./unity";
 
 /** Paths of failed tests: failed leaves, plus failed suites without any failed children reported. */
 export function failedTestPaths(results: Pick<TestResults, "roots">): string[][] {
@@ -387,6 +388,11 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
     case "xcode":
       args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
+    case "unity": {
+      const filter = unityTestFilterForPaths(paths);
+      if (!filter) return null;
+      return { ...config, params: { ...config.params, filter }, name, detected: true, env: { ...config.env } };
+    }
     default:
       args = null;
   }
