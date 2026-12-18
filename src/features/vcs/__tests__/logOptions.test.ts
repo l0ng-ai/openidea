@@ -107,14 +107,24 @@ describe("reference labels", () => {
   const remotes = new Set(["origin/main", "origin/feat/x"]);
   const refs = ["HEAD", "main", "origin/main", "feat/x", "tag: v1", "tag: v2"];
 
-  it("merges a branch with its remote-tracking branches in the compact view", () => {
+  it("merges a branch, its remote-tracking branch and the checkout into one stacked label in the compact view", () => {
     const labels = refLabels(refs, { compact: true, tagNames: false }, remotes);
-    expect(labels.map((l) => [l.kind, l.text])).toEqual([
-      ["local", "origin & main"],
-      ["local", "feat/x"],
-      ["tag", ""],
+    expect(labels.map((l) => [l.kinds, l.text])).toEqual([
+      [["remote", "local", "head"], "main"],
+      [["local"], "feat/x"],
+      [["tag", "tag"], ""],
     ]);
+    expect(labels[0]!.title).toBe("main, origin/main");
     expect(labels[2]!.title).toBe("v1, v2");
+  });
+
+  it("stacks one icon per tag and names the last one in the compact view", () => {
+    const named = refLabels(refs, { compact: true, tagNames: true }, remotes).at(-1)!;
+    expect([named.kinds, named.text, named.title]).toEqual([["tag", "tag"], "v2", "v1, v2"]);
+  });
+
+  it("keeps HEAD alone when no branch is listed", () => {
+    expect(refLabels(["HEAD"], { compact: true, tagNames: true }, remotes).map((l) => l.kinds)).toEqual([["head"]]);
   });
 
   it("lists every reference otherwise", () => {
