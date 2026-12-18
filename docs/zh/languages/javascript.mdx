@@ -12,7 +12,7 @@ OpenIDEA 打开 JavaScript（`.js`、`.mjs`、`.cjs`、`.jsx`）和 TypeScript�
 | JS、JSX、TS、TSX            | `vtsls`                                       | 默认的 TypeScript 服务器。                                                                                                           |
 | JS、JSX、TS、TSX            | `typescript-language-server`                  | 备选：仅在未安装 `vtsls` 时使用。                                                                                                    |
 | `.vue`                      | `vue-language-server` + `vtsls`               | Vue 的 hybrid 模式：`.vue` 中的 TypeScript 由加载了 `@vue/typescript-plugin` 的 `vtsls` 处理。                                       |
-| `.svelte`                   | `svelte-language-server`                      |                                                                                                                                      |
+| `.svelte`                   | `svelte-language-server`                      | TS 和 JS 文件通过加载了 `typescript-svelte-plugin` 的 `vtsls` 识别 `.svelte` 导入。                                                  |
 | `.astro`                    | `astro-ls`                                    | 需要 Node.js 和 TypeScript 库。                                                                                                      |
 | Angular 项目中的 TS 和 HTML | `angular-language-server`（`ngserver`）       | 只在 `angular.json` 或 `node_modules/@angular/core` 所在目录之下启用。                                                               |
 | 以上全部                    | `oxlint`                                      | 只在存在 `.oxlintrc.json`、`.oxlintrc.jsonc`、`oxlint.config.ts` 或 `oxlint.config.mts` 的目录之下启用。                             |
