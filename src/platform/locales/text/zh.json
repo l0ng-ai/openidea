@@ -7963,6 +7963,7 @@
   "Output preview truncated; full output is retained in the notebook.": "输出预览已截断；完整输出仍保留在笔记本中。",
   "Output result to": "输出结果到",
   "Output result to:": "输出结果到：",
+  "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.": "输出已截断：该单元格的输出超过了笔记本可保留的上限。内核保持运行，变量不受影响。",
   "Output: {channel}": "输出：{channel}",
   "Over budget ({budget})": "超出预算（{budget}）",
   "Overall Error Rate": "总体错误率",

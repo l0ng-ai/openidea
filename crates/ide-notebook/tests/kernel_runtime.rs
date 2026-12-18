@@ -293,6 +293,107 @@ async fn process_death_and_output_overflow_fail_explicitly_and_can_restart() {
     manager.shutdown().await;
 }
 
+/// A flood past the output budget finishes, keeps the kernel, and leaves `kept` readable.
+async fn truncation_keeps_the_kernel(code: &str, reason: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let statuses = Arc::new(Mutex::new(Vec::<KernelState>::new()));
+    let recorded = statuses.clone();
+    let manager = Arc::new(KernelManager::new(
+        root.path().join("runtime"),
+        Arc::new(move |_, state, _| recorded.lock().unwrap().push(state)),
+    ));
+    let notebook = root.path().join("limit.ipynb");
+    let python = python();
+    let outputs: Outputs = Arc::new(Mutex::new(Vec::new()));
+    let sink = outputs.clone();
+    let result = tokio::time::timeout(
+        Duration::from_secs(180),
+        manager.execute(
+            &notebook,
+            &python,
+            code,
+            CancellationToken::new(),
+            Arc::new(move |output| sink.lock().unwrap().push(output)),
+        ),
+    )
+    .await
+    .expect("real kernel request exceeded test deadline");
+    let outputs = std::mem::take(&mut *outputs.lock().unwrap());
+    let result = result.expect("output limit must not stop the kernel");
+    assert_eq!(result.status, "ok");
+    let truncated: Vec<_> = outputs.iter().filter(|output| output.kind == "output_truncated").collect();
+    assert_eq!(truncated.len(), 1, "one truncation marker per execution");
+    assert_eq!(truncated[0].content["reason"], reason);
+    let forwarded = outputs
+        .iter()
+        .filter(|output| {
+            matches!(
+                output.kind.as_str(),
+                "stream" | "display_data" | "execute_result" | "execute_input" | "clear_output" | "update_display_data"
+            )
+        })
+        .count();
+    assert!(forwarded <= 10_000, "forwarded {forwarded} output messages");
+    assert!(
+        outputs.iter().any(|output| output.kind == "execution_timing" && output.content["key"] == "iopub.status.idle")
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|output| output.kind == "execution_timing" && output.content["key"] == "shell.execute_reply")
+    );
+    assert!(!statuses.lock().unwrap().contains(&KernelState::Dead));
+    let (next, kept) = run(
+        &manager,
+        &notebook,
+        &python,
+        "from IPython.display import display\ndisplay({'application/json': {'kept': kept}}, raw=True)",
+    )
+    .await;
+    assert_eq!(next.unwrap().status, "ok");
+    assert_eq!(json_display(&kept)["kept"], 42);
+    {
+        let states = statuses.lock().unwrap();
+        assert!(!states.contains(&KernelState::Dead));
+        assert_eq!(states.last().copied(), Some(KernelState::Idle));
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn output_limit_message_flood_truncates_and_keeps_the_kernel() {
+    truncation_keeps_the_kernel(
+        r#"
+import time
+kept = 42
+for i in range(12000):
+    print(i, flush=True)
+    time.sleep(0.001)
+"#,
+        "messages",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn output_limit_byte_flood_truncates_and_keeps_the_kernel() {
+    truncation_keeps_the_kernel(
+        r#"
+import time
+from IPython.display import display
+kept = 42
+chunk = "x" * (5 * 1024 * 1024)
+for _ in range(7):
+    display({"text/plain": chunk}, raw=True)
+    time.sleep(0.05)
+"#,
+        "bytes",
+    )
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "requires OPENIDEA_TEST_PYTHON and OPENIDEA_TEST_PYTHON_SECOND"]
 async fn changing_selected_python_recreates_kernel_instead_of_reusing_old_environment() {

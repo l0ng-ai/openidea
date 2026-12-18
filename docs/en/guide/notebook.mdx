@@ -101,6 +101,8 @@ Every run writes its times into the notebook file, in each cell's `metadata.exec
 
 Outputs are written into the notebook file when you save, the same way Jupyter does.
 
+One run keeps at most 32 MiB and 10,000 output messages. Past either limit, OpenIDEA stops adding that run's output and shows a single notice that the output was truncated. The cell runs to completion; the kernel and its variables stay. The notice is not saved in the notebook.
+
 | Output                                     | How it is shown                                                         |
 | ------------------------------------------ | ----------------------------------------------------------------------- |
 | `stdout` / `stderr` streams                | Text with ANSI colours; `stderr` is highlighted.                        |
