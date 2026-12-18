@@ -125,6 +125,8 @@ export function dependencies(
         label: nameOf(reference),
         icon: projectIcon(reference),
         leaf: true,
+        // As in Rider, opening a reference selects the project it names.
+        target: reference,
       })),
     },
     {
