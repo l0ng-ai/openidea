@@ -26,8 +26,10 @@ import {
   type DebugServiceSession,
   type ServiceItemAction,
   type ServiceProviderContribution,
+  type ServiceSelectionContribution,
   type ServiceTreeItem,
 } from "@/workbench/contributions";
+import { promptInput } from "@/workbench/inputDialogs";
 import { pickServices } from "./serviceImport";
 import { runWithExecutor } from "./executors";
 import { CATEGORY_ORDER, categoryOf, commandLine, configIcon, KIND_OPTIONS, kindLabel } from "./configs";
@@ -40,6 +42,7 @@ import {
   loadConfigs,
   persistTemporary,
   rerunConfig,
+  saveEditedConfigs,
   startRun,
   stopSession,
   useRun,
@@ -736,6 +739,29 @@ export function registerRunServiceActions(): () => void {
       },
     },
     {
+      id: "run.services.groupConfigurations",
+      title: "Group Configurations…",
+      icon: "folder",
+      category: "Run",
+      hidden: true,
+      run: async ({ arg }) => {
+        const ids = groupable(Array.isArray(arg) ? arg : [arg]);
+        if (ids) await groupConfigurations(ids);
+      },
+    },
+    {
+      id: "run.services.ungroup",
+      title: "Ungroup",
+      icon: "folder",
+      category: "Run",
+      hidden: true,
+      run: async ({ arg }) => {
+        if (typeof arg !== "string" || !arg.startsWith(FOLDER_PREFIX)) return;
+        const { kind, folder } = parseFolderKey(arg);
+        await moveToFolder(folderConfigIds(kind, folder), null);
+      },
+    },
+    {
       id: "run.services.hideConfig",
       title: "Remove from Services",
       icon: "close",
@@ -845,6 +871,18 @@ function menu(item: ServiceTreeItem): MenuItem[] {
     run: a.run,
   }));
   const r = resolve(item);
+  if (!r.config && r.kind && r.folder !== undefined) {
+    const { kind, folder } = r;
+    items.push(
+      { kind: "separator" },
+      {
+        label: "Ungroup",
+        icon: "folder",
+        disabled: !folderConfigIds(kind, folder).length,
+        run: () => void executeAction("run.services.ungroup", item.key),
+      },
+    );
+  }
   if (!r.config && r.kind && r.folder === undefined) {
     const kind = r.kind;
     items.push(
@@ -908,6 +946,92 @@ function menu(item: ServiceTreeItem): MenuItem[] {
   }
   return items;
 }
+
+let regrouping: Promise<void> = Promise.resolve();
+const projectRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * Moves configurations into the Run/Debug Configurations folder `folder` (null: out of
+ * their folder), saved as an edit there; a detected configuration becomes a saved one,
+ * as when it is moved there. One move at a time, each on the list the last one saved.
+ */
+export function setConfigsFolder(ids: readonly string[], folder: string | null): Promise<void> {
+  const root = projectRoot();
+  const next = regrouping.then(async () => {
+    if (projectRoot() !== root) return;
+    const moves = (c: RunConfig) => ids.includes(c.id) && (c.folder ?? null) !== folder;
+    const { configs } = useRun.getState();
+    if (!configs.some(moves)) return;
+    await saveEditedConfigs(configs.map((c) => (moves(c) ? { ...c, folder, detected: false } : c)));
+  });
+  regrouping = next.catch(() => undefined);
+  return next;
+}
+
+async function moveToFolder(ids: readonly string[], folder: string | null): Promise<void> {
+  try {
+    await setConfigsFolder(ids, folder);
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: "Cannot save run configurations",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
+/** A type's folder, its configurations removed from Services included, as Run/Debug Configurations removes one. */
+function folderConfigIds(kind: string, folder: string): string[] {
+  return useRun
+    .getState()
+    .configs.filter((c) => c.kind === kind && c.folder === folder)
+    .map((c) => c.id);
+}
+
+/** IDEA's Group Configurations…: names a folder for the selected configurations, theirs when they share one. */
+async function groupConfigurations(ids: readonly string[]): Promise<void> {
+  const root = projectRoot();
+  const folders = new Set(
+    useRun
+      .getState()
+      .configs.filter((c) => ids.includes(c.id))
+      .map((c) => c.folder ?? ""),
+  );
+  const name = await promptInput({
+    title: "Group Configurations",
+    label: "Group name:",
+    initial: folders.size === 1 ? [...folders][0] : "",
+  });
+  if (name === null || projectRoot() !== root) return;
+  await moveToFolder(ids, name);
+}
+
+/** The ids when every one is a listed run configuration (saved or detected), else null. */
+function groupable(ids: readonly unknown[]): string[] | null {
+  const { configs } = useRun.getState();
+  return ids.length && ids.every((id) => typeof id === "string" && configs.some((c) => c.id === id))
+    ? (ids as string[])
+    : null;
+}
+
+/** Selection-wide entries: one Group Configurations… for every selected configuration. */
+export const runServiceSelection: ServiceSelectionContribution = {
+  id: "run",
+  menu: (services) => {
+    const ids = groupable(services.map((s) => (s.provider === RUN_PROVIDER ? s.runConfigurationId : undefined)));
+    return ids
+      ? [
+          {
+            id: "run.services.groupConfigurations",
+            label: "Group Configurations…",
+            icon: "folder",
+            run: () => void executeAction("run.services.groupConfigurations", ids),
+          },
+        ]
+      : [];
+  },
+};
 
 function RunDetail({ item }: { item: ServiceTreeItem }) {
   // Re-render on session changes.
