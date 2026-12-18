@@ -2521,7 +2521,8 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
     };
 
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    // javac reports the classes it writes by their real path (`/private/var`, 8.3 names on Windows).
+    let root = &dunce::canonicalize(tmp.path()).unwrap();
     write(
         root,
         "base/src/main/java/demo/Base.java",

@@ -2,7 +2,7 @@ use ide_core::{IdeEvent, RunId, SharedSink};
 #[cfg(unix)]
 use ide_run::CondaEnvironment;
 use ide_run::junit::ReportSnapshot;
-use ide_run::{OutputChunk, ProcessManager, RunConfig, StartOptions};
+use ide_run::{OutputChunk, ProcessManager, RunConfig, RunInfo, StartOptions};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,15 +51,26 @@ fn cfg(id: &str, command: &str, args: &[&str]) -> RunConfig {
 type Chunks = Arc<Mutex<Vec<OutputChunk>>>;
 
 fn start(h: &Harness, config: &RunConfig) -> (RunId, Chunks) {
+    let (info, chunks) = launch(h, config);
+    assert!(info.running);
+    (info.id, chunks)
+}
+
+/// Starts `config` without expecting it to be running yet: `true` may have exited already.
+fn start_short(h: &Harness, config: &RunConfig) -> (RunId, Chunks) {
+    let (info, chunks) = launch(h, config);
+    (info.id, chunks)
+}
+
+fn launch(h: &Harness, config: &RunConfig) -> (RunInfo, Chunks) {
     let chunks: Chunks = Arc::default();
     let sink = chunks.clone();
     let info = h
         .pm
         .start(h.root.path(), config, &StartOptions::default(), h.sink.clone(), Box::new(move |c| sink.lock().push(c)))
         .expect("start");
-    assert!(info.running);
     assert_eq!(info.config_id, config.id);
-    (info.id, chunks)
+    (info, chunks)
 }
 
 fn wait_exit(h: &Harness, id: RunId, timeout: Duration) -> Option<i32> {
@@ -344,7 +355,7 @@ fn stop_kills_whole_process_group() {
 #[test]
 fn running_in_lists_the_live_runs_of_one_project_root() {
     let h = harness();
-    let (done, _) = start(&h, &cfg("t:done", "true", &[]));
+    let (done, _) = start_short(&h, &cfg("t:done", "true", &[]));
     wait_exit(&h, done, Duration::from_secs(5));
     let (id, _) = start(&h, &cfg("t:serve", "sleep", &["30"]));
     let running: Vec<_> = h.pm.running_in(h.root.path()).into_iter().map(|r| (r.id, r.name)).collect();
@@ -361,7 +372,7 @@ fn running_in_lists_the_live_runs_of_one_project_root() {
 fn list_prunes_finished_runs_of_same_config() {
     let h = harness();
     let config = cfg("t:list", "true", &[]);
-    let (first, _) = start(&h, &config);
+    let (first, _) = start_short(&h, &config);
     wait_exit(&h, first, Duration::from_secs(10));
     assert!(h.pm.list().iter().any(|r| r.id == first && !r.running));
 
@@ -468,7 +479,7 @@ fn relative_program_resolves_against_cwd() {
 fn exit_event_goes_to_the_starters_sink_only() {
     let h = harness();
     let (other_sink, other_events) = channel_sink();
-    let (mine, _) = start(&h, &cfg("t:mine", "true", &[]));
+    let (mine, _) = start_short(&h, &cfg("t:mine", "true", &[]));
     let info =
         h.pm.start(h.root.path(), &cfg("t:other", "true", &[]), &StartOptions::default(), other_sink, Box::new(|_| {}))
             .unwrap();
