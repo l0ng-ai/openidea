@@ -58,7 +58,9 @@ The **Agents** badge counts the open project's tasks that need input. Open a req
 
 ## Remove access
 
-**Hosts › Host details › Forget on This Phone…** removes the local connection after confirmation, even offline. It doesn't delete host files. A connected direct P2P server can also be asked to revoke access. If revocation isn't confirmed, or the phone is lost:
+On the home screen, swipe left on a paired computer or direct connection and tap **Delete**, or open **⋮ › Delete Connection…**. If several connections share a name, check the short ID before confirming. This removes the connection and its saved project list and pins from this phone, even offline. It doesn't delete files on the host.
+
+Deleting a connection doesn't automatically revoke access. A connected direct P2P server can also be asked to revoke access. If revocation isn't confirmed, or the phone is lost:
 
 - On the desktop, remove the phone in **Settings › Tools › Mobile Pairing**.
 - On a server, use **Revoke Access** in the same remote host pairing dialog, or run `openidea-server devices list`, then `openidea-server devices revoke <id>`.

@@ -1,5 +1,4 @@
-import type { Page } from "@playwright/test";
-import { expect, hitSize, stubDesktop, test } from "./fixtures";
+import { expect, finger, hitSize, stubDesktop, test } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -7,18 +6,6 @@ test.use({
   viewport: { width: 402, height: 874 },
   userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
 });
-
-async function finger(page: Page) {
-  const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x?: number, y = 350) =>
-    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
-  return {
-    down: (x: number, y?: number) => send("touchStart", x, y),
-    move: (x: number, y?: number) => send("touchMove", x, y),
-    up: () => send("touchEnd"),
-    cancel: () => send("touchCancel"),
-  };
-}
 
 test("an edge swipe reveals More behind Project and can be cancelled", async ({ page }) => {
   await page.goto("/");

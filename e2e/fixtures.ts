@@ -46,6 +46,19 @@ export const testWindows = base.extend<{ workbench: Page }>({
 
 export { expect };
 
+/** Single-finger gestures for Chromium's touch emulation. */
+export async function finger(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x?: number, y = 350) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+  return {
+    down: (x: number, y?: number) => send("touchStart", x, y),
+    move: (x: number, y?: number) => send("touchMove", x, y),
+    up: () => send("touchEnd"),
+    cancel: () => send("touchCancel"),
+  };
+}
+
 /** A translating phone sheet can round the two edges of a touch target independently. */
 export async function waitForPhoneSheetLayout(page: Page) {
   await page.evaluate(async () => {

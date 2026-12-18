@@ -251,7 +251,40 @@
   font-weight: 500;
 }
 .group {
+  /* Let the native scroller distinguish a horizontal swipe from a vertical list scroll. */
+  --delete-slot: calc(2 * var(--phone-hit, 44px));
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: none;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
   padding-block: var(--space-0-5);
+}
+.group::-webkit-scrollbar {
+  display: none;
+}
+.group > .row {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+}
+.deleteConnection {
+  flex: 0 0 calc(var(--delete-slot) - var(--space-1-5));
+  min-width: 0;
+  min-height: var(--phone-hit, 44px);
+  margin-block: var(--space-0-5);
+  margin-inline-end: var(--space-1-5);
+  padding-inline: var(--space-1);
+  overflow-wrap: anywhere;
+  scroll-snap-align: end;
+  scroll-margin-inline-end: var(--space-1-5);
+  background: var(--danger);
+  color: var(--bg-island);
+  border-radius: var(--radius-popup);
+  font-size: var(--fs-input-large);
+  font-weight: 600;
+}
+.deleteConnection:active {
+  background: color-mix(in srgb, var(--danger) 85%, var(--fg-strong));
 }
 .group + .group {
   margin-top: var(--space-1);
@@ -273,6 +306,21 @@
   font-weight: 600;
   line-height: 22px;
   flex-wrap: wrap;
+}
+.host .line,
+.host .meta {
+  position: sticky;
+  left: var(--space-4);
+  align-self: flex-start;
+  max-width: 100%;
+}
+.group[data-revealed] :is(.line, .meta) {
+  max-width: calc(100% - var(--delete-slot));
+}
+.suffixed {
+  /* Truncate from the start, keeping the distinguishing endpoint ID visible. */
+  direction: rtl;
+  text-align: left;
 }
 .hostName {
   overflow-wrap: anywhere;
@@ -478,7 +526,7 @@
 :is(.open, .host, .command):not(:disabled):active {
   background: var(--bg-tree-hover);
 }
-:is(.open, .host, .command, .sheet button, .details button):focus-visible {
+:is(.open, .host, .deleteConnection, .command, .sheet button, .details button):focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }

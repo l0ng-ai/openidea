@@ -2,6 +2,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
@@ -28,6 +29,7 @@ import {
   useSheetNav,
   type MenuItem,
 } from "@/ui";
+import { openLayer } from "@/ui/popupState";
 import { ProjectBadge, RemoteKindTag } from "@/workbench/ProjectBadge";
 import mobile from "@/workbench/mobile/MobileShell.module.css";
 import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
@@ -542,7 +544,7 @@ function HostDetails({
         </div>
         <div className={styles.buttons}>
           <Button variant="ghost" className={styles.forget} onClick={() => actions.onForget(host)}>
-            Forget on This Phone…
+            Delete Connection…
           </Button>
           <Button type="submit" variant="primary" disabled={!name.trim() || name.trim() === host.name}>
             Save
@@ -559,6 +561,8 @@ function HostGroup({
   projects,
   lastUsed,
   online,
+  revealed,
+  onReveal,
   actions,
 }: {
   host: PhoneHost;
@@ -566,27 +570,57 @@ function HostGroup({
   projects: readonly Workspace[];
   lastUsed: boolean;
   online: boolean;
+  revealed: boolean;
+  onReveal: (id?: string) => void;
   actions: HomeProps;
 }) {
   const t = useTx();
   const [details, setDetails] = useState(false);
+  const slider = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const label = labels.get(host.id)!;
   const status = connection(host, online);
   const tone = !online || !host.connected ? "neutral" : host.relayed ? "warning" : "success";
+  useEffect(() => {
+    const row = slider.current;
+    if (!revealed || !row) return;
+    const close = () => onReveal();
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !row.contains(event.target)) close();
+    };
+    const layer = openLayer(() => row, close, close);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+      layer.release();
+      row.scrollLeft = 0;
+    };
+  }, [revealed, onReveal]);
   return (
-    <div className={styles.group}>
+    <div
+      ref={slider}
+      className={styles.group}
+      data-revealed={revealed || undefined}
+      onScroll={(e) => {
+        const open = e.currentTarget.scrollLeft > 0;
+        if (open !== revealed) onReveal(open ? host.id : undefined);
+      }}
+    >
       <div className={styles.row}>
         <button
+          ref={trigger}
           type="button"
           className={styles.host}
           data-workspace-row=""
           aria-label={host.connected && online ? t`Projects on ${label}` : t`Connect to ${label}`}
-          onClick={() => actions.onConnect(host)}
+          onClick={() => (revealed ? onReveal() : actions.onConnect(host))}
         >
           <span className={styles.text}>
             <span className={styles.line}>
-              <span className={styles.ellipsis} title={label}>
-                {label}
+              <span className={clsx(styles.ellipsis, label !== host.name && styles.suffixed)} title={label}>
+                <bdi>{label}</bdi>
               </span>
             </span>
             <span className={styles.meta}>
@@ -610,6 +644,20 @@ function HostGroup({
           onClick={() => setDetails(true)}
         />
       </div>
+      <button
+        type="button"
+        className={styles.deleteConnection}
+        aria-label={t`Delete connection to ${label}`}
+        aria-haspopup="dialog"
+        aria-hidden={!revealed}
+        disabled={!revealed}
+        onClick={() => {
+          trigger.current?.focus({ preventScroll: true });
+          actions.onForget(host);
+        }}
+      >
+        <T>Delete</T>
+      </button>
       {details && (
         <HostDetails
           host={host}
@@ -629,6 +677,7 @@ function Hosts(actions: HomeProps) {
   const t = useTx();
   const [query, setQuery] = useState("");
   const [servers, setServers] = useState<boolean>();
+  const [revealed, setRevealed] = useState<string>();
   const online = useOnline();
   const labels = hostLabels(hosts);
   const groups = [
@@ -638,16 +687,17 @@ function Hosts(actions: HomeProps) {
   const hasDesktops = hosts.some((h) => !h.host);
   const hasServers = hosts.some((h) => h.host);
   const showSearch = hosts.length > 2 || query.length > 0;
+  const showFilter = showSearch && hasDesktops && hasServers;
   const visible = hosts.filter(
     (h) =>
-      (servers === undefined || h.host === servers) &&
+      (!showFilter || servers === undefined || h.host === servers) &&
       labels.get(h.id)!.toLowerCase().includes(query.trim().toLowerCase()),
   );
   return (
     <div className={styles.page} onKeyDown={navigateRows}>
       {showSearch && (
         <Search label="Search hosts" query={query} setQuery={setQuery}>
-          {hasDesktops && hasServers && (
+          {showFilter && (
             <WorkspaceActions
               title={t("Filter hosts")}
               icon="filter"
@@ -661,7 +711,7 @@ function Hosts(actions: HomeProps) {
           )}
         </Search>
       )}
-      <div className={styles.list}>
+      <div className={styles.list} onScroll={() => setRevealed(undefined)}>
         {groups.map(({ server, label }) => {
           const group = visible.filter((h) => h.host === server);
           return (
@@ -676,6 +726,8 @@ function Hosts(actions: HomeProps) {
                     projects={workspaces.filter((w) => w.hostId === host.id)}
                     lastUsed={!workspaces.length && host === hosts.find((h) => !h.host)}
                     online={online}
+                    revealed={revealed === host.id}
+                    onReveal={setRevealed}
                     actions={actions}
                   />
                 ))}

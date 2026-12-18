@@ -123,7 +123,7 @@ it("shows both hops, offers direct access to the right remote, and can rename or
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(onRename).toHaveBeenCalledExactlyOnceWith(peer, "Office");
   details();
-  fireEvent.click(screen.getByRole("button", { name: "Forget on This Phone…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
   expect(onForget).toHaveBeenCalledExactlyOnceWith(peer);
   expect(onConnect).not.toHaveBeenCalled();
 });

@@ -211,10 +211,26 @@ it("forgets a revoked host from the failed connection screen", async () => {
   mount();
   fireEvent.click(await screen.findByRole("button", { name: /^Connect to / }));
   await screen.findByText("this device is not paired");
-  fireEvent.click(screen.getByRole("button", { name: "Forget on This Phone…" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Forget" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await screen.findByLabelText("Pairing code");
   expect(phoneForget).toHaveBeenCalledExactlyOnceWith(box.id, false);
+});
+
+it("shows the remaining computers after deleting the last filtered direct connection", async () => {
+  const ssh = { ...box, id: "ssh:box", transport: "ssh" as const };
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops, hosts: [ssh], connected: false });
+  vi.mocked(phoneForget).mockResolvedValueOnce(false);
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Filter hosts" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Direct Connections" }));
+  expect(screen.queryByText("Paired Computers")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Host details for box" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(await screen.findByText("Paired Computers")).toBeVisible();
+  expect(phoneForget).toHaveBeenCalledExactlyOnceWith(ssh.id, false);
+  expect(phoneConnect).not.toHaveBeenCalled();
 });
 
 it("starts with pairing when there are no saved connections", async () => {
@@ -277,9 +293,9 @@ it("refreshes connections and reports a host forget failure after disconnecting"
   vi.mocked(phoneForget).mockRejectedValue(new Error("Cannot save hosts"));
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Host details for box" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Forget on This Phone…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Connection…" }));
   expect(phoneForget).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByRole("button", { name: "Forget" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await screen.findByText("Cannot save hosts");
   expect(screen.getByText("Paired Computers")).toBeTruthy();
   expect(screen.queryByText("Direct Connections")).toBeNull();
