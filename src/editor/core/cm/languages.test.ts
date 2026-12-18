@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
+import { registerLanguageMode } from "@/editor/api";
+import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
 import { logWarning, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
@@ -1055,5 +1057,30 @@ describe("Slint indentation", () => {
     expect(enter(`${app}\n    Text {\n    }\n    Rectangle {`)).toBe(
       `${app}\n    Text {\n    }\n    Rectangle {\n        `,
     );
+  });
+});
+
+describe("language mode cache", () => {
+  it("keeps the HTTP client mode for .http files after a Markdown http block", async () => {
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const block = fencedCodeMode("http")!.language;
+      if (block instanceof LanguageDescription) await block.load();
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/requests.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("gives .http files the HTTP client mode when it registers after one was loaded", async () => {
+    await loadSupport(findLanguageDescription("HTTP", "/p/a.http")!);
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/b.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
   });
 });
