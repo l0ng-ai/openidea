@@ -83,14 +83,16 @@ test("disables DB console code insight after pasting large ClickHouse SQL withou
   const largeBanner = page.getByRole("status").filter({ hasText: /Code insight is disabled/ });
   await expect(largeBanner).toHaveCount(0);
 
-  const stmtCallsBeforePaste = (await ipcCalls(page, "db_statements")).length;
   const bigSql = makeClickHouseJsonEachRow(1_150_000);
 
   const content = page.locator(".cm-content:visible").last();
-  await content.focus();
-  await page.evaluate((text) => {
-    document.execCommand("selectAll");
-    document.execCommand("insertText", false, text);
+  await content.click();
+  await page.keyboard.press("Meta+a");
+  const stmtCallsBeforePaste = (await ipcCalls(page, "db_statements")).length;
+  await content.evaluate((el, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   }, bigSql);
 
   await expect(largeBanner.first()).toBeVisible();
