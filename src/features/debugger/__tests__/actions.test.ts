@@ -216,6 +216,7 @@ describe("debugger actions (IDEA parity)", () => {
       "debug.setValue": ["F2"],
       "debug.moveWatchUp": ["Alt+Shift+Up"],
       "debug.moveWatchDown": ["Alt+Shift+Down"],
+      "debug.jumpToTypeSource": ["Shift+F4"],
       "debug.jumpToSource": ["F4", "Meta+Down"],
       "debug.resetFrame": undefined,
       "debug.memory.refresh": undefined,
@@ -241,6 +242,7 @@ describe("debugger actions (IDEA parity)", () => {
     expect(getAction("debug.setValue")!.keyWhen).toBe("debugVariablesFocus");
     expect(getAction("debug.moveWatchUp")!.keyWhen).toBe("debugVariablesFocus");
     expect(getAction("debug.moveWatchDown")!.keyWhen).toBe("debugVariablesFocus");
+    expect(getAction("debug.jumpToTypeSource")!.keyWhen).toBe("debugVariablesFocus");
     expect(getAction("debug.jumpToSource")!.keyWhen).toBe("debugFramesFocus || debugVariablesFocus");
   });
 

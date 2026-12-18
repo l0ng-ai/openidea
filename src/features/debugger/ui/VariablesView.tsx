@@ -40,6 +40,7 @@ import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { openEvaluateDialog, openTableView, useOverlays } from "./popoverStore";
 import { isTableType } from "../tableView";
+import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
 import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
 import { stringText, valueText } from "../valueText";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -384,6 +385,10 @@ export function VariablesView({
       const node = leadNode();
       if (node) void jumpToDeclaration(node);
     },
+    jumpToTypeSource: () => {
+      const typeName = typeSourceOf(leadNode());
+      if (typeName) void jumpToTypeSource(typeName);
+    },
     moveWatch: (delta: -1 | 1) => {
       const node = leadNode();
       if (node?.kind === "watch" && !latest.current.editing) moveWatchRow(node, delta);
@@ -527,6 +532,13 @@ export function VariablesView({
         run: () => void jumpToDeclaration(node),
       },
     );
+    const typeName = typeSourceOf(node);
+    if (typeName)
+      items.push({
+        label: "Jump to Type Source",
+        shortcut: shortcutLabel("debug.jumpToTypeSource"),
+        run: () => void jumpToTypeSource(typeName),
+      });
     showContextMenu(e, items);
   };
 
@@ -881,6 +893,11 @@ async function addWatchpointFor(session: DebugSessionId, node: VarNode) {
       body: e instanceof Error ? e.message : String(e),
     });
   }
+}
+
+/** The type name of an object value (one with children; not null or a primitive) that names a declaration. */
+function typeSourceOf(node: VarNode | undefined): string | null {
+  return node?.typeName && node.reference > 0 && typeSourceName(node.typeName) ? node.typeName : null;
 }
 
 /**
