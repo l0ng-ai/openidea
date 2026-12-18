@@ -543,6 +543,24 @@ pub enum UnityRecompileResult {
     },
 }
 
+/// Which Unity Editor view to capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityScreenshotView {
+    Game,
+    Scene,
+}
+
+/// A Unity Editor screenshot stored in the IDE-managed temporary folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityScreenshot {
+    pub view: UnityScreenshotView,
+    pub path: crate::IpcPath,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Which Unity test suite to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
