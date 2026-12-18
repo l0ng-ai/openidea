@@ -4940,6 +4940,7 @@ dependencies = [
  "ide-core",
  "ide-extension",
  "ide-text",
+ "ide-unity",
  "memchr",
  "parking_lot 0.12.5",
  "regex-lite",
@@ -5007,6 +5008,7 @@ dependencies = [
  "ide-language",
  "ide-sdk",
  "ide-text",
+ "ide-unity",
  "ide-vfs",
  "ide-workspace",
  "ignore",
@@ -5389,6 +5391,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-unity"
+version = "0.1.61"
+dependencies = [
+ "ide-core",
+ "ide-vfs",
+ "ignore",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+]
+
+[[package]]
 name = "ide-vcs"
 version = "0.1.61"
 dependencies = [
@@ -5464,6 +5479,7 @@ dependencies = [
  "globset",
  "ide-core",
  "ide-text",
+ "ide-unity",
  "ide-vfs",
  "ignore",
  "parking_lot 0.12.5",
