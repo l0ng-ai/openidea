@@ -1176,12 +1176,21 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
         return;
       }
       const limit = Math.min(replace ? Math.max(PAGE, s.commits.length) : PAGE, cap - loaded);
-      const refs = await branchesByRepo(roots.filter((r): r is string => !!r));
+      const scopeRoots = roots.filter((r): r is string => !!r);
+      const refs = await branchesByRepo(scopeRoots);
       const knownRefs = new Set(
         Object.values(refs)
           .flat()
           .map((b) => b.name),
       );
+      // A name another repository of the project owns is not a typo, even when the Paths
+      // filter scoped this log to repositories without it; only a name no repository knows
+      // stays in the query, so a real typo still surfaces as "unknown revision".
+      const unknown = f.branches.filter((ref) => !knownRefs.has(ref));
+      if (unknown.length) {
+        const others = useVcs.getState().roots.filter((root) => !scopeRoots.includes(root));
+        if (others.length) for (const b of Object.values(await branchesByRepo(others)).flat()) knownRefs.add(b.name);
+      }
       let joined = false;
       const results = await Promise.allSettled(
         roots.map(async (repo) => {
