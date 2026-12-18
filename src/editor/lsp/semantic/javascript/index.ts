@@ -147,10 +147,24 @@ export function isParameterProperty(tree: Tree, from: number): boolean {
   return false;
 }
 
+/** The parents of an HTML tag name; CSS selectors and other mounted languages have `TagName` nodes too. */
+const MARKUP_TAGS = new Set(["OpenTag", "CloseTag", "SelfClosingTag", "MismatchedCloseTag"]);
+
+function isMarkupTagName(node: SyntaxNode): boolean {
+  return node.name === "TagName" && MARKUP_TAGS.has(node.parent?.name ?? "");
+}
+
 const javascriptSemantics: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
   tokenClasses(token) {
     const { type, modifiers, classes, marksLocals, tree, doc } = token;
+    // A Svelte component's tag name keeps the custom tag colour: svelte-language-server drops its
+    // head's token but still sends the member's (`Root` of `<Table.Root>`).
+    if (tree?.topNode.name === "Document" && isMarkupTagName(tree.resolveInner(token.from, 1))) {
+      classes.length = 0;
+      token.local = false;
+      return;
+    }
     // A parameter property's declaration is styled as the instance field it declares, as its
     // `this.name` uses are, not as a (rainbow-coloured) parameter (#9220).
     if (type === "parameter" && tree && isParameterProperty(tree, token.from)) {

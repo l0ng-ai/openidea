@@ -286,6 +286,26 @@ describe("Svelte components", () => {
       "history:cm-sem-builtin",
     ]);
   });
+
+  it("leaves a member component's name to the custom tag colour, as svelte-language-server leaves its head", () => {
+    const lines = [
+      "<script>import { Table } from './table';</script>",
+      "<Table.Root>{Table.Root}</Table.Root><Table.Root />",
+      "<style>div {}</style>",
+    ];
+    const doc = Text.of(lines);
+    const [property, local] = [tokenTypes.indexOf("property"), 1 << tokenModifiers.indexOf("local")];
+    // The tags' `Root`s are local variables, which rainbow colouring would pick up.
+    const tags = [7, 32, 44].flatMap((col) => [1, col, 4, tokenTypes.indexOf("variable"), local]);
+    const data = [...tags, 1, 19, 4, property, 0, 2, 7, 3, property, 0];
+    const tree = svelteLanguage.parser.parse(doc.toString());
+    const found = semanticRanges(doc, { data, tokenTypes, tokenModifiers }, true, "svelte", tree);
+    // The expression's `Root` and the CSS selector keep their tokens.
+    expect(found.map((r) => `${doc.sliceString(r.from, r.to)}@${r.from}:${r.className}`)).toEqual([
+      `Root@${doc.line(2).from + 19}:cm-sem-property`,
+      `div@${doc.line(3).from + 7}:cm-sem-property`,
+    ]);
+  });
 });
 
 describe("TypeScript parameter properties (#9220)", () => {
