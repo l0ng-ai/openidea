@@ -166,7 +166,12 @@ export async function notifyUpdate(update: UpdateInfo, userInitiated = false): P
     key: UPDATE_KEY,
     actions: managed
       ? undefined
-      : [{ label: t("app.update.install"), run: () => void installUpdate(update.version, updateSource(), update.notes) }],
+      : [
+          {
+            label: t("app.update.install"),
+            run: () => void installUpdate(update.version, updateSource(), update.notes),
+          },
+        ],
     userInitiated,
   });
 }
