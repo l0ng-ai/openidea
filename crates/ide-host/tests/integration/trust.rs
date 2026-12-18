@@ -30,6 +30,7 @@ async fn a_commands_trust_class_decides_where_it_runs() {
     for (class, in_trusted, in_restricted, without_project) in [
         (TrustClass::Always, true, true, true),
         (TrustClass::OutsideRestricted, true, false, true),
+        (TrustClass::OutsideProject, true, false, true),
         (TrustClass::Trusted, true, false, false),
     ] {
         assert_eq!(allowed("other", class), in_trusted, "{class:?} in a trusted project");
