@@ -891,6 +891,22 @@ function missingClosers(code: string): string {
   return quote ? "" : open.reverse().join("");
 }
 
+/**
+ * Closers for brackets left open before a block header's `{` (`if (foo(x) {`),
+ * with the offset in `code` right before the `{`. `null` for non-header `{`
+ * lines (`foo({`, `items.map((x) => {`) and balanced headers (`if (x) {`).
+ */
+export function closersBeforeBrace(code: string, language: string): { offset: number; closers: string } | null {
+  if (!code.endsWith("{") || KEYWORD_BLOCK_LANGS.has(language)) return null;
+  const before = code.slice(0, -1).trimEnd();
+  if (!before || /(?:[([,=]|=>|->)$/.test(before)) return null;
+  const head = before.replace(/^\s*\}\s*/, "");
+  const closers = missingClosers(head);
+  if (!closers || closers.includes("}")) return null;
+  if (!isBlockHead(head + closers, language)) return null;
+  return { offset: before.length, closers };
+}
+
 /** Offset in `text` where a trailing line comment starts (outside string literals), else `text.length`. */
 export function codeEnd(text: string, lineComment: string | undefined): number {
   if (!lineComment) return text.length;
@@ -955,13 +971,14 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
       userEvent: "input.complete",
     };
   }
-  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`) close first.
-  let closers = comment || /[{,]$/.test(text) ? "" : missingClosers(text);
+  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`, `if (foo(x) {`) close first.
+  const beforeBrace = comment ? null : closersBeforeBrace(text, language);
+  let closers = beforeBrace ? beforeBrace.closers : comment || /[{,]$/.test(text) ? "" : missingClosers(text);
   if (closers) {
     // `{ name: "Ada"` → `{ name: "Ada" }`: the brace spaced like its opener, then the `;`.
     if (closers.endsWith("}") && /\{\s/.test(text)) closers = closers.replace(/\}$/, " }");
     if (closers.endsWith("}") && SEMICOLON_LANGS.has(language)) closers += ";";
-    const at = line.from + text.length;
+    const at = line.from + (beforeBrace ? beforeBrace.offset : text.length);
     const first = state.changes({ from: at, insert: closers });
     const next = state.update({ changes: first, selection: { anchor: first.mapPos(line.to, 1) } }).state;
     const rest = completeStatementSpec(next, language);
