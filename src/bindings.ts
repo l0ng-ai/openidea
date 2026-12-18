@@ -3301,6 +3301,8 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("vcs_commit_file_change", { repo, commit, path })),
 	vcsCommitFiles: (repo: string | null, commit: string) => typedError<ChangedFile[], IdeError>(__TAURI_INVOKE("vcs_commit_files", { repo, commit })),
 	vcsCommitLargeFiles: (repo: string, paths: string[], options: CommitOptions_Deserialize, limit: number, request: RequestId) => typedError<LargeCommitFile[], IdeError>(__TAURI_INVOKE("vcs_commit_large_files", { repo, paths, options, limit, request })),
+	/**  Ref decoration labels for only the requested commit ids (omits commits with no refs). */
+	vcsCommitRefs: (repo: string | null, ids: string[]) => typedError<{ [key in string]: string[] }, IdeError>(__TAURI_INVOKE("vcs_commit_refs", { repo, ids })),
 	vcsCommitSelectionChanges: (repo: string | null, commits: string[], request: RequestId) => typedError<RevisionChange[], IdeError>(__TAURI_INVOKE("vcs_commit_selection_changes", { repo, commits, request })),
 	/**  Combined changes of several commits, `commits` oldest first. */
 	vcsCommitsChanges: (repo: string | null, commits: string[]) => typedError<RevisionChange[], IdeError>(__TAURI_INVOKE("vcs_commits_changes", { repo, commits })),
@@ -3461,6 +3463,8 @@ export const commands = {
 	 *  knew them; a repository that is only unreachable stays and comes back by itself.
 	 */
 	vcsRefreshRoots: () => typedError<null, IdeError>(__TAURI_INVOKE("vcs_refresh_roots")),
+	/**  Monotonic version advancing when `repo`'s refs, HEAD, or branch/shallow config change. */
+	vcsRefsVersion: (repo: string | null) => typedError<number | null, IdeError>(__TAURI_INVOKE("vcs_refs_version", { repo })),
 	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),
@@ -22717,6 +22721,10 @@ export type VcsRoot = {
 	resolvedConflicts?: IpcPath[],
 	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
 	unavailable?: boolean,
+	/**  Monotonic token advancing when this repository's refs, HEAD, or branch config change. */
+	refsVersion?: number | null,
+	/**  Whether this Git repository has at least one tag, so tag lists can load lazily on expand. */
+	hasTags?: boolean | null,
 };
 
 /**  Version Control (main page) and its sub-pages. */

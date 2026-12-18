@@ -1034,6 +1034,7 @@ vcs_commit_crlf_paths                        trusted            project_host bin
 vcs_commit_file_change                       always             project_host bindings async
 vcs_commit_files                             always             project_host bindings async
 vcs_commit_large_files                       trusted            project_host bindings async
+vcs_commit_refs                              always             project_host bindings async
 vcs_commit_selection_changes                 always             project_host bindings async
 vcs_commits_changes                          always             project_host bindings async
 vcs_compare_paths                            always             project_host bindings async
@@ -1108,6 +1109,7 @@ vcs_rebase_with                              trusted            project_host bin
 vcs_rebase_with_editor                       trusted            project_host bindings async
 vcs_refresh_revision_documents               always             project_host bindings async
 vcs_refresh_roots                            always             project_host bindings async
+vcs_refs_version                             always             project_host bindings async
 vcs_remote                                   trusted            project_host bindings async
 vcs_remotes                                  always             project_host bindings async
 vcs_remove_worktree                          trusted            project_host bindings async
