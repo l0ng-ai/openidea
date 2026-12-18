@@ -266,12 +266,12 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
     }
   }
   async function pair() {
-    if (busy || !preview) return;
+    if (busy || !preview?.deviceName.trim()) return;
     const id = ++attempt.current;
     setBusy(true);
     setError("");
     try {
-      const session = await phonePair(code.trim());
+      const session = await phonePair(code.trim(), preview.deviceName.trim());
       if (id === attempt.current) {
         if (session.id !== preview.id) throw new Error(t("The connected host doesn’t match the pairing code."));
         onConnected(session);
@@ -286,6 +286,8 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
             ? t("Pairing code invalid or expired. Run openidea-server pair again and use the new code.")
             : t("Pairing code invalid or expired. Request a new code on the computer and try again."),
         );
+      } else if (e && typeof e === "object" && "kind" in e && e.kind === "invalidDeviceName") {
+        setError(t("Use a device name of up to 64 characters without control characters."));
       } else setError(phoneError(e));
     } finally {
       if (id === attempt.current) setBusy(false);
@@ -376,6 +378,23 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                     </T>
                   </p>
                 </div>
+                <div className={styles.step}>
+                  <label className={styles.step}>
+                    <T>Device name</T>
+                    <Input
+                      value={preview.deviceName}
+                      onChange={(e) => setPreview({ ...preview, deviceName: e.currentTarget.value })}
+                      maxLength={64}
+                      autoComplete="off"
+                      enterKeyHint="go"
+                      readOnly={busy}
+                      aria-describedby="pair-device-name-hint"
+                    />
+                  </label>
+                  <p id="pair-device-name-hint">
+                    <T>This name appears in the host’s paired devices list.</T>
+                  </p>
+                </div>
               </>
             ) : destination ? (
               <PairHelp server={server} />
@@ -451,7 +470,7 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                 <Button
                   type="submit"
                   variant={preview || code.trim() ? "primary" : undefined}
-                  disabled={busy || !code.trim()}
+                  disabled={busy || !code.trim() || (!!preview && !preview.deviceName.trim())}
                 >
                   {busy ? <Spinner /> : preview ? <T>Pair</T> : <T>Continue</T>}
                 </Button>

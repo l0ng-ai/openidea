@@ -207,29 +207,31 @@ it("can cancel or explicitly start a stopped server from a saved SSH connection"
 it("forgets a revoked host from the failed connection screen", async () => {
   vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [box], connected: false });
   vi.mocked(phoneConnect).mockRejectedValueOnce(new Error("this device is not paired"));
-  vi.mocked(phoneForget).mockResolvedValueOnce(false);
+  vi.mocked(phoneForget).mockResolvedValueOnce(null);
   mount();
   fireEvent.click(await screen.findByRole("button", { name: /^Connect to / }));
   await screen.findByText("this device is not paired");
   fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await screen.findByLabelText("Pairing code");
-  expect(phoneForget).toHaveBeenCalledExactlyOnceWith(box.id, false);
+  expect(phoneForget).toHaveBeenCalledExactlyOnceWith(box.id);
 });
 
 it("shows the remaining computers after deleting the last filtered direct connection", async () => {
   const ssh = { ...box, id: "ssh:box", transport: "ssh" as const };
   vi.mocked(phoneStatus).mockResolvedValue({ desktops, hosts: [ssh], connected: false });
-  vi.mocked(phoneForget).mockResolvedValueOnce(false);
+  vi.mocked(phoneForget).mockResolvedValueOnce(null);
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Filter hosts" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Direct Connections" }));
   expect(screen.queryByText("Paired Computers")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Host details for box" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
+  expect(await screen.findByText(/public key on the host/)).toBeVisible();
+  expect(screen.queryByText(/unpair this phone/)).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   expect(await screen.findByText("Paired Computers")).toBeVisible();
-  expect(phoneForget).toHaveBeenCalledExactlyOnceWith(ssh.id, false);
+  expect(phoneForget).toHaveBeenCalledExactlyOnceWith(ssh.id);
   expect(phoneConnect).not.toHaveBeenCalled();
 });
 
@@ -269,12 +271,16 @@ it("lists a newly scanned host under Direct Connections without pairing a deskto
   vi.mocked(phoneStatus)
     .mockResolvedValueOnce({ desktops: [], hosts: [], connected: false })
     .mockResolvedValue({ desktops: [], hosts: [box], connected: false });
-  vi.mocked(previewPairing).mockResolvedValueOnce({ id: box.id, name: box.name });
+  vi.mocked(previewPairing).mockResolvedValueOnce({ id: box.id, name: box.name, deviceName: "iPhone" });
   vi.mocked(phonePair).mockResolvedValueOnce(server);
   mount();
   fireEvent.change(await screen.findByLabelText("Pairing code"), { target: { value: "openidea-pair:example" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  const name = await screen.findByRole("textbox", { name: "Device name" });
+  expect(name).toHaveValue("iPhone");
+  fireEvent.change(name, { target: { value: "  Work phone  " } });
   fireEvent.click(await screen.findByRole("button", { name: "Pair" }));
+  expect(phonePair).toHaveBeenCalledExactlyOnceWith("openidea-pair:example", "Work phone");
   await screen.findByText("No recent projects on box");
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   await screen.findByText("Direct Connections");

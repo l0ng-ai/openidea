@@ -75,6 +75,7 @@ type Screen = { kind: "loading" } | { kind: "home" } | { kind: "add"; through?: 
 
 type Operation = { message: string; retry: () => void; host?: PhoneHost; error?: string; initializing?: boolean };
 type PhoneEvent = { connection: number; view: number | null; event: IdeEvent };
+type UnpairNotice = { status: "pending" | "manual" | "replaced"; name: string; server: boolean };
 
 export function PhoneGate({
   visible,
@@ -94,6 +95,7 @@ export function PhoneGate({
   const [picker, setPicker] = useState(false);
   const [operation, setOperation] = useState<Operation>();
   const [warning, setWarning] = useState("");
+  const [unpairNotice, setUnpairNotice] = useState("");
   const attempt = useRef(0);
   const refreshId = useRef(0);
   const statusId = useRef(0);
@@ -392,28 +394,33 @@ export function PhoneGate({
   const forget = async (host: PhoneHost) => {
     const current = windows.current;
     const label = hostLabels(history.current.hosts).get(host.id) ?? host.name;
-    const revoke = host.host && host.transport === "iroh" && host.connected && navigator.onLine;
-    const how =
-      host.transport === "ssh"
-        ? tx("Remove the phone’s public key on the host to revoke SSH access.")
-        : host.host
-          ? tx("To revoke access separately, run openidea-server devices revoke on the server.")
-          : tx("Remove this phone in Mobile Pairing on the desktop to revoke access.");
     const result = await ask({
-      title: tx`Delete connection to ${label}?`,
+      title: tx("Delete connection?"),
       presentation: "message",
       icon: "warning",
       body: (
-        <>
-          {tx(
-            "This removes the connection, its project history and its pins from this phone. Files on the host won’t be deleted.",
+        <div className={styles.deleteBody}>
+          <strong>
+            <bdi>{label}</bdi>
+          </strong>
+          {host.transport === "ssh" ? (
+            <>
+              <span>
+                {tx(
+                  "This removes the connection, its project history and its pins from this phone. Files on the host won’t be deleted.",
+                )}
+              </span>
+              <span>{tx("Remove the phone’s public key on the host to revoke SSH access.")}</span>
+            </>
+          ) : (
+            <span>
+              {tx(
+                "OpenIDEA will unpair this phone and clear the connection’s history and pins. Files on the host won’t change.",
+              )}
+            </span>
           )}
-          <br />
-          <br />
-          {how}
-        </>
+        </div>
       ),
-      checkbox: revoke ? tx("Also ask the server to revoke this phone") : undefined,
       buttons: [
         { id: "cancel", label: tx("Cancel"), primary: true },
         { id: "forget", label: tx("Delete") },
@@ -425,12 +432,11 @@ export function PhoneGate({
     try {
       if (active && !(await confirmLeaveProject(false))) return;
       if (id !== attempt.current || windows.current !== current) return;
-      const acknowledged = await phoneForget(host.id, !!revoke && result.checked);
+      await phoneForget(host.id);
       if (active) clearCurrent();
       for (const view of windows.live.values()) if (view.workspace.hostId === host.id) windows.remove(view);
       if (useActiveWorkspace.getState().previous?.hostId === host.id) useActiveWorkspace.setState({ previous: null });
       const next = update(forgetHost(history.current, host.id));
-      if (result.checked && !acknowledged) setWarning(tx`Access revocation was not confirmed. ${how}`);
       if (next.hosts.length) home();
       else {
         setScreen({ kind: "add" });
@@ -544,6 +550,11 @@ export function PhoneGate({
     setScreen(hosts.length ? { kind: "home" } : { kind: "add" });
   });
   useEffect(() => {
+    if (!unpairNotice) return;
+    const timer = window.setTimeout(() => setUnpairNotice(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [unpairNotice]);
+  useEffect(() => {
     let live = true;
     const invalidate = () => {
       attempt.current++;
@@ -551,23 +562,40 @@ export function PhoneGate({
       refreshId.current++;
       recovery.current?.stop();
     };
-    void phoneStatus().then(
-      (status) => {
-        if (live) initialize(status);
-      },
-      (error: unknown) => {
-        if (live) {
-          report(error);
-          setScreen({ kind: "home" });
-        }
-      },
-    );
     const loss = listen<number>("phone://disconnected", ({ payload }) => {
       if (live) disconnected(payload);
     });
     const events = listen<PhoneEvent>("phone://event", ({ payload }) => {
       if (live) dispatch(payload);
     });
+    const unpair = listen<UnpairNotice>("phone://unpair", ({ payload }) => {
+      if (!live) return;
+      if (payload.status === "pending") {
+        setUnpairNotice(tx("Connection removed. Unpairing will finish when both devices are reachable."));
+      } else if (payload.status === "replaced") {
+        setUnpairNotice(tx`A different pairing with ${payload.name} was left unchanged.`);
+      } else {
+        setUnpairNotice("");
+        const how = payload.server
+          ? tx("To revoke access separately, run openidea-server devices revoke on the server.")
+          : tx("Remove this phone in Mobile Pairing on the desktop to revoke access.");
+        setWarning(tx`Unpairing with ${payload.name} was not confirmed. ${how}`);
+      }
+    }).catch(report);
+    // The first status read resumes queued requests, including those for older hosts.
+    void unpair
+      .then(() => phoneStatus())
+      .then(
+        (status) => {
+          if (live) initialize(status);
+        },
+        (error: unknown) => {
+          if (live) {
+            report(error);
+            setScreen({ kind: "home" });
+          }
+        },
+      );
     const offRemote = onIdeEvent("remoteConnectionLost", (e) =>
       disconnected(windows.current?.session.connection, e.takenOver, windows.current?.session.view),
     );
@@ -575,16 +603,19 @@ export function PhoneGate({
     const offline = () => disconnected();
     const check = () => void resumeConnection().catch(report);
     window.addEventListener("offline", offline);
+    window.addEventListener("online", check);
     document.addEventListener("visibilitychange", check);
     return () => {
       live = false;
       invalidate();
       window.removeEventListener("offline", offline);
+      window.removeEventListener("online", check);
       document.removeEventListener("visibilitychange", check);
       changes();
       offRemote();
       void loss.then((stop) => stop());
       void events.then((stop) => stop());
+      void unpair.then((stop) => stop?.());
       windows.clear();
     };
   }, [windows]);
@@ -749,6 +780,10 @@ export function PhoneGate({
     <div className={styles.notice} role="alert">
       {warning}
       <IconButton icon="close" title="Close" onClick={() => setWarning("")} />
+    </div>
+  ) : unpairNotice ? (
+    <div className={styles.notice} role="status">
+      <span>{unpairNotice}</span>
     </div>
   ) : null;
   const relayed = catalog.hosts.find((h) => h.id === current?.hostId)?.relayed;
