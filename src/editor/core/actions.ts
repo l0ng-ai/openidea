@@ -36,6 +36,10 @@ import {
   commentLine,
   completeStatement,
   cycleCase,
+  cycleCaseText,
+  CYCLE_NAME_CHAR,
+  CASE_WORD_CHAR,
+  toggleCaseText,
   deleteLine,
   duplicateEntireLines,
   duplicateLineOrSelection,
@@ -1645,10 +1649,14 @@ export function registerEditorActions(): () => void {
       },
     }),
     edit("code.joinLines", "Join Lines", (v) => joinLines(v)),
-    edit("code.toggleCase", "Toggle Case", (v) => toggleCase(v), { keywords: ["upper", "lower"] }),
+    edit("code.toggleCase", "Toggle Case", (v) => toggleCase(v), {
+      keywords: ["upper", "lower"],
+      fieldEdit: { edit: toggleCaseText, word: CASE_WORD_CHAR },
+    }),
     edit("code.transpose", "Transpose", (v) => transpose(v), { category: "Editor Actions" }),
     edit("code.cycleCase", "Cycle Identifier Case", (v) => cycleCase(v, editorPrefs().smartKeys.cycleCase), {
       keywords: ["camel", "snake", "kebab", "pascal", "screaming"],
+      fieldEdit: { edit: (text) => cycleCaseText(text, editorPrefs().smartKeys.cycleCase), word: CYCLE_NAME_CHAR },
     }),
     caret("code.addCaretsToLineEnds", "Add Carets to Ends of Selected Lines", (v) => addCaretsToLineEnds(v), {
       category: "Edit",
