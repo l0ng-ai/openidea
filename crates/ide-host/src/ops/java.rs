@@ -712,8 +712,9 @@ fn launch_java(server: Option<PathBuf>, release: Option<u32>, jdks: &[ide_sdk::j
     let exact = release.and_then(|release| jdks.iter().find(|j| j.major == release));
     match exact {
         Some(j) => Some(ide_sdk::java::java_executable(&j.home)),
-        None => server
-            .or_else(|| ide_sdk::java::pick_jdk(jdks, release).map(|j| ide_sdk::java::java_executable(&j.home))),
+        None => {
+            server.or_else(|| ide_sdk::java::pick_jdk(jdks, release).map(|j| ide_sdk::java::java_executable(&j.home)))
+        }
     }
 }
 
@@ -1549,18 +1550,19 @@ mod tests {
         let jdk21 = fake_jdk(&tmp.path().join("21"), Some("21.0.4"));
         let jdks: Vec<_> = [&jdk8, &jdk17, &jdk21].iter().filter_map(|h| ide_sdk::java::jdk_at(h)).collect();
         assert_eq!(jdks.iter().map(|j| j.major).collect::<Vec<_>>(), [8, 17, 21]);
+        // Compare with the homes `jdk_at` resolved (on macOS the temp dir is a /private symlink).
         // #10793: a shared java-analyzer reports the workspace's highest module level for every
         // module; a Java 8 module must launch on the installed JDK 8, not the server's JDK 17.
-        let server17 = Some(ide_sdk::java::java_executable(&jdk17));
-        assert_eq!(launch_java(server17.clone(), Some(8), &jdks), Some(ide_sdk::java::java_executable(&jdk8)));
-        assert_eq!(launch_java(server17.clone(), Some(17), &jdks), Some(ide_sdk::java::java_executable(&jdk17)));
+        let server17 = Some(ide_sdk::java::java_executable(&jdks[1].home));
+        assert_eq!(launch_java(server17.clone(), Some(8), &jdks), Some(ide_sdk::java::java_executable(&jdks[0].home)));
+        assert_eq!(launch_java(server17.clone(), Some(17), &jdks), Some(ide_sdk::java::java_executable(&jdks[1].home)));
         // No installed JDK at the module's release: the server JDK stays in charge.
-        assert_eq!(launch_java(server17.clone(), Some(11), &jdks), Some(ide_sdk::java::java_executable(&jdk17)));
-        assert_eq!(launch_java(server17.clone(), None, &jdks), Some(ide_sdk::java::java_executable(&jdk17)));
+        assert_eq!(launch_java(server17.clone(), Some(11), &jdks), Some(ide_sdk::java::java_executable(&jdks[1].home)));
+        assert_eq!(launch_java(server17.clone(), None, &jdks), Some(ide_sdk::java::java_executable(&jdks[1].home)));
         // No server-reported JDK: the installed JDKs decide, exact match first.
-        assert_eq!(launch_java(None, Some(8), &jdks), Some(ide_sdk::java::java_executable(&jdk8)));
-        assert_eq!(launch_java(None, Some(11), &jdks), Some(ide_sdk::java::java_executable(&jdk17)));
-        assert_eq!(launch_java(None, None, &jdks), Some(ide_sdk::java::java_executable(&jdk21)));
+        assert_eq!(launch_java(None, Some(8), &jdks), Some(ide_sdk::java::java_executable(&jdks[0].home)));
+        assert_eq!(launch_java(None, Some(11), &jdks), Some(ide_sdk::java::java_executable(&jdks[1].home)));
+        assert_eq!(launch_java(None, None, &jdks), Some(ide_sdk::java::java_executable(&jdks[2].home)));
     }
 
     #[test]
