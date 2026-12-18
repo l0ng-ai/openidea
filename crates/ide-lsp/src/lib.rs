@@ -4769,7 +4769,7 @@ impl LspManager {
                 .filter(|(p, change)| *change != Change::Deleted || !ignored_deletions.contains(p));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
-            let mut projects: Vec<PathBuf>;
+            let projects: Vec<PathBuf>;
             let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
@@ -4820,38 +4820,71 @@ impl LspManager {
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
                 // Roslyn built its project model when the server started, so a source file
                 // created outside the editor stays outside it (#9159): its declaration is
-                // unresolved until the analyzer restarts. The projects above the file are
-                // reported as changed, which has Roslyn reload them with the file. The same
-                // open/canonical filter as above keeps a restored or atomic-replace copy of
-                // an open document from reloading the project behind the editor's back.
+                // unresolved until the analyzer restarts. The project owning the file (or the
+                // projects above it when ownership is unclear) is reported as changed, which has
+                // Roslyn reload it with the file. The same open/canonical filter as above keeps a
+                // restored or atomic-replace copy of an open document from reloading the project
+                // behind the editor's back.
                 let languages = s.languages();
                 // Each directory once: a checkout creates many files under the same folders.
-                let dirs: std::collections::BTreeSet<&Path> = created
+                let created_sources: Vec<&PathBuf> = created
                     .iter()
                     .filter(|p| {
                         roots.iter().any(|root| p.starts_with(root))
                             && languages.contains(&self.languages.detect(p, None))
                             && send(p, Change::Created)
                     })
+                    .collect();
+                let dirs: std::collections::BTreeSet<&Path> = created_sources
+                    .iter()
                     .flat_map(|p| {
                         p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
                     })
                     .collect();
-                projects = dirs
+                let dir_projects: HashMap<&Path, Vec<PathBuf>> = dirs
                     .into_iter()
-                    .filter_map(|dir| std::fs::read_dir(dir).ok())
-                    .flatten()
-                    .filter_map(|entry| entry.ok().map(|e| e.path()))
-                    .filter(|path| {
-                        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                            ["csproj", "fsproj", "vbproj"]
-                                .iter()
-                                .any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
-                        }) && path.is_file()
+                    .map(|dir| {
+                        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                            .filter(|path| roslyn::is_project_file(path))
+                            .collect();
+                        found.sort();
+                        found.dedup();
+                        (dir, found)
                     })
                     .collect();
-                projects.sort();
-                projects.dedup();
+                let mut seen: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+                for path in created_sources {
+                    let mut candidates: Vec<PathBuf> = Vec::new();
+                    for dir in path.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
+                    {
+                        if let Some(found) = dir_projects.get(dir) {
+                            candidates.extend(found.iter().cloned());
+                        }
+                    }
+                    candidates.sort();
+                    candidates.dedup();
+                    if candidates.is_empty() {
+                        continue;
+                    }
+                    let unity_root = self.asmdef_project_root(path);
+                    let owner = if ide_unity::is_project(&unity_root) {
+                        let model = self.asmdef_model(path);
+                        unity::owning_project(&unity_root, path, &candidates, &model)
+                            .filter(|owner| candidates.contains(owner))
+                    } else {
+                        None
+                    };
+                    if let Some(owner) = owner {
+                        seen.insert(owner);
+                    } else {
+                        seen.extend(candidates);
+                    }
+                }
+                projects = seen.into_iter().collect();
                 let new: Vec<(&PathBuf, Change)> = projects
                     .iter()
                     .map(|p| (p, Change::Changed))

@@ -1382,6 +1382,94 @@ async fn roslyn_hears_a_new_source_files_project_as_changed() {
     }
 }
 
+/// A new C# file in a Unity project reloads only the project that owns it: the nearest
+/// `.asmdef`/`.asmref`, or the Unity default assembly rules when no definition applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_reports_only_the_owning_unity_project_for_a_new_source_file() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let write = |relative: &str, text: &str| {
+        let path = h.root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.0.1f1\n");
+    let default_project = write("Assembly-CSharp.csproj", "<Project />");
+    let editor_project = write("Assembly-CSharp-Editor.csproj", "<Project />");
+    let game_project = write("Game.csproj", "<Project />");
+    let game_guid = "0123456789abcdef0123456789abcdef";
+    write("Assets/Game/Game.asmdef", r#"{"name":"Game"}"#);
+    write("Assets/Game/Game.asmdef.meta", &format!("fileFormatVersion: 2\nguid: {game_guid}\n"));
+    write("Assets/Shared/Shared.asmref", &format!(r#"{{"reference":"GUID:{game_guid}"}}"#));
+    write("Assets/Shared/Shared.asmref.meta", "fileFormatVersion: 2\nguid: ffffffffffffffffffffffffffffffff\n");
+
+    h.open("Player.cs", "class Player {}");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    let s = h.launcher.state(ROSLYN);
+    let changed = || s.notified("workspace/didChangeWatchedFiles");
+    let notify = |created: &[PathBuf]| h.mgr.watched_files_changed(created, &[], &[], &[]);
+
+    let script = write("Assets/Scripts/New.cs", "class New {}");
+    notify(std::slice::from_ref(&script));
+    eventually(|| changed().len() == 1).await;
+    assert_eq!(
+        changed()[0]["changes"],
+        json!([
+            { "uri": uri_of(&script), "type": 1 },
+            { "uri": uri_of(&default_project), "type": 2 },
+        ])
+    );
+
+    let game_script = write("Assets/Game/NewGame.cs", "class NewGame {}");
+    notify(std::slice::from_ref(&game_script));
+    eventually(|| changed().len() == 2).await;
+    assert_eq!(
+        changed()[1]["changes"],
+        json!([
+            { "uri": uri_of(&game_script), "type": 1 },
+            { "uri": uri_of(&game_project), "type": 2 },
+        ])
+    );
+
+    let shared_script = write("Assets/Shared/NewShared.cs", "class NewShared {}");
+    notify(std::slice::from_ref(&shared_script));
+    eventually(|| changed().len() == 3).await;
+    assert_eq!(
+        changed()[2]["changes"],
+        json!([
+            { "uri": uri_of(&shared_script), "type": 1 },
+            { "uri": uri_of(&game_project), "type": 2 },
+        ])
+    );
+
+    let editor_script = write("Assets/Editor/Tool.cs", "class Tool {}");
+    notify(std::slice::from_ref(&editor_script));
+    eventually(|| changed().len() == 4).await;
+    assert_eq!(
+        changed()[3]["changes"],
+        json!([
+            { "uri": uri_of(&editor_script), "type": 1 },
+            { "uri": uri_of(&editor_project), "type": 2 },
+        ])
+    );
+
+    // Outside Assets and without an asmdef, ownership is unclear: keep reporting the projects above.
+    let external = write("Tools/External.cs", "class External {}");
+    notify(std::slice::from_ref(&external));
+    eventually(|| changed().len() == 5).await;
+    let reported: Vec<String> = changed()[4]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| change["type"] == 2)
+        .map(|change| change["uri"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = vec![uri_of(&default_project), uri_of(&editor_project), uri_of(&game_project)];
+    expected.sort();
+    assert_eq!(reported, expected);
+    h.mgr.shutdown_all().await;
+}
+
 /// Roslyn looks for projects only when it starts, so those Unity generates later are opened for
 /// it, git-ignored or not (#9925): each once, without the copies in ignored folders. One opened
 /// before a project it references is reported as changed to resolve the reference.
