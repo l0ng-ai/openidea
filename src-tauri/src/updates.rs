@@ -70,7 +70,7 @@ pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
     std::fs::write(&package, bytes)?;
     let output = std::process::Command::new("pkexec").args(rpm_install_args(&package)).output().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            rpm_unavailable_error()
+            IdeError::unavailable("in-app updates install RPM packages with pkexec, but no pkexec executable is on PATH")
         } else {
             IdeError::unavailable(format!("cannot run pkexec: {error}"))
         }
