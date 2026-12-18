@@ -423,11 +423,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
         this.unsubscribeEndpoints = onEndpointsChanged(() => {
           const text = this.view.state.doc.toString();
           const root = useProject.getState().project?.root ?? null;
-          if (
-            mayHaveJaxrsControllers(root, path, text) ||
-            this.view.state.field(marksField).some((m) => m.framework === "jaxrs")
-          )
-            this.schedule(0);
+          // Both frameworks can take a path from a dependency, even with the editor text unchanged.
+          if (this.view.state.field(marksField).length || mayHaveJaxrsControllers(root, path, text)) this.schedule(0);
         });
         this.unsubscribeProject = useProject.subscribe((state, previous) => {
           if (state.project?.root !== previous.project?.root) this.schedule(0);

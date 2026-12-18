@@ -5,7 +5,12 @@
 import { call, commands, onIdeEvent, type ProjectInfo, type RouteSource } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
-import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import {
+  endpointsChanged,
+  onBuildSynced,
+  registerEndpointProvider,
+  type EndpointEntry,
+} from "@/workbench/contributions";
 import { constantPool, resetConstantPool } from "./constants";
 import { controllersOf, mappedInterfaces } from "./endpoints";
 import { controllerMethods, feignMethods, type HttpShape } from "./feign";
@@ -102,7 +107,34 @@ export function registerSpringEndpointProvider(): () => void {
   const excluded = onIdeEvent("excludedDirsChanged", (e) => {
     if (e.dirs.some((p) => isGenerated(`${ipcPath(p)}/`))) generatedMoved = true;
   });
+  // One import can report roots, sync completion and a classpath change. Invalidate
+  // immediately for direct lookups, but let the window refresh once for a burst.
+  let refresh: ReturnType<typeof setTimeout> | undefined;
+  function dependenciesChanged(rootsChanged = false) {
+    if (rootsChanged) clearRouteIndex();
+    else {
+      if (cached) cached.result = null;
+      resetConstantPool();
+      for (const listener of invalidators) listener("dependencies");
+    }
+    clearTimeout(refresh);
+    refresh = setTimeout(endpointsChanged, 100);
+  }
+  const synced = onBuildSynced((_, ok) => {
+    if (ok) dependenciesChanged();
+  });
+  const classpath = onIdeEvent("lspRefresh", (e) => {
+    if (e.kind === "javaClasspath") dependenciesChanged();
+  });
+  const roots = onIdeEvent("projectRootsChanged", (e) => {
+    const project = useProject.getState().project;
+    if (!project || project.root === e.root) dependenciesChanged(true);
+  });
   return () => {
+    clearTimeout(refresh);
+    roots();
+    classpath();
+    synced();
     unsubscribe();
     excluded();
     unregister();
@@ -181,10 +213,11 @@ function sourcesChanged(changes: (readonly [string, Change])[], event?: object) 
   endpointsChanged();
 }
 
-const invalidators = new Set<(event?: object) => void>();
+type JavaRouteInvalidator = (change: "sources" | "dependencies", event?: object) => void;
+const invalidators = new Set<JavaRouteInvalidator>();
 
 /** Registers a peer Java route cache (JAX-RS) to clear alongside Spring before `endpointsChanged` fires. */
-export function onJavaRouteInvalidated(listener: (event?: object) => void): () => void {
+export function onJavaRouteInvalidated(listener: JavaRouteInvalidator): () => void {
   invalidators.add(listener);
   return () => {
     invalidators.delete(listener);
@@ -198,7 +231,7 @@ export function clearRouteIndex(event?: object) {
   generatedMoved = false;
   invalidateJavaRouteScan();
   resetConstantPool();
-  for (const listener of invalidators) listener(event);
+  for (const listener of invalidators) listener("sources", event);
 }
 
 /** The project's routes, scanned once per project and kept in memory. */
