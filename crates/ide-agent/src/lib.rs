@@ -3323,7 +3323,7 @@ impl AgentManager {
         let prompt = match now && scheduled.is_none() {
             true => match task.steer(prompt, false).await {
                 Ok(()) => return Ok(()),
-                Err(prompt) => prompt,
+                Err(prompt) => *prompt,
             },
             false => prompt,
         };
@@ -3421,7 +3421,7 @@ impl AgentManager {
         let prompt = if scheduled.is_none() {
             match task.steer(item.prompt, true).await {
                 Ok(()) => return Ok(()),
-                Err(prompt) => prompt,
+                Err(prompt) => *prompt,
             }
         } else {
             item.prompt
@@ -4501,7 +4501,7 @@ impl AgentManager {
                     if task.state.lock().busy {
                         return Err(IdeError::unavailable("the reply could not join the running turn; try again"));
                     }
-                    self.prompt(id, prompt, false).await?;
+                    self.prompt(id, *prompt, false).await?;
                 }
                 record
             }
@@ -8236,14 +8236,14 @@ impl Task {
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
     /// `now` asks the agent to take it at once instead of at its next step. An agent that
     /// says the message waits for it keeps it in `steering` until it reports taking it.
-    async fn steer(self: &Arc<Self>, prompt: AgentPrompt, now: bool) -> Result<(), AgentPrompt> {
+    async fn steer(self: &Arc<Self>, prompt: AgentPrompt, now: bool) -> Result<(), Box<AgentPrompt>> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
         if prompt.swarm
             || !prompt.target_config.is_empty()
             || prompt.target_provider.as_ref().is_some_and(|target| target != &provider)
         {
-            return Err(prompt);
+            return Err(Box::new(prompt));
         }
         let cursor = self.shared.base_id(&provider) == "cursor";
         let running = {
@@ -8256,7 +8256,7 @@ impl Task {
             .filter(|l| running && (prompt.images.is_empty() || l.capabilities.images))
             .and_then(|l| steer_method(&l.init).map(|m| (l, m)))
         else {
-            return Err(prompt);
+            return Err(Box::new(prompt));
         };
         let content = self.content(&live, &prompt).await;
         let mut params = json!({ "sessionId": live.session, "prompt": content });
@@ -8293,7 +8293,7 @@ impl Task {
                 Err(e) => {
                     // The turn ended meanwhile: the message waits for the next one instead.
                     tracing::debug!("agent task {}: steering failed: {e}", self.id);
-                    Err(prompt)
+                    Err(Box::new(prompt))
                 }
             };
         };
@@ -8317,7 +8317,7 @@ impl Task {
             }
             Err(e) => {
                 tracing::debug!("agent task {}: steering failed: {e}", self.id);
-                Err(prompt)
+                Err(Box::new(prompt))
             }
         }
     }
