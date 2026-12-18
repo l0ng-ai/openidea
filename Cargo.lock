@@ -5036,6 +5036,7 @@ dependencies = [
  "ide-vfs",
  "ide-workspace",
  "ignore",
+ "jiff",
  "lsp-types",
  "parking_lot 0.12.5",
  "percent-encoding",

@@ -1165,6 +1165,11 @@ impl Host {
     }
 }
 
+/// Where language servers' stderr is saved: `<dir>/<server>.log`.
+pub fn set_language_server_log_dir(dir: std::path::PathBuf) {
+    ide_lsp::set_server_log_dir(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
