@@ -3,7 +3,7 @@ import { tx, useTx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
 import { Button, IconButton, SearchField, T } from "@/ui";
 import { PageBar } from "./connections";
-import { projectLabels, ProjectRow, Transport } from "./WorkspaceViews";
+import { projectLabels, ProjectRow } from "./WorkspaceViews";
 import { isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 import type { PhoneSession } from "./route";
 import styles from "./PhoneGate.module.css";
@@ -19,7 +19,6 @@ export function HostProjects({
   onRefresh,
   onAllow,
   onFolder,
-  onForget,
   onPin,
   onRemove,
   onClose,
@@ -35,7 +34,6 @@ export function HostProjects({
   onOpen: (w: Workspace, target?: "pending") => void;
   onAllow: (w: Workspace) => void;
   onFolder: () => void;
-  onForget: () => void;
   onPin: (w: Workspace) => void;
   onRemove: (w: Workspace) => void;
   onClose: (w: Workspace) => void;
@@ -50,9 +48,13 @@ export function HostProjects({
   const transport = host.transport === "ssh" ? "SSH" : "P2P";
   const path = host.relayed === undefined ? transport : host.relayed ? t("P2P (Relay)") : t("P2P (Direct)");
   const detail = via ? t`${via} via ${host.name}` : `${host.name} · ${path}`;
+  const showSearch = projects.length > 4 || query.length > 0;
   return (
     <>
       <PageBar title={t("Projects")} detail={detail} back={onBack}>
+        {folders && (
+          <IconButton title="Open Folder" icon="folder-open" iconSize={18} disabled={offline} onClick={onFolder} />
+        )}
         <IconButton title="Refresh" icon="refresh" iconSize={18} onClick={onRefresh} />
       </PageBar>
       <div className={styles.panel}>
@@ -66,19 +68,16 @@ export function HostProjects({
             </Button>
           </div>
         )}
-        <div className={styles.pathBar}>
-          <SearchField
-            value={query}
-            onChange={setQuery}
-            placeholder="Search projects"
-            aria-label={t("Search projects")}
-          />
-          {folders && (
-            <Button disabled={offline} icon="folder-open" onClick={onFolder}>
-              <T>Open Folder</T>
-            </Button>
-          )}
-        </div>
+        {showSearch && (
+          <div className={styles.pathBar}>
+            <SearchField
+              value={query}
+              onChange={setQuery}
+              placeholder="Search projects"
+              aria-label={t("Search projects")}
+            />
+          </div>
+        )}
         <div className={styles.scroll}>
           {projects.length === 0 ? (
             <div className={styles.empty}>
@@ -124,15 +123,6 @@ export function HostProjects({
               );
             })
           )}
-        </div>
-        <div className={styles.hostFooter}>
-          <Transport kind={host.transport} />
-          {host.rttMs != null && !offline && (
-            <span className={styles.latency}>{t`RTT ${host.rttMs === 0 ? "<1" : host.rttMs} ms`}</span>
-          )}
-          <Button variant="ghost" onClick={onForget}>
-            <T>Forget on This Phone…</T>
-          </Button>
         </div>
       </div>
     </>

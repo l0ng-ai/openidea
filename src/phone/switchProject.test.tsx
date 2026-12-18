@@ -88,9 +88,9 @@ async function launch() {
   bootPhone();
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
-  const resume = await screen.findByRole("button", { name: "Resume" });
+  const appBtn = await screen.findByRole("button", { name: /Open app on Studio/ });
   expect(phoneConnect).not.toHaveBeenCalled();
-  fireEvent.click(resume);
+  fireEvent.click(appBtn);
   const draft = await screen.findByLabelText("Draft");
   fireEvent.change(draft, { target: { value: "Not sent" } });
   return draft;
@@ -173,7 +173,7 @@ it("hides legacy endpoint IDs offline and picks up the desktop alias on Resume w
   render(<App />);
   expect(await screen.findByText("P2P · Remote Server")).toBeVisible();
   expect(phoneConnect).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  fireEvent.click(screen.getByRole("button", { name: /Open app/ }));
   expect(await screen.findByText("P2P · lab-dell")).toBeVisible();
   expect(reopenOnPhone).toHaveBeenCalledWith(expect.objectContaining({ id: studio.id }), remote);
   const saved = loadCatalog();
@@ -193,7 +193,7 @@ it("allows retry after workbench startup fails without treating a partially open
   bootPhone();
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
   await screen.findByText("Workbench load failed");
   expect(useActiveWorkspace.getState().current).toBeNull();
   expect(useProject.getState().project).toBeNull();

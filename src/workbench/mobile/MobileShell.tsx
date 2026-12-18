@@ -227,7 +227,6 @@ function openDestination(slot: TabSlot) {
 }
 
 function MorePage({ destinations }: { destinations: Destination[] }) {
-  const phone = useContext(PhoneControls);
   const tabs = useMobileTabs((s) => s.tabs);
   const editing = useMobileTabs((s) => s.editing);
   const [full, setFull] = useState(false);
@@ -250,16 +249,6 @@ function MorePage({ destinations }: { destinations: Destination[] }) {
         </div>
       )}
       <div className={styles.grid}>
-        {phone && !editing && (
-          <button type="button" className={styles.tile} onClick={() => void executeAction("file.settings")}>
-            <span className={styles.tileIcon}>
-              <Icon name="settings" size={22} />
-            </span>
-            <span className={styles.tileLabel}>
-              <T>Settings</T>
-            </span>
-          </button>
-        )}
         {shown.map((d) => {
           const pinned = tabs.includes(d.slot);
           return (

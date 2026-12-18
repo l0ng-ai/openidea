@@ -13,10 +13,9 @@ import { useShallow } from "zustand/react/shallow";
 import type { AgentChange, AgentEntry, AgentTask } from "@/bindings";
 import { allowsInboxBanner, pendingCount, usePhoneInbox } from "@/phone/inbox";
 import { usePhoneRecovery } from "@/phone/session";
-import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
-import { Button, fileIconName, Icon, IconButton, T } from "@/ui";
+import { Button, fileIconName, Icon, T } from "@/ui";
 import { usePaneShown } from "@/workbench/contributions";
 import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { FormCard } from "./FormCard";
@@ -130,9 +129,6 @@ function SwitchNotice({ id }: { id: string }) {
         <div role="status">
           <T>No pending requests in this project.</T>
         </div>
-        <Button variant="ghost" onClick={() => void executeAction("phone.inbox")}>
-          Inbox
-        </Button>
       </div>
     );
   if (!other.length) return null;
@@ -324,7 +320,6 @@ function RequestPanel({
       (i.task !== task.id || !sameRequest(i.request, request)) &&
       tasks.has(i.task),
   );
-  const global = pendingCount(items);
   const scope = (
     <div className={styles.scope}>
       {remote && <RemoteKindTag kind="ssh" label="SSH" />}
@@ -396,15 +391,6 @@ function RequestPanel({
                 </small>
               )}
             </div>
-            {settled && (
-              <IconButton
-                icon="bell"
-                title="Inbox"
-                className={styles.hit}
-                aria-description={global === 1 ? tx("1 needs input") : tx`${global} need input`}
-                onClick={() => void executeAction("phone.inbox")}
-              />
-            )}
           </div>
           {!settled && review.state !== "checking" && (
             <Button

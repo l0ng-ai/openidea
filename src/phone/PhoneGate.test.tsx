@@ -92,7 +92,7 @@ it("waits for a choice and connects only to the selected desktop even when names
   await screen.findByText("Laptop · first-id");
   expect(phoneConnect).not.toHaveBeenCalled();
   expect(sessionStorage.getItem("openidea.phone.project")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Connect", description: /other-id/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Connect to Laptop · other-id" }));
   expect(phoneConnect).toHaveBeenCalledExactlyOnceWith("other-id");
   fireEvent.click(await screen.findByRole("button", { name: "Back" }));
   expect(screen.getByText("Paired Computers")).toBeVisible();
@@ -106,7 +106,7 @@ async function desktopWithRecentHost(scheme = "ssh", hosts: (typeof box)[] = [])
   vi.mocked(listProjects).mockImplementationOnce(async (host) => [projectAt(host, path)]);
   const open = vi.mocked(reopenOnPhone);
   mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Connect", description: /Laptop/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect to Laptop" }));
   fireEvent.click(await screen.findByRole("button", { name: /Actions for app/ }));
   const allow = await screen.findByRole("menuitem", { name: "Connect without Laptop" });
   return { allow, open, path };
@@ -180,7 +180,7 @@ it("offers a saved direct host even without a paired computer", async () => {
   mount();
   await screen.findByText("Direct Connections");
   expect(phoneConnect).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  fireEvent.click(screen.getByRole("button", { name: "Connect to box" }));
   await screen.findByText("offline");
   expect(phoneConnect).toHaveBeenCalledExactlyOnceWith(box.id);
 });
@@ -193,12 +193,12 @@ it("can cancel or explicitly start a stopped server from a saved SSH connection"
     .mockRejectedValueOnce({ kind: "sshNotRunning" })
     .mockResolvedValueOnce({ ...server, transport: "ssh" });
   mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Connect to / }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
   expect(phoneConnect).toHaveBeenCalledExactlyOnceWith(box.id);
-  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Connect to / }));
   fireEvent.click(await screen.findByRole("button", { name: "Start Server and Connect" }));
   await screen.findByText("No recent projects on box");
   expect(phoneConnect).toHaveBeenLastCalledWith(box.id, true);
@@ -209,7 +209,7 @@ it("forgets a revoked host from the failed connection screen", async () => {
   vi.mocked(phoneConnect).mockRejectedValueOnce(new Error("this device is not paired"));
   vi.mocked(phoneForget).mockResolvedValueOnce(false);
   mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Connect to / }));
   await screen.findByText("this device is not paired");
   fireEvent.click(screen.getByRole("button", { name: "Forget on This Phone…" }));
   fireEvent.click(await screen.findByRole("button", { name: "Forget" }));
@@ -263,9 +263,9 @@ it("lists a newly scanned host under Direct Connections without pairing a deskto
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   await screen.findByText("Direct Connections");
   expect(screen.queryByText("Paired Computers")).toBeNull();
-  expect(screen.getByRole("button", { name: "Projects", description: /box/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Projects on box" })).toBeVisible();
   await act(async () => disconnected());
-  fireEvent.click(await screen.findByRole("button", { name: "Connect", description: /box/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect to box" }));
   await screen.findByText("offline");
   expect(phoneConnect).toHaveBeenCalledExactlyOnceWith(box.id);
 });
@@ -283,7 +283,7 @@ it("refreshes connections and reports a host forget failure after disconnecting"
   await screen.findByText("Cannot save hosts");
   expect(screen.getByText("Paired Computers")).toBeTruthy();
   expect(screen.queryByText("Direct Connections")).toBeNull();
-  expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: /^Connect to / })).toHaveLength(2);
 });
 
 async function pickProject(host: boolean | "ssh" = false, initialization?: Promise<void>) {
@@ -322,7 +322,7 @@ async function pickProject(host: boolean | "ssh" = false, initialization?: Promi
       <PhoneRecoveryBanner />
     </>,
   );
-  fireEvent.click((await screen.findAllByRole("button", { name: "Connect" }))[0]!);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Connect to / }))[0]!);
   await screen.findByText("app");
   return { open, data };
 }
@@ -463,7 +463,6 @@ it("ignores a late reopen once the user leaves recovery and picks another projec
   );
   await act(async () => disconnected());
   act(() => usePhoneRecovery.getState().current!.leave());
-  expect(screen.getByRole("button", { name: "Resume" })).toBeVisible();
   open.mockResolvedValueOnce({ ...data, root: "/work/other" });
   fireEvent.click(screen.getByText("other"));
   await waitFor(() => expect(useProject.getState().project?.root).toBe("/work/other"));

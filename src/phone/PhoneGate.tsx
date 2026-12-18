@@ -74,7 +74,7 @@ type HostScreen = {
 };
 type Screen =
   | { kind: "loading" }
-  | { kind: "home"; tab?: "workspaces" | "hosts" | "inbox" }
+  | { kind: "home" }
   | { kind: "add"; through?: boolean }
   | { kind: "alerts"; host: PhoneHost }
   | HostScreen;
@@ -112,7 +112,6 @@ export function PhoneGate({
   const items = usePhoneInbox((s) => s.items);
   const pending = (key?: string) => pendingCount(items, key);
   const workspaces = useMemo(() => visibleProjects(catalog), [catalog]);
-  const resume = workspaces.find((w) => w.used && !w.missing);
   const showing = visible || covered;
 
   function update(next: Catalog) {
@@ -131,11 +130,11 @@ export function PhoneGate({
     if (id === statusId.current) update(withHosts(history.current, status));
     return status;
   };
-  const home = (tab?: "workspaces" | "hosts" | "inbox") => {
+  const home = () => {
     setPicker(false);
     setOperation(undefined);
     setCovered(true);
-    setScreen({ kind: "home", tab });
+    setScreen({ kind: "home" });
   };
   const workbench = () => {
     setCovered(false);
@@ -441,7 +440,7 @@ export function PhoneGate({
       forgetInboxHost(host.id);
       const next = update(forgetHost(history.current, host.id));
       if (result.checked && !acknowledged) setWarning(tx`Access revocation was not confirmed. ${how}`);
-      if (next.hosts.length) home("hosts");
+      if (next.hosts.length) home();
       else {
         setScreen({ kind: "add" });
         setOperation(undefined);
@@ -664,7 +663,6 @@ export function PhoneGate({
         run: () => showPicker(),
       },
       { id: "phone.previousWorkspace", title: "Previous Workspace", category: "File", run: () => previousProject() },
-      { id: "phone.inbox", title: "Inbox", category: "File", icon: "bell", run: () => home("inbox") },
       {
         id: "phone.closeProject",
         title: "Close Project",
@@ -690,7 +688,7 @@ export function PhoneGate({
       setScreen({ ...screen, kind: screen.paths ? "via" : "projects", paths: undefined });
     } else if (screen.kind === "via") setScreen({ kind: "add", through: true });
     else if (screen.kind === "home" && current) workbench();
-    else home("hosts");
+    else home();
   }
   const onBack = useEffectEvent(() => {
     if (!showing) return false;
@@ -731,12 +729,10 @@ export function PhoneGate({
   }, [showing, operation?.initializing]);
 
   const entries = catalog.entries.filter((e) => !e.hidden || windows.live.has(e.key));
-  const alerts = <PhoneInbox workspaces={entries} onOpen={open} />;
   const picking =
     screen.kind === "projects" || screen.kind === "via"
       ? catalog.entries.filter((e) => e.hostId === screen.host.id)
       : [];
-  const count = pending();
   const notice = operation ? (
     <div className={styles.notice} role={operation.error ? "alert" : "status"}>
       {!operation.error && <Spinner />}
@@ -799,20 +795,6 @@ export function PhoneGate({
       </button>
     );
   }, [current, picker, relayed, t]);
-  const bell = useMemo(
-    () => (
-      <button
-        className={styles.bell}
-        title={t("Inbox")}
-        aria-label={count === 1 ? t("Inbox, 1 needs input") : t`Inbox, ${count} need input`}
-        onClick={() => void executeAction("phone.inbox")}
-      >
-        <Icon name="bell" size={20} />
-        {count > 0 && <span>{count}</span>}
-      </button>
-    ),
-    [t, count],
-  );
   const notices = !showing && (notice ?? <PhoneInboxBanner workspaces={entries} onOpen={open} />);
   return (
     <>
@@ -824,10 +806,8 @@ export function PhoneGate({
             {screen.kind === "loading" && <PhoneBrand loading />}
             {screen.kind === "home" && (
               <WorkspaceHome
-                key={screen.tab}
                 hosts={catalog.hosts}
                 workspaces={workspaces}
-                resume={resume}
                 onConnect={(host) => void selectHost(host)}
                 onFolder={(host) => void selectHost(host, "folder")}
                 onForget={forget}
@@ -838,20 +818,18 @@ export function PhoneGate({
                 onAdd={() => setScreen({ kind: "add" })}
                 onRename={rename}
                 onAlerts={(host) => setScreen({ kind: "alerts", host })}
-                initialTab={screen.tab}
                 onBack={current && !visible ? workbench : undefined}
-                inbox={alerts}
                 pending={pending}
               />
             )}
             {screen.kind === "alerts" && (
-              <PhoneInbox workspaces={entries} onOpen={open} onBack={() => home("hosts")} settingsHost={screen.host} />
+              <PhoneInbox workspaces={entries} onOpen={open} onBack={() => home()} settingsHost={screen.host} />
             )}
             {screen.kind === "add" && (
               <AddConnection
                 hosts={catalog.hosts}
                 initial={screen.through ? "via" : undefined}
-                onCancel={catalog.hosts.length ? () => home("hosts") : undefined}
+                onCancel={catalog.hosts.length ? () => home() : undefined}
                 onConnected={paired}
                 onThrough={(host) => void selectHost(host, "via")}
               />
@@ -868,7 +846,6 @@ export function PhoneGate({
                 onAllow={grant}
                 onRefresh={() => void selectHost(screen.host)}
                 onFolder={() => setScreen({ ...screen, kind: "folder" })}
-                onForget={() => void forget(screen.host)}
                 onPin={(w) => changeEntry(w)}
                 onRemove={(w) => changeEntry(w, true)}
                 onClose={(w) => void close(w, screen.session)}
@@ -899,7 +876,6 @@ export function PhoneGate({
           workspaces={workspaces}
           current={current}
           previous={previous ?? undefined}
-          inboxCount={count}
           onSelect={open}
           onHome={home}
           onCloseProject={() => void executeAction("phone.closeProject")}
@@ -907,7 +883,7 @@ export function PhoneGate({
         />
       )}
       {children && (
-        <PhoneFrame covered={showing} project={widget} inbox={bell} notices={notices}>
+        <PhoneFrame covered={showing} project={widget} notices={notices}>
           {children}
         </PhoneFrame>
       )}
@@ -918,17 +894,15 @@ export function PhoneGate({
 function PhoneFrame({
   covered,
   project,
-  inbox,
   notices,
   children,
 }: {
   covered: boolean;
   project: ReactNode;
-  inbox: ReactNode;
   notices: ReactNode;
   children: ReactNode;
 }) {
-  const controls = useMemo(() => ({ covered, project, inbox, notices }), [covered, project, inbox, notices]);
+  const controls = useMemo(() => ({ covered, project, notices }), [covered, project, notices]);
   return (
     <PhoneControls.Provider value={controls}>
       <div className={styles.workbench} inert={covered}>

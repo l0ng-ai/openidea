@@ -34,12 +34,9 @@ import type { PhoneHost, Workspace } from "@/platform/phoneWorkspace";
 import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
 
-type HomeTab = "workspaces" | "inbox" | "hosts";
-
 interface HomeProps {
   hosts: readonly PhoneHost[];
   workspaces: readonly Workspace[];
-  resume?: Workspace;
   onOpen: (w: Workspace, target?: "pending") => void;
   onPin: (w: Workspace) => void;
   onRemove: (w: Workspace) => void;
@@ -50,8 +47,6 @@ interface HomeProps {
   onAlerts: (host: PhoneHost) => void;
   onAllow: (w: Workspace) => void;
   onFolder: (host: PhoneHost) => void;
-  initialTab?: HomeTab;
-  inbox: ReactNode;
   pending: (key?: string) => number;
   onBack?: () => void;
 }
@@ -489,104 +484,6 @@ export function ProjectRow(props: RowProps & { location?: string; nested?: boole
   );
 }
 
-function Workspaces(props: HomeProps & { showHosts: () => void }) {
-  const { hosts, workspaces, resume, onFolder, onOpen, onPin, onRemove, onAllow, pending, showHosts } = props;
-  const t = useTx();
-  const online = useOnline();
-  const [query, setQuery] = useState("");
-  const labels = hostLabels(hosts);
-  const names = projectLabels(workspaces, labels);
-  const found = (w: Workspace) => names.matches(w, query);
-  const last = resume && found(resume) ? resume : undefined;
-  const rest = workspaces.filter((w) => w.key !== resume?.key && found(w));
-  const pinned = rest.filter((w) => w.pinned);
-  const recent = rest.filter((w) => !w.pinned);
-  const row = (w: Workspace) => {
-    const connected = hosts.find((h) => h.id === w.hostId)?.connected;
-    return (
-      <ProjectRow
-        key={w.key}
-        workspace={w}
-        {...names.row(w)}
-        resume={w === last}
-        selected={w === last}
-        detail={!online ? t("Offline") : connected || w === last ? undefined : saved(w.synced)}
-        onOpen={() => onOpen(w)}
-        onPin={() => onPin(w)}
-        onRemove={() => onRemove(w)}
-        onAllow={w.via ? () => onAllow(w) : undefined}
-        pending={pending(w.key)}
-        onPending={() => onOpen(w, "pending")}
-      />
-    );
-  };
-  return (
-    <div className={styles.page} onKeyDown={navigateRows}>
-      <Search query={query} setQuery={setQuery} label="Search projects or hosts">
-        {hosts.length === 1 ? (
-          <IconButton icon="folder-open" iconSize={19} title="Open Folder" onClick={() => onFolder(hosts[0]!)} />
-        ) : (
-          hosts.length > 1 && (
-            <WorkspaceActions
-              icon="folder-open"
-              title={t("Open Folder")}
-              items={hosts.map((h) => ({
-                id: h.id,
-                icon: "remote",
-                label: labels.get(h.id)!,
-                verbatim: true,
-                run: () => onFolder(h),
-              }))}
-            />
-          )
-        )}
-      </Search>
-      <div className={styles.list}>
-        {last && (
-          <>
-            <h2 className={styles.section}>
-              <T>Last Workspace</T>
-              <span className={styles.age}>{saved(last.synced)}</span>
-            </h2>
-            {row(last)}
-          </>
-        )}
-        {pinned.length > 0 && (
-          <>
-            <h2 className={styles.section}>
-              <Icon name="pin" size={15} />
-              <T>Pinned</T>
-              <span>{pinned.length}</span>
-            </h2>
-            {pinned.map(row)}
-          </>
-        )}
-        {recent.length > 0 && (
-          <>
-            <h2 className={styles.section}>
-              <T>Recent Projects</T>
-              <span>{recent.length}</span>
-            </h2>
-            {recent.map(row)}
-          </>
-        )}
-        {!last && !rest.length && (
-          <EmptyState
-            title={query ? "No matching projects" : "No recent projects"}
-            actions={!query && hosts.length > 0 && <Button onClick={showHosts}>Hosts</Button>}
-          />
-        )}
-      </div>
-      <footer className={styles.status}>
-        <Icon name="history" size={15} />
-        <span>
-          <T>Saved on this phone</T> · {hosts.length === 1 ? t("1 host") : t`${hosts.length} hosts`}
-        </span>
-      </footer>
-    </div>
-  );
-}
-
 function Back({ onDismiss }: { onDismiss: () => void }) {
   useSheetNav(useMemo(() => ({ back: onDismiss, backLabel: "Back" }), [onDismiss]));
   return null;
@@ -739,14 +636,10 @@ function HostGroup({
   actions: HomeProps;
 }) {
   const t = useTx();
-  const [disclosure, setDisclosure] = useState<{ query: string; open: boolean }>();
   const [details, setDetails] = useState(false);
-  const hostId = useId();
-  const groupId = useId();
   const label = labels.get(host.id)!;
   const names = projectLabels(projects, labels);
   const visible = projects.filter((w) => names.matches(w, query));
-  const open = disclosure?.query === query ? disclosure.open : !!host.connected || (!!query && visible.length > 0);
   const status = connection(host, online);
   const tone = !online || !host.connected ? "neutral" : host.relayed ? "warning" : "success";
   return (
@@ -756,12 +649,9 @@ function HostGroup({
           type="button"
           className={styles.host}
           data-workspace-row=""
-          id={hostId}
-          aria-expanded={open}
-          aria-controls={open ? groupId : undefined}
-          onClick={() => setDisclosure({ query, open: !open })}
+          aria-label={host.connected && online ? t`Projects on ${label}` : t`Connect to ${label}`}
+          onClick={() => actions.onConnect(host)}
         >
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={15} />
           <span className={styles.text}>
             <span className={styles.line}>
               <span className={styles.ellipsis} title={label}>
@@ -779,20 +669,18 @@ function HostGroup({
               </span>
             </span>
           </span>
+          <Icon name="chevron-right" size={16} className={styles.disclosure} />
         </button>
-        <Button className={styles.connect} aria-describedby={hostId} onClick={() => actions.onConnect(host)}>
-          {host.connected && online ? t("Projects") : t("Connect")}
-        </Button>
         <IconButton
           icon="more"
-          iconSize={19}
+          iconSize={18}
           title={t`Host details for ${label}`}
           aria-haspopup="dialog"
           onClick={() => setDetails(true)}
         />
       </div>
-      {open && (
-        <div id={groupId} className={styles.children}>
+      {visible.length > 0 && (
+        <div className={styles.children}>
           {visible.map((w) => (
             <ProjectRow
               key={w.key}
@@ -804,11 +692,6 @@ function HostGroup({
               onPending={() => actions.onOpen(w, "pending")}
             />
           ))}
-          {!visible.length && (
-            <Button variant="ghost" icon="folder-open" onClick={() => actions.onFolder(host)}>
-              Open Folder
-            </Button>
-          )}
         </div>
       )}
       {details && (
@@ -832,11 +715,13 @@ function Hosts(actions: HomeProps) {
   const [servers, setServers] = useState<boolean>();
   const online = useOnline();
   const labels = hostLabels(hosts);
-  const latest = Math.max(0, ...hosts.map((h) => h.synced ?? 0));
   const groups = [
     { server: false, label: t("Paired Computers") },
     { server: true, label: t("Direct Connections") },
   ];
+  const hasDesktops = hosts.some((h) => !h.host);
+  const hasServers = hosts.some((h) => h.host);
+  const showSearch = hosts.length > 2 || workspaces.length > 4 || query.length > 0;
   const visible = hosts.filter(
     (h) =>
       (servers === undefined || h.host === servers) &&
@@ -845,24 +730,28 @@ function Hosts(actions: HomeProps) {
   );
   return (
     <div className={styles.page} onKeyDown={navigateRows}>
-      <Search label="Search hosts or projects" query={query} setQuery={setQuery}>
-        <WorkspaceActions
-          title={t("Filter hosts")}
-          icon="filter"
-          pressed={servers !== undefined}
-          items={[{ server: undefined, label: t("All Hosts") }, ...groups].map(({ server, label }) => ({
-            label,
-            checked: servers === server,
-            run: () => setServers(server),
-          }))}
-        />
-      </Search>
+      {showSearch && (
+        <Search label="Search hosts or projects" query={query} setQuery={setQuery}>
+          {hasDesktops && hasServers && (
+            <WorkspaceActions
+              title={t("Filter hosts")}
+              icon="filter"
+              pressed={servers !== undefined}
+              items={[{ server: undefined, label: t("All Hosts") }, ...groups].map(({ server, label }) => ({
+                label,
+                checked: servers === server,
+                run: () => setServers(server),
+              }))}
+            />
+          )}
+        </Search>
+      )}
       <div className={styles.list}>
         {groups.map(({ server, label }) => {
           const group = visible.filter((h) => h.host === server);
           return (
             group.length > 0 && (
-              <section key={label}>
+              <section key={label} className={styles.hostSection}>
                 <h2 className={styles.section}>{label}</h2>
                 {group.map((host) => (
                   <HostGroup
@@ -882,50 +771,12 @@ function Hosts(actions: HomeProps) {
         })}
         {!visible.length && <EmptyState title="No matching hosts" />}
       </div>
-      <footer className={styles.status}>
-        <Icon name="history" size={15} />
-        {latest ? t`Last synced ${formatTimestamp(latest)}` : t("Saved on this phone")}
-      </footer>
     </div>
   );
 }
 
-function HomeNav({ tab, count, onSelect }: { tab?: HomeTab; count: number; onSelect: (tab: HomeTab) => void }) {
-  const t = useTx();
-  const inboxLabel = count === 1 ? t("Inbox, 1 needs input") : count ? t`Inbox, ${count} need input` : t("Inbox");
-  const tabs = [
-    { id: "workspaces", icon: "toolwindow-project", label: t("Workspaces") },
-    { id: "inbox", icon: "toolwindow-notifications", label: t("Inbox") },
-    { id: "hosts", icon: "remote", label: t("Hosts") },
-  ] as const;
-  return (
-    <nav className={clsx(mobile.tabBar, styles.nav)} aria-label="OpenIDEA">
-      {tabs.map(({ id, icon, label }) => (
-        <button
-          key={id}
-          type="button"
-          className={mobile.tab}
-          title={label}
-          aria-current={id === tab ? "page" : undefined}
-          aria-label={id === "inbox" ? inboxLabel : label}
-          onClick={() => onSelect(id)}
-        >
-          <span className={mobile.tabIcon}>
-            <Icon name={icon} size={22} />
-            {id === "inbox" && count > 0 && <span className={mobile.badge}>{count}</span>}
-          </span>
-          <span className={mobile.tabLabel}>{label}</span>
-        </button>
-      ))}
-    </nav>
-  );
-}
-
 export function WorkspaceHome(props: HomeProps) {
-  const { hosts, workspaces, resume, initialTab, inbox, onBack, onAdd, pending } = props;
-  const [tab, setTab] = useState<HomeTab>(
-    initialTab ?? (!resume && !workspaces.length && hosts.length ? "hosts" : "workspaces"),
-  );
+  const { onBack, onAdd } = props;
   return (
     <div className={styles.home}>
       <header className={clsx(mobile.appBar, styles.brand)}>
@@ -939,11 +790,8 @@ export function WorkspaceHome(props: HomeProps) {
         </Button>
       </header>
       <main className={clsx(mobile.pages, styles.island)}>
-        {tab === "workspaces" && <Workspaces {...props} showHosts={() => setTab("hosts")} />}
-        {tab === "hosts" && <Hosts {...props} />}
-        {tab === "inbox" && inbox}
+        <Hosts {...props} />
       </main>
-      <HomeNav tab={tab} count={pending()} onSelect={setTab} />
     </div>
   );
 }
@@ -952,7 +800,6 @@ export function WorkspacePicker({
   workspaces,
   current,
   previous,
-  inboxCount = 0,
   onSelect,
   onHome,
   onCloseProject,
@@ -961,9 +808,8 @@ export function WorkspacePicker({
   workspaces: readonly Workspace[];
   current: Workspace;
   previous?: Workspace;
-  inboxCount?: number;
   onSelect: (w: Workspace) => void;
-  onHome: (tab: HomeTab) => void;
+  onHome: () => void;
   onCloseProject: () => void;
   onDismiss: () => void;
 }) {
@@ -981,7 +827,7 @@ export function WorkspacePicker({
   const selectedHost = filter ? names.routes.get(filter) : undefined;
   const visible = projects.filter((w) => (!selectedHost || filter === destination(w)) && names.matches(w, query));
   return (
-    <Sheet title={t("Switch Project")} onDismiss={onDismiss} footer={<HomeNav count={inboxCount} onSelect={onHome} />}>
+    <Sheet title={t("Switch Project")} onDismiss={onDismiss}>
       <div className={styles.picker} onKeyDown={navigateRows}>
         <Search label="Search projects" query={query} setQuery={setQuery}>
           <WorkspaceActions
@@ -1029,6 +875,11 @@ export function WorkspacePicker({
         })}
         {!visible.length && <EmptyState title="No matching projects" />}
         <div className={styles.commands}>
+          <button className={styles.command} type="button" onClick={onHome}>
+            <Icon name="remote" size={18} />
+            <T>Connections</T>
+            <Icon name="chevron-right" size={15} />
+          </button>
           <button className={styles.command} type="button" onClick={onCloseProject}>
             <Icon name="close" size={18} />
             <T>Close Project…</T>

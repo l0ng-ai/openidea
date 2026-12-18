@@ -46,9 +46,7 @@ function home(overrides: Partial<ComponentProps<typeof WorkspaceHome>> = {}) {
   const props = {
     hosts: [desktop, server],
     workspaces: [studio, orbit, via],
-    resume: studio,
     pending: (key?: string) => (key === undefined ? 3 : key === orbit.key ? 2 : 0),
-    inbox: <div>Inbox content</div>,
     onOpen: vi.fn(),
     onPin: vi.fn(),
     onRemove: vi.fn(),
@@ -73,14 +71,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("starts on Hosts with saved peers but no projects and never guesses which same-named peer to connect to", () => {
+it("shows Hosts directly with no bottom tab bar and never guesses which same-named peer to connect to", () => {
   const other = { ...desktop, id: "8765432190" };
-  const { onConnect } = home({ hosts: [desktop, other, server], workspaces: [], resume: undefined });
-  expect(screen.getByRole("button", { name: "Hosts" })).toHaveAttribute("aria-current", "page");
+  const { onConnect } = home({ hosts: [desktop, other, server], workspaces: [] });
+  expect(screen.queryByRole("navigation", { name: "OpenIDEA" })).toBeNull();
   expect(screen.getByText("Paired Computers")).toBeVisible();
   expect(screen.getByText("Direct Connections")).toBeVisible();
   expect(onConnect).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Connect", description: /Studio · 87654321/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Connect to Studio · 87654321/ }));
   expect(onConnect).toHaveBeenCalledExactlyOnceWith(other);
 });
 
@@ -89,46 +87,14 @@ it("offers projects for a live desktop and Connect for a disconnected host", () 
   const { onConnect } = home({
     hosts: [peer, server],
     workspaces: [],
-    resume: undefined,
   });
-  expect(screen.getByRole("button", { name: "Connect" })).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Projects", description: /Studio/ }));
+  expect(screen.getByRole("button", { name: "Connect to Orbit" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Projects on Studio" }));
   expect(onConnect).toHaveBeenCalledExactlyOnceWith(peer);
 });
 
-it("keeps Resume, project actions, pending decisions and the Inbox count scoped to the correct copy", () => {
-  const { onOpen, onPin, onRemove } = home();
-  expect(onOpen).not.toHaveBeenCalled();
-  expect(screen.getAllByText("app")).toHaveLength(3);
-  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-  expect(onOpen).toHaveBeenCalledExactlyOnceWith(studio);
-  fireEvent.click(screen.getByRole("button", { name: "2 need you" }));
-  expect(onOpen).toHaveBeenLastCalledWith(orbit, "pending");
-  fireEvent.click(screen.getByRole("button", { name: "Actions for app on Orbit" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
-  expect(onPin).toHaveBeenCalledExactlyOnceWith(orbit);
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "LAB /work" } });
-  expect(screen.getAllByText("app")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Actions for app on Lab via Studio" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Recent Projects" }));
-  expect(onRemove).toHaveBeenCalledExactlyOnceWith(via);
-  fireEvent.click(screen.getByRole("button", { name: "Inbox, 3 need input" }));
-  expect(screen.getByText("Inbox content")).toBeVisible();
-  expect(screen.queryByRole("textbox")).toBeNull();
-});
-
-it("asks which host to browse and expands only matching projects without connecting", () => {
-  const { onConnect, onOpen, onFolder } = home();
-  fireEvent.click(screen.getByRole("button", { name: "Open Folder" }));
-  expect(onFolder).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Orbit" }));
-  expect(onFolder).toHaveBeenCalledExactlyOnceWith(server);
-  fireEvent.click(screen.getByRole("button", { name: "Hosts" }));
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "/work/app" } });
-  const studioGroup = screen.getByRole("button", { name: /Studio/, expanded: true });
-  fireEvent.click(studioGroup);
-  expect(screen.queryByText("app")).toBeNull();
-  fireEvent.click(studioGroup);
+it("shows cached projects directly under each host and opens them without connecting the host row", () => {
+  const { onConnect, onOpen } = home();
   fireEvent.click(screen.getByRole("button", { name: /Open app on Lab via Studio/ }));
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(via);
   expect(onConnect).not.toHaveBeenCalled();
@@ -139,7 +105,6 @@ it("shows both hops, offers direct access to the right remote, and can rename or
   const { onRename, onForget, onAllow, onConnect } = home({
     hosts: [peer],
     workspaces: [studio, via],
-    initialTab: "hosts",
   });
   const details = () => fireEvent.click(screen.getByRole("button", { name: "Host details for Studio" }));
   details();
