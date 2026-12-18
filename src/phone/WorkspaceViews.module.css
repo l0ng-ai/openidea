@@ -24,9 +24,6 @@
   min-height: 52px;
   padding: 0 var(--space-2) var(--space-1) var(--space-4);
 }
-.home .brand:has(> button:first-child) {
-  padding-left: var(--space-1);
-}
 .brand h1 {
   margin: 0 auto 0 0;
 }

@@ -48,7 +48,6 @@ interface HomeProps {
   onAllow: (w: Workspace) => void;
   onFolder: (host: PhoneHost) => void;
   pending: (key?: string) => number;
-  onBack?: () => void;
 }
 
 function subscribeOnline(update: () => void) {
@@ -771,11 +770,10 @@ function Hosts(actions: HomeProps) {
 }
 
 export function WorkspaceHome(props: HomeProps) {
-  const { onBack, onAdd } = props;
+  const { onAdd } = props;
   return (
     <div className={styles.home}>
       <header className={clsx(mobile.appBar, styles.brand)}>
-        {onBack && <IconButton icon="chevron-left" title="Back to Project" iconSize={19} onClick={onBack} />}
         <h1 className={gate.wordmark}>
           <Icon name="openidea-mark" size={24} />
           OpenIDEA

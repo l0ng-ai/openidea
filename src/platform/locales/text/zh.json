@@ -14529,7 +14529,6 @@
   "Also ask the server to revoke this phone": "同时请求服务器撤销此手机的访问权限",
   "Answer received on {host}": "{host} 已收到答复",
   "Authorize this phone for P2P on {hostName}.": "授权此手机通过 P2P 直连 {hostName}。",
-  "Back to Project": "返回项目",
   "Banner exceptions": "横幅通知例外",
   "Banners for {name}": "{name} 的横幅通知",
   "Banners snoozed until {time}": "横幅通知已暂停至 {time}",

@@ -816,7 +816,6 @@ export function PhoneGate({
                 onAdd={() => setScreen({ kind: "add" })}
                 onRename={rename}
                 onAlerts={(host) => setScreen({ kind: "alerts", host })}
-                onBack={current && !visible ? workbench : undefined}
                 pending={pending}
               />
             )}
