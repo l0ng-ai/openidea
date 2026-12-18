@@ -4056,6 +4056,7 @@ editor title. The owning default binary editor must explicitly match
 `*<suffix>`. The Project tree marks the shortened name with a lock and
 exposes the complete name on hover. Set the named plugin setting to
 `false` to show the full name. File operations use the original path.
+`crates/ide-plugin/tests/fixtures/document-sessions` is a built fixture exercising this flow.
 
 ### Translations
 
