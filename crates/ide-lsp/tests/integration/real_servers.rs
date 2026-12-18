@@ -1003,6 +1003,76 @@ async fn vue_hybrid_mode_end_to_end() {
     }
 }
 
+/// `typescript-svelte-plugin` in vtsls, registered by the settings hook from the Svelte server
+/// tool: a TypeScript file's `.svelte` import goes to the component, with a tsconfig.json and
+/// in a config-less project. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with
+/// `npm i @vtsls/language-server typescript@6 svelte-language-server typescript-svelte-plugin svelte`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server, svelte-language-server and typescript-svelte-plugin (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn svelte_plugin_goes_from_typescript_to_components() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let svelteserver =
+        tools.join("node_modules/.bin").join(if cfg!(windows) { "svelteserver.cmd" } else { "svelteserver" });
+    let mut settings = ide_core::settings::Settings::default();
+    settings.tools.insert(
+        "svelteserver".into(),
+        ide_core::settings::ToolSettings { path: svelteserver.to_string_lossy().into_owned() },
+    );
+    for with_tsconfig in [true, false] {
+        // Below the tools dir: the plugin loads the project's `svelte` from there.
+        let dir = tempfile::tempdir_in(&tools).unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"name":"app","private":true,"devDependencies":{"svelte":"^5.0.0"}}"#,
+        )
+        .unwrap();
+        if with_tsconfig {
+            std::fs::write(
+                root.join("tsconfig.json"),
+                r#"{"compilerOptions":{"strict":true,"module":"ESNext","moduleResolution":"Bundler"},"include":["src"]}"#,
+            )
+            .unwrap();
+        }
+        let app = root.join("src/App.svelte");
+        std::fs::write(
+            &app,
+            "<script lang=\"ts\">\n  let { name }: { name: string } = $props();\n</script>\n\n<h1>Hello {name}!</h1>\n",
+        )
+        .unwrap();
+        let main = root.join("src/main.ts");
+        let text = "import { mount } from 'svelte';\nimport App from './App.svelte';\n\nexport const app = mount(App, { target: document.body, props: { name: 'world' } });\n";
+        std::fs::write(&main, text).unwrap();
+
+        let mut vtsls = npm_server(&tools, "vtsls", "vtsls", None);
+        vtsls.tsserver_project = true;
+        ide_sdk::apply::configure_server(&mut vtsls, &root, &root, &settings);
+        let options = serde_json::to_value(&vtsls.initialization_options).unwrap();
+        assert_eq!(
+            options.pointer("/vtsls/tsserver/globalPlugins/0/name"),
+            Some(&serde_json::json!("typescript-svelte-plugin")),
+            "{options}"
+        );
+        assert_eq!(vtsls.tsserver_project_extras.extensions, ["svelte"]);
+        let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![lang("typescript", "ts", vtsls)]));
+        let doc = DocId::next();
+        mgr.did_open(doc, &main, &LanguageId::new("typescript"), 1, text);
+        // `App` in the import: the component, not the ambient `*.svelte` module declaration.
+        let defs =
+            retry(&format!("definition in App.svelte (tsconfig: {with_tsconfig})"), Duration::from_secs(90), || {
+                let (mgr, app) = (mgr.clone(), app.clone());
+                async move {
+                    let defs = mgr.goto(doc, Pos::new(1, 8), GotoKind::Definition).await.ok()?;
+                    defs.iter().any(|d| d.path == app).then_some(defs)
+                }
+            })
+            .await;
+        assert!(defs.iter().all(|d| d.path == app), "{defs:?}");
+        tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+    }
+}
+
 /// The path-alias tsserver plugin (`ide-sdk/src/path-aliases.js`) on vtsls: a Vite alias the
 /// tsconfig doesn't define resolves, completes and isn't reported; one it defines keeps the
 /// tsconfig's target. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i @vtsls/language-server typescript@6`.
