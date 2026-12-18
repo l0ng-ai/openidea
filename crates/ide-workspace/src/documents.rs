@@ -1407,8 +1407,16 @@ impl Documents {
         Ok(true)
     }
 
+    /// Whether any open document still has unsaved edits.
+    ///
+    /// Slots are locked only after the registry lock is dropped. `save_as` holds a slot and then
+    /// locks the registry, so the opposite order deadlocks.
     pub fn has_unsaved_changes(&self) -> bool {
-        self.registry.lock().docs.values().any(|entry| entry.slot.lock().dirty)
+        let slots: Vec<Slot> = {
+            let reg = self.registry.lock();
+            reg.docs.values().map(|e| e.slot.clone()).collect()
+        };
+        slots.iter().any(|slot| slot.lock().dirty)
     }
 
     /// Saves every dirty document; reports the first failure after trying all.
@@ -2084,4 +2092,53 @@ fn first_line_on_disk(path: &Path) -> Option<String> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(path).ok()?.take(1024)).read_line(&mut line).ok()?;
     Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::NullSink;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn has_unsaved_changes_locks_slots_after_releasing_the_registry() {
+        let docs = Arc::new(Documents::new(Arc::new(NullSink), Box::new(|_, _| LanguageId::plain_text())));
+        let info = docs.open_untitled(None).unwrap();
+        assert!(!docs.has_unsaved_changes());
+        let slot = docs.registry.lock().docs.get(&info.id).unwrap().slot.clone();
+        slot.lock().dirty = true;
+        assert!(docs.has_unsaved_changes());
+
+        // `save_as` holds the slot, then locks the registry. Hold both here so the checker
+        // blocks inside `has_unsaved_changes` (on the registry) before it can touch the slot.
+        let registry_guard = docs.registry.lock();
+        let slot_guard = slot.lock();
+        let docs_for_check = Arc::clone(&docs);
+        let (tx, rx) = mpsc::channel();
+        let checker = thread::spawn(move || {
+            tx.send(docs_for_check.has_unsaved_changes()).unwrap();
+        });
+        drop(registry_guard);
+
+        let wait_until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < wait_until && !docs.registry.is_locked() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "has_unsaved_changes returned while its document slot was still locked"
+        );
+        // Must make progress while the slot stays locked. The old order keeps the registry
+        // and blocks here; releasing the slot afterwards lets the checker finish either way.
+        let acquired = docs.registry.try_lock_for(Duration::from_millis(500));
+        let acquired_registry = acquired.is_some();
+        drop(acquired);
+        drop(slot_guard);
+        let reported = rx.recv_timeout(Duration::from_secs(2));
+        checker.join().unwrap();
+        assert!(acquired_registry, "has_unsaved_changes held the registry while waiting for a document slot");
+        assert!(reported.expect("has_unsaved_changes did not return"));
+    }
 }
