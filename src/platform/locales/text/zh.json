@@ -11170,6 +11170,7 @@
   "Skipped: {n}": "已跳过：{n}",
   "Skipping commit": "正在跳过提交",
   "Slash only": "仅斜杠",
+  "Sleeping": "休眠中",
   "Slow (0.8×)": "慢 (0.8×)",
   "Slower, but matches git status where encryption or file protection software makes files look modified.": "速度较慢，但在加密或文件保护软件导致文件被误判为已修改时，结果与 git status 一致。",
   "Small": "小",

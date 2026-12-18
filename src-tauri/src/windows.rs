@@ -27,7 +27,7 @@ use specta::Type;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tauri::utils::config::{Color, WindowConfig};
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuilder};
 
@@ -302,9 +302,19 @@ pub(crate) fn window_project_path(app: &AppHandle, label: &str) -> Option<PathBu
 /// Reopens a project saved at quit. Remote locations become a remote launch; a missing
 /// local folder is skipped. An already connected window is focused instead of duplicated.
 pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Option<WebviewWindow>> {
+    reopen_saved_window_with(app, path, false)
+}
+
+/// Wakes a dormant tab's project window, optionally hidden so it can join a tab group without flashing.
+pub(crate) fn wake_dormant_window(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
+    reopen_saved_window_with(app, path, hidden)
+}
+
+fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
     let Some(launch) = saved_project_launch(path) else {
         return Ok(None);
     };
+    let placement = if hidden { TabPlacement::RestoreHidden } else { TabPlacement::Restore };
     if let Some(remote) = launch.remote.clone() {
         let open = app.try_state::<AppState>().and_then(|s| s.remote_dev.window_of(&remote.target, &remote.path));
         if let Some(w) = open.and_then(|label| app.get_webview_window(&label)) {
@@ -317,12 +327,25 @@ pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Opt
             .next()
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
-        return Ok(Some(create_window_for(app, title, launch, TabPlacement::Restore)?));
+        return Ok(Some(create_window_for(app, title, launch, placement)?));
     }
     if let Some(w) = find_project_window(app, path) {
         return Ok(Some(w));
     }
-    Ok(Some(create_restored_window(app, path.to_path_buf())?))
+    if hidden {
+        let title = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        Ok(Some(create_window_for(app, title, launch, placement)?))
+    } else {
+        Ok(Some(create_restored_window(app, path.to_path_buf())?))
+    }
+}
+
+/// A project tab of a window group whose window is not open: it is woken in place when selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DormantTab {
+    pub path: PathBuf,
+    pub name: String,
+    pub remote_host: Option<String>,
 }
 
 #[derive(Default)]
@@ -332,6 +355,14 @@ pub struct WindowsState {
     /// Serialises writes of the saved session. Holds the previous run's session once read: it is
     /// read before this run first overwrites the file, so restoring still sees it.
     pub groups_persist: tokio::sync::Mutex<Option<Vec<ide_workspace::window_groups::SavedWindows>>>,
+    dormant_tabs: Mutex<HashMap<String, DormantTab>>,
+    dormant_serial: AtomicU64,
+    /// Windows woken as the successor of a closing tab skip auto-merge into another window.
+    skip_auto_merge: Mutex<HashSet<String>>,
+    /// Windows closed via single-tab actions (`Close Tab`); whole-window closes are not marked.
+    single_tab_closes: Mutex<HashSet<String>>,
+    /// Successor wakes currently in progress; keeps the app alive until the replacement window exists.
+    waking_successor: AtomicUsize,
     launches: Mutex<HashMap<String, Launch>>,
     /// A taken launch still owns its window until the frontend finishes opening it.
     opening: Mutex<HashMap<String, Launch>>,
@@ -414,6 +445,7 @@ impl WindowsState {
                 close.prompt_holder = None;
             }
         }
+        self.single_tab_closes.lock().remove(label);
         self.close_notify.notify_waiters();
     }
 
@@ -623,10 +655,51 @@ impl WindowsState {
             launches.remove(label);
             opening.remove(label);
         }
+        self.skip_auto_merge.lock().remove(label);
         let mut last = self.last_focused.lock();
         if last.as_deref() == Some(label) {
             *last = None;
         }
+    }
+
+    pub fn mark_skip_auto_merge(&self, label: &str) {
+        self.skip_auto_merge.lock().insert(label.to_owned());
+    }
+
+    pub fn take_skip_auto_merge(&self, label: &str) -> bool {
+        self.skip_auto_merge.lock().remove(label)
+    }
+
+    pub fn mark_single_tab_close(&self, label: &str) {
+        self.single_tab_closes.lock().insert(label.to_owned());
+    }
+
+    pub fn is_single_tab_close(&self, label: &str) -> bool {
+        self.single_tab_closes.lock().contains(label)
+    }
+
+    /// Whether `label` is closing as a whole window (OS close button) rather than a single/batch tab close.
+    pub fn is_whole_window_close(&self, label: &str) -> bool {
+        self.is_closing(label) && !self.is_single_tab_close(label) && !self.in_tab_close_batch(label)
+    }
+
+    /// Number of dormant tabs belonging to groups other than `label`'s own group.
+    pub fn dormant_count_outside_group(&self, label: &str) -> usize {
+        let same_group: HashSet<String> =
+            self.groups.lock().group(label).map(|g| g.members.iter().cloned().collect()).unwrap_or_default();
+        self.dormant_tabs.lock().keys().filter(|k| !same_group.contains(*k)).count()
+    }
+
+    pub fn begin_successor_wake(&self) {
+        self.waking_successor.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn end_successor_wake(&self) {
+        self.waking_successor.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub fn is_waking_successor(&self) -> bool {
+        self.waking_successor.load(Ordering::SeqCst) > 0
     }
 
     pub fn last_focused(&self) -> Option<String> {
@@ -652,6 +725,40 @@ impl WindowsState {
 
     pub fn quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
+    }
+
+    pub fn insert_dormant(&self, tab: DormantTab) -> String {
+        let id = self.dormant_serial.fetch_add(1, Ordering::Relaxed) + 1;
+        let label = format!("dormant-{id}");
+        self.dormant_tabs.lock().insert(label.clone(), tab);
+        label
+    }
+
+    pub fn dormant(&self, label: &str) -> Option<DormantTab> {
+        self.dormant_tabs.lock().get(label).cloned()
+    }
+
+    pub fn take_dormant(&self, label: &str) -> Option<DormantTab> {
+        self.dormant_tabs.lock().remove(label)
+    }
+
+    pub fn is_dormant(&self, label: &str) -> bool {
+        self.dormant_tabs.lock().contains_key(label)
+    }
+
+    pub fn dormant_count(&self) -> usize {
+        self.dormant_tabs.lock().len()
+    }
+
+    pub fn dormant_entries(&self) -> Vec<(String, DormantTab)> {
+        self.dormant_tabs.lock().iter().map(|(label, tab)| (label.clone(), tab.clone())).collect()
+    }
+
+    pub fn find_dormant_by_path(&self, path: &Path) -> Option<String> {
+        self.dormant_tabs
+            .lock()
+            .iter()
+            .find_map(|(label, tab)| same_saved_project(&tab.path, path).then(|| label.clone()))
     }
 }
 
@@ -1154,7 +1261,7 @@ pub fn find_project_window(app: &AppHandle, root: &Path) -> Option<WebviewWindow
 }
 
 /// Hands `files` to the already loaded `window` (its frontend takes them on [`LAUNCH_EVENT`]) and focuses it.
-fn send_files(app: &AppHandle, window: &WebviewWindow, files: Vec<PathBuf>) {
+pub(crate) fn send_files(app: &AppHandle, window: &WebviewWindow, files: Vec<PathBuf>) {
     send_files_at(app, window, files, &[]);
 }
 
@@ -1437,6 +1544,8 @@ pub fn create_main_window(app: &AppHandle) -> IdeResult<WebviewWindow> {
 enum TabPlacement<'a> {
     /// Restoring a saved session: `window_groups::restore` groups them after creation.
     Restore,
+    /// Waking a dormant tab hidden until the caller merges and selects it.
+    RestoreHidden,
     /// Join this specific window's tab group.
     Anchor(&'a str),
     /// Normal new project window: follow `general.openProjectIn == "tab"` and macOS tabbing preference.
@@ -1476,8 +1585,9 @@ fn create_window_for(
 ) -> IdeResult<WebviewWindow> {
     let explicit_anchor = matches!(placement, TabPlacement::Anchor(_));
     let opens_project = launch.project.is_some() || launch.remote.is_some();
+    let hidden_restore = matches!(placement, TabPlacement::RestoreHidden);
     let tab_target = match placement {
-        TabPlacement::Restore | TabPlacement::Standalone => None,
+        TabPlacement::Restore | TabPlacement::RestoreHidden | TabPlacement::Standalone => None,
         TabPlacement::Anchor(label) => app.get_webview_window(label),
         TabPlacement::Auto if opens_project && crate::window_groups::open_in_tab_enabled(app) => {
             crate::window_groups::merge_anchor(app, None)
@@ -1513,7 +1623,7 @@ fn create_window_for(
         config.center = false;
     }
     app.state::<WindowsState>().set_launch(&label, launch);
-    if tab_target.is_some() {
+    if tab_target.is_some() || hidden_restore {
         #[cfg(target_os = "macos")]
         JOINING_GROUP.lock().push(label.clone());
         // Selecting it in the group shows it; shown before, a window opened over a fullscreen
@@ -1526,11 +1636,15 @@ fn create_window_for(
     drop(creating);
     // Plugins hear of the window from the main thread's queue; forget it after them.
     #[cfg(target_os = "macos")]
-    if tab_target.is_some() {
+    if tab_target.is_some() || hidden_restore {
         let joined = label.clone();
         let _ = app.run_on_main_thread(move || JOINING_GROUP.lock().retain(|l| *l != joined));
     }
     let window = window?;
+    if hidden_restore {
+        crate::tray::sync(app);
+        return Ok(window);
+    }
     if let Some(target) = tab_target {
         match crate::window_groups::join(app, target.label(), window.label()) {
             Ok(()) => {
@@ -1637,6 +1751,9 @@ pub fn open_project_window(
         }
         return Ok(OpenOutcome::Focused { label: w.label().to_owned() });
     }
+    if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &root, &files, tab_anchor)? {
+        return Ok(OpenOutcome::Focused { label });
+    }
     if !new_window {
         return Ok(OpenOutcome::Current);
     }
@@ -1659,7 +1776,7 @@ pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: 
 /// screen), routed by [`plan_open`]; returns the files `caller` opens itself.
 pub fn open_files_window(app: &AppHandle, caller: &str, files: Vec<PathBuf>) -> Vec<ide_core::IpcPath> {
     let files = files.into_iter().map(|f| dunce::canonicalize(&f).unwrap_or(f)).collect();
-    let (steps, here) = plan_open_files(caller, files, &window_holds(app, Some(caller)));
+    let (steps, here) = plan_open_files(caller, files, &window_holds_with_dormant(app, Some(caller)));
     run_open(app, steps);
     here.into_iter().map(Into::into).collect()
 }
@@ -1690,6 +1807,10 @@ pub fn open_remote_window(
             focus(w);
         }
         return Ok(OpenOutcome::Focused { label: w.label().to_owned() });
+    }
+    let remote_loc = PathBuf::from(crate::remote_dev::remote_location(target, path));
+    if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &remote_loc, &[], tab_anchor)? {
+        return Ok(OpenOutcome::Focused { label });
     }
     if !new_window {
         return Ok(OpenOutcome::Current);
@@ -1930,9 +2051,12 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
         });
     }
     let preferred = target_window(app).map(|w| w.label().to_owned());
-    if let Err(error) =
-        run_open_at(app, plan_open(resolve(existing), &window_holds(app, preferred.as_deref())), positions, false)
-    {
+    if let Err(error) = run_open_at(
+        app,
+        plan_open(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref())),
+        positions,
+        false,
+    ) {
         tracing::warn!("cannot open window: {}", error.message);
     }
 }
@@ -2004,6 +2128,21 @@ fn window_holds(app: &AppHandle, preferred: Option<&str>) -> Vec<(String, Holds)
     labels.into_iter().map(|l| (l.clone(), holds(app, &l))).collect()
 }
 
+/// Like [`window_holds`], plus dormant tabs so CLI/Finder/File routing wakes a dormant project
+/// instead of loading it into a free Welcome window or opening its files in another project.
+fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(String, Holds)> {
+    let mut out = window_holds(app, preferred);
+    if let Some(state) = app.try_state::<WindowsState>() {
+        for (label, dormant) in state.dormant_entries() {
+            if dormant.remote_host.is_none() {
+                let root = dunce::canonicalize(&dormant.path).unwrap_or(dormant.path);
+                out.push((label, Holds::Project(root)));
+            }
+        }
+    }
+    out
+}
+
 /// Opens external paths while the app is starting, before `main` exists: it takes them as its launch.
 pub fn open_paths_at_launch(app: &AppHandle, paths: Vec<PathBuf>) {
     let main = pending_holds(app.state::<WindowsState>().pending(MAIN).as_ref());
@@ -2027,15 +2166,48 @@ pub(crate) fn run_open_at(
     for step in steps {
         match step {
             OpenStep::Focus(label) => {
-                if let Some(w) = app.get_webview_window(&label) {
+                if let Some(dormant) = windows.dormant(&label) {
+                    crate::window_groups::wake_dormant_by_path(app, &dormant.path, &[], None)?;
+                } else if let Some(w) = app.get_webview_window(&label) {
                     focus(&w);
                 }
             }
-            OpenStep::Files(label, files) => match app.get_webview_window(&label) {
-                Some(w) => send_files_at(app, &w, files, positions),
-                None => windows.add_files_at(&label, files, positions),
-            },
+            OpenStep::Files(label, files) => {
+                if let Some(dormant) = windows.dormant(&label) {
+                    let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
+                    if let Some(live_label) =
+                        crate::window_groups::wake_dormant_by_path(app, &dormant.path, wake_files, None)?
+                        && !positions.is_empty()
+                    {
+                        match app.get_webview_window(&live_label) {
+                            Some(w) => send_files_at(app, &w, files, positions),
+                            None => windows.add_files_at(&live_label, files, positions),
+                        }
+                    }
+                } else {
+                    match app.get_webview_window(&label) {
+                        Some(w) => send_files_at(app, &w, files, positions),
+                        None => windows.add_files_at(&label, files, positions),
+                    }
+                }
+            }
             OpenStep::Launch(label, mut launch) => {
+                if let Some(root) = launch.project.as_deref() {
+                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let files: Vec<PathBuf> = launch.files.iter().map(|p| PathBuf::from(p.as_os_str())).collect();
+                    let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
+                    if let Some(live_label) =
+                        crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
+                    {
+                        if !positions.is_empty() && !files.is_empty() {
+                            match app.get_webview_window(&live_label) {
+                                Some(w) => send_files_at(app, &w, files, positions),
+                                None => windows.add_files_at(&live_label, files, positions),
+                            }
+                        }
+                        continue;
+                    }
+                }
                 launch.add_positions(positions);
                 windows.set_launch(&label, *launch);
                 if let Some(w) = app.get_webview_window(&label) {
@@ -2044,6 +2216,20 @@ pub(crate) fn run_open_at(
                 }
             }
             OpenStep::New(project, files) => {
+                if let Some(root) = project.as_deref() {
+                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
+                    if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
+                    {
+                        if !positions.is_empty() {
+                            match app.get_webview_window(&label) {
+                                Some(w) => send_files_at(app, &w, files, positions),
+                                None => windows.add_files_at(&label, files, positions),
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let title = project.as_deref().or(files.first().map(PathBuf::as_path)).and_then(Path::file_name);
                 let title = title.map(|n| n.to_string_lossy().into_owned());
                 let mut launch = path_launch_of(project, files);
@@ -2051,6 +2237,10 @@ pub(crate) fn run_open_at(
                 open_launch_window(app, title, launch, wait_for_window)?;
             }
             OpenStep::NewRemote(remote) => {
+                let remote_loc = PathBuf::from(crate::remote_dev::remote_location(&remote.target, &remote.path));
+                if crate::window_groups::wake_dormant_by_path(app, &remote_loc, &[], None)?.is_some() {
+                    continue;
+                }
                 let title = remote.path.trim_end_matches('/').rsplit('/').next().map(str::to_owned);
                 let launch = Launch { remote: Some(remote), ..Default::default() };
                 open_launch_window(app, title, launch, wait_for_window)?;
@@ -2126,7 +2316,7 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(Some(launch)) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
-            let plan = plan_cli_launch(launch, &window_holds(app, preferred.as_deref()));
+            let plan = plan_cli_launch(launch, &window_holds_with_dormant(app, preferred.as_deref()));
             if let Err(error) = run_open_at(app, plan, &positions, true) {
                 report_cli_error(app, error);
             }

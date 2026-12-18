@@ -15,11 +15,12 @@ import styles from "./ProjectWindowRail.module.css";
 const REMOTE_KIND_LABEL = { ssh: "SSH", wsl: "WSL", devContainer: "Dev Container", iroh: "P2P" } as const;
 
 /** The project window's tooltip: its path, or where a remote workspace points. */
-function tabTooltip(tab: WindowTab): string {
+function tabTooltip(tab: WindowTab, sleepingLabel: string): string {
   const remote = tab.root ? parseRemoteLocation(tab.root) : null;
-  if (!remote) return tab.root ?? tab.name;
-  const host = tab.remoteHost || targetName(remote.target);
-  return `${REMOTE_KIND_LABEL[remote.target.kind]}: ${host} — ${remote.path}`;
+  const base = !remote
+    ? (tab.root ?? tab.name)
+    : `${REMOTE_KIND_LABEL[remote.target.kind]}: ${tab.remoteHost || targetName(remote.target)} — ${remote.path}`;
+  return tab.dormant ? `${base} (${sleepingLabel})` : base;
 }
 
 function run(work: Promise<unknown>) {
@@ -52,12 +53,18 @@ export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
           <button
             key={tab.label}
             type="button"
-            className={clsx(styles.button, showNames && styles.named, tab.current && styles.current)}
+            className={clsx(
+              styles.button,
+              showNames && styles.named,
+              tab.current && styles.current,
+              tab.dormant && styles.dormant,
+            )}
             aria-label={tab.name}
             aria-current={tab.current ? "true" : undefined}
             data-project-window={tab.label}
+            data-dormant={tab.dormant ? "" : undefined}
             data-tooltip-stripe="left"
-            {...tooltipAttrs(tabTooltip(tab), undefined, true)}
+            {...tooltipAttrs(tabTooltip(tab, tx("Sleeping")), undefined, true)}
             onClick={(e) => {
               // Mouse clicks leave focus in the outgoing window; it would resurface on return.
               if (e.detail > 0) e.currentTarget.blur();
