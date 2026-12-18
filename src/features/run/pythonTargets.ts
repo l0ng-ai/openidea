@@ -67,7 +67,7 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
     const parent = classes.at(-1);
     // A closing parenthesis at column zero still belongs to the declaration.
     const declaration = i;
-    if (/^\s*(?:class|(?:async\s+)?def)\s+\w+\s*\(/.test(line)) {
+    if (/^\s*(?:class|(?:async\s+)?def)\s+[\p{XID_Start}_]\p{XID_Continue}*\s*\(/u.test(line)) {
       const body = pythonBodyLine(lines, i);
       if (body > i) i = body - 1;
     }
@@ -78,7 +78,7 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
             .slice(declaration, i + 1)
             .map((l) => l.replace(/#.*$/, ""))
             .join(" ");
-    const cls = /^\s*class\s+(\w+)\s*(?:\(([^)]*))?/.exec(header);
+    const cls = /^\s*class\s+([\p{XID_Start}_]\p{XID_Continue}*)\s*(?:\(([^)]*))?/u.exec(header);
     if (cls) {
       const name = cls[1]!;
       const unittest = /TestCase\b/.test(cls[2] ?? "");
@@ -92,7 +92,7 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
       out.push(suite);
       continue;
     }
-    const def = /^\s*(?:async\s+)?def\s+(\w+)\s*\(/.exec(header);
+    const def = /^\s*(?:async\s+)?def\s+([\p{XID_Start}_]\p{XID_Continue}*)\s*\(/u.exec(header);
     if (def) {
       skipBody = indent;
       const name = def[1]!;
