@@ -5,7 +5,7 @@
  */
 import { activeEditor } from "@/editor/api";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { splitCommandLine } from "@/platform/commandLine";
+import { parseArgs } from "@/platform/commandLine";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onWorkflowSettingsChange, workflowSettings, type ExternalToolValid } from "@/platform/workflowSettings";
@@ -116,7 +116,7 @@ function currentContext(): MacroContext | null {
 /** The run configuration a tool expands to (no `$Prompt$` handling). */
 export function toolRunConfig(tool: ExternalToolValid, ctx: MacroContext, prompt = ""): RunConfig {
   const program = expandMacros(tool.program.trim(), ctx, prompt);
-  const args = splitCommandLine(tool.arguments).map((a) => expandMacros(a, ctx, prompt));
+  const args = parseArgs(tool.arguments).map((a) => expandMacros(a, ctx, prompt));
   const cwd = expandMacros(tool.workingDirectory.trim(), ctx, prompt) || ctx.projectRoot;
   return {
     id: `external:${tool.id}`,
