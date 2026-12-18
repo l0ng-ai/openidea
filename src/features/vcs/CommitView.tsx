@@ -568,7 +568,16 @@ export function nodeMenu(
   const svnToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) === "subversion");
   const gitToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) !== "subversion");
   const conflicted = files.filter((f) => f.unstaged === "conflicted");
-  const rollbackPaths = staging ? unstagedSelection(nodes).map((file) => file.path) : paths;
+  // Grouping by staging state without the staging area still separates an Unstaged Changes row
+  // from a Staged Changes one; only the former rolls back its working side (#11265).
+  const unstagedGroups = nodes.length > 0 && nodes.every((node) => node.group === "unstaged");
+  const unstagedRollback = unstagedSelection(nodes);
+  const rollbackPaths = staging
+    ? unstagedRollback.map((file) => file.path)
+    : unstagedGroups && unstagedRollback.length
+      ? unstagedRollback.map((file) => file.path)
+      : paths;
+  const rollbackAction = staging || (unstagedGroups && unstagedRollback.length) ? ROLLBACK_UNSTAGED : "vcs.rollback";
   const stageFiles = (
     staging ? filesOf(nodes.filter((node) => node.group === "unstaged" || node.group === "unversioned")) : files
   ).filter((file) => file.unstaged);
@@ -579,7 +588,7 @@ export function nodeMenu(
     ? [
         {
           kind: "action",
-          action: staging ? ROLLBACK_UNSTAGED : "vcs.rollback",
+          action: rollbackAction,
           arg: rollbackPaths,
           label: "Rollback…",
         },
@@ -1236,7 +1245,13 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   const selectedNodes = () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n);
   const stagedRepository = (node: ChangeNode) =>
     staging && node.group === "staged" && node.repository && stageScope?.has(node.repository) ? node.repository : null;
-  const rollbackOf = staging ? rollbackOfSelection(selectedNodes()) : null;
+  const selectedForRollback = selectedNodes();
+  const unstagedGroupSelection =
+    !staging &&
+    selectedForRollback.length > 0 &&
+    selectedForRollback.every((n) => n.group === "unstaged") &&
+    unstagedSelection(selectedForRollback).length > 0;
+  const rollbackOf = staging || unstagedGroupSelection ? rollbackOfSelection(selectedForRollback) : null;
   const rollbackPaths = rollbackOf?.paths;
 
   return (
