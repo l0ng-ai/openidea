@@ -3550,6 +3550,7 @@
   "Module '{target}' no longer exists": "Module '{target}' no longer exists",
   "Module SDK": "Module SDK",
   "Module SDK & Compiler Output": "Module SDK & Compiler Output",
+  "Module file directory": "Module file directory",
   "Module language level": "Module language level",
   "Module of the Celery app (proj, proj.celery:app), passed as -A; to send a task, empty uses the task's module": "Module of the Celery app (proj, proj.celery:app), passed as -A; to send a task, empty uses the task's module",
   "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.": "Module overrides only apply to a directory inside the opened project. To import an existing module from outside it, use Import Module from Existing Sources.",

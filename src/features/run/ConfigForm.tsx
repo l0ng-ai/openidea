@@ -293,6 +293,7 @@ const CWD_MACRO_LABELS: Record<(typeof CWD_MACROS)[number], string> = {
   ContentRoot: "Content root",
   MODULE_DIR: "Module directory",
   MODULE_WORKING_DIR: "Module working directory",
+  ModuleFileDir: "Module file directory",
   USER_HOME: "User home directory",
 };
 
