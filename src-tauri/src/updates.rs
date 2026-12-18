@@ -78,10 +78,15 @@ pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
     let dir = tempfile::Builder::new().prefix("openidea-update-").tempdir()?;
     let package = dir.path().join("update.rpm");
     std::fs::write(&package, bytes)?;
-    let output = std::process::Command::new("pkexec")
-        .args(rpm_install_args(&package))
-        .output()
-        .map_err(|error| IdeError::unavailable(format!("cannot run pkexec: {error}")))?;
+    let output = std::process::Command::new("pkexec").args(rpm_install_args(&package)).output().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            IdeError::unavailable(
+                "in-app updates install RPM packages with pkexec, but no pkexec executable is on PATH",
+            )
+        } else {
+            IdeError::unavailable(format!("cannot run pkexec: {error}"))
+        }
+    })?;
     if output.status.success() {
         return Ok(());
     }
