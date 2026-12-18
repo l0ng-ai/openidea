@@ -2358,7 +2358,7 @@
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
-  background: var(--bg-subtle);
+  background: var(--bg-elev);
 }
 .urlElicitationHeader {
   display: flex;
