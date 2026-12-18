@@ -8,7 +8,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{LineWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_BYTES: u64 = 5 << 20;
 
@@ -20,7 +19,14 @@ pub fn set_server_log_dir(dir: PathBuf) {
 }
 
 /// One server run's log.
-pub(crate) struct ServerLog(Mutex<LineWriter<File>>);
+pub(crate) struct ServerLog(Mutex<Writer>);
+
+struct Writer {
+    path: PathBuf,
+    file: LineWriter<File>,
+    /// The file's length, so a long session moves it aside too.
+    len: u64,
+}
 
 impl ServerLog {
     /// The log of `server` starting in `root`, in the directory the app set.
@@ -33,42 +39,46 @@ impl ServerLog {
             std::fs::create_dir_all(dir)?;
             let name: String =
                 server.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
-            let path = dir.join(format!("{name}.log"));
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-                // Another window running the same server may hold it open: keep appending then.
-                let _ = std::fs::rename(&path, dir.join(format!("{name}.log.old")));
-            }
-            let mut file = LineWriter::new(OpenOptions::new().create(true).append(true).open(&path)?);
-            writeln!(file, "=== {} {server} started in {}", utc_now(), root.display())?;
-            Ok(Self(Mutex::new(file)))
+            let mut w = Writer::open(dir.join(format!("{name}.log")))?;
+            w.write(&format!(
+                "=== {} {server} started in {}",
+                jiff::Timestamp::now().strftime("%Y-%m-%d %H:%M:%SZ"),
+                root.display()
+            ));
+            Ok(Self(Mutex::new(w)))
         };
         open().map_err(|e| tracing::debug!("{server}: no server log: {e}")).ok()
     }
 
     pub fn line(&self, line: &str) {
-        let _ = writeln!(self.0.lock(), "{}", ide_core::output_encoding::strip_ansi(line));
+        self.0.lock().write(&ide_core::output_encoding::strip_ansi(line));
     }
 }
 
-/// `2026-12-18 12:51:07Z`.
-fn utc_now() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    let (y, m, d) = civil_from_days(days as i64);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
-}
+impl Writer {
+    /// Opens `path` for appending, moving it to `<path>.old` first once it is past [`MAX_BYTES`].
+    fn open(path: PathBuf) -> std::io::Result<Self> {
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
+            // Another window running the same server may hold it open: keep appending then.
+            let mut old = path.clone().into_os_string();
+            old.push(".old");
+            let _ = std::fs::rename(&path, old);
+        }
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let len = file.metadata().map_or(0, |m| m.len());
+        Ok(Self { path, file: LineWriter::new(file), len })
+    }
 
-/// The date `days` after 1970-01-01 (Howard Hinnant's algorithm).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+    fn write(&mut self, line: &str) {
+        if self.len > MAX_BYTES
+            && let Ok(next) = Self::open(self.path.clone())
+        {
+            *self = next;
+        }
+        if writeln!(self.file, "{line}").is_ok() {
+            self.len += line.len() as u64 + 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -109,9 +119,17 @@ mod tests {
     }
 
     #[test]
-    fn dates_are_civil() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_805), (2026, 12, 18));
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+    fn a_long_session_moves_the_log_aside_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = ServerLog::open_in(tmp.path(), "jdtls", Path::new("/p")).unwrap();
+        let line = "x".repeat(1023);
+        for _ in 0..(MAX_BYTES / 1024 + 1) {
+            log.line(&line);
+        }
+        log.line("after");
+        drop(log);
+        assert!(std::fs::metadata(tmp.path().join("jdtls.log.old")).unwrap().len() > MAX_BYTES);
+        let fresh = std::fs::read_to_string(tmp.path().join("jdtls.log")).unwrap();
+        assert!(fresh.ends_with("after\n") && fresh.len() < 2048, "{} bytes", fresh.len());
     }
 }
