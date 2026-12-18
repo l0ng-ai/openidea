@@ -475,6 +475,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
   "diff.dirs.synchronizeAll": ["Ctrl+Enter"],
   "diff.dirs.showDiff": ["Ctrl+D"],
+  "analysis.duplicates.showDiff": ["Ctrl+D"],
   // After Show Diff: Ctrl+D is Compare With… in the project view.
   "project.compareWith": ["Ctrl+D"],
   "diff.compareFileWithEditor": [],
