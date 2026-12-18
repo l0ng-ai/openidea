@@ -1219,8 +1219,11 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow()) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
-  const task = useAgents.getState().tasks.get(taskId);
+  const { tasks, providers } = useAgents.getState();
+  const task = tasks.get(taskId);
   const title = task?.title ?? "Agent";
+  const icon =
+    task?.swarm?.member === "coordinator" ? "swarm" : task ? agentIcon(task.provider, providers) : "toolwindow-agents";
   const body =
     reason === "input"
       ? "Waiting for your answer"
@@ -1229,6 +1232,7 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
         : "Finished";
   notifications().notify({
     level: reason === "failed" ? "error" : "info",
+    icon,
     title,
     body,
     key: `agent:${taskId}`,

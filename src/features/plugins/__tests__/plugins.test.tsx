@@ -1020,11 +1020,15 @@ describe("bridge events", () => {
         <Toast level="info" title="Default info" />
       </>,
     );
-    const svgs = container.querySelectorAll("svg");
-    expect(svgs).toHaveLength(2);
-    expect(svgs[0]!.innerHTML).toContain('fill="#E01E5A"');
-    expect(svgs[0]!.getAttribute("class")).not.toContain("level-info");
-    expect(svgs[1]!.getAttribute("class")).toContain("level-info");
+    const toasts = container.querySelectorAll("[data-level]");
+    expect(toasts).toHaveLength(2);
+    const pluginIcon = toasts[0]!.querySelector("svg");
+    const defaultIcon = toasts[1]!.querySelector("svg");
+    expect(pluginIcon?.innerHTML).toContain('fill="#E01E5A"');
+    expect(pluginIcon?.getAttribute("class")).not.toContain("level-info");
+    expect(toasts[0]!.querySelector('[data-level-badge="info"] svg')).not.toBeNull();
+    expect(defaultIcon?.getAttribute("class")).toContain("level-info");
+    expect(toasts[1]!.querySelector("[data-level-badge]")).toBeNull();
   });
 });
 
