@@ -734,6 +734,10 @@ fn log_indexed(
         commit.refs = decorations.get(&id).cloned().unwrap_or_default();
         commit.message = index.message(&repo, id)?;
         commit.message_truncated = false;
+        // The same projection the paged path applies, so a single-commit query carries the
+        // branches that colour it too.
+        commit.containing_branches =
+            index.mainline_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
         return Ok(vec![commit]);
     }
     let rows = log_indexed_rows(r, q, head, cancel, shared)?;

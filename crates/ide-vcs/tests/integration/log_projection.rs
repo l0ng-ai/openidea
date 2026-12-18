@@ -910,3 +910,24 @@ fn mainline_branches_keep_a_merged_side_branch_out_of_main() {
     detail.sort();
     assert_eq!(detail, ["main", "origin/main", "side"]);
 }
+
+#[test]
+fn a_single_commit_query_carries_the_branches_that_colour_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let tip = commit(dir, "a", "tip");
+    git(dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+
+    // The one-commit query returns through the fast path; it must carry the same branch projection
+    // as a page of the log, or its graph row has no colour to show.
+    let single = repo.log(&LogQuery { skip: 0, limit: 1, summary_only: false, ..Default::default() }).unwrap();
+    assert_eq!(single.len(), 1);
+    let mut branches = single[0].containing_branches.clone();
+    branches.sort();
+    assert_eq!(branches, ["main", "origin/main"]);
+
+    let page = repo.log(&LogQuery::default()).unwrap();
+    assert_eq!(page[0].containing_branches, single[0].containing_branches);
+}

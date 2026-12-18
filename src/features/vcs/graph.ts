@@ -63,10 +63,11 @@ export interface GraphCommit {
   refs?: readonly string[];
   remoteNames?: readonly string[];
   /**
-   * Branches whose tip reaches this commit, computed without the visible filters
-   * (`Commit.containingBranches`). A commit two branches share takes the colour of the branch
-   * that outranks the other, which is how the stretch a local branch has already
-   * pushed as the remote branch's colour.
+   * Branches whose own first-parent line reaches this commit, computed without the visible
+   * filters (`Commit.containingBranches`). A commit two branches share takes the colour of the
+   * branch that outranks the other, which is how the stretch a local branch has already pushed
+   * shows as the remote branch's colour. This is narrower than the details panel's list, which
+   * counts every branch that reaches the commit through any parent.
    */
   containingBranches?: readonly string[];
   edgeTypes?: readonly ("normal" | "filtered" | "collapsed" | "shallow" | "unloaded")[];
@@ -512,7 +513,11 @@ const REF_RANK = { originTrunk: 0, remote: 1, trunk: 2, local: 3, tag: 4, head: 
  * belongs to that remote either way.
  */
 const isRemoteRef = (c: GraphCommit, ref: string) =>
-  !!c.remoteNames?.some((name) => name === ref || ref.startsWith(`${name.slice(0, name.lastIndexOf("/") + 1)}`));
+  !!c.remoteNames?.some((name) => {
+    // The remote is the first segment: `origin` in `origin/release/main`, not `origin/release`.
+    const remote = name.slice(0, name.indexOf("/") < 0 ? name.length : name.indexOf("/"));
+    return ref === name || ref === remote || ref.startsWith(`${remote}/`);
+  });
 
 const refKindRank = (c: GraphCommit, ref: string): number =>
   ref.startsWith("tag: ")
