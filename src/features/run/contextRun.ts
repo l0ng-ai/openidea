@@ -244,6 +244,13 @@ async function withContent<T extends ContextInput & { dir?: boolean }>(input: T)
   }
 }
 
+/** For a single pytest target, prefer the Run widget selection (including a rerun), then producer order. */
+export function directPytestRun(choices: readonly Produced[]): Produced | undefined {
+  if (choices.length < 2 || !choices.every((p) => p.scope === "element" && p.config?.kind === "pytest")) return;
+  const { selectedId } = useRun.getState();
+  return choices.find((p) => p.baseId === selectedId || p.config?.id === selectedId) ?? choices[0];
+}
+
 export async function runContextAction(debug: boolean, arg?: unknown): Promise<boolean> {
   const input = await contextInput(arg);
   if (!input) return false;
@@ -253,8 +260,9 @@ export async function runContextAction(debug: boolean, arg?: unknown): Promise<b
     ? []
     : produceContextChoices({ ...input, configs: useRun.getState().configs, goModule: goModulePath }, OPTIMISTIC);
   if (choices.length > 1) {
-    // Several test configurations match equally well: like IDEA, let the user choose.
-    showContextMenu(chooserPoint(!!input.fromEditor), choiceItems(choices, debug));
+    const direct = !debug && directPytestRun(choices);
+    if (direct) await launchProduced(direct, false);
+    else showContextMenu(chooserPoint(!!input.fromEditor), choiceItems(choices, debug));
     return true;
   }
   const p = await produceResolved(input, dir);
