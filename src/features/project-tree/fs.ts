@@ -6,6 +6,7 @@ import type { FileEntry } from "@/bindings";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { toBase64 } from "@/platform/base64";
 import { call, commands, emitLocalIdeEvent, isTauri, IpcError, nextRequestId } from "@/platform/ipc";
+import { hostSupports } from "@/platform/hostCommands";
 import { isRemoteWindow } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
@@ -57,7 +58,10 @@ export const tauriFs: ProjectFs = {
     notifyFileOperation({ kind: "created", paths: [to] });
   },
   sameFile: (a, b) => call(commands.fsSameFile(a, b)),
-  refresh: async (paths) => void (await call(commands.fsRefresh(paths))),
+  // A remote host built before `fs_refresh` re-reads the listings only.
+  refresh: async (paths) => {
+    if (hostSupports("fs_refresh")) await call(commands.fsRefresh(paths));
+  },
   importLocal: async (from, to, upload) => {
     if (!isRemoteWindow()) {
       await tauriFs.copy(from, to);
