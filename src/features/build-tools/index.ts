@@ -69,6 +69,7 @@ import {
   setCurrentProject,
   generateSources,
   syncTool,
+  toggleBasicPhasesOnly,
   toggleGradleOffline,
   toggleGradleSkipTests,
   toggleMavenOffline,
@@ -171,6 +172,8 @@ function apply(model: BuildModel | null, registered: Registered) {
               anchor: "right",
               order: 10,
               component: MavenView,
+              plainTitle: true,
+              headerMenu: [{ kind: "action", action: "maven.toggleBasicPhasesOnly" }],
             })
           : registerToolWindow({
               id: "gradle",
@@ -568,6 +571,16 @@ export function activate(): () => void {
         keywords: ["maven", "skip tests"],
         toggled: () => useBuild.getState().settings.maven.skipTests,
         run: () => toggleSkipTests(),
+      },
+      {
+        id: "maven.toggleBasicPhasesOnly",
+        title: "Show Basic Phases Only",
+        description: "Lifecycle lists clean, validate, compile, test, package, verify, install, site and deploy only",
+        category: "Maven",
+        when: MAVEN_WHEN,
+        keywords: ["maven", "lifecycle", "phases", "all phases"],
+        toggled: () => useBuild.getState().settings.basicPhasesOnly,
+        run: () => toggleBasicPhasesOnly(),
       },
       {
         id: "maven.expandAll",

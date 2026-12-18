@@ -467,7 +467,11 @@ export function UsagesView() {
             }
             renderNode={renderNode}
             multiSelect={false}
-            onSelectionChange={(_sel, node) => setLead(node)}
+            onSelectionChange={(_sel, node) => {
+              setLead(node);
+              // Autoscroll to Source (off by default, as in IDEA): show the usage without leaving the list.
+              if (node?.kind === "usage" && useUsagesOptions.getState().autoscroll) openUsage(node.usage, false);
+            }}
             onContextMenu={(n, _sel, e) => {
               if (!n) return;
               showContextMenu(e, [
@@ -505,6 +509,7 @@ export function UsagesView() {
 /** The Find Usages tool window's ⋮ menu entries. */
 export function useUsagesHeaderMenu(): MenuItem[] {
   const preview = useUsagesOptions((s) => s.preview);
+  const autoscroll = useUsagesOptions((s) => s.autoscroll);
   const openInNewTab = useUsagesOptions((s) => s.openInNewTab);
   return [
     {
@@ -512,6 +517,12 @@ export function useUsagesHeaderMenu(): MenuItem[] {
       label: "Preview Source",
       checked: preview,
       run: () => useUsagesOptions.setState({ preview: !preview }),
+    },
+    {
+      id: "autoscroll",
+      label: "Autoscroll to Source",
+      checked: autoscroll,
+      run: () => useUsagesOptions.setState({ autoscroll: !autoscroll }),
     },
     {
       id: "openInNewTab",

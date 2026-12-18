@@ -148,6 +148,10 @@ describe("the .NET solution tree", () => {
       ["Frameworks", [["Microsoft.NETCore.App", ""]]],
       ["Analyzers", [["Analyzers.dll", ""]]],
     ]);
+    // Rider's Dependencies menu: Manage NuGet Packages for the project that owns the node (#10983).
+    expect(deps[0]!.menuItems).toEqual([
+      { kind: "action", action: "dotnet.managePackages", arg: "/repo/App/App.csproj" },
+    ]);
   });
 
   it("nests solution folders with their projects and solution items under the solution", async () => {

@@ -6018,5 +6018,8 @@
   "Language servers updated": "Serveurs de langage mis à jour",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. Elles seront installées au prochain démarrage d'OpenIDEA.",
   "Download Release Updates": "Télécharger les mises à jour des archives",
-  "No updates to download": "Aucune mise à jour à télécharger"
+  "No updates to download": "Aucune mise à jour à télécharger",
+  "Focus on Subtree": "Se concentrer sur le sous-arbre",
+  "Reset Focus": "Réinitialiser le focus",
+  "Focused on {name}": "Focus sur {name}"
 }

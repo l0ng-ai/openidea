@@ -34,6 +34,8 @@ export const visualStudioMacos: Record<string, string[]> = {
   "code.insertLiveTemplate": ["Meta+E L", "Meta+E Meta+L"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
   "code.moveStatementDown": ["Ctrl+Alt+Shift+Down"],
   "code.moveStatementUp": ["Ctrl+Alt+Shift+Up"],
   "code.overrideMethods": [],
