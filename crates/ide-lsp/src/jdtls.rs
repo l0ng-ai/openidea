@@ -1205,6 +1205,13 @@ impl LspManager {
         self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name == SERVER)
     }
 
+    /// Whether jdtls is among the Java servers serving `path` right now. A `fallback` jdtls
+    /// only appears here once every server before it has given up, so this is false while
+    /// another server (java-analyzer by default) owns Java.
+    pub fn jdtls_serves(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_some()
+    }
+
     /// Whether no jdtls serves `path` and none comes back by itself: not configured, not
     /// installed, stopped on request or given up on.
     pub fn jdtls_stopped(&self, path: &Path) -> bool {
@@ -2014,6 +2021,34 @@ mod tests {
             .await
             .expect("cancelled wait must finish");
         assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_fallback_jdtls_hidden_behind_an_available_server_is_not_said_to_serve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let languages = Arc::new(ide_language::LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(tmp.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let module = tmp.path().join("module");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+        let file = module.join("A.kt");
+        // Default order: the java-analyzer route stands before jdtls, so the `fallback`
+        // rule hides jdtls even before anything was launched.
+        assert!(!manager.jdtls_serves(&file), "jdtls is a fallback behind java-analyzer");
+        manager.set_servers_hook(Box::new(|language, servers| {
+            servers
+                .iter()
+                .filter(|s| language.as_str() != "java" || s.name != "java-analyzer")
+                .cloned()
+                .map(|mut s| {
+                    if s.name == "jdtls" {
+                        s.fallback = false;
+                    }
+                    s
+                })
+                .collect()
+        }));
+        assert!(manager.jdtls_serves(&file), "with java-analyzer out of the way, jdtls serves the file");
     }
 
     #[test]
