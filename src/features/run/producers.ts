@@ -42,6 +42,7 @@ import { inheritedRunTargets } from "./inheritedMain";
 import { withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
 import { pytestSelection } from "./testing/pytest";
+import { rspecSelection } from "./rubyTypes";
 import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
@@ -1476,7 +1477,10 @@ function rubyDirectory(
   root: string | null,
 ): Produced | null {
   const rspec = closest(["rspec"]);
-  if (rspec) return make(rspec, label, [...rspec.args, relToCwd(rspec)]);
+  if (rspec) {
+    const tests = rspecSelection(rspec, [relToCwd(rspec) || "."]);
+    return make({ ...rspec, ...tests }, label, tests.args);
+  }
   const rake = closest(["rake"]);
   if (rake && rake.args.at(-1) === "test") {
     // Rake splits `TEST` at commas into patterns, so no braces: two globs.
