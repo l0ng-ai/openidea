@@ -254,9 +254,11 @@ export function treeRoots(
     return [];
   }
   const model: DotnetWorkspace = loading ? { projects: [], solutions: [...discovered] } : scanned;
-  const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
+  // One lookup per project: a large solution's Dependencies name every referenced project.
+  const projectsByPath = new Map(model.projects.map((p) => [p.path, p]));
+  const projectName = (path: string) => projectsByPath.get(path)?.name ?? solutionName(path);
   const projectEntry = (path: string): ProjectViewRootEntry => {
-    const project = model.projects.find((p) => p.path === path);
+    const project = projectsByPath.get(path);
     // As in Rider: the files MSBuild includes, not the project file or `.idea`; files linked from
     // outside the folder (a shared stylecop.json) among them by name.
     const linked = (project?.linkedItems ?? []).map(({ path: file, link }) => ({
