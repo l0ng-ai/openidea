@@ -8305,16 +8305,15 @@ impl Task {
             s.steers_unconfirmed.remove(&id);
             // Settled meanwhile: taken, or dropped into the queue.
             let Some(index) = s.task.steering.iter().position(|item| item.id == id) else { return Ok(()) };
-            if sent == Ok(true) {
-                drop(s);
-                self.persist();
-                self.emit_task();
-                return Ok(());
+            if sent != Ok(true) {
+                s.task.steering.remove(index);
             }
-            s.task.steering.remove(index);
         }
+        self.persist();
+        self.emit_task();
         match sent {
-            Ok(_) => {
+            Ok(true) => Ok(()),
+            Ok(false) => {
                 self.push_steered(prompt);
                 Ok(())
             }

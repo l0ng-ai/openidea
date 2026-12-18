@@ -108,6 +108,8 @@ struct FakeAgent {
     steer_waits: bool,
     /// Refuses `_openidea/steer_now`, as the native Claude agent does on an older Claude Code.
     refuses_steer_now: bool,
+    /// Fails `_openidea/steer` once the test lets it answer (see `go`), as when the turn ends meanwhile.
+    fails_steer: bool,
     /// The params of every `_openidea/steer`.
     steers: Mutex<Vec<Value>>,
 }
@@ -463,6 +465,10 @@ impl Handler for FakeAgent {
                 self.calls.lock().push(format!("{method} {detail}"));
                 if method == "_openidea/steer" {
                     self.steers.lock().push(params.clone());
+                    if self.fails_steer {
+                        self.wait_until(|agent| agent.go.load(Ordering::Acquire) >= 1);
+                        return Err((codes::INTERNAL_ERROR, "the turn ended".into()));
+                    }
                     return Ok(json!({ "waits": self.steer_waits }));
                 }
                 Ok(json!({}))
@@ -3345,6 +3351,42 @@ async fn waiting_messages_are_queued_after_a_restart() {
     assert_eq!(queued_texts(&restored, &id), ["also this"], "after a crash");
     assert!(waiting(&restored, &id).is_empty());
     restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steered_reply_the_agent_refuses_stops_waiting_in_the_ui_and_on_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, fails_steer: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let handle = mgr.task(&id).unwrap();
+    handle.on_update(Some("s1"), &asynchronous_question());
+
+    let answer = mgr.answer_question(&id, "call-1", Some(r#"{"q1":["One"]}"#.into()));
+    let meanwhile = async {
+        until(|| !agent.steers.lock().is_empty()).await;
+        // Another change saves and shows the task while the reply waits for the agent's answer.
+        handle.persist();
+        handle.emit_task();
+        agent.go.store(1, Ordering::Release);
+    };
+    let (answered, ()) = tokio::join!(answer, meanwhile);
+    let held = waiting(&mgr, &id).len();
+    let shown = events.lock().iter().rev().find_map(|e| match e {
+        AgentEvent::Task { task } if task.id == id => Some(task.steering.len()),
+        _ => None,
+    });
+    let saved: Value = serde_json::from_slice(&std::fs::read(task_file(tmp.path(), &id)).unwrap()).unwrap();
+    // Stopped before asserting: a failed assertion must not leave the agent working.
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+
+    assert!(answered.is_err(), "the reply could not join the running turn");
+    assert_eq!(held, 0);
+    assert_eq!(shown, Some(0), "the last task the UI got has no waiting row");
+    assert!(saved.pointer("/task/steering").is_none(), "nothing comes back as queued after a restart");
 }
 
 #[tokio::test(flavor = "multi_thread")]
