@@ -36,6 +36,9 @@ use std::sync::{Arc, OnceLock};
 /// 5: fuzzy-match `indices` of file, folder and symbol results are UTF-16 units; a client
 /// of another version would highlight the wrong characters of non-ASCII names.
 pub const PROTOCOL_VERSION: u32 = 5;
+// The phone's SSH client does not link ide-host; it checks this version in the bridge banner.
+#[cfg(unix)]
+const _: () = assert!(PROTOCOL_VERSION == ide_pair::ssh::RPC_VERSION);
 pub const SESSION_REPLACED: &str = "session_replaced";
 /// What `openidea-server --attach` reports when another build's backend keeps the project
 /// (clients match it to offer stopping that backend).

@@ -7,10 +7,12 @@
  * fallback for the browser build and tests.
  */
 import { PhoneStack } from "@/ui/PhoneStack";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { isThemeChoiceId } from "@/platform/themes";
+import { previewTheme } from "@/workbench/theme";
 import { useFormFactor } from "@/platform/formFactor";
 import {
   SettingsFormContext,
@@ -287,6 +289,14 @@ export function SettingsLayout() {
   const treeRef = useRef<TreeHandle>(null);
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const [showPage, setShowPage] = useState(false);
+
+  // The phone stack unmounts Appearance on Back. Its preview belongs to the draft.
+  const draftTheme = staged["global|appearance.theme"]?.value;
+  useEffect(() => {
+    if (!phone || !isThemeChoiceId(draftTheme)) return;
+    previewTheme(draftTheme);
+    return () => previewTheme(null);
+  }, [phone, draftTheme]);
 
   const tree = useMemo(() => buildPageTree(pages.values()), [pages]);
   const filtered = useMemo(() => filterPageTree(tree, query, pageLabels), [tree, query]);

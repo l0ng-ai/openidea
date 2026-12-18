@@ -129,6 +129,18 @@
   color: var(--accent);
 }
 
+/* Touch: a compact button keeps a fingertip-sized target (`--phone-hit`). Zero specificity, so a control's own
+   positioning or pseudo-element wins. A small icon button sits inside a field or row and keeps its size. */
+:where(:root[data-touch]) :where(.button, .iconButton:not(.is-small)) {
+  position: relative;
+}
+:where(:root[data-touch]) :where(.button, .iconButton:not(.is-small))::before {
+  content: "";
+  position: absolute;
+  inset-block: min(0px, calc((100% - var(--phone-hit, 44px)) / 2));
+  inset-inline: min(0px, calc((100% - var(--phone-hit, 44px)) / 2));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .button,
   .iconButton {

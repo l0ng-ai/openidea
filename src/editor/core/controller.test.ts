@@ -105,6 +105,27 @@ describe("restoring an editor session", () => {
     return { editor, selected };
   }
 
+  it("distinguishes a restored tab from an explicit request to reveal the same file", async () => {
+    storeSession(root, {
+      version: 1,
+      layout: { kind: "pane", tabs: [{ path: existing }], active: 0 },
+      activePane: 0,
+      files: {},
+    });
+    controller = new EditorController(createMemoryBackend({ [existing]: text }));
+    controller.start();
+    const change = vi.fn();
+    const off = controller.onActiveInputChange(change, { includeReselect: true });
+    try {
+      await controller.restoreSession(root);
+      expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: existing }), "restore");
+      await controller.openFile(existing, { focus: false });
+      expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ path: existing }));
+    } finally {
+      off();
+    }
+  });
+
   it("silently drops a deleted selected file and restores the remaining tab", async () => {
     const notify = vi.fn();
     vi.spyOn(contributions, "notifications").mockReturnValue({ notify });

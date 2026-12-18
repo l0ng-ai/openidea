@@ -8,6 +8,7 @@ import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
+import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
@@ -4112,6 +4113,28 @@ describe("accept changes", () => {
       tasks: new Map([[task("A").id, { ...task("A"), isolation: "worktree", status: "ready" }]]),
     });
   };
+
+  it("keeps phone review actions behind More and confirms before rollback", async () => {
+    worktreeChanges();
+    backend.confirmAnswer = false;
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    try {
+      renderChanges("A");
+      await changedFiles();
+      const toolbar = within(screen.getByRole("toolbar", { name: "Combined Changes Diff" }));
+      expect(toolbar.getByText("+8")).toBeInTheDocument();
+      expect(toolbar.queryByRole("button", { name: "Rollback All Changes…" })).toBeNull();
+      expect(toolbar.queryByRole("button", { name: "Next File" })).toBeNull();
+      fireEvent.click(toolbar.getByRole("button", { name: "More Actions" }));
+      expect(screen.getByRole("menuitem", { name: "Accept All Changes…" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rollback All Changes…" }));
+      await waitFor(() => expect(backend.confirmed).toEqual(["Rollback Changes"]));
+      expect(backend.rolledBack).toEqual([]);
+    } finally {
+      act(() => useFormFactor.setState(initial));
+    }
+  });
 
   it("copies a worktree task's changes into the checkout after confirming", async () => {
     worktreeChanges();

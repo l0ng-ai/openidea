@@ -288,6 +288,7 @@ export interface ComposerProps {
   suggestions?: readonly string[];
   disabled?: boolean;
   autoFocus?: boolean;
+  showDraft?: boolean;
   /** A request from this host to focus its input without changing the selection. */
   focusRequest?: number;
   /** Left of the bottom row: agent / model / mode pickers. */
@@ -2008,8 +2009,14 @@ export function Composer(props: ComposerProps) {
           {tx("Drop to reference")}
         </div>
       )}
-      {showContext && (
+      {(showContext || props.showDraft) && (
         <div className={styles.context} onMouseDown={(e) => e.stopPropagation()}>
+          {props.showDraft && (
+            <small className={styles.draft}>
+              <Icon name="edit" size={13} />
+              {tx("Draft")}
+            </small>
+          )}
           {attached.map((file) => (
             <span key={file.path} className={styles.attachment} title={file.path}>
               <Icon name={fileIconName(file.rel, file.path)} size={14} />

@@ -173,7 +173,8 @@
 }
 
 :global(:root[data-form-factor="phone"]) .item {
-  min-height: var(--h-button);
+  /* A full-width row: the whole fingertip target is the row itself. */
+  min-height: var(--phone-hit, 44px);
   height: auto;
   padding-block: var(--space-2);
 }

@@ -1,4 +1,5 @@
 import { tx, txPart } from "@/platform/i18n";
+import { useFormFactor } from "@/platform/formFactor";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { Icon, IconButton, Menu, SearchField, Spinner, type MenuItem } from "@/ui";
@@ -159,21 +160,23 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   };
   // Filters that do not fit move behind a chevron, like a toolbar's overflow.
   const groupRef = useRef<HTMLSpanElement>(null);
-  const [hiddenFrom, setHiddenFrom] = useState(Infinity);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const [firstOverflow, setFirstOverflow] = useState(Infinity);
+  const hiddenFrom = phone ? 0 : firstOverflow;
   useLayoutEffect(() => {
     const group = groupRef.current;
     if (!group) return;
     const measure = () => {
       const items = [...group.children] as HTMLElement[];
       const i = items.findIndex((el) => el.offsetLeft + el.offsetWidth > group.clientWidth + 1);
-      setHiddenFrom(i < 0 ? Infinity : i);
+      setFirstOverflow(i < 0 ? Infinity : i);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(group);
     for (const el of group.children) ro.observe(el);
     return () => ro.disconnect();
-  }, [filters, repositories.length]);
+  }, [filters, repositories.length, phone]);
 
   // Keep the field in sync when filters change elsewhere (Show History, reveal).
   const [seen, setSeen] = useState(filters);
@@ -359,8 +362,11 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   ];
   const pathsIndex = logFilters.findIndex((f) => f.label === "Paths");
   const pathsMenuAnchor =
-    pathsMenu === pathsTrigger && hiddenFrom <= pathsIndex && overflowTrigger ? overflowTrigger : pathsMenu;
-  const hiddenActive = hiddenFrom < logFilters.length && logFilters.slice(hiddenFrom).some((f) => f.value);
+    pathsMenu && pathsMenu === pathsTrigger && hiddenFrom <= pathsIndex && overflowTrigger
+      ? overflowTrigger
+      : pathsMenu;
+  const hidden = logFilters.slice(hiddenFrom);
+  const hiddenActive = hidden.filter((f) => f.value);
 
   return (
     <div
@@ -397,21 +403,24 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             },
           ]}
         />
-        <span ref={groupRef} className={styles.filterGroup}>
-          {logFilters.map((f, i) => (
-            <FilterButton
-              key={f.label}
-              {...f}
-              hidden={i >= hiddenFrom}
-              triggerRef={f.label === "Paths" ? setPathsTrigger : undefined}
-            />
-          ))}
-        </span>
-        {hiddenFrom < logFilters.length && (
+        {!phone && (
+          <span ref={groupRef} className={styles.filterGroup}>
+            {logFilters.map((f, i) => (
+              <FilterButton
+                key={f.label}
+                {...f}
+                hidden={i >= hiddenFrom}
+                triggerRef={f.label === "Paths" ? setPathsTrigger : undefined}
+              />
+            ))}
+          </span>
+        )}
+        {hidden.length > 0 && (
           <IconButton
             ref={setOverflowTrigger}
-            className={clsx(hiddenActive && styles.filterActive)}
-            icon="chevron-right"
+            className={clsx(hiddenActive.length > 0 && styles.filterActive)}
+            data-filter-count={phone && hiddenActive.length ? hiddenActive.length : undefined}
+            icon={phone ? "filter" : "chevron-right"}
             title="More Filters"
             size="small"
             aria-haspopup="menu"
@@ -423,13 +432,17 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
                 closePathsMenu();
                 return;
               }
-              menuBelow(
-                anchor,
-                logFilters.slice(hiddenFrom).map((f) => ({
+              menuBelow(anchor, [
+                ...hidden.map((f) => ({
                   label: f.value ? `${tx(f.label)}: ${f.value}` : f.label,
                   run: () => f.onOpen(anchor),
                 })),
-              );
+                ...(phone ? hiddenActive : []).map((f) => ({
+                  label: tx`Clear ${txPart(f.label)} filter`,
+                  icon: "close",
+                  run: f.onClear,
+                })),
+              ]);
             }}
           />
         )}

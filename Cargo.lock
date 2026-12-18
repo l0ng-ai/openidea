@@ -7780,12 +7780,17 @@ dependencies = [
 name = "openidea-mobile"
 version = "0.1.61"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "ide-jsonrpc",
  "ide-pair",
  "iroh",
+ "p256",
  "parking_lot 0.12.5",
+ "russh",
  "rustls",
+ "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "tauri",
@@ -7793,6 +7798,8 @@ dependencies = [
  "tauri-plugin-barcode-scanner",
  "tempfile",
  "tokio",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
