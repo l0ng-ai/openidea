@@ -14473,6 +14473,77 @@ async fn unity_guid_navigation_uses_the_index_and_follows_watcher_events() {
     h.mgr.shutdown_all().await;
 }
 
+/// svelte-language-server is told the editor's text of the project's TS/JS files
+/// (`$/onDidChangeTsOrJsFile`), and to read one again once its last document closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_server_follows_typescript_documents() {
+    const METHOD: &str = "$/onDidChangeTsOrJsFile";
+    let svelte_servers = [("svelte-language-server", incremental_caps())];
+    let ts_servers = [("ts", incremental_caps())];
+    let h = harness_languages(&[("svelte", "svelte", &svelte_servers), ("typescript", "ts", &ts_servers)], |_| {});
+    let svelte = h.launcher.state("svelte-language-server");
+    let (app_doc, _) = h.open("App.svelte", "<script lang=\"ts\">import { value } from './util';</script>\n");
+    eventually(|| !svelte.notified("textDocument/didOpen").is_empty()).await;
+
+    let util = h.root.join("util.ts");
+    std::fs::write(&util, "export const value = 1;\n").unwrap();
+    let util_doc = DocId::next();
+    h.mgr.did_open(util_doc, &util, &LanguageId::new("typescript"), 1, "export const value = 1;\n");
+    let ts = h.launcher.state("ts");
+    eventually(|| !ts.notified("textDocument/didOpen").is_empty()).await;
+    h.mgr.did_change(util_doc, 2, &[AppliedChange { range: rng(0, 21, 0, 22), text: "'a'".into() }], &|| {
+        "export const value = 'a';\n".into()
+    });
+    eventually(|| !svelte.notified(METHOD).is_empty()).await;
+    assert_eq!(
+        svelte.notified(METHOD),
+        [json!({ "uri": uri_of(&util), "changes": [{ "text": "export const value = 'a';\n" }] })]
+    );
+    // The TypeScript server keeps its own sync; Svelte files go through `didChange`.
+    eventually(|| ts.notified("textDocument/didChange").len() == 1).await;
+    h.mgr.did_change(app_doc, 2, &[AppliedChange { range: rng(0, 0, 0, 0), text: " ".into() }], &|| unreachable!());
+    eventually(|| svelte.notified("textDocument/didChange").len() == 1).await;
+
+    h.mgr.did_close(util_doc);
+    eventually(|| svelte.notified(METHOD).len() == 2).await;
+    assert_eq!(svelte.notified(METHOD)[1], json!({ "uri": uri_of(&util) }));
+    assert!(svelte.notified("textDocument/didOpen").iter().all(|p| p["textDocument"]["uri"] != uri_of(&util)));
+    h.mgr.shutdown_all().await;
+}
+
+/// A TS file opened under another letter case is still the Svelte server's, which knows it
+/// by its real path (the one TypeScript resolved from the component's import).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_server_follows_typescript_documents_opened_under_another_case() {
+    const METHOD: &str = "$/onDidChangeTsOrJsFile";
+    let svelte_servers = [("svelte-language-server", incremental_caps())];
+    let h = harness_languages(&[("svelte", "svelte", &svelte_servers), ("typescript", "ts", &[])], |_| {});
+    let svelte = h.launcher.state("svelte-language-server");
+    h.open("App.svelte", "<script lang=\"ts\">import { value } from './util';</script>\n");
+    eventually(|| !svelte.notified("textDocument/didOpen").is_empty()).await;
+
+    let util = h.root.join("util.ts");
+    std::fs::write(&util, "export const value = 1;\n").unwrap();
+    let folder = h.root.file_name().unwrap().to_string_lossy().to_uppercase();
+    let respelled = h.root.with_file_name(folder).join("util.ts");
+    assert_ne!(respelled, util);
+    let util_doc = DocId::next();
+    h.mgr.did_open(util_doc, &respelled, &LanguageId::new("typescript"), 1, "export const value = 1;\n");
+    h.mgr.did_change(util_doc, 2, &[AppliedChange { range: rng(0, 21, 0, 22), text: "2".into() }], &|| {
+        "export const value = 2;\n".into()
+    });
+    eventually(|| !svelte.notified(METHOD).is_empty()).await;
+    assert_eq!(
+        svelte.notified(METHOD),
+        [json!({ "uri": uri_of(&util), "changes": [{ "text": "export const value = 2;\n" }] })]
+    );
+    h.mgr.did_close(util_doc);
+    eventually(|| svelte.notified(METHOD).len() == 2).await;
+    assert_eq!(svelte.notified(METHOD)[1], json!({ "uri": uri_of(&util) }));
+    h.mgr.shutdown_all().await;
+}
+
 /// svelte-language-server has no `workspace/willRenameFiles`: its `$/getEditsForFileRename` is
 /// asked for each move, then for the way back; what the other servers already update is left out.
 #[tokio::test(flavor = "multi_thread")]

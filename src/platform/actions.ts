@@ -56,6 +56,12 @@ export interface Action {
   keyWhen?: string;
   /** Focus condition for preset and inherited keys when independent shortcuts can run project-wide. */
   sharedKeyWhen?: string;
+  /**
+   * The same edit on the selection of a focused text field (a search field, say), where the
+   * keyboard runs it when the editor action itself is off. With no selection it takes the word
+   * at the caret, made of `word` characters. The result stays selected.
+   */
+  fieldEdit?: { edit: (text: string) => string | null; word: RegExp };
   /** Extra search terms for the Actions tab. */
   keywords?: string[];
   /** The title comes from outside the IDE (a plugin) and is shown as written; the category still names an IDE group. */

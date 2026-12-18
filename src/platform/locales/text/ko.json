@@ -3832,7 +3832,6 @@
   "suspended": "일시 중지됨",
   "e.g. order.total > 100": "예: order.total > 100",
   "e.g. 5 or >= 3": "예: 5 또는 >= 3",
-  "Value: {expression}": "값: {expression}",
   "Cannot attach to {name} ({pid})": "{name}({pid})에 연결할 수 없습니다",
   "“{name}” can't be watched": "“{name}”을(를) 감시할 수 없습니다",
   "(deleted)": "(삭제됨)",

@@ -70,7 +70,7 @@ function mountExpressions(expressions: readonly Expression[]) {
     for (let i = firstAfter(expressions, node.from); i < expressions.length; i++) {
       const { from, to, place } = expressions[i]!;
       if (to > node.to) break;
-      if (from >= node.from && place !== "component") overlay.push({ from, to });
+      if (from >= node.from && place !== "component" && place !== "end") overlay.push({ from, to });
     }
     return overlay.length ? { parser: expressionParser, overlay } : null;
   };

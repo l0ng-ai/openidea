@@ -32,6 +32,7 @@ function wrapFs(base: MemoryFs, isMissing: () => boolean): ProjectFs {
     copy: (a, b) => base.copy(a, b),
     sameFile: (a, b) => base.sameFile(a, b),
     importLocal: (a, b) => base.importLocal(a, b),
+    refresh: (paths) => base.refresh(paths),
   };
 }
 

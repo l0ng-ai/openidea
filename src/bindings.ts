@@ -1177,6 +1177,12 @@ export const commands = {
 	 *  workspace package a language server links through `node_modules`. `None` for other paths.
 	 */
 	fsRealProjectPath: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_real_project_path", { path })),
+	/**
+	 *  Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
+	 *  (events the OS dropped) is reported as the watcher would, so the index and the language
+	 *  servers catch up, as IDEA's Synchronize refreshes its VFS for every listener.
+	 */
+	fsRefresh: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("fs_refresh", { paths })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),

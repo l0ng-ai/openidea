@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
-import { Sheet, WorkspaceActions, navigateRows } from "@/phone/WorkspaceViews";
-import { tx, useTx } from "@/platform/i18n";
+import { Sheet, navigateRows } from "@/phone/WorkspaceViews";
+import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import {
   Badge,
@@ -19,12 +19,12 @@ import {
   type MenuItem,
 } from "@/ui";
 import { canSend } from "./composerModel";
-import { isBusy, taskStatusLabel, type TaskListState } from "./model";
+import { isBusy, isInterrupted, taskStatusLabel, type TaskListState } from "./model";
 import { execution, isOpenRequest, requestLabel } from "./phoneTasks";
 import { openTaskChanges, useLocalHead } from "./session/ChangesTab";
 import { agentIcon, openHome, useAgents } from "./store";
 import { useSwarm } from "./swarm";
-import { taskMenu, useAgentsHeaderMenu } from "./taskActions";
+import { taskMenu } from "./taskActions";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { useTaskList } from "./useTaskList";
 import styles from "./AgentsPhone.module.css";
@@ -81,11 +81,6 @@ export function TaskMenuButton({ id }: { id: string }) {
       {opener && <TaskActions id={id} opener={opener} close={() => setOpener(null)} />}
     </>
   );
-}
-
-function Options() {
-  const items = useAgentsHeaderMenu();
-  return <WorkspaceActions icon="more" title={tx("Agent Options")} items={items} />;
 }
 
 interface Section {
@@ -159,6 +154,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   }
   const list = useHeldSections(sections.filter((s) => s.tasks.length));
   const active = [...tasks.values()].filter((t) => t.status !== "archived" && !swarmMembers.nested.has(t.id));
+  const visibleCount = source.filter((s) => s.key !== "g:archived").reduce((sum, s) => sum + s.tasks.length, 0);
   const count = needs.tasks.length;
   const running = active.filter((task: AgentTask & TaskListState) => {
     const status = task.swarmStatus ?? task.status;
@@ -179,11 +175,10 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
           <h2>
             <T>Agents</T>
           </h2>
-          <span>{active.length === 1 ? tx("1 task") : tx`${active.length} tasks`}</span>
+          <span>{visibleCount === 1 ? tx("1 task") : tx`${visibleCount} tasks`}</span>
           <Button variant="ghost" icon="plus" onClick={() => openHome()}>
             New Task
           </Button>
-          <Options />
         </div>
       )}
       {!!tasks.size && (
@@ -246,7 +241,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
                   task={tasks.get(row.id) ?? row}
                   head={head}
                   unread={unread.has(row.id)}
-                  pinned={organize.pinned.includes(row.id)}
+                  pinned={organize.pinned.includes(row.id) && section.key !== "pinned"}
                   highlight={matches?.get(row.id)}
                   projectName={project?.workspace ? basename(row.projectRoot ?? project.root) : undefined}
                   current={current}
@@ -345,8 +340,21 @@ function TaskRow({
   );
   const swarm = useSwarm(task.swarm?.swarmId);
   const { branch, host, remote } = execution(task, swarm, workspace, head);
-  const status =
-    task.swarmStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: task.swarmStatus ?? task.status });
+  const icon = team ? "swarm" : agentIcon(task.provider);
+  const currentBranch = head ?? workspace?.branch ?? null;
+  const effectiveStatus = task.swarmStatus ?? task.status;
+  const status = effectiveStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: effectiveStatus });
+  const quietStatus = (effectiveStatus === "ready" || effectiveStatus === "archived") && !isInterrupted(task);
+  const showStatusLabel = !!request || draft || !quietStatus;
+  const showState = showStatusLabel || unread || current === task.id;
+  const details: string[] = [];
+  if (!team && icon === "toolwindow-agents" && provider) details.push(provider);
+  if (projectName) details.push(projectName);
+  if ((member || remote) && host) details.push(host);
+  if (team) details.push(team.count === 1 ? tx("1 member") : tx`${team.count} members`);
+  const branchLabel =
+    !team && (branch ? branch !== currentBranch : task.isolation === "worktree") ? (branch ?? tx("Worktree")) : null;
+  const showDetail = details.length > 0 || branchLabel !== null;
   return (
     <li className={clsx(styles.line, member && styles.member, current === task.id && styles.selected)}>
       <button
@@ -354,7 +362,16 @@ function TaskRow({
         data-workspace-row=""
         className={styles.row}
         aria-current={current === task.id || undefined}
-        aria-description={[workspace?.name, host, unread && tx("Unread"), tx(status)].filter(Boolean).join(" · ")}
+        aria-description={[
+          team ? tx("Swarm") : provider,
+          workspace?.name,
+          host,
+          branch,
+          unread && tx("Unread"),
+          tx(status),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         onClick={(event) => {
           if (useAgents.getState().tasks.has(task.id)) onSelect({ task: task.id, request }, event.currentTarget);
         }}
@@ -366,48 +383,52 @@ function TaskRow({
           })
         }
       >
-        <Icon name={team ? "swarm" : agentIcon(task.provider)} size={19} />
+        <Icon name={icon} size={19} />
         <span className={styles.rowText}>
           <span className={clsx(styles.rowTitle, (unread || request) && styles.unread)}>
-            {pinned && <Icon name="pin" size={13} label={tx("Pinned")} />}
-            {highlight?.length ? <HighlightedText text={task.title} indices={highlight} /> : task.title}
+            {pinned && <Icon name="pin" size={12} label={tx("Pinned")} />}
+            <span className={styles.rowTitleText}>
+              {highlight?.length ? <HighlightedText text={task.title} indices={highlight} /> : task.title}
+            </span>
           </span>
-          <span className={styles.rowDetail}>
-            {team ? tx("Swarm") : provider}
-            {projectName && ` · ${projectName}`}
-            {(member || remote) && host && ` · ${host}`}
-            {team ? (
-              ` · ${team.count === 1 ? tx("1 member") : tx`${team.count} members`}`
-            ) : (
-              <>
-                <Icon name="branch" size={13} />
-                {branch ?? tx(task.isolation === "worktree" ? "Worktree" : "Shared checkout")}
-              </>
-            )}
-          </span>
+          {showDetail && (
+            <span className={styles.rowDetail}>
+              {details.join(" · ")}
+              {branchLabel && (
+                <span className={styles.branch}>
+                  <Icon name="branch" size={12} />
+                  {branchLabel}
+                </span>
+              )}
+            </span>
+          )}
         </span>
-        <span className={styles.state}>
-          <span>
-            {request ? (
-              <Icon name="warning" size={14} />
-            ) : (
-              <span aria-hidden="true">
-                <TaskStatusMark task={task.id} />
+        {showState && (
+          <span className={styles.state}>
+            {(showStatusLabel || unread) && (
+              <span>
+                {request ? (
+                  <Icon name="warning" size={14} />
+                ) : (
+                  <span aria-hidden="true">
+                    <TaskStatusMark task={task.id} />
+                  </span>
+                )}
+                {showStatusLabel && (request ? requestLabel(request) : draft ? tx("Draft") : tx(status))}
               </span>
             )}
-            {request ? requestLabel(request) : draft ? tx("Draft") : tx(status)}
+            {request && draft && (
+              <span>
+                <T>Draft</T>
+              </span>
+            )}
+            {current === task.id && (
+              <span className={styles.current}>
+                <T>Current</T>
+              </span>
+            )}
           </span>
-          {request && draft && (
-            <span>
-              <T>Draft</T>
-            </span>
-          )}
-          {current === task.id && (
-            <span className={styles.current}>
-              <T>Current</T>
-            </span>
-          )}
-        </span>
+        )}
       </button>
       {team && (
         <IconButton

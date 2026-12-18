@@ -453,7 +453,7 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                   variant={preview || code.trim() ? "primary" : undefined}
                   disabled={busy || !code.trim()}
                 >
-                  {busy ? <Spinner /> : preview ? <T>Pair</T> : <T>Review</T>}
+                  {busy ? <Spinner /> : preview ? <T>Pair</T> : <T>Continue</T>}
                 </Button>
               </div>
             </div>

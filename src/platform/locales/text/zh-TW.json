@@ -4838,7 +4838,6 @@
   "suspended": "已掛起",
   "e.g. order.total > 100": "例如 order.total > 100",
   "e.g. 5 or >= 3": "例如 5 或 >= 3",
-  "Value: {expression}": "值：{expression}",
   "Cannot attach to {name} ({pid})": "無法附加到 {name} ({pid})",
   "“{name}” can't be watched": "無法監視「{name}」",
   "(deleted)": "（已刪除）",

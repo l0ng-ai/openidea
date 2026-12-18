@@ -1500,14 +1500,27 @@ async function loadFrames(id: DebugSessionId, threadId: number, reveal: boolean,
 async function logSuspendingHit(id: DebugSessionId, frame: StackFrame) {
   const bp = breakpointsOf(frame.path!).find((b) => b.line === frame.line && b.enabled);
   if (!bp || !suspends(bp)) return;
-  for (const part of logParts(bp, frame.path!)) {
+  const evaluateLogged = async (expr: string) => {
+    const v = await call(commands.debugEvaluateIn(id, frame.id, expr, "repl"));
+    return v.value;
+  };
+  const expression = bp.logExpression?.trim();
+  for (const part of logParts({ ...bp, logExpression: null }, frame.path!)) {
     // oxlint-disable-next-line no-await-in-loop -- console lines must be appended in log-part order
-    const text = await interpolateLog(part, async (expr) => {
-      const v = await call(commands.debugEvaluateIn(id, frame.id, expr, "repl"));
-      return v.value;
-    });
+    const text = await interpolateLog(part, evaluateLogged);
     appendConsole(id, "console", `${text}\n`);
   }
+  if (!expression) return;
+  // The whole field is one expression (it may assign, as in IDEA); not a `{…}` template.
+  const text = await evaluateLogged(expression).catch(
+    (e: unknown) => `<${e instanceof Error ? e.message : String(e)}>`,
+  );
+  appendConsole(id, "console", `${text}\n`);
+  // An assignment changed what the Variables view shows.
+  const s = useDebug.getState().sessions[id];
+  if (s?.status !== "paused") return;
+  useDebug.setState((st) => ({ variablesEpoch: st.variablesEpoch + 1 }));
+  if (s.selectedFrame != null) void loadLocals(id, s.selectedFrame);
 }
 
 async function loadThreads(id: DebugSessionId) {

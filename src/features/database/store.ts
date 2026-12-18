@@ -1450,6 +1450,7 @@ const consoleScopes = new Map<string, ConsoleScope>();
 const closingConsoles = new Map<string, Promise<unknown>>();
 const pendingExplains = new Map<string, RequestId>();
 const stopResultDelivery = new Map<RequestId, () => void>();
+const cancelWaiters = new Map<RequestId, Set<() => void>>();
 const incompleteResultDelivery = Symbol("incomplete SQL result delivery");
 const streamingResultTabs = new Set<number>();
 
@@ -1534,6 +1535,10 @@ useProject.subscribe((state, previous) => {
   consoleScopes.clear();
   closingConsoles.clear();
   pendingExplains.clear();
+  for (const waiters of cancelWaiters.values()) {
+    for (const abort of [...waiters]) abort();
+  }
+  cancelWaiters.clear();
   lastUsed.clear();
   if (useDatabase.getState().pausedConsoleMetadata.size) useDatabase.setState({ pausedConsoleMetadata: new Set() });
 });
@@ -1881,6 +1886,7 @@ function withConsoleConnection<T>(
   id: string,
   path: string | undefined,
   op: (console: string | null, manual: boolean | null) => Promise<T>,
+  request?: RequestId,
 ) {
   const current = databaseRequest(id);
   return withConnection(id, async () => {
@@ -1889,13 +1895,13 @@ function withConsoleConnection<T>(
     const key = consoleScopeKey(id, path);
     // A reopened editor waits for the previous session's release before using the same path.
     const closing = closingConsoles.get(key);
-    if (closing) await closing;
+    if (closing) await raceCancel(request, closing);
     if (!current()) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     const scope = openConsoleScope(id, path);
-    await scope.modeRequest;
+    await raceCancel(request, scope.modeRequest);
     if (!current() || scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     const manual = driver === "postgres" ? consoleUsesManualCommit(useDatabase.getState(), id, path) : null;
-    if (manual) await ensureConsoleManual(scope, current);
+    if (manual) await raceCancel(request, ensureConsoleManual(scope, current));
     if (scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     return op(path, manual);
   });
@@ -2004,53 +2010,58 @@ async function run(
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
   const driver = sourceById(id)?.driver ?? "sqlite";
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
-  const outcomes = await withConsoleConnection(id, path, async (console, manual) => {
-    const execute = async () => {
-      progress?.emit({ type: "started", index: 0 });
-      const outcomes = await call(
-        commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
-      ).catch((error: unknown) => {
-        if (isCancelled(error)) progress?.onStatementCancelled();
-        throw error;
-      });
-      outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
-      return outcomes;
-    };
-    if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
-    const outcomes: DbStatementOutcome[] = [];
-    return streamExecution({
-      request,
-      commandName: "db_execute_stream",
-      current: progress.current,
-      onEvent: (event) => {
-        if (event.type === "started" || event.type === "completed") {
-          if (event.type === "completed") outcomes.push(event.outcome);
-          progress.emit(event);
-        }
-      },
-      onStatementCancelled: progress.onStatementCancelled,
-      onIncompleteDelivery: () => {
-        progress.onIncompleteDelivery();
+  const outcomes = await withConsoleConnection(
+    id,
+    path,
+    async (console, manual) => {
+      const execute = async () => {
+        progress?.emit({ type: "started", index: 0 });
+        const outcomes = await call(
+          commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
+        ).catch((error: unknown) => {
+          if (isCancelled(error)) progress?.onStatementCancelled();
+          throw error;
+        });
+        outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
         return outcomes;
-      },
-      invoke: (channel) =>
-        call(
-          commands.dbExecuteStream(
-            request,
-            id,
-            statements,
-            maxRows,
-            schema || null,
-            cellLimit,
-            channel,
-            console,
-            manual,
+      };
+      if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
+      const outcomes: DbStatementOutcome[] = [];
+      return streamExecution({
+        request,
+        commandName: "db_execute_stream",
+        current: progress.current,
+        onEvent: (event) => {
+          if (event.type === "started" || event.type === "completed") {
+            if (event.type === "completed") outcomes.push(event.outcome);
+            progress.emit(event);
+          }
+        },
+        onStatementCancelled: progress.onStatementCancelled,
+        onIncompleteDelivery: () => {
+          progress.onIncompleteDelivery();
+          return outcomes;
+        },
+        invoke: (channel) =>
+          call(
+            commands.dbExecuteStream(
+              request,
+              id,
+              statements,
+              maxRows,
+              schema || null,
+              cellLimit,
+              channel,
+              console,
+              manual,
+            ),
           ),
-        ),
-      onFallback: execute,
-      finish: () => outcomes,
-    });
-  });
+        onFallback: execute,
+        finish: () => outcomes,
+      });
+    },
+    request,
+  );
   if (!current()) return outcomes;
   // A failed statement can have found the session dead; the backend then dropped it.
   if (outcomes.some((o) => o.error)) void syncDropped(id, path);
@@ -2493,7 +2504,12 @@ export async function executeConsole(
     onStart?.(statements);
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
-    const schema = consoleSchema(path) || (await loadCompletion(id))?.defaultSchema || "";
+    const source = sourceById(id);
+    const schema =
+      consoleSchema(path) ||
+      (source?.driver === "clickhouse"
+        ? source.options?.defaultSchema?.trim() || source.database?.trim() || ""
+        : ((await raceCancel(request, loadCompletion(id)))?.defaultSchema ?? ""));
     if (!ownsRun() || (wasOpen && !editor?.openPaths?.()?.includes(path))) return [];
     let logConnected = !useDatabase.getState().connected.has(id);
     let runNumber: number | undefined;
@@ -3083,8 +3099,37 @@ export function cancelConsole(path: string) {
   if (r) cancelExecution(r);
 }
 
+function raceCancel<T>(request: RequestId | undefined, promise: Promise<T>): Promise<T> {
+  if (!request) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      cleanup();
+      reject(new IpcError({ kind: "cancelled", message: tx("Cancelled") }));
+    };
+    const cleanup = () => {
+      const set = cancelWaiters.get(request);
+      set?.delete(abort);
+      if (set?.size === 0) cancelWaiters.delete(request);
+    };
+    let set = cancelWaiters.get(request);
+    if (!set) cancelWaiters.set(request, (set = new Set()));
+    set.add(abort);
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 function cancelExecution(request: RequestId) {
   stopResultDelivery.get(request)?.();
+  for (const abort of [...(cancelWaiters.get(request) ?? [])]) abort();
   void commands.cancelRequest(request);
 }
 

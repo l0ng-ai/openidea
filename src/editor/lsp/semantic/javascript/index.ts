@@ -147,10 +147,26 @@ export function isParameterProperty(tree: Tree, from: number): boolean {
   return false;
 }
 
+/** Whether the identifier at `from` is part of a tag's name: the markup grammars wrap the whole
+ * member name (`Table.Root`) in one `TagName` node; the same identifier in an expression is not. */
+function inTagName(tree: Tree, from: number): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(from, 1); node; node = node.parent)
+    if (node.name === "TagName") return true;
+  return false;
+}
+
 const javascriptSemantics: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
   tokenClasses(token) {
     const { type, modifiers, classes, marksLocals, tree, doc } = token;
+    // A component tag's name keeps the custom tag colour (#11392): svelte-language-server omits
+    // the head identifier's token but still sends one for the member after `.`, and that mark
+    // would be drawn above the tag colour. `{Table.Root}` in an expression keeps its tokens.
+    if (tree && inTagName(tree, token.from)) {
+      classes.length = 0;
+      token.local = false;
+      return;
+    }
     // A parameter property's declaration is styled as the instance field it declares, as its
     // `this.name` uses are, not as a (rainbow-coloured) parameter (#9220).
     if (type === "parameter" && tree && isParameterProperty(tree, token.from)) {

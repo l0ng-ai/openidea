@@ -1567,6 +1567,16 @@ export async function reloadAll() {
   );
 }
 
+/**
+ * Reload Project Tree from Disk (File › Reload All from Disk runs it too): every loaded folder, and
+ * what changed below the project roots without the file watcher seeing it (events the OS dropped).
+ */
+export async function reloadProjectFromDisk() {
+  const s = get();
+  const roots = projectRootsOf(s).filter((r) => !s.unavailableRoots.has(r));
+  await Promise.all([reloadAll(), roots.length ? projectFs(s.root ?? roots[0]!).refresh([...roots]) : null]);
+}
+
 // ---------------------------------------------------------------------------
 // Members ("Show Members")
 

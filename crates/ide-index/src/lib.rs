@@ -119,6 +119,20 @@ pub struct ProjectIndex {
     root: PathBuf,
 }
 
+/// Files that differ between the disk and the index ([`ProjectIndex::disk_changes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskChanges {
+    pub created: Vec<PathBuf>,
+    pub modified: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
+impl DiskChanges {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.modified.is_empty() && self.removed.is_empty()
+    }
+}
+
 /// Folders indexed alongside the internal state root.
 #[derive(Clone, Default, PartialEq)]
 pub struct IndexRoots {
@@ -541,6 +555,49 @@ impl ProjectIndex {
         if !changed.is_empty() {
             self.shared.enqueue(Job::Changed(changed));
         }
+    }
+
+    /// What changed on disk at or below `paths` since the index last saw it: files it has not
+    /// indexed, files whose size or modification time moved, and indexed files that are gone.
+    /// Reload from Disk compares against it to find the changes a watcher missed (events the OS
+    /// dropped). Leaves VCS-ignored files out and walks on the calling thread; the index itself
+    /// is not updated, so the changes can be reported through the watcher like any other.
+    pub fn disk_changes(&self, paths: &[PathBuf]) -> DiskChanges {
+        let filter = self.shared.filter();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut out = DiskChanges::default();
+        let mut seen = HashSet::new();
+        for path in paths {
+            let Some(path) = self.normalize(path) else { continue };
+            let (found, complete) = filter.walk_checked(&path, &cancel);
+            let data = self.shared.data.read();
+            for f in found {
+                if f.ignored || !seen.insert(f.path.clone()) {
+                    continue;
+                }
+                match data.get(&f.path) {
+                    None => out.created.push(f.path),
+                    Some(entry) if entry.stale_for(&f) => out.modified.push(f.path),
+                    Some(_) => {}
+                }
+            }
+            // After an unreadable entry, a file missing from the walk may still be on disk.
+            if complete {
+                out.removed.extend(
+                    data.files
+                        .iter()
+                        .flatten()
+                        .filter(|e| !e.ignored && e.path.starts_with(&path) && !seen.contains(&e.path))
+                        .filter(|e| std::fs::symlink_metadata(&e.path).is_err())
+                        .map(|e| e.path.clone()),
+                );
+            }
+        }
+        for list in [&mut out.created, &mut out.modified, &mut out.removed] {
+            list.sort();
+            list.dedup();
+        }
+        out
     }
 
     /// Refreshes ignore matchers and indexed entries in the affected subtrees.

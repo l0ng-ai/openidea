@@ -6,6 +6,7 @@ import type { FileEntry } from "@/bindings";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { toBase64 } from "@/platform/base64";
 import { call, commands, emitLocalIdeEvent, isTauri, IpcError, nextRequestId } from "@/platform/ipc";
+import { hostSupports } from "@/platform/hostCommands";
 import { isRemoteWindow } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
@@ -28,6 +29,11 @@ export interface ProjectFs {
   /** Whether both paths, on the project's machine, reach the same file; rejects when either is missing. */
   sameFile(a: string, b: string): Promise<boolean>;
   importLocal(from: string, to: string, upload?: LocalImport): Promise<string[]>;
+  /**
+   * Reload from Disk: reports what changed at or below `paths` without the file watcher seeing it,
+   * so the index and the language servers catch up.
+   */
+  refresh(paths: string[]): Promise<void>;
 }
 
 export const tauriFs: ProjectFs = {
@@ -52,6 +58,10 @@ export const tauriFs: ProjectFs = {
     notifyFileOperation({ kind: "created", paths: [to] });
   },
   sameFile: (a, b) => call(commands.fsSameFile(a, b)),
+  // A remote host built before `fs_refresh` re-reads the listings only.
+  refresh: async (paths) => {
+    if (hostSupports("fs_refresh")) await call(commands.fsRefresh(paths));
+  },
   importLocal: async (from, to, upload) => {
     if (!isRemoteWindow()) {
       await tauriFs.copy(from, to);
@@ -271,6 +281,9 @@ export class MemoryFs implements ProjectFs {
     }
     this.emit({ created: [to] });
   }
+
+  /** Changes are reported as they happen: nothing is ever missed. */
+  async refresh(_paths: string[]) {}
 
   async sameFile(a: string, b: string) {
     const [x, y] = [this.resolve(a), this.resolve(b)];

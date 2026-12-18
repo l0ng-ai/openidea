@@ -108,6 +108,8 @@ struct FakeAgent {
     steer_waits: bool,
     /// Refuses `_openidea/steer_now`, as the native Claude agent does on an older Claude Code.
     refuses_steer_now: bool,
+    /// Fails `_openidea/steer` once the test lets it answer (see `go`), as when the turn ends meanwhile.
+    fails_steer: bool,
     /// The params of every `_openidea/steer`.
     steers: Mutex<Vec<Value>>,
 }
@@ -463,6 +465,10 @@ impl Handler for FakeAgent {
                 self.calls.lock().push(format!("{method} {detail}"));
                 if method == "_openidea/steer" {
                     self.steers.lock().push(params.clone());
+                    if self.fails_steer {
+                        self.wait_until(|agent| agent.go.load(Ordering::Acquire) >= 1);
+                        return Err((codes::INTERNAL_ERROR, "the turn ended".into()));
+                    }
                     return Ok(json!({ "waits": self.steer_waits }));
                 }
                 Ok(json!({}))
@@ -567,6 +573,9 @@ impl Handler for FakeAgent {
                 }
                 if text.starts_with(crate::swarm::NOTICE_PREFIX) {
                     self.say(&session, "noted");
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if text == "silent" {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "again" || text == "@build-01 again" {
@@ -1250,7 +1259,6 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
             prompt: text("again"),
             provider: "claude".into(),
             isolation: Isolation::Local,
-            ephemeral: true,
             ..Default::default()
         })
         .await
@@ -1267,6 +1275,36 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
         .collect();
     assert_eq!(replies.last().map(String::as_str), Some("second turn"));
     assert!(replies.iter().any(|t| t.starts_with("pi v1.5.2")));
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_task_drops_text_sent_before_the_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.startup_notice.lock() = Some("pi v1.8.0\n---\n## Context\n- AGENTS.md\n".into());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("silent"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let replies: Vec<String> = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(replies.is_empty(), "expected no reply when prompt produced nothing, got {replies:?}");
     shut_down(&mgr, &agent).await;
 }
 
@@ -3313,6 +3351,42 @@ async fn waiting_messages_are_queued_after_a_restart() {
     assert_eq!(queued_texts(&restored, &id), ["also this"], "after a crash");
     assert!(waiting(&restored, &id).is_empty());
     restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steered_reply_the_agent_refuses_stops_waiting_in_the_ui_and_on_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, fails_steer: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let handle = mgr.task(&id).unwrap();
+    handle.on_update(Some("s1"), &asynchronous_question());
+
+    let answer = mgr.answer_question(&id, "call-1", Some(r#"{"q1":["One"]}"#.into()));
+    let meanwhile = async {
+        until(|| !agent.steers.lock().is_empty()).await;
+        // Another change saves and shows the task while the reply waits for the agent's answer.
+        handle.persist();
+        handle.emit_task();
+        agent.go.store(1, Ordering::Release);
+    };
+    let (answered, ()) = tokio::join!(answer, meanwhile);
+    let held = waiting(&mgr, &id).len();
+    let shown = events.lock().iter().rev().find_map(|e| match e {
+        AgentEvent::Task { task } if task.id == id => Some(task.steering.len()),
+        _ => None,
+    });
+    let saved: Value = serde_json::from_slice(&std::fs::read(task_file(tmp.path(), &id)).unwrap()).unwrap();
+    // Stopped before asserting: a failed assertion must not leave the agent working.
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+
+    assert!(answered.is_err(), "the reply could not join the running turn");
+    assert_eq!(held, 0);
+    assert_eq!(shown, Some(0), "the last task the UI got has no waiting row");
+    assert!(saved.pointer("/task/steering").is_none(), "nothing comes back as queued after a restart");
 }
 
 #[tokio::test(flavor = "multi_thread")]

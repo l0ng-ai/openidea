@@ -106,6 +106,7 @@ export function HostProjects({
                       <ProjectRow
                         key={w.path}
                         workspace={w}
+                        nested
                         {...names.row(w)}
                         onOpen={() => onOpen(w)}
                         onPin={() => onPin(w)}
