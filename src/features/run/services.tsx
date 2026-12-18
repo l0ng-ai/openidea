@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, registerActions, type Action } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -565,9 +565,10 @@ function groupConfigs(kind: string, folder?: string): RunConfig[] {
   });
 }
 
-async function startAll(kind: string, restart: boolean, folder?: string): Promise<void> {
+/** Starts the group's stopped configurations in order: run (restarting the running ones first) or debug. */
+async function startAll(kind: string, restart: boolean, folder?: string, debug = false): Promise<void> {
   const root = useProject.getState().project?.root;
-  const entries = groupConfigs(kind, folder).filter((c) => !isDebugOnly(c));
+  const entries = groupConfigs(kind, folder).filter((c) => debug || !isDebugOnly(c));
   if (restart) {
     const { sessions } = useRun.getState();
     const running = serviceSessions(sessions, useDebugRunSessions.getState().serviceSessions).filter(
@@ -585,9 +586,12 @@ async function startAll(kind: string, restart: boolean, folder?: string): Promis
     if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
     try {
       // oxlint-disable-next-line no-await-in-loop -- project changes cancel the loop and each iteration rechecks live sessions before starting
-      await startRun(config, undefined, undefined, { show: false });
+      await (debug
+        ? executeActionOrThrow("run.debugConfig", { config, show: false })
+        : startRun(config, undefined, undefined, { show: false }));
     } catch (e) {
-      notifications().notify({ group: "run", level: "error", title: tx`Cannot run '${config.name}'`, body: String(e) });
+      const title = debug ? tx`Cannot debug '${config.name}'` : tx`Cannot run '${config.name}'`;
+      notifications().notify({ group: "run", level: "error", title, body: String(e) });
     }
   }
 }
@@ -632,7 +636,8 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
   const running = r.sessions.filter(liveServiceSession);
   if (!r.config && r.kind) {
     const { kind, folder } = r;
-    const entries = groupConfigs(kind, folder).filter((c) => !isDebugOnly(c));
+    const configs = groupConfigs(kind, folder);
+    const entries = configs.filter((c) => !isDebugOnly(c));
     return [
       {
         id: "run-all",
@@ -641,6 +646,14 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
         shortcut: shortcutLabel("run.run"),
         disabled: !entries.some((c) => !running.some((s) => s.config.id === c.id)),
         run: () => startAll(kind, false, folder),
+      },
+      {
+        id: "debug-all",
+        title: "Debug All",
+        icon: "debug",
+        shortcut: shortcutLabel("run.debug"),
+        disabled: !configs.some((c) => !running.some((s) => s.config.id === c.id)),
+        run: () => startAll(kind, false, folder, true),
       },
       {
         id: "restart-all",
@@ -708,6 +721,7 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
 
 const SERVICE_ACTIONS = [
   { id: "run-all", action: "run.services.runAll", title: "Run All", icon: "run" },
+  { id: "debug-all", action: "run.services.debugAll", title: "Debug All", icon: "debug" },
   { id: "restart-all", action: "run.services.restartAll", title: "Restart All", icon: "rerun" },
   { id: "stop-all", action: "run.services.stopAll", title: "Stop All", icon: "stop" },
   { id: "open-browser", action: "run.services.openBrowser", title: "Open in Browser", icon: "web" },

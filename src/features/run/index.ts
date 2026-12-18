@@ -405,7 +405,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
 }
 
 async function debugSelected(arg?: unknown) {
-  if (arg !== "widget" && triggerFocusedServices(["debug"])) return;
+  if (arg !== "widget" && triggerFocusedServices(["debug", "debug-all"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(true);
   const config = selectedConfig();

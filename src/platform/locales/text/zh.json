@@ -3270,6 +3270,7 @@
   "Debug": "调试",
   "Debug '{name}'": "调试 '{name}'",
   "Debug '{name}' with {title}": "使用 {title} 调试 '{name}'",
+  "Debug All": "全部调试",
   "Debug Android App": "调试 Android 应用",
   "Debug Cell": "调试单元格",
   "Debug Configuration": "调试配置",
