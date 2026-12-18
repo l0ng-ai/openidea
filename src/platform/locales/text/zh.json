@@ -14628,7 +14628,7 @@
   "Remote Server": "远程服务器",
   "Remotes on {name}": "{name} 的远程主机",
   "Remove the phone’s public key on the host to revoke SSH access.": "要撤销 SSH 访问权限，请在主机上移除此手机的公钥。",
-  "Remove the saved connection, projects, pins and Inbox items from this phone. Files on the host won’t be deleted.": "从此手机移除已保存的连接、项目记录、置顶项和收件箱条目。不会删除主机上的文件。",
+  "Remove the saved connection, projects and pins from this phone. Files on the host won’t be deleted.": "从此手机移除已保存的连接、项目和置顶项。主机上的文件不会被删除。",
   "Remove this phone in Mobile Pairing on the desktop to revoke access.": "要撤销访问权限，请在桌面端的“移动设备配对”中移除此手机。",
   "Resume Banners": "恢复横幅通知",
   "Resume {name} on {location}": "继续使用 {location} 上的 {name}",

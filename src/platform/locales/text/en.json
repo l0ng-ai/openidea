@@ -7808,7 +7808,7 @@
   "Remote Server": "Remote Server",
   "Remotes on {name}": "Remotes on {name}",
   "Remove the phone’s public key on the host to revoke SSH access.": "Remove the phone’s public key on the host to revoke SSH access.",
-  "Remove the saved connection, projects, pins and Inbox items from this phone. Files on the host won’t be deleted.": "Remove the saved connection, projects, pins and Inbox items from this phone. Files on the host won’t be deleted.",
+  "Remove the saved connection, projects and pins from this phone. Files on the host won’t be deleted.": "Remove the saved connection, projects and pins from this phone. Files on the host won’t be deleted.",
   "Remove this phone in Mobile Pairing on the desktop to revoke access.": "Remove this phone in Mobile Pairing on the desktop to revoke access.",
   "Resume Banners": "Resume Banners",
   "Resume {name} on {location}": "Resume {name} on {location}",

@@ -413,9 +413,7 @@ export function PhoneGate({
       icon: "warning",
       body: (
         <>
-          {tx(
-            "Remove the saved connection, projects, pins and Inbox items from this phone. Files on the host won’t be deleted.",
-          )}
+          {tx("Remove the saved connection, projects and pins from this phone. Files on the host won’t be deleted.")}
           <br />
           <br />
           {how}
