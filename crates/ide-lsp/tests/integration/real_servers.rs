@@ -870,6 +870,17 @@ async fn typescript_language_server_end_to_end() {
 
 const APP_VUE: &str = "<script setup lang=\"ts\">\nconst count: number = 1\n</script>\n\n<template>\n  <div>{{ count }}</div>\n</template>\n";
 
+/// svelte-language-server from `tools`. The npm shim needs `node` on the launcher's `PATH`: start
+/// the script with node itself.
+fn svelte_server(tools: &Path) -> LanguageServerConfig {
+    let mut server = npm_server(tools, "svelte-language-server", "svelteserver", None);
+    server.command = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
+    server
+        .args
+        .insert(0, tools.join("node_modules/svelte-language-server/bin/server.js").to_string_lossy().into_owned());
+    server
+}
+
 fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Value>) -> LanguageServerConfig {
     LanguageServerConfig {
         name: name.into(),
@@ -2568,6 +2579,50 @@ async fn java_analyzer_resolves_project_structure_libraries() {
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 
+/// A Svelte component's usages from svelte-language-server's `$/getComponentReferences`: the
+/// imports binding it, its opening tags and its script references, in Svelte and TypeScript files.
+/// Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i svelte-language-server`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires svelte-language-server (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn svelte_component_references_list_tags_and_imports() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
+    std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
+        .unwrap();
+    std::fs::create_dir_all(root.join("src/lib")).unwrap();
+    let button = root.join("src/lib/Button.svelte");
+    let button_text =
+        "<script lang=\"ts\">\n  let { label }: { label: string } = $props();\n</script>\n\n<button>{label}</button>\n";
+    std::fs::write(&button, button_text).unwrap();
+    let app = root.join("src/App.svelte");
+    std::fs::write(
+        &app,
+        "<script lang=\"ts\">\n  import Button from './lib/Button.svelte';\n</script>\n\n<Button label=\"a\" />\n<div>\n  <Button label=\"b\"></Button>\n</div>\n",
+    )
+    .unwrap();
+    let main = root.join("src/main.ts");
+    std::fs::write(&main, "import Button from './lib/Button.svelte';\nexport const B = Button;\n").unwrap();
+
+    let svelte = lang("svelte", "svelte", svelte_server(&tools));
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![svelte]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &button, &LanguageId::new("svelte"), 1, button_text);
+    let found = retry("component references", Duration::from_secs(90), || {
+        let mgr = mgr.clone();
+        async move {
+            let found = mgr.file_references(doc, ide_core::CancellationToken::new()).await.ok()?;
+            (!found.is_empty()).then_some(found)
+        }
+    })
+    .await;
+    let mut at: Vec<_> = found.iter().map(|l| (l.path.to_path_buf(), l.range.start.line, l.range.start.col)).collect();
+    at.sort();
+    assert_eq!(at, [(app.clone(), 1, 9), (app.clone(), 4, 1), (app, 6, 3), (main.clone(), 0, 7), (main, 1, 17)]);
+    mgr.shutdown_all().await;
+}
+
 /// svelte-language-server reads the project's TS/JS files itself; an unsaved edit to one
 /// reaches it only through `$/onDidChangeTsOrJsFile`, so a component's types follow the
 /// editor. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i svelte-language-server`.
@@ -2588,13 +2643,7 @@ async fn svelte_component_follows_unsaved_typescript_edits() {
     let app_text = "<script lang=\"ts\">\n  import { value } from './util';\n  const shown = value;\n  const total: number = value;\n</script>\n\n<p>{shown}{total}</p>\n";
     std::fs::write(&app, app_text).unwrap();
 
-    let mut server = npm_server(&tools, "svelte-language-server", "svelteserver", None);
-    // The npm shim needs `node` on the launcher's `PATH`: start the script with node itself.
-    server.command = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
-    server
-        .args
-        .insert(0, tools.join("node_modules/svelte-language-server/bin/server.js").to_string_lossy().into_owned());
-    let svelte = lang("svelte", "svelte", server);
+    let svelte = lang("svelte", "svelte", svelte_server(&tools));
     let mut typescript = lang("typescript", "ts", npm_server(&tools, "unused", "unused", None));
     typescript.language_servers.clear();
     let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![svelte, typescript]));
