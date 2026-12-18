@@ -489,8 +489,10 @@ fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeRes
         #[cfg(not(target_os = "macos"))]
         frames::selected(app, &live_target);
         state.clear_backgrounded(&live_target);
-        if previous.selected != live_target && app.get_webview_window(&previous.selected).is_some() {
-            state.mark_backgrounded(&previous.selected);
+        for member in &previous.members {
+            if member != &live_target && app.get_webview_window(member).is_some() {
+                state.mark_backgrounded(member);
+            }
         }
     }
     changed(app);

@@ -2223,7 +2223,7 @@
   "Close {name}": "关闭 {name}",
   "Closed": "已关闭",
   "Closed older profiler snapshots": "已关闭较早的性能分析快照",
-  "Closes idle background project tabs and their backend services to free memory; clicking a sleeping tab reopens the project. Tabs with unsaved changes, open dialogs, database sessions, active terminals, or running tasks stay awake.": "关闭长时间未使用的后台项目标签页及其后端服务以释放内存；点击休眠的标签页会重新打开该项目。有未保存的更改、打开的对话框、数据库会话、活动终端或运行中任务的标签页不会休眠。",
+  "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, open terminals, or running tasks stay awake.": "关闭长时间未使用的后台项目标签页及其后端服务以释放内存。唤醒休眠标签页等同于重新打开项目，Java 等项目需要重新加载语言服务器（LSP），会花费一段时间。有未保存的更改、打开的对话框、数据库会话、打开的终端或运行中任务的标签页不会休眠。",
   "Closes the agent task tab in the editor, then opens the New Task page.": "关闭编辑器中的 Agent 任务标签页，然后打开“新建任务”页面。",
   "Closes the agent task tab in the editor; the task keeps running in the Agents tool window.": "关闭编辑器中的 Agent 任务标签页；任务继续在 Agents 工具窗口中运行。",
   "Closing Policy": "关闭策略",
