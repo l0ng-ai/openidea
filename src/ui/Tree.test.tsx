@@ -436,6 +436,19 @@ describe("Tree speed search", () => {
     expect(labels(tree)).toHaveLength(6);
   });
 
+  it("a row expanded while only matches show lists all of its contents", () => {
+    const { tree, key } = setup({ defaultExpanded: ["src"], speedSearchMode: "filter" });
+    for (const c of "main") key(c);
+    expect(labels(tree)).toEqual(["src", "main"]);
+    const main = within(tree).getAllByRole("treeitem")[1]!;
+    fireEvent.mouseDown(main.querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(labels(tree)).toEqual(["src", "main", "App.tsx", "index.ts"]);
+    fireEvent.mouseDown(main.querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(labels(tree)).toEqual(["src", "main"]);
+    key("Escape");
+    expect(labels(tree)).toEqual(["src", "main", "util.ts", "README.md"]);
+  });
+
   it("⌘F / Ctrl+F opens the field before anything is typed, and Escape closes it", () => {
     const os = usePlatform.getState().os;
     try {
