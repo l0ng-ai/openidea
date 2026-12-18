@@ -6174,13 +6174,10 @@ impl Task {
         // A fork reads its source's copies until it has some of its own to add.
         let handed = handed.filter(|name| *name != kept_in).map(|name| self.shared.paths.store_dir.join(name));
         let forked = handed.is_some();
-        // `checkout` takes the path by value and the closure runs on another thread, so
-        // hand it a private copy and keep `cwd` alive for the bookkeeping below.
-        let cwd = cwd.clone();
-        let task_cwd = cwd.clone();
-        let read = checkout(&self.shared, task_cwd, move |wc| {
+        let checkout_cwd = cwd.clone();
+        let read = checkout(&self.shared, cwd.clone(), move |wc| {
             let Some(wc) = wc else {
-                let (in_worktree, all) = worktree::changed_in_turn(&cwd, &start)?;
+                let (in_worktree, all) = worktree::changed_in_turn(&checkout_cwd, &start)?;
                 return Ok((in_worktree, all, Vec::new()));
             };
             let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
