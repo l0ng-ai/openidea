@@ -5392,7 +5392,7 @@ dependencies = [
 
 [[package]]
 name = "ide-unity"
-version = "0.1.60"
+version = "0.1.61"
 dependencies = [
  "ide-core",
  "ide-vfs",
