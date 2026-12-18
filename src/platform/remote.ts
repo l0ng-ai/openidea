@@ -413,20 +413,63 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
   }
 }
 
+type SessionReconnect = { key: string; attempt: number; promise: Promise<void> };
+
+/** The in-flight reconnect, transport switch, or server upgrade for one remote session. */
+let sessionReconnect: SessionReconnect | null = null;
+let sessionReconnectSerial = 0;
+
+function sessionReconnectKey(session: RemoteSession): string {
+  return remoteLocation(session.target, session.root);
+}
+
+function sessionReconnectCurrent(attempt: number): boolean {
+  return sessionReconnect?.attempt === attempt;
+}
+
+function sessionReconnectGuard(attempt: number) {
+  return {
+    isCurrent: () => sessionReconnectCurrent(attempt),
+    isSuperseded: () => !sessionReconnectCurrent(attempt),
+    previousSession: null,
+  };
+}
+
+function abandonIfStale(attempt: number): void {
+  if (sessionReconnectCurrent(attempt)) return;
+  throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+}
+
+/** One connect at a time per session. Callers share the promise; a newer session does not let the old attempt finish. */
+function beginSessionReconnect(session: RemoteSession, run: (attempt: number) => Promise<void>): Promise<void> {
+  const key = sessionReconnectKey(session);
+  if (sessionReconnect?.key === key) return sessionReconnect.promise;
+  const attempt = ++sessionReconnectSerial;
+  const flight: SessionReconnect = { key, attempt, promise: Promise.resolve() };
+  sessionReconnect = flight;
+  flight.promise = run(attempt).finally(() => {
+    if (!sessionReconnectCurrent(attempt)) return;
+    sessionReconnect = null;
+    useRemote.setState({ reconnecting: false });
+  });
+  useRemote.setState({ reconnecting: true });
+  return flight.promise;
+}
+
 /**
  * Opens the project again, reattaching to its existing backend if it is still running.
+ * Overlapping callers, including a background retry, join this attempt.
  */
-export async function reconnectRemote(): Promise<void> {
+export function reconnectRemote(): Promise<void> {
   const session = useRemote.getState().session;
-  if (!session) return;
-  useRemote.setState({ reconnecting: true });
-  try {
+  if (!session) return Promise.resolve();
+  return beginSessionReconnect(session, async (attempt) => {
     const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
+    abandonIfStale(attempt);
     useProject.setState({ project: null });
-    await attachRemote(r, session.root);
-  } finally {
-    useRemote.setState({ reconnecting: false });
-  }
+    abandonIfStale(attempt);
+    await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+  });
 }
 
 let transportSwitchSource: string | null = null;
@@ -442,22 +485,20 @@ export function takeTransportSwitchSource(): string | null {
  * Switches this remote window live between transports (SSH ↔ P2P iroh) on the same remote host
  * and project root, preserving the running host daemon, terminals, LSPs, agent sessions, and open editor layout.
  */
-export async function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
+export function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
   const session = useRemote.getState().session;
-  if (!session) return;
-  const previousLocation = remoteLocation(session.target, session.root);
-  useRemote.setState({ reconnecting: true });
-  try {
+  if (!session) return Promise.resolve();
+  return beginSessionReconnect(session, async (attempt) => {
+    const previousLocation = remoteLocation(session.target, session.root);
     const r = await call(commands.remoteConnect(nextTarget, session.root, false, true, new Channel<RemoteProgress>()));
+    abandonIfStale(attempt);
     transportSwitchSource = previousLocation;
     try {
-      await attachRemote(r, session.root);
+      await attachRemote(r, session.root, sessionReconnectGuard(attempt));
     } finally {
       transportSwitchSource = null;
     }
-  } finally {
-    useRemote.setState({ reconnecting: false });
-  }
+  });
 }
 
 /**
@@ -469,18 +510,19 @@ export async function upgradeRemoteServer(
 ): Promise<RemoteUpgradeResult | null> {
   const session = useRemote.getState().session;
   if (!session || session.target.kind !== "iroh") return null;
-  useRemote.setState({ reconnecting: true });
-  try {
+  let upgraded: RemoteUpgradeResult | null = null;
+  await beginSessionReconnect(session, async (attempt) => {
     const channel = new Channel<RemoteProgress>();
     if (onProgress) channel.onmessage = onProgress;
-    const upgraded = await call(commands.remoteUpgradeServer(channel));
+    upgraded = await call(commands.remoteUpgradeServer(channel));
+    abandonIfStale(attempt);
     const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
+    abandonIfStale(attempt);
     useProject.setState({ project: null });
-    await attachRemote(r, session.root);
-    return upgraded;
-  } finally {
-    useRemote.setState({ reconnecting: false });
-  }
+    abandonIfStale(attempt);
+    await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+  });
+  return upgraded;
 }
 
 export async function disconnectRemote() {
