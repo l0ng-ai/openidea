@@ -115,6 +115,14 @@ export function moveFiles(state: ChangelistState, rels: readonly string[], id: s
   return { ...state, files };
 }
 
+/** Moves `rels` to the list named `name` (any case), adding that list when there is none. */
+export function moveFilesToNamedList(state: ChangelistState, rels: readonly string[], name: string): ChangelistState {
+  const existing = state.lists.find((list) => list.name.toLowerCase() === name.trim().toLowerCase());
+  if (existing) return moveFiles(state, rels, existing.id);
+  const created = addList(state, name);
+  return moveFiles(created.state, rels, created.id);
+}
+
 export function appliedCommitList(state: ChangelistState, source: CommitApplySource): Changelist | undefined {
   return state.lists.find(
     (list) =>
