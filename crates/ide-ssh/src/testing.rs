@@ -12,6 +12,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -27,17 +29,85 @@ enum Exec {
     Process(SpawnFn),
 }
 
+/// Slows or rejects SFTP reads and writes so tests can cancel mid-transfer.
+/// Counts increment when the handler starts the request, before any delay.
+#[derive(Clone, Debug)]
+pub struct SftpThrottle {
+    inner: Arc<SftpThrottleInner>,
+}
+
+#[derive(Debug)]
+struct SftpThrottleInner {
+    delay: Duration,
+    /// Fail every `SSH_FXP_WRITE` when set.
+    fail_writes: bool,
+    writes: AtomicU64,
+    reads: AtomicU64,
+}
+
+impl Default for SftpThrottle {
+    fn default() -> Self {
+        Self::new(Duration::ZERO, false)
+    }
+}
+
+impl SftpThrottle {
+    pub fn new(delay: Duration, fail_writes: bool) -> Self {
+        Self {
+            inner: Arc::new(SftpThrottleInner {
+                delay,
+                fail_writes,
+                writes: AtomicU64::new(0),
+                reads: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    pub fn writes(&self) -> u64 {
+        self.inner.writes.load(Ordering::SeqCst)
+    }
+
+    pub fn reads(&self) -> u64 {
+        self.inner.reads.load(Ordering::SeqCst)
+    }
+
+    async fn began_write(&self) -> Result<(), StatusCode> {
+        self.inner.writes.fetch_add(1, Ordering::SeqCst);
+        if self.inner.fail_writes {
+            return Err(StatusCode::Failure);
+        }
+        self.pause().await;
+        Ok(())
+    }
+
+    async fn began_read(&self) {
+        self.inner.reads.fetch_add(1, Ordering::SeqCst);
+        self.pause().await;
+    }
+
+    async fn pause(&self) {
+        if !self.inner.delay.is_zero() {
+            tokio::time::sleep(self.inner.delay).await;
+        }
+    }
+}
+
 /// Starts the server; returns its port. `root` backs SFTP.
 pub async fn sshd(root: PathBuf, exec: ExecFn) -> u16 {
-    start(root, Exec::Reply(exec)).await
+    start(root, Exec::Reply(exec), SftpThrottle::default()).await
 }
 
 /// Serves stdio of an explicitly chosen command over an SSH exec channel.
 pub async fn sshd_with_process(root: PathBuf, exec: impl Fn(&str) -> Option<Command> + Send + Sync + 'static) -> u16 {
-    start(root, Exec::Process(Arc::new(exec))).await
+    start(root, Exec::Process(Arc::new(exec)), SftpThrottle::default()).await
 }
 
-async fn start(root: PathBuf, exec: Exec) -> u16 {
+/// Same as [`sshd`], with delayed or failing SFTP reads and writes.
+pub async fn sshd_with_throttle(root: PathBuf, exec: ExecFn, throttle: SftpThrottle) -> u16 {
+    start(root, Exec::Reply(exec), throttle).await
+}
+
+async fn start(root: PathBuf, exec: Exec, throttle: SftpThrottle) -> u16 {
     let config = Arc::new(server::Config {
         keys: vec![russh::keys::decode_secret_key(include_str!("../tests/fixtures/ssh/host"), None).expect("host key")],
         auth_rejection_time: std::time::Duration::from_millis(10),
@@ -46,7 +116,7 @@ async fn start(root: PathBuf, exec: Exec) -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    let mut server = Sshd { root, exec };
+    let mut server = Sshd { root, exec, throttle };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
@@ -57,18 +127,26 @@ async fn start(root: PathBuf, exec: Exec) -> u16 {
 struct Sshd {
     root: PathBuf,
     exec: Exec,
+    throttle: SftpThrottle,
 }
 
 impl server::Server for Sshd {
     type Handler = Conn;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Conn {
-        Conn { root: self.root.clone(), exec: self.exec.clone(), channels: Arc::default(), shells: Default::default() }
+        Conn {
+            root: self.root.clone(),
+            exec: self.exec.clone(),
+            throttle: self.throttle.clone(),
+            channels: Arc::default(),
+            shells: Default::default(),
+        }
     }
 }
 
 struct Conn {
     root: PathBuf,
     exec: Exec,
+    throttle: SftpThrottle,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
     shells: std::collections::HashSet<ChannelId>,
 }
@@ -239,7 +317,13 @@ impl server::Handler for Conn {
             return Ok(());
         };
         session.channel_success(channel)?;
-        let sftp = Sftp { root: self.root.clone(), files: HashMap::new(), dirs: HashMap::new(), next: 0 };
+        let sftp = Sftp {
+            root: self.root.clone(),
+            throttle: self.throttle.clone(),
+            files: HashMap::new(),
+            dirs: HashMap::new(),
+            next: 0,
+        };
         tokio::spawn(russh_sftp::server::run(ch.into_stream(), sftp));
         Ok(())
     }
@@ -247,6 +331,7 @@ impl server::Handler for Conn {
 
 struct Sftp {
     root: PathBuf,
+    throttle: SftpThrottle,
     files: HashMap<String, std::fs::File>,
     /// Open directories: entries not yet sent.
     dirs: HashMap<String, Option<Vec<File>>>,
@@ -324,6 +409,7 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn read(&mut self, id: u32, handle: String, offset: u64, len: u32) -> Result<Data, Self::Error> {
+        self.throttle.began_read().await;
         let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
         file.seek(SeekFrom::Start(offset)).map_err(code)?;
         let mut buf = vec![0; len as usize];
@@ -336,6 +422,7 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
+        self.throttle.began_write().await?;
         let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
         file.seek(SeekFrom::Start(offset)).map_err(code)?;
         file.write_all(&data).map_err(code)?;
@@ -411,8 +498,48 @@ impl russh_sftp::server::Handler for Sftp {
         Ok(ok(id))
     }
 
+    #[cfg(unix)]
+    async fn readlink(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        let target = std::fs::read_link(self.local(&path)).map_err(code)?;
+        Ok(Name { id, files: vec![File::dummy(target.to_string_lossy().into_owned())] })
+    }
+
     async fn rename(&mut self, id: u32, oldpath: String, newpath: String) -> Result<Status, Self::Error> {
-        std::fs::rename(self.local(&oldpath), self.local(&newpath)).map_err(code)?;
+        // Unix `std::fs::rename` replaces a file. That is not SFTP `posix-rename`, and it does
+        // not show what a server does when `SSH_FXP_RENAME` refuses an existing destination.
+        rename_replacing(&self.local(&oldpath), &self.local(&newpath)).map_err(code)?;
         Ok(ok(id))
+    }
+}
+
+fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+    #[cfg(windows)]
+    {
+        // `std::fs::rename` on Windows fails when `to` exists. Replace the file without deleting it first.
+        windows_replace(from, to)
+    }
+}
+
+#[cfg(windows)]
+fn windows_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 1;
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let from = wide(from);
+    let to = wide(to);
+    // SAFETY: both buffers are NUL-terminated UTF-16 paths and live for the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }

@@ -135,8 +135,23 @@ impl RemoteFs {
     }
 
     pub async fn upload(&self, local: &Path, remote: &str, preserve_time: bool) -> IdeResult<()> {
+        self.upload_cancellable(local, remote, preserve_time, &CancellationToken::new()).await
+    }
+
+    /// SFTP streams into a temporary name and replaces `remote` only after the file is closed.
+    /// FTP and local uploads keep their existing copy.
+    pub async fn upload_cancellable(
+        &self,
+        local: &Path,
+        remote: &str,
+        preserve_time: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         match self {
-            Self::Sftp(fs) => fs.upload(local, remote, preserve_time).await,
+            Self::Sftp(fs) => fs.upload_cancellable(local, remote, preserve_time, cancel).await,
             Self::Ftp(fs) => fs.upload(local, remote, preserve_time).await,
             Self::Local => {
                 reject_same_file(local, Path::new(remote)).await?;
