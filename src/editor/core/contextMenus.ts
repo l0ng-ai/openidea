@@ -129,7 +129,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
                 kind: "action",
                 action: "agents.copyAgentReference",
                 label: "Copy Agent Reference",
-                arg: [{ path: slot.model.path, lines: { from: first, to: last } }],
+                arg: [{ path: slot.model.path, lines: hasSel ? { from: first, to: last } : undefined }],
               },
             ] as MenuItem[])),
         // As in IDEA: only the format Rich-Text Copy doesn't already give; rich text takes one selection.

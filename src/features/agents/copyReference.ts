@@ -60,7 +60,9 @@ async function contextTargets(): Promise<ReferenceTarget[]> {
   const first = doc.lineAt(from).number;
   // A selection ending at a line start does not include that line.
   const last = Math.max(first, doc.lineAt(to).number - (to > from && doc.lineAt(to).from === to ? 1 : 0));
-  return [{ path: handle.ctx.path, lines: { from: first, to: last } }];
+  // A plain path without lines unless there is a real selection: a caret line (`@p:12`) confuses
+  // ChatGPT / Antigravity, which cannot resolve the `:line` suffix (#11195).
+  return [{ path: handle.ctx.path, lines: to > from ? { from: first, to: last } : undefined }];
 }
 
 export const copyAgentReferenceActions: Action[] = [

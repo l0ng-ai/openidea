@@ -126,6 +126,16 @@ describe("Copy Agent Reference without targets (shortcut, Find Action)", () => {
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("@a.go:2-3"));
   });
 
+  it("copies the active editor's file without a line for a caret only (#11195)", async () => {
+    const state = EditorState.create({ doc: "a\nb\nc\nd\n", selection: EditorSelection.cursor(4) });
+    vi.spyOn(editorApi, "activeEditor").mockReturnValue({
+      view: { state },
+      ctx: { path: "/w/api/a.go" },
+    } as never);
+    await executeAction("agents.copyAgentReference");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("@a.go"));
+  });
+
   it("copies the focused Project view's selection, folders with a slash", async () => {
     vi.spyOn(context, "getContext").mockReturnValue({ ...context.getContext(), projectViewFocus: true });
     vi.spyOn(contributions, "projectViewSelection").mockReturnValue(["/w/api/src", "/w/api/main.go"]);
