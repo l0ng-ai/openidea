@@ -566,7 +566,9 @@ function stopInputMethodWatch() {
 }
 
 async function pollInputMethod() {
-  if (inputMethodRead) return;
+  // The command reads the IDE's UI thread, which every window shares: only the focused
+  // window reports it, and one that gains focus reads it at once.
+  if (inputMethodRead || !document.hasFocus()) return;
   inputMethodRead = true;
   const announce = inputMethodAnnounce;
   inputMethodAnnounce = false;
@@ -575,8 +577,7 @@ async function pollInputMethod() {
     if (!inputMethodTimer) return;
     const changed = !sameInputMethod(inputMethodState, state);
     inputMethodState = state;
-    // The desktop command reports the focused window's layout and IME state; Windows
-    // only. Post every transition, plus the current state once for a new subscriber.
+    // Windows only. Post every transition, plus the current state once for a new subscriber.
     if ((changed || announce) && wanted.has("input-method-changed")) {
       post({
         kind: "inputMethodChanged",
@@ -608,6 +609,10 @@ function syncInputMethodWatch(announce = false) {
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
   refreshEventKinds();
+  const onWindowFocus = () => {
+    if (inputMethodTimer) void pollInputMethod();
+  };
+  window.addEventListener("focus", onWindowFocus);
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();
   });
@@ -676,6 +681,7 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    window.removeEventListener("focus", onWindowFocus);
     stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;

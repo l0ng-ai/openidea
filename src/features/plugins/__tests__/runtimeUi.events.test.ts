@@ -420,8 +420,12 @@ describe("OS input-method state events", () => {
     refreshEventKinds();
   }
 
+  let focused = true;
+
   beforeEach(() => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
   });
 
   afterEach(() => {
@@ -468,6 +472,27 @@ describe("OS input-method state events", () => {
     watch([]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(desktop).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the state only while this window has focus, and at once when it gains focus", async () => {
+    const en = { language: "EN", hkl: "04090409", ime_open: false };
+    const cn = { language: "CN", hkl: "08040804", ime_open: true };
+    const desktop = vi.spyOn(ipc, "callDesktop").mockResolvedValue(en);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    focused = false;
+    desktop.mockResolvedValue(cn);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+      { kind: "inputMethodChanged", value: { language: "CN", hkl: "08040804", imeOpen: true } },
+    ]);
   });
 
   it("stops polling when the platform has no input-method state and retries after a refresh", async () => {
