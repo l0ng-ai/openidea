@@ -339,8 +339,8 @@ test("suggests a separate checkout without changing where a new task starts unti
   await page.getByRole("button", { name: "New Task", exact: true }).tap();
   const detail = page.locator("[data-phone-detail]");
   await expect(detail).toContainText("Release checks is using main");
-  await expect(detail.getByRole("combobox", { name: "Isolation" })).toContainText("Local");
-  await detail.getByRole("combobox", { name: "Isolation" }).tap();
+  await expect(detail.getByRole("button", { name: "Isolation" })).toContainText("Local");
+  await detail.getByRole("button", { name: "Isolation" }).tap();
   await page.getByRole("option", { name: /New worktree/ }).tap();
   await detail.locator("[data-agent-composer] .cm-content").tap();
   await page.keyboard.insertText("Add tests for refunds on orders paid with gift cards.");
