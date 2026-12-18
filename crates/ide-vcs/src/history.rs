@@ -1123,22 +1123,19 @@ fn sort_subset(
                             pruned.insert(curr, ancestors);
                         } else {
                             let sources = pruned.remove(&curr).unwrap_or(ancestors);
-                            let mut combined = Vec::new();
-                            for a in &sources {
-                                for &p in projected.get(a).into_iter().flatten() {
-                                    if !combined.contains(&p) {
-                                        combined.push(p);
-                                    }
-                                }
-                            }
-                            // Projections of several parents overlap: keep the commits not reachable through another.
-                            if sources.len() > 1 && combined.len() > 1 {
-                                let commits = combined.iter().map(|&p| ids[p]).collect();
-                                combined = without_redundant_parents(commits, cancel, &lookup)?
+                            let combined = if sources.len() > 1 {
+                                // Projections of several parents overlap: keep the commits not reachable through another.
+                                let groups = sources
+                                    .iter()
+                                    .map(|a| projected.get(a).into_iter().flatten().map(|&p| ids[p]).collect())
+                                    .collect();
+                                without_redundant_projections(groups, MAX_PROJECTED_PARENTS, cancel, &lookup)?
                                     .iter()
                                     .map(|id| positions[id])
-                                    .collect();
-                            }
+                                    .collect()
+                            } else {
+                                sources.first().and_then(|a| projected.get(a)).cloned().unwrap_or_default()
+                            };
                             projected.insert(curr, combined);
                         }
                     }
@@ -1236,21 +1233,46 @@ fn sort_subset(
 /// the same hidden ancestry for each visible child, without a truncation limit.
 /// How many commits one ancestry check of [`without_redundant_parents`] may walk.
 const REDUNDANT_PARENT_WALK: usize = 2_000;
+/// How many shown commits a hidden commit's graph parents may project onto.
+const MAX_PROJECTED_PARENTS: usize = 8;
 
 /// `parents` of a commit the graph hides, without those that are ancestors of another of them:
 /// whatever such a parent leads to is reached through the other one too. Without this, hiding the
 /// merges of a pull-request history (`M_k = merge(M_k-1, F_k)`) projects every merge onto all older
 /// features, so the projection grows with each merge and a long history never finishes.
-/// `lookup` gives a commit's parents and time (`None`: not available). Each check walks back from
-/// the other parent, skipping commits older than the candidate, for at most
-/// [`REDUNDANT_PARENT_WALK`] commits; when unsure the parent is kept.
+/// `lookup` gives a commit's parents and time (`None`: not available). Walks skip commits older
+/// than the parents they look for and stop after [`REDUNDANT_PARENT_WALK`] commits per parent;
+/// when unsure a parent is kept.
 fn without_redundant_parents(
-    mut parents: Vec<ObjectId>,
+    parents: Vec<ObjectId>,
+    cancel: &CancellationToken,
+    lookup: impl FnMut(ObjectId) -> IdeResult<Option<(Vec<ObjectId>, i64)>>,
+) -> IdeResult<Vec<ObjectId>> {
+    without_redundant_projections(parents.into_iter().map(|p| vec![p]).collect(), usize::MAX, cancel, lookup)
+}
+
+/// The union of `groups`, in order, without the commits that are ancestors of another of them.
+/// Commits within one group are taken as already free of each other's ancestors (the projections of
+/// a hidden commit's parents), so each group walks back once, only as far as the oldest commit of
+/// the other groups. At most `limit` commits are kept, the newest: hiding the merges of a history
+/// with hundreds of pull requests open at a time otherwise links every commit to all of them, and
+/// No Merges never finished loading (#11403).
+fn without_redundant_projections(
+    groups: Vec<Vec<ObjectId>>,
+    limit: usize,
     cancel: &CancellationToken,
     mut lookup: impl FnMut(ObjectId) -> IdeResult<Option<(Vec<ObjectId>, i64)>>,
 ) -> IdeResult<Vec<ObjectId>> {
+    let (mut parents, mut group_of) = (Vec::new(), Vec::new());
     let mut seen = HashSet::new();
-    parents.retain(|p| seen.insert(*p));
+    for (g, group) in groups.iter().enumerate() {
+        for &id in group {
+            if seen.insert(id) {
+                parents.push(id);
+                group_of.push(g);
+            }
+        }
+    }
     if parents.len() < 2 {
         return Ok(parents);
     }
@@ -1258,39 +1280,49 @@ fn without_redundant_parents(
     for p in &parents {
         times.push(lookup(*p)?.map(|(_, t)| t));
     }
+    let index: HashMap<ObjectId, usize> = parents.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let mut keep = vec![true; parents.len()];
-    for i in 0..parents.len() {
-        let Some(target_time) = times[i] else { continue };
-        for j in 0..parents.len() {
-            if i == j || !keep[j] || times[j].is_some_and(|t| t < target_time) {
-                continue;
-            }
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
-            }
-            let (mut stack, mut visited) = (vec![parents[j]], HashSet::new());
-            let mut found = false;
-            while let Some(id) = stack.pop() {
-                if visited.len() >= REDUNDANT_PARENT_WALK {
-                    break;
-                }
-                if !visited.insert(id) {
-                    continue;
-                }
-                let Some((ps, time)) = lookup(id)? else { continue };
-                if id != parents[j] && time < target_time {
-                    continue;
-                }
-                if ps.contains(&parents[i]) {
-                    found = true;
-                    break;
-                }
-                stack.extend(ps);
-            }
-            if found {
-                keep[i] = false;
+    for g in 0..groups.len() {
+        let starts: Vec<ObjectId> =
+            (0..parents.len()).filter(|&i| group_of[i] == g && keep[i]).map(|i| parents[i]).collect();
+        let others = (0..parents.len()).filter(|&i| group_of[i] != g && keep[i]);
+        let Some(floor) = others.filter_map(|i| times[i]).min() else { continue };
+        if starts.is_empty() {
+            continue;
+        }
+        // Reachability is transitive: a commit reached from any start is expanded once.
+        let budget = REDUNDANT_PARENT_WALK * starts.len();
+        let mut visited: HashSet<ObjectId> = starts.iter().copied().collect();
+        let (mut stack, mut walked) = (starts, 0);
+        while let Some(id) = stack.pop() {
+            if walked >= budget {
                 break;
             }
+            walked += 1;
+            if walked % 1024 == 0 && cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let Some((ps, time)) = lookup(id)? else { continue };
+            if time < floor {
+                continue;
+            }
+            for p in ps {
+                if let Some(&i) = index.get(&p)
+                    && times[i].is_some()
+                {
+                    keep[i] = false;
+                }
+                if visited.insert(p) {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    let mut kept: Vec<usize> = (0..parents.len()).filter(|&i| keep[i]).collect();
+    if kept.len() > limit {
+        kept.sort_by_key(|&i| std::cmp::Reverse(times[i].unwrap_or(i64::MAX)));
+        for &i in &kept[limit..] {
+            keep[i] = false;
         }
     }
     let mut keep = keep.into_iter();
@@ -1396,9 +1428,9 @@ impl Visibility<'_> {
     }
 
     /// `parents` of a hidden commit without those reachable through another of them.
-    fn prune(&mut self, repo: &gix::Repository, parents: Vec<ObjectId>) -> IdeResult<Vec<ObjectId>> {
+    fn prune(&mut self, repo: &gix::Repository, groups: Vec<Vec<ObjectId>>, limit: usize) -> IdeResult<Vec<ObjectId>> {
         let (index, table, shallow) = (&mut *self.index, self.table, &self.shallow);
-        without_redundant_parents(parents, self.cancel, |id| {
+        without_redundant_projections(groups, limit, self.cancel, |id| {
             if let Some((ps, time)) = index.nodes.get(&id) {
                 return Ok(Some((if shallow.contains(&id) { Vec::new() } else { ps.clone() }, *time)));
             }
@@ -1444,24 +1476,21 @@ impl Visibility<'_> {
                             .collect::<IdeResult<Vec<_>>>()?
                     };
                     if !expanded {
-                        let ancestors = self.prune(repo, ancestors)?;
+                        let ancestors =
+                            self.prune(repo, ancestors.into_iter().map(|p| vec![p]).collect(), usize::MAX)?;
                         stack.push((id, true));
                         stack.extend(ancestors.iter().rev().map(|p| (*p, false)));
                         self.pruned.insert(id, ancestors);
                     } else {
                         let sources = self.pruned.remove(&id).unwrap_or(ancestors);
-                        let mut nearest = Vec::new();
-                        for p in &sources {
-                            for ancestor in self.projected.get(p).into_iter().flatten() {
-                                if !nearest.contains(ancestor) {
-                                    nearest.push(*ancestor);
-                                }
-                            }
-                        }
-                        // Projections of several parents overlap: keep the commits not reachable through another.
-                        if sources.len() > 1 && nearest.len() > 1 {
-                            nearest = self.prune(repo, nearest)?;
-                        }
+                        let nearest = if sources.len() > 1 {
+                            // Projections of several parents overlap: keep the commits not reachable through another.
+                            let groups =
+                                sources.iter().map(|p| self.projected.get(p).cloned().unwrap_or_default()).collect();
+                            self.prune(repo, groups, MAX_PROJECTED_PARENTS)?
+                        } else {
+                            sources.first().and_then(|p| self.projected.get(p)).cloned().unwrap_or_default()
+                        };
                         self.projected.insert(id, nearest);
                     }
                 }
