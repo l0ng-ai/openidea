@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { installRepeatedDoubleClick } from "@/platform/doubleClick";
@@ -1717,18 +1718,32 @@ describe("ProjectView", () => {
     });
   });
 
-  it("deletes the selection after confirmation", async () => {
+  it.each(["README.md", "src"])("focuses Cancel before deleting %s from the keyboard", async (name) => {
     dispatchViaKeymap();
     const { tree, row, rows } = setup();
-    await waitFor(() => expect(rows()).toContain("README.md"));
-    fireEvent.mouseDown(row("README.md"));
+    const user = userEvent.setup();
+    const path = `${ROOT}/${name}`;
+    await waitFor(() => expect(rows()).toContain(name));
+    fireEvent.mouseDown(row(name));
     tree.focus();
-    fireEvent.keyDown(tree, { key: "Delete", code: "Delete" });
-    const dialog = await screen.findByRole("dialog", { name: "Delete" });
-    expect(dialog).toHaveTextContent("Delete 'README.md'?");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(rows()).not.toContain("README.md"));
-    expect(fs.nodes.has("/w/acme/README.md")).toBe(false);
+    await user.keyboard("{Delete}");
+    let dialog = await screen.findByRole("dialog", { name: "Delete" });
+    expect(dialog).toHaveTextContent(name);
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete" })).toBeNull());
+    expect(fs.nodes.has(path)).toBe(true);
+
+    tree.focus();
+    await user.keyboard("{Delete}");
+    dialog = await screen.findByRole("dialog", { name: "Delete" });
+    await user.keyboard("{ArrowRight}");
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.keyboard("{ArrowRight}{Enter}");
+    await waitFor(() => expect(rows()).not.toContain(name));
+    expect(fs.nodes.has(path)).toBe(false);
   });
 
   it("refreshes from fsChanged events keeping expansion", async () => {

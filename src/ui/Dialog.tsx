@@ -102,7 +102,20 @@ export function DialogButtons({
   const platform = useDialogPlatform(override);
   const given = useGivenTx();
   return (
-    <div className={styles.buttons}>
+    <div
+      className={styles.buttons}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        const enabled = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        const index = enabled.indexOf(event.target as HTMLButtonElement);
+        if (index < 0 || enabled.length < 2) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        enabled[(index + step + enabled.length) % enabled.length]?.focus({ preventScroll: true });
+      }}
+    >
       {orderDialogButtons(buttons, platform).map((b) => (
         <Button
           key={b.label}
