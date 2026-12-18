@@ -44,7 +44,17 @@ pub fn rpm_install_args(package: &Path) -> Vec<std::ffi::OsString> {
 /// `openidea-bin` package owns the installation) ship none, so the updater cannot install its
 /// RPM package there.
 pub fn rpm_on_path() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("rpm").is_file()))
+    rpm_in(std::env::var_os("PATH").as_deref())
+}
+
+fn rpm_in(path: Option<&std::ffi::OsStr>) -> bool {
+    path.is_some_and(|paths| std::env::split_paths(paths).any(|dir| dir.join("rpm").is_file()))
+}
+
+/// Whether the system's package manager owns this installation and in-app updates can't install
+/// over it: an rpm-based build on a system without `rpm` (e.g. the AUR `openidea-bin` package).
+pub fn package_managed() -> bool {
+    installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) && !rpm_on_path()
 }
 
 /// The error for an rpm-based build on a system without `rpm` on `PATH` (e.g. an AUR install on
@@ -68,13 +78,10 @@ pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
     let dir = tempfile::Builder::new().prefix("openidea-update-").tempdir()?;
     let package = dir.path().join("update.rpm");
     std::fs::write(&package, bytes)?;
-    let output = std::process::Command::new("pkexec").args(rpm_install_args(&package)).output().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            rpm_unavailable_error()
-        } else {
-            IdeError::unavailable(format!("cannot run pkexec: {error}"))
-        }
-    })?;
+    let output = std::process::Command::new("pkexec")
+        .args(rpm_install_args(&package))
+        .output()
+        .map_err(|error| IdeError::unavailable(format!("cannot run pkexec: {error}")))?;
     if output.status.success() {
         return Ok(());
     }
@@ -353,19 +360,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rpm_on_path_finds_the_executable() {
+    fn rpm_is_found_on_the_given_path_only() {
         let dir = tempfile::Builder::new().prefix("openidea-rpm-path-").tempdir().unwrap();
+        let empty = tempfile::Builder::new().prefix("openidea-rpm-path-").tempdir().unwrap();
         std::fs::write(dir.path().join("rpm"), b"").unwrap();
-        let saved = std::env::var_os("PATH");
-        // SAFETY: the test mutates PATH for its own process only and restores it afterwards;
-        // it does not spawn threads that read PATH concurrently.
-        unsafe { std::env::set_var("PATH", dir.path()) };
-        assert!(rpm_on_path());
-        unsafe { std::env::set_var("PATH", "") };
-        assert!(!rpm_on_path());
-        if let Some(saved) = saved {
-            unsafe { std::env::set_var("PATH", saved) };
-        }
+        let joined = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+        assert!(rpm_in(Some(&joined(&[empty.path(), dir.path()]))));
+        assert!(!rpm_in(Some(&joined(&[empty.path()]))));
+        assert!(!rpm_in(Some(std::ffi::OsStr::new(""))));
+        assert!(!rpm_in(None));
     }
 
     #[test]

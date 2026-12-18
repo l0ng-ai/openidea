@@ -783,6 +783,7 @@ pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeRe
             current_version: u.current_version.clone(),
             notes: u.body.clone(),
             date: u.date.map(|d| d.to_string()),
+            package_managed: crate::updates::package_managed(),
         }),
     })
 }
@@ -891,9 +892,7 @@ pub async fn app_install_update(
         InstallingGuard::acquire().ok_or_else(|| IdeError::unavailable("an update is already being installed"))?;
     // An rpm-based build on a system without `rpm` (e.g. an AUR install on Arch) can never install
     // the downloaded RPM package, so fail before downloading instead of after.
-    if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type())
-        && !crate::updates::rpm_on_path()
-    {
+    if crate::updates::package_managed() {
         return Err(crate::updates::rpm_unavailable_error());
     }
     let token = state.host.begin_request(request);

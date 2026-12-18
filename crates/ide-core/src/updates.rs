@@ -102,6 +102,10 @@ pub struct UpdateInfo {
     pub current_version: String,
     pub notes: Option<String>,
     pub date: Option<String>,
+    /// The system's package manager owns this installation (an rpm-based build on a system
+    /// without `rpm`, e.g. the AUR package): the update is announced, not installed in-app.
+    #[serde(default)]
+    pub package_managed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
