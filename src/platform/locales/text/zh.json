@@ -13061,7 +13061,6 @@
   "Value of {label}": "{label} 的值",
   "Value panel": "值面板",
   "Value tooltip delay (ms)": "值工具提示延迟（毫秒）",
-  "Value: {expression}": "值：{expression}",
   "Values": "值",
   "Values are available while the program is paused": "程序暂停时才能查看值",
   "Values are inserted as SQL: quote strings, e.g. 'abc'.": "值将按 SQL 插入：字符串请加引号，例如 'abc'。",
