@@ -41,6 +41,7 @@ import {
   type ReplyTurn,
   type SubagentEntry,
 } from "../model";
+import { isHiddenPermission } from "../permission";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
 import { useObservabilityUi } from "../observabilityModel";
@@ -402,11 +403,13 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   );
 }
 
+const isProcessOrHidden = (entry: AgentEntry) => isProcessEntry(entry) || isHiddenPermission(entry);
+
 /** First entry index painted for a `shown` tail cap, keeping a leading process run intact. */
 function historyStart(entries: readonly AgentEntry[], shown: number): number {
   let start = Math.max(0, entries.length - shown);
   // Keep a process run intact so prepending never replaces the anchored row.
-  while (start > 0 && isProcessEntry(entries[start]!) && isProcessEntry(entries[start - 1]!)) start--;
+  while (start > 0 && isProcessOrHidden(entries[start]!) && isProcessOrHidden(entries[start - 1]!)) start--;
   return start;
 }
 

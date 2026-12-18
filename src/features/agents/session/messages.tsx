@@ -46,6 +46,7 @@ import {
   useAgentCommands,
   useAgents,
 } from "../store";
+import { isHiddenPermission } from "../permission";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -248,15 +249,15 @@ function EntryView({
       );
     case "permission":
       // An open AskUserQuestion is the card itself, scrolling with the conversation; answered,
-      // the record stays. Permission forms and plain approvals wait above the composer.
+      // the record stays. Pinned requests and settled plain approvals stay out of the stream.
+      if (isHiddenPermission(entry)) return null;
       if (entry.chosen) return <PermissionLine task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
-      if (!entry.questions?.length) return null;
       return (
         <QuestionForm
           key={entry.id}
           task={task}
           entry={entry}
-          questions={entry.questions}
+          questions={entry.questions!}
           drafts={drafts}
           onDiagramDrawn={onDiagramDrawn}
         />

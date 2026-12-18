@@ -5315,9 +5315,9 @@ async fn bypass_approvals_keeps_both_question_dialects_pending_but_allows_permis
             wait_for(&mgr, &task.id, AgentStatus::Ready).await;
             let entries = mgr.entries(&task.id, None).unwrap();
             assert!(
-                entries.iter().any(|entry| matches!(entry,
-                    AgentEntry::Permission { questions, chosen: Some(name), .. }
-                    if questions.is_empty() && name == "Allow")),
+                !entries
+                    .iter()
+                    .any(|entry| matches!(entry, AgentEntry::Permission { questions, .. } if questions.is_empty())),
                 "{entries:?}"
             );
             assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
@@ -5472,13 +5472,16 @@ async fn agents_without_an_approving_setting_follow_the_client_approval_choice()
                 // A second request in a later turn is answered too.
                 mgr.prompt(&task.id, text("Fix again"), false).await.unwrap();
                 wait_for(&mgr, &task.id, AgentStatus::Ready).await;
-                let allowed = mgr
-                    .entries(&task.id, None)
-                    .unwrap()
+                let entries = mgr.entries(&task.id, None).unwrap();
+                let allowed = entries
                     .iter()
-                    .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
+                    .filter(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes")))
                     .count();
                 assert_eq!(allowed, 2, "{provider}");
+                assert!(
+                    !entries.iter().any(|e| matches!(e, AgentEntry::Permission { .. })),
+                    "{provider}: auto-approved bypass requests should not add permission entries: {entries:?}"
+                );
             } else {
                 mgr.cancel(&task.id, None).unwrap();
                 wait_for(&mgr, &task.id, AgentStatus::Ready).await;
@@ -5513,11 +5516,16 @@ async fn new_acp_client_approvals_ask_until_the_user_chooses_bypass() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert_eq!(
+        entries.iter().filter(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes"))).count(),
+        2
+    );
+    // Only the first request waited in ask mode; the second ran under bypass without adding a row.
+    assert_eq!(
         entries
             .iter()
             .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
             .count(),
-        2
+        1
     );
     mgr.shutdown();
 }
@@ -5612,12 +5620,9 @@ async fn a_full_access_mode_approves_tool_requests() {
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.calls.lock().iter().any(|c| c.ends_with("\"full-access\"")));
-    assert!(
-        mgr.entries(&task.id, None)
-            .unwrap()
-            .iter()
-            .any(|entry| matches!(entry, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
-    );
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+    assert!(!entries.iter().any(|entry| matches!(entry, AgentEntry::Permission { .. })), "{entries:?}");
 
     // Choosing Full Access while the request is already waiting also approves it.
     let waiting = mgr
@@ -5711,12 +5716,9 @@ async fn an_allow_all_permissions_option_approves_tool_requests() {
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.calls.lock().iter().any(|c| c.ends_with("\"on\"")));
-    assert!(
-        mgr.entries(&task.id, None)
-            .unwrap()
-            .iter()
-            .any(|entry| matches!(entry, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
-    );
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+    assert!(!entries.iter().any(|entry| matches!(entry, AgentEntry::Permission { .. })), "{entries:?}");
     mgr.shutdown();
 }
 
@@ -8592,11 +8594,8 @@ async fn security_policy_auto_approves_whitelist_and_rejects_blacklist() {
         "{entries:?}"
     );
     assert!(
-        entries.iter().any(|e| matches!(
-            e,
-            AgentEntry::Permission { chosen: Some(c), .. } if c.contains("whitelisted")
-        )),
-        "{entries:?}"
+        !entries.iter().any(|e| matches!(e, AgentEntry::Permission { .. })),
+        "whitelisted commands should not add permission entries: {entries:?}"
     );
 
     // 2. Blacklist auto-rejects "cargo test" when matched by blocked_commands.
