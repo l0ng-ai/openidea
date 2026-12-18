@@ -195,7 +195,8 @@ through these non-API members, by reflection:
 - `AdvancedVirtualMachineManager.connectedVMs` (a synchronized list)
 - `org.eclipse.jdi.internal.VirtualMachineImpl#packetReceiveManager()`
 - `org.eclipse.jdi.internal.connect.PacketManager.fConnection`
-- `org.eclipse.jdi.internal.connect.SocketConnection.fSocket`
+- `org.eclipse.jdi.internal.connect.SocketConnection.fSocket`, or `socket` of java-debug 0.60.1's
+  `LoopbackSocketListeningConnector$LoopbackSocketConnection`
 
 The stream commands reach java-debug's debug session of a VM, and its events, through:
 
