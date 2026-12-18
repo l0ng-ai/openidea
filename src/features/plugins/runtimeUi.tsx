@@ -1222,6 +1222,7 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       await editor.openInput({
         kind: PLUGIN_CONTENT_EDITOR_KIND,
         key: contentTabKey(e.pluginId, WASM_CONTENT_VIEW, data.key),
+        ...(data.session ? { skipReopen: true } : {}),
         data,
       });
       await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });

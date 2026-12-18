@@ -278,7 +278,7 @@ impl PluginHost {
         plugin: &str,
         action: ide_plugin::ContentTabAction,
     ) -> IdeResult<()> {
-        let tabs = self.shared.content_tabs.lock();
+        let mut tabs = self.shared.content_tabs.lock();
         let tab = tabs
             .get(&(plugin.into(), client.into(), action.key.clone()))
             .ok_or_else(|| IdeError::not_found("unknown content tab"))?;
@@ -287,7 +287,15 @@ impl PluginHost {
         }
         body(&action.content).map_err(|e| IdeError::invalid(e.to_string()))?;
         validate_label(&action.request_id, 128).map_err(|e| IdeError::invalid(e.to_string()))?;
-        drop(tabs);
+        let close = action.content.is_empty()
+            && tab.read_only
+            && tab.content.is_empty()
+            && self.shared.ui.items(super::ui_points::DOCUMENT_SESSIONS, Some(plugin)).iter().any(|rule| {
+                rule.decl["closeAction"] == action.action
+                    && tab.actions.iter().any(|a| rule.decl["loadAction"] == a.id && !a.save)
+                    && tab.actions.iter().any(|a| a.id == action.action && !a.save)
+                    && tab.actions.iter().any(|a| a.save)
+            });
         let mut pending = self.shared.content_requests.lock();
         pending.retain(|_, (_, created)| created.elapsed() < Duration::from_secs(15));
         if pending.keys().filter(|(p, w, _)| p == plugin && w == client).count() >= 32 {
@@ -295,6 +303,12 @@ impl PluginHost {
         }
         pending.insert((plugin.into(), client.into(), action.request_id.clone()), (action.key.clone(), Instant::now()));
         drop(pending);
+        // Release the slot only after accepting the close. Single-use session keys
+        // must not count against the per-window limit once the tab has gone.
+        if close {
+            tabs.remove(&(plugin.into(), client.into(), action.key.clone()));
+        }
+        drop(tabs);
         self.post_owned_event(plugin, client, WorkbenchEvent::ContentTabAction(action));
         Ok(())
     }

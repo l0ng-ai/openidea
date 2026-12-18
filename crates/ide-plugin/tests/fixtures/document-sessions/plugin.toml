@@ -1,0 +1,25 @@
+id = "document-sessions"
+name = "Document Sessions Probe"
+version = "0.1.0"
+description = "Test fixture exercising plugin-managed documentSessions."
+engines.openidea = "^1.24"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:open"]
+
+[[contributes.commands]]
+id = "open"
+title = "Document Sessions: Open"
+
+[[contributes.customEditors]]
+id = "packed"
+title = "Packed Document"
+patterns = ["*.packed"]
+priority = "default"
+layout = "tab"
+binary = true
+web = "web/locked.html"
+
+[contributes.documentSessions]
+loadAction = "fetch"
+closeAction = "release"
+label = { editor = "packed", suffix = ".packed", setting = "shortNames" }
