@@ -17,7 +17,7 @@ import {
   type MavenProject,
 } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
-import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
+import { notifications, type EditorInput } from "@/workbench/contributions";
 import {
   Button,
   EmptyState,
@@ -53,6 +53,7 @@ import {
   type DependencyTreeNode,
   type DependencyUsage,
 } from "./analyzer";
+import { jumpToDependencyDeclaration } from "./dependencyDeclaration";
 import { gradleProjectKey } from "./model";
 import { cancelSync, syncTool, useAnalyzer, useBuild } from "./store";
 import styles from "./DependencyAnalyzer.module.css";
@@ -134,24 +135,6 @@ function useGradleTree(
 
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
-}
-
-async function jumpToDeclaration(pom: string, d: MavenDependency) {
-  try {
-    const loc = await call(commands.mavenDependencyDeclaration(pom, { groupId: d.groupId, artifactId: d.artifactId }));
-    const { start, end } = loc.range;
-    await editorService().openFile(loc.path, {
-      focus: true,
-      selection: { line: start.line, col: start.col, endLine: end.line, endCol: end.col },
-    });
-  } catch (e) {
-    notifications().notify({
-      level: "warning",
-      group: "tools",
-      title: "Cannot find the declaration",
-      body: errorText(e),
-    });
-  }
 }
 
 async function exclude(pom: string, usage: DependencyUsage) {
@@ -304,7 +287,7 @@ function UsageBlock({
             icon="autoscroll-to-source"
             size="small"
             title="Jump to Source"
-            onClick={() => void jumpToDeclaration(pom, direct)}
+            onClick={() => void jumpToDependencyDeclaration(pom, direct)}
           />
         )}
       </div>
@@ -518,7 +501,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
       items.push({
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        run: () => void jumpToDeclaration(pom, usage.path[0]!),
+        run: () => void jumpToDependencyDeclaration(pom, usage.path[0]!),
       });
       if (exclusionFor(usage)) items.push({ label: "Exclude", run: () => void exclude(pom, usage) });
     }
@@ -597,7 +580,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
             }
             onActivate={(n) => {
               const usage = usageOf(n);
-              if (usage && pom) void jumpToDeclaration(pom, usage.path[0]!);
+              if (usage && pom) void jumpToDependencyDeclaration(pom, usage.path[0]!);
             }}
             onContextMenu={contextMenu}
             multiSelect={false}

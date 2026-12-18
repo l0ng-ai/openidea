@@ -151,9 +151,10 @@ export interface TreeProps<T> {
   activateExpandable?: boolean | ((node: T) => boolean);
   /**
    * Jump to Source (F4 / ⌘↓) on the lead row. Without it the key activates like Enter; trees
-   * whose activation opens a diff pass this to open the file itself.
+   * whose activation opens a diff pass this to open the file itself. Returning `false` leaves
+   * the row to that Enter fallback.
    */
-  onJumpToSource?: (node: T, selection: ReadonlySet<string>) => void;
+  onJumpToSource?: (node: T, selection: ReadonlySet<string>) => boolean | void | Promise<void>;
   /** A customized keymap action replaces the local F4 / ⌘↓ fallback. */
   jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
@@ -806,9 +807,7 @@ export function Tree<T>(props: TreeProps<T>) {
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
       if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
       endSearch();
-      if (onJumpToSource) {
-        if (!row.loading) onJumpToSource(row.node, selected);
-      } else activate(row, e);
+      if (!onJumpToSource || (!row.loading && onJumpToSource(row.node, selected) === false)) activate(row, e);
       e.preventDefault();
       e.stopPropagation();
       return;

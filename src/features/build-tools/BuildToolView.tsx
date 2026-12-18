@@ -38,6 +38,7 @@ import {
   gradleHasTestTask,
   type BuildNode,
 } from "./model";
+import { jumpToDependencyDeclaration } from "./dependencyDeclaration";
 import {
   createRunConfig,
   initialExpanded,
@@ -401,6 +402,14 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     if (config) runConfig(config, mode, isMavenGoal(nodes[0]));
   };
 
+  const activate = (n: BuildNode) => {
+    if (n.kind === "profile") {
+      setProfile(n.profile, nextProfileChoice(n.profile, useBuild.getState().settings.maven.profiles));
+      return;
+    }
+    if (isRunnable(n)) run([n], "run");
+  };
+
   const contextMenu = (node: BuildNode | null, keys: Set<string>, e: MouseEvent) => {
     if (!node) return;
     e.preventDefault();
@@ -468,7 +477,16 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     if (node.kind === "dependency") {
       const d = node.dependency;
       const coords = [d.groupId, d.artifactId, d.version].filter(Boolean).join(":");
-      items.push({ label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) });
+      items.push(
+        {
+          id: "jumpToSource",
+          label: "Jump to Source",
+          icon: "edit-source",
+          shortcut: "F4",
+          run: () => void jumpToDependencyDeclaration(node.pom, node.direct),
+        },
+        { label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) },
+      );
     }
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
   };
@@ -509,12 +527,11 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
             if (lead) setCurrentProject(tool, nodeProject(lead));
           }}
           renderNode={(n, state) => <NodeRow node={n} state={state} />}
-          onActivate={(n) => {
-            if (n.kind === "profile") {
-              setProfile(n.profile, nextProfileChoice(n.profile, useBuild.getState().settings.maven.profiles));
-              return;
-            }
-            if (isRunnable(n)) run([n], "run");
+          onActivate={activate}
+          onJumpToSource={(n) => {
+            // A dependency opens its declaration in the pom.xml, as in IDEA; other rows act like Enter.
+            if (n.kind !== "dependency") return false;
+            void jumpToDependencyDeclaration(n.pom, n.direct);
           }}
           onContextMenu={contextMenu}
           aria-label={tool === "maven" ? "Maven projects" : "Gradle projects"}
