@@ -65,10 +65,11 @@ pub fn browser_disconnected(app: &AppHandle, error: &impl std::fmt::Display) -> 
 /// prompt must not run inline inside WebView2's STA callback either.
 fn spawn_restart_prompt(app: &AppHandle) {
     let app = app.clone();
+    let handle = app.clone();
     let spawned = std::thread::Builder::new().name("webview-recovery".into()).spawn(move || {
         if ask_restart() {
-            restart(&app);
-        } else if let Some(recovery) = app.try_state::<Recovery>() {
+            restart(&handle);
+        } else if let Some(recovery) = handle.try_state::<Recovery>() {
             recovery.prompting.store(false, Ordering::SeqCst);
         }
     });
