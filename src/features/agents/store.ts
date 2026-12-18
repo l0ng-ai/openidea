@@ -1117,6 +1117,18 @@ function onEvent(e: AgentEvent) {
       notifyAttention(e.task, e.reason);
       break;
     }
+    case "notice": {
+      if (auxiliaryWindow() || retiredQuietTasks.has(e.task) || s.quietTasks.has(e.task)) return;
+      const level = e.severity === "error" || e.severity === "warning" ? e.severity : "info";
+      notifications().notify({
+        level,
+        title: e.title,
+        body: e.description ?? undefined,
+        group: "tools",
+        verbatim: true,
+      });
+      break;
+    }
     case "removed": {
       if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
       clearTaskMaps(e.id);

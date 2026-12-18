@@ -148,5 +148,17 @@ describe("permission choices", () => {
     };
     expect(permissionResult(formEntry)).toEqual({ label: "Name: acme-api", allowed: true });
     expect(permissionResult({ ...formEntry, chosen: "Decline" })).toEqual({ label: "Declined", allowed: false });
+
+    const urlEntry: PermissionEntry = {
+      type: "permission",
+      id: 5,
+      title: "Sign in to continue",
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      urlElicitation: { elicitationId: "e-1", url: "https://auth.example.com/oauth" },
+      chosen: "Opened link",
+    };
+    expect(permissionResult(urlEntry)).toEqual({ label: "Opened link", allowed: true });
+    expect(permissionResult({ ...urlEntry, chosen: "Decline" })).toEqual({ label: "Declined", allowed: false });
+    expect(permissionResult({ ...urlEntry, chosen: "Cancelled" })).toEqual({ label: "Cancelled", allowed: false });
   });
 });
