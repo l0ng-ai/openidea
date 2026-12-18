@@ -1116,7 +1116,7 @@ describe("EditorController", () => {
     }
   });
 
-  it("passes the caret line and the selected line range to Copy Agent Reference", async () => {
+  it("passes the selected line range, and no line for a caret, to Copy Agent Reference", async () => {
     const path = "/p/a.ts";
     ctrl = new EditorController(createMemoryBackend({ [path]: "first\nsecond\nthird\n" }));
     ctrl.start();
@@ -1128,7 +1128,8 @@ describe("EditorController", () => {
     vi.spyOn(view, "posAtCoords").mockReturnValue(null);
     try {
       for (const [selection, lines] of [
-        [{ anchor: 7 }, { from: 2, to: 2 }],
+        // A caret alone gives a plain path (#11195).
+        [{ anchor: 7 }, undefined],
         [
           { anchor: 0, head: 13 },
           { from: 1, to: 2 },
