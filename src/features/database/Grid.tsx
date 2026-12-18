@@ -427,22 +427,26 @@ export function Grid(props: GridProps) {
     // Follows the match only, not the virtualizer's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentMatch?.row, currentMatch?.col]);
+  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
+  const focusRevealed = useRef(false);
   const { revealColumn } = props;
+  // A grid that just mounted measures its columns first: the request waits for the widths.
+  const measured = widths.length === columns.length;
+  const revealedColumn = useRef<typeof revealColumn>(null);
   useEffect(() => {
-    if (!revealColumn || !rowCount) return;
+    if (!revealColumn || revealedColumn.current === revealColumn || !rowCount || !measured) return;
+    revealedColumn.current = revealColumn;
     const { col } = revealColumn;
     if (col < 0 || col >= columns.length) return;
     const row = sel ? sel.r1 : 0;
     setSel({ r0: row, c0: col, r1: row, c1: col });
     virtualizer.scrollToIndex(row, { align: "auto" });
     scrollColumnIntoView(col);
-    scrollRef.current?.focus({ preventScroll: true });
+    focusRevealed.current = true;
     // Runs once per request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealColumn]);
+  }, [revealColumn, measured]);
   const { revealCell } = props;
-  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
-  const focusRevealed = useRef(false);
   useEffect(() => {
     if (
       !revealCell ||

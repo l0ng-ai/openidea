@@ -55,7 +55,7 @@ import {
   withConnection,
   removeSources,
 } from "./store";
-import { tableInput } from "./tableInput";
+import { revealColumnWhenOpen, tableInput } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
 import { tx, txTemplate } from "@/platform/i18n";
@@ -103,8 +103,11 @@ function rowAnchor(): { x: number; y: number } {
   return r ? { x: r.left + 24, y: r.bottom + 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 3 };
 }
 
-export function openTableData(id: string, schema: string, table: string, catalog?: string) {
-  void editorService().openInput(tableInput(id, schema, table, catalog), { focus: true });
+/** Opens a table's data, scrolled to `column` when one is given. */
+export function openTableData(id: string, schema: string, table: string, catalog?: string, column?: string) {
+  const input = tableInput(id, schema, table, catalog);
+  if (column !== undefined) revealColumnWhenOpen(input, column);
+  void editorService().openInput(input, { focus: true });
 }
 
 /** Tables of a schema, loading them if needed. */
@@ -557,7 +560,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
-        if (t) openTableData(t.id, t.schema, t.table, t.catalog);
+        if (t) openTableData(t.id, t.schema, t.table, t.catalog, n.kind === "column" ? n.column.name : undefined);
       },
     }),
     tree({
