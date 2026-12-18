@@ -1,5 +1,6 @@
 //! Android layout resource directory merging and `AndroidManifest.xml` default theme extraction.
 
+use ide_build::android_preview::PreviewGradleModel;
 use ide_build::gradle::ReportedProject;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,23 +14,82 @@ pub const DEFAULT_FALLBACK_THEME: &str = "@android:style/Theme.Material.Light";
 /// Fallback `applicationId` when neither Gradle metadata nor manifests provide one.
 pub const DEFAULT_APPLICATION_ID: &str = "com.example.preview";
 
-/// Resolved Android module resources, manifests, and default theme for a layout XML file.
+/// Resolved Android module resources, manifests, Gradle preview artifacts, and default theme
+/// for a layout XML or Compose Kotlin source file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedLayoutContext {
     /// Gradle module path (e.g. `":app"`), if resolved from a synced `ReportedProject`.
     pub module_path: Option<String>,
+    /// Absolute module root directory (e.g. `.../app`), if detected.
+    pub module_dir: Option<PathBuf>,
     /// Selected build variant (e.g. `"freeDebug"`), if resolved from Gradle metadata.
     pub variant: Option<String>,
     /// Effective application id or package name.
     pub application_id: String,
     /// Existing `res/` directories merged lowest-priority first (`main`, flavors, buildType, variant).
     pub res_dirs: Vec<PathBuf>,
-    /// Existing `assets/` directories merged lowest-priority first.
+    /// External AAR `res/` directories (with sibling `AndroidManifest.xml` / `R.txt`) from Gradle.
+    pub aar_res_dirs: Vec<PathBuf>,
+    /// Existing `assets/` and `merged_assets/` directories merged lowest-priority first.
     pub asset_dirs: Vec<PathBuf>,
+    /// Compiled Kotlin/Java output directories of the module from Gradle.
+    pub class_dirs: Vec<PathBuf>,
+    /// Full module + dependency classpath (excluding stub `android.jar`) from Gradle.
+    pub classpath: Vec<PathBuf>,
+    /// Whether `androidx.compose.ui:ui-tooling` is resolved on the module's variant classpath.
+    pub has_ui_tooling: Option<bool>,
     /// Existing `AndroidManifest.xml` files ordered highest-priority first.
     pub manifest_paths: Vec<PathBuf>,
     /// Default theme extracted from the highest-priority manifest, or [`DEFAULT_FALLBACK_THEME`].
     pub default_theme: String,
+}
+
+impl ResolvedLayoutContext {
+    /// Merges external AAR `res/`, `merged_assets`, compiled `classDirs`, `classpath`, and
+    /// `hasUiTooling` exported by `preview-model.gradle`.
+    pub fn apply_gradle_preview_model(&mut self, gradle: &PreviewGradleModel) {
+        self.aar_res_dirs = existing_dirs(gradle.aar_res_dirs.clone());
+        let mut combined_assets = self.asset_dirs.clone();
+        for dir in &gradle.merged_assets_dirs {
+            push_unique_dir(&mut combined_assets, dir.clone());
+        }
+        self.asset_dirs = existing_dirs(combined_assets);
+        self.class_dirs = existing_dirs(gradle.class_dirs.clone());
+
+        let mut cp = Vec::new();
+        for entry in &gradle.classpath {
+            if !entry.exists() || is_stub_android_jar(entry) {
+                continue;
+            }
+            let norm = normalize_path(entry);
+            if !cp.contains(&norm) {
+                cp.push(norm);
+            }
+        }
+        self.classpath = cp;
+        self.has_ui_tooling = Some(gradle.has_ui_tooling);
+        if self.module_path.is_none() && !gradle.project_path.is_empty() {
+            self.module_path = Some(gradle.project_path.clone());
+        }
+        if self.variant.is_none() && !gradle.variant.is_empty() {
+            self.variant = Some(gradle.variant.clone());
+        }
+    }
+}
+
+fn is_stub_android_jar(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let lower_name = name.to_ascii_lowercase();
+    if !lower_name.ends_with(".jar") {
+        return false;
+    }
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    (lower_name == "android.jar" && norm.contains("/platforms/android-"))
+        || lower_name == "core-for-system-modules.jar"
+        || lower_name == "android-stubs-src.jar"
 }
 
 /// Resolves the resource directories, assets, manifests, and default theme for `layout_file`.
@@ -142,21 +202,27 @@ fn resolve_from_reported(
 
     Some(ResolvedLayoutContext {
         module_path: Some(proj.path.clone()),
+        module_dir: Some(normalize_path(Path::new(&proj.dir))),
         variant: variant.map(|v| v.name),
         application_id,
         res_dirs,
+        aar_res_dirs: Vec::new(),
         asset_dirs,
+        class_dirs: Vec::new(),
+        classpath: Vec::new(),
+        has_ui_tooling: None,
         manifest_paths,
         default_theme,
     })
 }
 
-fn resolve_from_filesystem(project_root: &Path, layout_file: &Path) -> ResolvedLayoutContext {
+fn resolve_from_filesystem(project_root: &Path, target_file: &Path) -> ResolvedLayoutContext {
     let mut res_dirs = Vec::new();
     let mut asset_dirs = Vec::new();
     let mut manifests_low_to_high = Vec::new();
+    let module_dir = find_enclosing_module_dir(project_root, target_file);
 
-    if let Some(owning_res) = find_enclosing_res_dir(layout_file) {
+    if let Some(owning_res) = find_enclosing_res_dir(target_file) {
         if let Some(set_dir) = owning_res.parent()
             && let Some(src_dir) = set_dir.parent()
             && src_dir.file_name().and_then(|n| n.to_str()) == Some("src")
@@ -177,6 +243,29 @@ fn resolve_from_filesystem(project_root: &Path, layout_file: &Path) -> ResolvedL
                 push_unique_file(&mut manifests_low_to_high, parent.join("AndroidManifest.xml"));
             }
         }
+    } else if let Some(src_dir) = find_enclosing_src_dir(target_file) {
+        // Kotlin/Java source under `<module>/src/<set>/(kotlin|java)/...`.
+        let main_dir = src_dir.join("main");
+        push_unique_dir(&mut res_dirs, main_dir.join("res"));
+        push_unique_dir(&mut asset_dirs, main_dir.join("assets"));
+        push_unique_file(&mut manifests_low_to_high, main_dir.join("AndroidManifest.xml"));
+
+        if let Some(rel) = target_file.strip_prefix(src_dir).ok()
+            && let Some(set_name) = rel.components().next()
+        {
+            let set_dir = src_dir.join(set_name);
+            if set_dir != main_dir {
+                push_unique_dir(&mut res_dirs, set_dir.join("res"));
+                push_unique_dir(&mut asset_dirs, set_dir.join("assets"));
+                push_unique_file(&mut manifests_low_to_high, set_dir.join("AndroidManifest.xml"));
+            }
+        }
+    } else if let Some(mod_dir) = &module_dir
+        && mod_dir.join("src/main/res").is_dir()
+    {
+        res_dirs.push(mod_dir.join("src/main/res"));
+        asset_dirs.push(mod_dir.join("src/main/assets"));
+        manifests_low_to_high.push(mod_dir.join("src/main/AndroidManifest.xml"));
     } else if project_root.join("src/main/res").is_dir() {
         res_dirs.push(project_root.join("src/main/res"));
         asset_dirs.push(project_root.join("src/main/assets"));
@@ -197,13 +286,34 @@ fn resolve_from_filesystem(project_root: &Path, layout_file: &Path) -> ResolvedL
 
     ResolvedLayoutContext {
         module_path: None,
+        module_dir,
         variant: None,
         application_id,
         res_dirs,
+        aar_res_dirs: Vec::new(),
         asset_dirs,
+        class_dirs: Vec::new(),
+        classpath: Vec::new(),
+        has_ui_tooling: None,
         manifest_paths,
         default_theme,
     }
+}
+
+fn find_enclosing_src_dir(file: &Path) -> Option<&Path> {
+    file.ancestors().skip(1).find(|p| p.file_name().and_then(|n| n.to_str()) == Some("src"))
+}
+
+fn find_enclosing_module_dir(project_root: &Path, file: &Path) -> Option<PathBuf> {
+    for dir in file.ancestors().skip(1) {
+        if !dir.starts_with(project_root) {
+            break;
+        }
+        if dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file() {
+            return Some(normalize_path(dir));
+        }
+    }
+    None
 }
 
 /// Finds the enclosing `res` folder of a layout file (e.g. `.../res/layout/activity_main.xml` -> `.../res`).
@@ -494,5 +604,55 @@ mod tests {
         assert_eq!(ctx.res_dirs, vec![main_res, release_res]);
         assert_eq!(ctx.default_theme, "@android:style/Theme.Material.Light.NoActionBar");
         assert_eq!(ctx.application_id, "com.example.demo");
+    }
+
+    #[test]
+    fn resolves_kotlin_source_and_merges_gradle_preview_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let app = root.join("app");
+        let main_res = app.join("src/main/res");
+        let main_assets = app.join("src/main/assets");
+        let kt_file = app.join("src/main/kotlin/com/example/MainActivity.kt");
+        let aar_res = root.join("cache/material3/res");
+        let merged_assets = app.join("build/intermediates/assets/debug/mergeDebugAssets");
+        let classes = app.join("build/classes");
+        let stub_android = root.join("sdk/platforms/android-36/android.jar");
+        let ui_tooling = root.join("cache/ui-tooling.jar");
+
+        for d in [&main_res, &main_assets, &aar_res, &merged_assets, &classes] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::create_dir_all(kt_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(stub_android.parent().unwrap()).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        std::fs::write(&kt_file, "package com.example\n").unwrap();
+        std::fs::write(&stub_android, b"stub").unwrap();
+        std::fs::write(&ui_tooling, b"tooling").unwrap();
+
+        let mut ctx = resolve_layout_context(&root, &[], &BTreeMap::new(), &kt_file);
+        assert_eq!(ctx.module_dir, Some(app.clone()));
+        assert_eq!(ctx.res_dirs, vec![main_res]);
+        assert_eq!(ctx.asset_dirs, vec![main_assets.clone()]);
+
+        ctx.apply_gradle_preview_model(&PreviewGradleModel {
+            project_path: ":app".into(),
+            variant: "debug".into(),
+            class_dirs: vec![classes.clone()],
+            r_class_jars: Vec::new(),
+            classpath: vec![classes.clone(), stub_android, ui_tooling.clone()],
+            aar_res_dirs: vec![aar_res.clone()],
+            merged_assets_dirs: vec![merged_assets.clone()],
+            has_ui_tooling: true,
+            compile_tasks: vec!["compileDebugKotlin".into()],
+        });
+
+        assert_eq!(ctx.module_path.as_deref(), Some(":app"));
+        assert_eq!(ctx.variant.as_deref(), Some("debug"));
+        assert_eq!(ctx.aar_res_dirs, vec![aar_res]);
+        assert_eq!(ctx.asset_dirs, vec![main_assets, merged_assets]);
+        assert_eq!(ctx.class_dirs, vec![classes.clone()]);
+        assert_eq!(ctx.classpath, vec![classes, ui_tooling]);
+        assert_eq!(ctx.has_ui_tooling, Some(true));
     }
 }

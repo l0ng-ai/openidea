@@ -1025,6 +1025,19 @@ fn acquire_build_turn<'a>(
     }
 }
 
+/// Runs `f` inside the project root's unified build queue so Gradle Sync, Build Project,
+/// Android App Run, and Android Preview compile/extract tasks never race each other.
+pub fn with_build_slot<T>(
+    root: &Path,
+    cancel: &CancellationToken,
+    on_wait: impl FnOnce(),
+    f: impl FnOnce() -> IdeResult<T>,
+) -> IdeResult<T> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, on_wait)?;
+    f()
+}
+
 /// Runs `plan`, streaming console output, messages and progress to `on_event`.
 /// Returns `cancelled` when `cancel` fires (the processes are killed).
 pub fn run(

@@ -2,6 +2,7 @@
 //! resource merging, PNG caching, and resident JVM worker orchestration.
 
 pub mod cache;
+pub mod compose;
 pub mod engine;
 pub mod jdk;
 pub mod res;

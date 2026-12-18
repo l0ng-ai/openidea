@@ -244,6 +244,21 @@ public final class BridgeHost {
         return props;
     }
 
+    public synchronized List<PreviewClassScanner.DiscoveredPreview> listComposePreviews(
+            List<Path> classDirs,
+            List<Path> extraClasspath,
+            Path sourceFile,
+            String expectedPackage) throws IOException {
+        List<Path> combinedCp = new ArrayList<>();
+        if (this.classpath != null) {
+            combinedCp.addAll(this.classpath);
+        }
+        if (extraClasspath != null) {
+            combinedCp.addAll(extraClasspath);
+        }
+        return PreviewClassScanner.scan(classDirs, combinedCp, sourceFile, expectedPackage);
+    }
+
     public synchronized RenderOutcome renderXml(
             Path layoutFile,
             Path outPng,
@@ -276,6 +291,7 @@ public final class BridgeHost {
                 locale,
                 1.0f,
                 false,
+                false,
                 apiLevel,
                 false);
     }
@@ -292,20 +308,48 @@ public final class BridgeHost {
             float fontScale,
             boolean showBackground,
             String backgroundColor,
+            boolean showSystemUi,
+            int wallpaper,
+            String device,
             String theme,
-            int apiLevel) throws Exception {
+            int apiLevel,
+            String previewWrapperProvider,
+            String parameterProvider,
+            int parameterProviderIndex) throws Exception {
         ensureConfigured();
         PreviewLayoutLog log = new PreviewLayoutLog();
-        int effectiveWidthPx = widthDp != null
-                ? Math.max(1, Math.round(widthDp * densityDpi / 160f))
-                : Math.round(411 * densityDpi / 160f);
-        int effectiveHeightPx = heightDp != null
-                ? Math.max(1, Math.round(heightDp * densityDpi / 160f))
-                : Math.round(891 * densityDpi / 160f);
+
+        if (!ComposeSession.isComposeViewAdapterAvailable(projectClassLoader)) {
+            log.add("error", "MISSING_UI_TOOLING",
+                    "androidx.compose.ui.tooling.ComposeViewAdapter was not found on the variant classpath. "
+                            + "Add debugImplementation(\"androidx.compose.ui:ui-tooling\") to the module.");
+            throw new IllegalStateException(
+                    "MISSING_UI_TOOLING: androidx.compose.ui:ui-tooling is required to render Compose previews.");
+        }
+
+        ComposeSession.DeviceSpecOverride specOverride = ComposeSession.parseDeviceSpec(device);
+        int effectiveDensity = densityDpi > 0
+                ? densityDpi
+                : (specOverride.densityDpi != null ? specOverride.densityDpi : 420);
+        Integer effectiveWidthDp = widthDp != null ? widthDp : specOverride.widthDp;
+        Integer effectiveHeightDp = heightDp != null ? heightDp : specOverride.heightDp;
+
+        int viewportWidthDp = effectiveWidthDp != null ? effectiveWidthDp : 411;
+        int viewportHeightDp = effectiveHeightDp != null ? effectiveHeightDp : 891;
+        int effectiveWidthPx = Math.max(1, Math.round(viewportWidthDp * effectiveDensity / 160f));
+        int effectiveHeightPx = Math.max(1, Math.round(viewportHeightDp * effectiveDensity / 160f));
+
+        int effectiveParamIndex = ComposeSession.validateParameterProvider(
+                projectClassLoader, parameterProvider, parameterProviderIndex, log);
+
+        if (wallpaper >= 0) {
+            log.add("info", "WALLPAPER_PREVIEW",
+                    "Wallpaper preset #" + wallpaper + " requested; dynamic wallpaper tinting uses theme defaults.");
+        }
 
         String language = extractLanguage(locale);
         FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
-                effectiveWidthPx, effectiveHeightPx, densityDpi, night, locale, apiLevel);
+                effectiveWidthPx, effectiveHeightPx, effectiveDensity, night, locale, apiLevel);
         String effectiveTheme = (theme != null && !theme.isBlank())
                 ? theme
                 : (night ? "@android:style/Theme.Material.NoActionBar" : "@android:style/Theme.Material.Light.NoActionBar");
@@ -314,10 +358,21 @@ public final class BridgeHost {
         resolver.setLogger(log);
 
         String syntheticXml = ComposeSession.buildSyntheticXml(
-                fqcn, method, widthDp, heightDp, showBackground, backgroundColor);
+                fqcn,
+                method,
+                effectiveWidthDp,
+                effectiveHeightDp,
+                showBackground,
+                backgroundColor,
+                showSystemUi,
+                device,
+                previewWrapperProvider,
+                parameterProvider,
+                effectiveParamIndex);
         ILayoutPullParser parser = LayoutPullParser.fromXml(
                 syntheticXml, ResourceNamespace.RES_AUTO, "compose-preview.xml");
-        SessionParams.RenderingMode mode = ComposeSession.renderingMode(widthDp, heightDp);
+        SessionParams.RenderingMode mode =
+                ComposeSession.renderingMode(effectiveWidthDp, effectiveHeightDp, showSystemUi);
 
         return executeRender(
                 parser,
@@ -327,10 +382,11 @@ public final class BridgeHost {
                 outPng,
                 effectiveWidthPx,
                 effectiveHeightPx,
-                densityDpi,
+                effectiveDensity,
                 locale,
                 fontScale > 0 ? fontScale : 1.0f,
-                !showBackground,
+                !showBackground && !showSystemUi,
+                showSystemUi,
                 apiLevel,
                 true);
     }
@@ -347,6 +403,7 @@ public final class BridgeHost {
             String locale,
             float fontScale,
             boolean transparentBg,
+            boolean showSystemUi,
             int apiLevel,
             boolean isCompose) throws Exception {
         Density density = ResourceSystem.closestDensity(densityDpi);
@@ -375,7 +432,9 @@ public final class BridgeHost {
                 sdk,
                 log);
         params.setAssetRepository(new AssetRepositoryImpl(assetDirs));
-        params.setForceNoDecor();
+        if (!showSystemUi) {
+            params.setForceNoDecor();
+        }
         params.setFontScale(fontScale);
         if (locale != null && !locale.isBlank()) {
             params.setLocale(locale);

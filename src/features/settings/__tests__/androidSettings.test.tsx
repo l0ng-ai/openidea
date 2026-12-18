@@ -26,6 +26,8 @@ const previewStatus = vi.hoisted(() => ({
     resDirs: [],
     modulePath: null,
     variant: null,
+    hasComposePreview: false,
+    hasUiTooling: null,
   } as AndroidPreviewStatus,
 }));
 const listeners = vi.hoisted(() => new Map<string, () => void>());

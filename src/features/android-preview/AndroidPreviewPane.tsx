@@ -5,8 +5,10 @@ import { executeAction } from "@/platform/actions";
 import {
   ANDROID_DENSITY_PRESETS,
   ANDROID_DEVICE_PRESETS,
+  ANDROID_FONT_SCALE_PRESETS,
   ANDROID_LOCALE_PRESETS,
   ANDROID_THEME_PRESETS,
+  COMPOSE_AUTO_DEVICE_ID,
   DEFAULT_PREVIEW_API_LEVEL,
   DEFAULT_PREVIEW_DEVICE_ID,
   DEFAULT_PREVIEW_THEME,
@@ -23,17 +25,18 @@ import {
   onIdeEvent,
   type AndroidPreviewRenderResult,
   type AndroidPreviewStatus,
+  type ComposePreviewItem,
   type InstallEvent,
   type PreviewDiagnostic,
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { Button, Icon, IconButton, ProgressBar, Select, Spinner, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, Icon, IconButton, ProgressBar, Select, Spinner, T, type SelectOption } from "@/ui";
 import { registerPreviewTabController } from "./modes";
-import { isAndroidResourceRelatedPath } from "./paths";
+import { isAndroidResourceRelatedPath, isKotlinSourcePath } from "./paths";
 import styles from "./AndroidPreview.module.css";
 
-/** Debounce after saving a layout XML or resource file before re-rendering. */
+/** Debounce after saving a layout XML, Kotlin, or resource file before auto-refreshing. */
 export const SAVE_DEBOUNCE_MS = 400;
 
 interface DownloadProgress {
@@ -54,6 +57,20 @@ function diagnosticIcon(level: string): { name: "error" | "warning" | "info"; cl
   if (lower === "error") return { name: "error", cls: styles.errorIcon! };
   if (lower === "warn" || lower === "warning") return { name: "warning", cls: styles.warnIcon! };
   return { name: "info", cls: styles.infoIcon! };
+}
+
+function closestFontScaleValue(scale: number): string {
+  if (!Number.isFinite(scale) || scale <= 0) return "1";
+  let best = ANDROID_FONT_SCALE_PRESETS[1]!;
+  let minDiff = Math.abs(scale - best.scale);
+  for (const preset of ANDROID_FONT_SCALE_PRESETS) {
+    const diff = Math.abs(scale - preset.scale);
+    if (diff < minDiff) {
+      best = preset;
+      minDiff = diff;
+    }
+  }
+  return best.value;
 }
 
 function DiagnosticsPanel({ diagnostics }: { diagnostics: PreviewDiagnostic[] }) {
@@ -101,18 +118,32 @@ function DiagnosticsPanel({ diagnostics }: { diagnostics: PreviewDiagnostic[] })
   );
 }
 
-export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabId: string; active: boolean }) {
+export function AndroidPreviewPane({
+  path,
+  tabId,
+  active,
+  kind = "xml",
+}: {
+  path: string;
+  tabId: string;
+  active: boolean;
+  kind?: "xml" | "compose";
+}) {
+  const isCompose = kind === "compose";
   const isRemote = useRemote((s) => s.session !== null);
   const defaultDeviceSetting = useProject((s) => s.settings?.languages?.android?.previewDevice || "");
   const defaultThemeSetting = useProject((s) => s.settings?.languages?.android?.previewTheme || "");
 
   const initialPreset = findDevicePreset(defaultDeviceSetting || DEFAULT_PREVIEW_DEVICE_ID);
-  const [deviceId, setDeviceId] = useState(initialPreset.id);
+  const [deviceId, setDeviceId] = useState(isCompose ? COMPOSE_AUTO_DEVICE_ID : initialPreset.id);
   const [landscape, setLandscape] = useState(Boolean(initialPreset.defaultLandscape));
   const [density, setDensity] = useState(String(initialPreset.density));
   const [night, setNight] = useState(false);
   const [locale, setLocale] = useState("en-US");
-  const [theme, setTheme] = useState(defaultThemeSetting || DEFAULT_PREVIEW_THEME);
+  const [fontScale, setFontScale] = useState("1");
+  const [theme, setTheme] = useState(isCompose ? DEFAULT_PREVIEW_THEME : defaultThemeSetting || DEFAULT_PREVIEW_THEME);
+  /** Compose auto-compile on save defaults to OFF per plan (manual Refresh triggers Gradle compile). */
+  const [autoCompileOnSave, setAutoCompileOnSave] = useState(false);
 
   const [status, setStatus] = useState<AndroidPreviewStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -123,6 +154,16 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const downloadRequestRef = useRef<number | null>(null);
 
+  // Compose preview discovery state (populated via ASM bytecode scanning in the JVM worker).
+  const [composePreviews, setComposePreviews] = useState<ComposePreviewItem[]>([]);
+  const [selectedPreviewId, setSelectedPreviewId] = useState("");
+  const [composeHasUiTooling, setComposeHasUiTooling] = useState<boolean | null>(null);
+  const [composeStale, setComposeStale] = useState(false);
+  const [listTrigger, setListTrigger] = useState<{ seq: number; compile: boolean }>({ seq: 0, compile: false });
+  const [settledList, setSettledList] = useState<{ key: string; error: string | null } | null>(null);
+  const listRequestRef = useRef<number | null>(null);
+  const selectedPreviewIdRef = useRef("");
+
   const [settledRender, setSettledRender] = useState<{ key: string; error: string | null } | null>(null);
   const [rendered, setRendered] = useState<AndroidPreviewRenderResult | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -130,65 +171,141 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
   const [renderTrigger, setRenderTrigger] = useState<{ seq: number; force: boolean }>({ seq: 0, force: false });
 
   const renderRequestRef = useRef<number | null>(null);
-  const renderingRef = useRef(false);
+  const busyRef = useRef(false);
   const renderKeyRef = useRef("");
+  const listKeyRef = useRef("");
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const device = useMemo(() => findDevicePreset(deviceId), [deviceId]);
+  const device = useMemo(
+    () => findDevicePreset(deviceId === COMPOSE_AUTO_DEVICE_ID ? initialPreset.id : deviceId),
+    [deviceId, initialPreset.id],
+  );
   const widthPx = landscape ? device.heightPx : device.widthPx;
   const heightPx = landscape ? device.widthPx : device.heightPx;
   const densityNum = Number(density) || device.density;
+  const fontScaleNum = Number(fontScale) || 1.0;
 
-  const readyToRender = Boolean(
+  const selectedPreview = useMemo(
+    () => composePreviews.find((p) => p.id === selectedPreviewId) ?? composePreviews[0] ?? null,
+    [composePreviews, selectedPreviewId],
+  );
+
+  const effectiveUiTooling = composeHasUiTooling ?? status?.hasUiTooling ?? null;
+  const missingUiTooling = isCompose && effectiveUiTooling === false;
+
+  const readyToWork = Boolean(
     active && !isRemote && isTauri() && status?.trusted && status.jdkReady && status.engineInstalled && !downloadKind,
   );
-  const renderKey = `${path}|${widthPx}x${heightPx}|${densityNum}|${night}|${locale}|${theme}|${renderTrigger.seq}`;
+  const listKey = isCompose ? `${path}|list|${listTrigger.seq}` : "";
+  const listing = isCompose && readyToWork && settledList?.key !== listKey;
+  const listError = isCompose && settledList?.key === listKey ? settledList.error : null;
+
+  const composeWidthDp = useMemo(() => {
+    if (!isCompose) return null;
+    if (deviceId !== COMPOSE_AUTO_DEVICE_ID) {
+      return Math.max(32, Math.round((widthPx * 160) / densityNum));
+    }
+    return selectedPreview?.widthDp ?? null;
+  }, [isCompose, deviceId, widthPx, densityNum, selectedPreview]);
+
+  const composeHeightDp = useMemo(() => {
+    if (!isCompose) return null;
+    if (deviceId !== COMPOSE_AUTO_DEVICE_ID) {
+      return Math.max(32, Math.round((heightPx * 160) / densityNum));
+    }
+    return selectedPreview?.heightDp ?? null;
+  }, [isCompose, deviceId, heightPx, densityNum, selectedPreview]);
+
+  const readyToRender = Boolean(
+    readyToWork && (!isCompose || (!listing && !missingUiTooling && selectedPreview !== null)),
+  );
+  const renderKey = isCompose
+    ? `${path}|compose|${selectedPreview?.id ?? ""}|${composeWidthDp ?? "wrap"}x${composeHeightDp ?? "wrap"}|${densityNum}|${night}|${locale}|${fontScaleNum}|${theme}|${renderTrigger.seq}`
+    : `${path}|xml|${widthPx}x${heightPx}|${densityNum}|${night}|${locale}|${theme}|${renderTrigger.seq}`;
   const rendering = readyToRender && settledRender?.key !== renderKey;
-  const renderError = (settledRender?.key === renderKey ? settledRender.error : null) ?? imageError;
+  const busy = listing || rendering;
+  const renderError = listError ?? (settledRender?.key === renderKey ? settledRender.error : null) ?? imageError;
 
   useEffect(() => {
     renderKeyRef.current = renderKey;
-    renderingRef.current = rendering;
-  }, [renderKey, rendering]);
+    listKeyRef.current = listKey;
+    busyRef.current = busy;
+    selectedPreviewIdRef.current = selectedPreviewId;
+  }, [renderKey, listKey, busy, selectedPreviewId]);
 
-  const cancelActiveRender = useCallback(() => {
-    const req = renderRequestRef.current;
-    if (req !== null) {
+  const applyComposePreviewDefaults = useCallback((item: ComposePreviewItem) => {
+    setSelectedPreviewId(item.id);
+    setNight(Boolean(item.night));
+    setFontScale(closestFontScaleValue(item.fontScale ?? 1.0));
+    if (item.locale && item.locale.trim()) {
+      setLocale(item.locale.trim());
+    }
+    setDeviceId(COMPOSE_AUTO_DEVICE_ID);
+  }, []);
+
+  const cancelActiveWork = useCallback(() => {
+    if (listRequestRef.current !== null) {
+      const req = listRequestRef.current;
+      listRequestRef.current = null;
+      void commands.cancelRequest(req).catch(() => {});
+    }
+    if (renderRequestRef.current !== null) {
+      const req = renderRequestRef.current;
       renderRequestRef.current = null;
       void commands.cancelRequest(req).catch(() => {});
     }
-    renderingRef.current = false;
+    busyRef.current = false;
+    if (listKeyRef.current) {
+      setSettledList({ key: listKeyRef.current, error: null });
+    }
     setSettledRender({ key: renderKeyRef.current, error: null });
   }, []);
 
-  const triggerRefresh = useCallback((force = true) => {
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    setRenderTrigger((prev) => ({ seq: prev.seq + 1, force }));
-  }, []);
+  const triggerRefresh = useCallback(
+    (force = true) => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (isCompose) {
+        setComposeStale(false);
+        setListTrigger((prev) => ({ seq: prev.seq + 1, compile: true }));
+      } else {
+        setRenderTrigger((prev) => ({ seq: prev.seq + 1, force }));
+      }
+    },
+    [isCompose],
+  );
 
   const scheduleDebouncedRefresh = useCallback(() => {
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: false }));
+      if (isCompose) {
+        setComposeStale(false);
+        setListTrigger((prev) => ({ seq: prev.seq + 1, compile: true }));
+      } else {
+        setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: false }));
+      }
     }, SAVE_DEBOUNCE_MS);
-  }, []);
+  }, [isCompose]);
 
   useEffect(() => {
     return registerPreviewTabController(tabId, {
       refresh: () => triggerRefresh(true),
-      cancel: cancelActiveRender,
-      isRendering: () => renderingRef.current,
+      cancel: cancelActiveWork,
+      isRendering: () => busyRef.current,
     });
-  }, [tabId, triggerRefresh, cancelActiveRender]);
+  }, [tabId, triggerRefresh, cancelActiveWork]);
 
-  // Cleanup timers and any active download/render requests on unmount.
+  // Cleanup timers and any active download/list/render requests on unmount.
   useEffect(() => {
     return () => {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (listRequestRef.current !== null) {
+        void commands.cancelRequest(listRequestRef.current).catch(() => {});
+        listRequestRef.current = null;
+      }
       if (renderRequestRef.current !== null) {
         void commands.cancelRequest(renderRequestRef.current).catch(() => {});
         renderRequestRef.current = null;
@@ -230,49 +347,159 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
     };
   }, [isRemote]);
 
-  // Auto-refresh with 400ms debounce after saving this layout or any Android resource/manifest file.
+  // Watch file saves: XML auto-refreshes (400ms debounce); Compose marks stale unless auto-compile is enabled.
   useEffect(() => {
     if (!active || isRemote) return;
     const targetNorm = normalizePath(path);
-    const offEditor = onEditorEvent((ev) => {
-      if (ev.type !== "docSaved") return;
-      if (normalizePath(ev.path) === targetNorm || isAndroidResourceRelatedPath(ev.path)) {
+    const isRelevant = (changedPath: string) =>
+      normalizePath(changedPath) === targetNorm ||
+      isAndroidResourceRelatedPath(changedPath) ||
+      (isCompose && isKotlinSourcePath(changedPath));
+
+    const handleChange = () => {
+      if (isCompose && !autoCompileOnSave) {
+        setComposeStale(true);
+      } else {
         scheduleDebouncedRefresh();
+      }
+    };
+
+    const offEditor = onEditorEvent((ev) => {
+      if (ev.type === "docSaved" && isRelevant(ev.path)) {
+        handleChange();
       }
     });
     const offFs = onIdeEvent("fsChanged", (ev) => {
       const changed = [...ev.created, ...ev.modified, ...ev.removed];
-      if (changed.some((p) => normalizePath(p) === targetNorm || isAndroidResourceRelatedPath(p))) {
-        scheduleDebouncedRefresh();
+      if (changed.some(isRelevant)) {
+        handleChange();
       }
     });
     return () => {
       offEditor();
       offFs();
     };
-  }, [active, isRemote, path, scheduleDebouncedRefresh]);
+  }, [active, isRemote, path, isCompose, autoCompileOnSave, scheduleDebouncedRefresh]);
 
-  // Trigger layout render whenever inputs, readiness, or debounced save trigger change.
+  // Discover Compose `@Preview` functions via Gradle preview-model + ASM bytecode scanning.
+  useEffect(() => {
+    if (!isCompose || !readyToWork) return;
+    let live = true;
+    const request = nextRequestId();
+    listRequestRef.current = request;
+    busyRef.current = true;
+
+    call(
+      commands.androidPreviewListPreviews(request, {
+        filePath: path,
+        compile: listTrigger.compile,
+      }),
+    )
+      .then((res) => {
+        if (!live) return;
+        setComposeHasUiTooling(res.hasUiTooling);
+        setComposePreviews(res.previews);
+        setComposeStale(false);
+        const currentId = selectedPreviewIdRef.current;
+        const kept = res.previews.find((p) => p.id === currentId);
+        if (!kept) {
+          const first = res.previews[0];
+          if (first) {
+            applyComposePreviewDefaults(first);
+          } else {
+            setSelectedPreviewId("");
+          }
+        }
+        setSettledList({ key: listKey, error: null });
+        // Trigger a fresh render after an explicit compile so newly compiled bytecode renders immediately.
+        if (listTrigger.compile || res.compiled) {
+          setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: true }));
+        }
+      })
+      .catch((e: unknown) => {
+        if (!live) return;
+        setSettledList({ key: listKey, error: isCancelled(e) ? null : errorMessage(e) });
+      })
+      .finally(() => {
+        if (listRequestRef.current === request) {
+          listRequestRef.current = null;
+        }
+      });
+
+    return () => {
+      live = false;
+      if (listRequestRef.current === request) {
+        listRequestRef.current = null;
+        void commands.cancelRequest(request).catch(() => {});
+      }
+    };
+  }, [isCompose, readyToWork, path, listTrigger, listKey, applyComposePreviewDefaults]);
+
+  // Trigger XML or Compose render whenever inputs, readiness, or refresh trigger change.
   useEffect(() => {
     if (!readyToRender) return;
+    if (isCompose && !selectedPreview) return;
     let live = true;
     const request = nextRequestId();
     renderRequestRef.current = request;
-    renderingRef.current = true;
+    busyRef.current = true;
 
-    call(
-      commands.androidPreviewRender(request, {
-        filePath: path,
-        widthPx,
-        heightPx,
-        density: densityNum,
-        night,
-        locale,
-        theme: theme === "auto" ? null : theme,
-        apiLevel: DEFAULT_PREVIEW_API_LEVEL,
-        force: renderTrigger.force,
-      }),
-    )
+    const previewApiLevel = selectedPreview?.apiLevel ?? -1;
+    const payload = isCompose
+      ? {
+          filePath: path,
+          kind: "compose" as const,
+          widthPx,
+          heightPx,
+          density: densityNum,
+          night,
+          locale,
+          theme: theme === "auto" ? null : theme,
+          apiLevel: previewApiLevel > 0 ? previewApiLevel : DEFAULT_PREVIEW_API_LEVEL,
+          force: renderTrigger.force,
+          fqcn: selectedPreview!.fqcn,
+          method: selectedPreview!.method,
+          widthDp: composeWidthDp,
+          heightDp: composeHeightDp,
+          fontScale: fontScaleNum,
+          showBackground: selectedPreview!.showBackground ?? false,
+          backgroundColor: selectedPreview!.backgroundColor ?? null,
+          showSystemUi: selectedPreview!.showSystemUi ?? false,
+          wallpaper: selectedPreview!.wallpaper ?? -1,
+          device: selectedPreview!.device || null,
+          previewWrapperProvider: selectedPreview!.previewWrapperProvider ?? null,
+          parameterProvider: selectedPreview!.parameterProvider ?? null,
+          parameterProviderIndex: 0,
+          compile: false,
+        }
+      : {
+          filePath: path,
+          kind: "xml" as const,
+          widthPx,
+          heightPx,
+          density: densityNum,
+          night,
+          locale,
+          theme: theme === "auto" ? null : theme,
+          apiLevel: DEFAULT_PREVIEW_API_LEVEL,
+          force: renderTrigger.force,
+          fqcn: null,
+          method: null,
+          widthDp: null,
+          heightDp: null,
+          fontScale: null,
+          showBackground: null,
+          backgroundColor: null,
+          showSystemUi: null,
+          wallpaper: null,
+          device: null,
+          previewWrapperProvider: null,
+          parameterProvider: null,
+          parameterProviderIndex: null,
+          compile: false,
+        };
+
+    call(commands.androidPreviewRender(request, payload))
       .then((res) => {
         if (!live) return;
         setRendered(res);
@@ -281,14 +508,18 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
       })
       .catch((e: unknown) => {
         if (!live) return;
-        setSettledRender({ key: renderKey, error: isCancelled(e) ? null : errorMessage(e) });
+        const msg = isCancelled(e) ? null : errorMessage(e);
+        if (msg && msg.includes("MISSING_UI_TOOLING")) {
+          setComposeHasUiTooling(false);
+        }
+        setSettledRender({ key: renderKey, error: msg });
       })
       .finally(() => {
         if (renderRequestRef.current === request) {
           renderRequestRef.current = null;
         }
         if (live) {
-          renderingRef.current = false;
+          busyRef.current = false;
         }
       });
 
@@ -299,7 +530,23 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
         void commands.cancelRequest(request).catch(() => {});
       }
     };
-  }, [readyToRender, path, widthPx, heightPx, densityNum, night, locale, theme, renderTrigger, renderKey]);
+  }, [
+    readyToRender,
+    isCompose,
+    selectedPreview,
+    path,
+    widthPx,
+    heightPx,
+    composeWidthDp,
+    composeHeightDp,
+    densityNum,
+    night,
+    locale,
+    fontScaleNum,
+    theme,
+    renderTrigger,
+    renderKey,
+  ]);
 
   // Read rendered PNG via fsReadImage keyed strictly on `(pngPath, version)` (never relying on fsChanged).
   const renderedPngPath = rendered?.pngPath ?? null;
@@ -394,20 +641,39 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
     }
   }, []);
 
-  const deviceOptions = useMemo<SelectOption[]>(
+  const previewOptions = useMemo<SelectOption[]>(
     () =>
-      ANDROID_DEVICE_PRESETS.map((d) => ({
-        value: d.id,
-        label: d.translatable ? tx(d.name) : d.name,
-        verbatim: !d.translatable,
-        detail: `${d.widthPx}×${d.heightPx}`,
+      composePreviews.map((p) => ({
+        value: p.id,
+        label: p.displayName,
+        verbatim: true,
+        detail: p.group || (p.parameterProvider ? "@PreviewParameter" : undefined),
         verbatimDetail: true,
       })),
-    [],
+    [composePreviews],
   );
+
+  const deviceOptions = useMemo<SelectOption[]>(() => {
+    const base: SelectOption[] = ANDROID_DEVICE_PRESETS.map((d) => ({
+      value: d.id,
+      label: d.translatable ? tx(d.name) : d.name,
+      verbatim: !d.translatable,
+      detail: `${d.widthPx}×${d.heightPx}`,
+      verbatimDetail: true,
+    }));
+    if (isCompose) {
+      return [{ value: COMPOSE_AUTO_DEVICE_ID, label: "Auto (Wrap Content)" }, ...base];
+    }
+    return base;
+  }, [isCompose]);
 
   const densityOptions = useMemo<SelectOption[]>(
     () => ANDROID_DENSITY_PRESETS.map((d) => ({ value: d.value, label: d.name, verbatim: true })),
+    [],
+  );
+
+  const fontScaleOptions = useMemo<SelectOption[]>(
+    () => ANDROID_FONT_SCALE_PRESETS.map((f) => ({ value: f.value, label: f.name, verbatim: true })),
     [],
   );
 
@@ -420,8 +686,8 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
     () => [
       {
         value: "auto",
-        label: "Auto (AndroidManifest.xml)",
-        detail: status?.defaultTheme ?? undefined,
+        label: isCompose ? "Auto (Light / Dark)" : "Auto (AndroidManifest.xml)",
+        detail: isCompose ? undefined : (status?.defaultTheme ?? undefined),
         verbatimDetail: true,
       },
       ...ANDROID_THEME_PRESETS.map((t) => ({
@@ -430,14 +696,25 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
         verbatim: true,
       })),
     ],
-    [status?.defaultTheme],
+    [isCompose, status?.defaultTheme],
   );
 
   const handleDeviceChange = (nextId: string) => {
+    if (nextId === COMPOSE_AUTO_DEVICE_ID) {
+      setDeviceId(COMPOSE_AUTO_DEVICE_ID);
+      return;
+    }
     const preset = findDevicePreset(nextId);
     setDeviceId(preset.id);
     setLandscape(Boolean(preset.defaultLandscape));
     setDensity(String(preset.density));
+  };
+
+  const handlePreviewSelect = (nextId: string) => {
+    const found = composePreviews.find((p) => p.id === nextId);
+    if (found) {
+      applyComposePreviewDefaults(found);
+    }
   };
 
   if (isRemote) {
@@ -466,6 +743,20 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
   return (
     <div className={styles.pane}>
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Android preview configuration")}>
+        {isCompose && (
+          <div className={styles.toolbarGroup}>
+            <Select
+              className={styles.previewSelect}
+              value={selectedPreview?.id ?? ""}
+              options={previewOptions}
+              placeholder={tx("Select @Preview…")}
+              onChange={handlePreviewSelect}
+              disabled={!readyToWork || composePreviews.length === 0 || missingUiTooling}
+              aria-label={tx("Compose preview function")}
+              title={tx("Compose preview function")}
+            />
+          </div>
+        )}
         <div className={styles.toolbarGroup}>
           <Select
             className={styles.deviceSelect}
@@ -480,7 +771,7 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
             icon="rotate-device"
             size="small"
             pressed={landscape}
-            disabled={!readyToRender}
+            disabled={!readyToRender || (isCompose && deviceId === COMPOSE_AUTO_DEVICE_ID)}
             title={landscape ? "Switch to Portrait" : "Switch to Landscape"}
             aria-label={landscape ? tx("Switch to Portrait") : tx("Switch to Landscape")}
             onClick={() => setLandscape((v) => !v)}
@@ -505,6 +796,17 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
             aria-label={night ? tx("Switch to Day Mode") : tx("Switch to Night Mode")}
             onClick={() => setNight((v) => !v)}
           />
+          {isCompose && (
+            <Select
+              className={styles.fontScaleSelect}
+              value={fontScale}
+              options={fontScaleOptions}
+              onChange={setFontScale}
+              disabled={!readyToRender}
+              aria-label={tx("Font scale")}
+              title={tx("Font scale")}
+            />
+          )}
           <Select
             className={styles.localeSelect}
             value={locale}
@@ -526,7 +828,17 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
         </div>
         <div className={styles.toolbarSpacer} />
         <div className={styles.toolbarGroup}>
-          {rendering ? (
+          {isCompose && (
+            <Checkbox
+              className={styles.autoCompileToggle}
+              checked={autoCompileOnSave}
+              onChange={setAutoCompileOnSave}
+              disabled={!readyToWork || missingUiTooling}
+              label="Auto-compile on save"
+              aria-label="Auto-compile on save"
+            />
+          )}
+          {busy ? (
             <IconButton
               icon="stop"
               size="small"
@@ -539,9 +851,9 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
             <IconButton
               icon="refresh"
               size="small"
-              disabled={!readyToRender}
-              title="Refresh Preview"
-              aria-label={tx("Refresh Preview")}
+              disabled={!readyToWork}
+              title={isCompose ? "Build & Refresh Preview" : "Refresh Preview"}
+              aria-label={isCompose ? tx("Build & Refresh Preview") : tx("Refresh Preview")}
               action="android.preview.refresh"
               actionArg={tabId}
             />
@@ -692,8 +1004,45 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
         </div>
       )}
 
-      {readyToRender && (
+      {readyToWork && missingUiTooling && (
+        <div className={styles.stateWrap}>
+          <div className={styles.stateCard} role="status">
+            <div className={styles.stateHeader}>
+              <Icon name="warning" size={16} className={styles.warnIcon} />
+              <span>
+                <T>Jetpack Compose ui-tooling dependency is missing</T>
+              </span>
+            </div>
+            <div className={styles.stateBody}>
+              <T>
+                Compose preview renders composables through ComposeViewAdapter from the module's runtime classpath. Add
+                the ui-tooling dependency to this module's Gradle build script and refresh:
+              </T>
+            </div>
+            <pre className={styles.codeSnippet}>{'debugImplementation("androidx.compose.ui:ui-tooling")'}</pre>
+            <div className={styles.stateActions}>
+              <Button variant="primary" onClick={() => triggerRefresh(true)}>
+                <T>Build &amp; Refresh Preview</T>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {readyToWork && !missingUiTooling && (
         <>
+          {isCompose && composeStale && !busy && (
+            <div className={styles.staleBanner} role="status">
+              <Icon name="info" size={14} className={styles.infoIcon} />
+              <div className={styles.staleBannerText}>
+                <T>Code changed — click Refresh to compile and update the Compose preview.</T>
+              </div>
+              <Button size="small" variant="primary" onClick={() => triggerRefresh(true)}>
+                <T>Build &amp; Refresh Preview</T>
+              </Button>
+            </div>
+          )}
+
           {renderError && (
             <div className={styles.errorBanner} role="alert">
               <Icon name="error" size={14} className={styles.errorIcon} />
@@ -704,41 +1053,64 @@ export function AndroidPreviewPane({ path, tabId, active }: { path: string; tabI
             </div>
           )}
 
-          <div className={styles.canvasWrap}>
-            {rendering && (
-              <div className={styles.renderingBadge} role="status" aria-live="polite">
-                <Spinner size={12} />
-                <span>
-                  <T>Rendering…</T>
-                </span>
-              </div>
-            )}
-
-            {imageUrl ? (
-              <div className={styles.frameCard}>
-                <div className={styles.deviceFrame}>
-                  <img
-                    className={styles.previewImage}
-                    src={imageUrl}
-                    alt={tx("Android layout preview")}
-                    data-preview-version={rendered?.version}
-                    draggable={false}
-                  />
+          {isCompose && !listing && !renderError && composePreviews.length === 0 ? (
+            <div className={styles.stateWrap}>
+              <div className={styles.stateCard} role="status">
+                <div className={styles.stateHeader}>
+                  <Icon name="info" size={16} className={styles.infoIcon} />
+                  <span>
+                    <T>No @Preview functions found in compiled classes</T>
+                  </span>
                 </div>
-                {rendered && (
-                  <div className={styles.frameMeta}>
-                    <span>{`${rendered.width}×${rendered.height} px · ${densityNum} dpi`}</span>
-                    <span>{rendered.resolvedTheme}</span>
-                    {rendered.variant && <span>{rendered.variant}</span>}
+                <div className={styles.stateBody}>
+                  <T>
+                    Compile the module so OpenIDEA can scan @Preview and Multipreview annotations from compiled
+                    bytecode.
+                  </T>
+                </div>
+                <div className={styles.stateActions}>
+                  <Button variant="primary" onClick={() => triggerRefresh(true)}>
+                    <T>Build &amp; Refresh Preview</T>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className={styles.canvasWrap}>
+              {busy && (
+                <div className={styles.renderingBadge} role="status" aria-live="polite">
+                  <Spinner size={12} />
+                  <span>{listing ? <T>Compiling &amp; scanning previews…</T> : <T>Rendering…</T>}</span>
+                </div>
+              )}
+
+              {imageUrl ? (
+                <div className={styles.frameCard}>
+                  <div className={styles.deviceFrame}>
+                    <img
+                      className={styles.previewImage}
+                      src={imageUrl}
+                      alt={isCompose ? tx("Jetpack Compose preview") : tx("Android layout preview")}
+                      data-preview-version={rendered?.version}
+                      draggable={false}
+                    />
                   </div>
-                )}
-              </div>
-            ) : !rendering && !renderError ? (
-              <div className={styles.stateWrap}>
-                <Spinner label={tx("Rendering…")} />
-              </div>
-            ) : null}
-          </div>
+                  {rendered && (
+                    <div className={styles.frameMeta}>
+                      {isCompose && selectedPreview && <span>{selectedPreview.displayName}</span>}
+                      <span>{`${rendered.width}×${rendered.height} px · ${densityNum} dpi`}</span>
+                      <span>{rendered.resolvedTheme}</span>
+                      {rendered.variant && <span>{rendered.variant}</span>}
+                    </div>
+                  )}
+                </div>
+              ) : !busy && !renderError ? (
+                <div className={styles.stateWrap}>
+                  <Spinner label={tx("Rendering…")} />
+                </div>
+              ) : null}
+            </div>
+          )}
 
           <DiagnosticsPanel diagnostics={rendered?.diagnostics ?? []} />
         </>

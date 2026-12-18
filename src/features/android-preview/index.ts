@@ -1,5 +1,6 @@
 /**
- * Android XML Layout Preview feature: registers the `res/layout*\/**.xml` text editor wrapper
+ * Android XML Layout & Jetpack Compose Preview feature: registers the `res/layout*\/**.xml`
+ * and `*.kt` text editor wrapper (lightweight per-tab `@Preview` detection, zero disk I/O in `matches`)
  * and the `android.preview.*` workbench actions.
  */
 import { activeEditor } from "@/editor/api";
@@ -8,17 +9,20 @@ import { lazyComponent } from "@/ui";
 import { registerTextEditorWrapper } from "@/workbench/contributions";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import {
+  isTabPreviewAvailable,
   previewTabController,
   setAndroidPreviewMode,
+  useAndroidPreviewModes,
   useAndroidPreviewSourceHidden,
   type AndroidPreviewMode,
 } from "./modes";
-import { isAndroidLayoutXmlPath } from "./paths";
+import { isAndroidPreviewCandidatePath } from "./paths";
 
 function resolveTargetTab(arg: unknown): string | null {
   if (typeof arg === "string" && arg) return arg;
   const ed = activeEditor();
-  if (!ed?.tabId || !isAndroidLayoutXmlPath(ed.ctx.path)) return null;
+  if (!ed?.tabId || !isAndroidPreviewCandidatePath(ed.ctx.path)) return null;
+  if (!isTabPreviewAvailable(useAndroidPreviewModes.getState(), ed.tabId, ed.ctx.path)) return null;
   return ed.tabId;
 }
 
@@ -28,7 +32,7 @@ function previewActions(): Action[] {
     title,
     category: "Android Preview",
     icon,
-    keywords: ["android", "layout", "xml", "preview", "design", "split"],
+    keywords: ["android", "layout", "xml", "compose", "preview", "design", "split"],
     when: "textEditorActive",
     enabled: ({ arg }) => resolveTargetTab(arg) !== null,
     run: ({ arg }) => {
@@ -46,7 +50,7 @@ function previewActions(): Action[] {
       title: "Refresh Android Preview",
       category: "Android Preview",
       icon: "refresh",
-      keywords: ["android", "layout", "preview", "refresh", "render"],
+      keywords: ["android", "layout", "compose", "preview", "refresh", "compile", "render"],
       when: "textEditorActive",
       enabled: ({ arg }) => previewTabController(resolveTargetTab(arg)) !== undefined,
       run: ({ arg }) => {
@@ -58,7 +62,7 @@ function previewActions(): Action[] {
       title: "Cancel Android Preview",
       category: "Android Preview",
       icon: "stop",
-      keywords: ["android", "layout", "preview", "cancel", "stop"],
+      keywords: ["android", "layout", "compose", "preview", "cancel", "stop"],
       when: "textEditorActive",
       enabled: ({ arg }) => previewTabController(resolveTargetTab(arg))?.isRendering() ?? false,
       run: ({ arg }) => {
@@ -73,7 +77,7 @@ export function activate(): () => void {
     registerActions(previewActions()),
     registerTextEditorWrapper({
       id: "android.preview",
-      matches: isAndroidLayoutXmlPath,
+      matches: isAndroidPreviewCandidatePath,
       component: lazyComponent(() => import("./AndroidPreviewEditor").then((m) => m.AndroidPreviewEditor)),
       tabActions: AndroidPreviewLayoutActions,
       useSourceHidden: useAndroidPreviewSourceHidden,

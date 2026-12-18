@@ -1,5 +1,6 @@
 //! Content-addressed PNG render cache keyed by `sha256(resources + config + engine version)`.
 
+use crate::compose::ComposeRenderConfig;
 use crate::worker::{PreviewDiagnostic, RenderConfig};
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,39 @@ impl PreviewCache {
         &self.root
     }
 
+    /// Computes a fast fingerprint of compiled module `.class` outputs and classpath jars/dirs
+    /// (path + size + mtime) so both the PNG cache and the worker's `ProjectClassLoader`
+    /// invalidate immediately after recompilation.
+    pub fn fingerprint_classpath(class_dirs: &[PathBuf], classpath: &[PathBuf]) -> String {
+        let mut hasher = Sha256::new();
+        for (idx, dir) in class_dirs.iter().enumerate() {
+            hash_str(&mut hasher, &format!("class-dir-{idx}"), &dir.to_string_lossy());
+            hash_dir_metadata(&mut hasher, dir);
+        }
+        for (idx, entry) in classpath.iter().enumerate() {
+            hash_str(&mut hasher, &format!("cp-{idx}"), &entry.to_string_lossy());
+            if let Ok(meta) = std::fs::metadata(entry) {
+                if meta.is_file() {
+                    let nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0u128, |d| d.as_nanos());
+                    hasher.update(meta.len().to_le_bytes());
+                    hasher.update(nanos.to_le_bytes());
+                } else if meta.is_dir() && !class_dirs.contains(entry) {
+                    let nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0u128, |d| d.as_nanos());
+                    hasher.update(nanos.to_le_bytes());
+                }
+            }
+        }
+        hex::encode(hasher.finalize())
+    }
+
     /// Computes a deterministic SHA-256 key covering the engine version, layout XML,
     /// merged resource directories, manifests, and render configuration.
     pub fn compute_key(
@@ -74,7 +108,24 @@ impl PreviewCache {
         manifest_paths: &[PathBuf],
         config: &RenderConfig,
     ) -> IdeResult<String> {
+        Self::compute_xml_key(engine_version, layout_file, res_dirs, &[], &[], manifest_paths, "", config)
+    }
+
+    /// Computes a deterministic SHA-256 key for XML layout rendering including optional
+    /// external AAR `res/` dirs, `assets/` dirs, and Gradle classpath fingerprint.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_xml_key(
+        engine_version: &str,
+        layout_file: &Path,
+        res_dirs: &[PathBuf],
+        aar_res_dirs: &[PathBuf],
+        asset_dirs: &[PathBuf],
+        manifest_paths: &[PathBuf],
+        classpath_fingerprint: &str,
+        config: &RenderConfig,
+    ) -> IdeResult<String> {
         let mut hasher = Sha256::new();
+        hash_str(&mut hasher, "kind", "xml");
         hash_str(&mut hasher, "engine", engine_version);
         let cfg_json = serde_json::to_string(config).map_err(|e| IdeError::internal(e.to_string()))?;
         hash_str(&mut hasher, "config", &cfg_json);
@@ -84,18 +135,33 @@ impl PreviewCache {
         let layout_bytes = std::fs::read(&norm_layout)?;
         hash_bytes(&mut hasher, "layout-bytes", &layout_bytes);
 
-        for (idx, manifest) in manifest_paths.iter().enumerate() {
-            hash_str(&mut hasher, &format!("manifest-{idx}"), &manifest.to_string_lossy());
-            if let Ok(bytes) = std::fs::read(manifest) {
-                hash_bytes(&mut hasher, "manifest-bytes", &bytes);
-            }
-        }
+        hash_common_inputs(&mut hasher, res_dirs, aar_res_dirs, asset_dirs, manifest_paths, classpath_fingerprint)?;
+        Ok(hex::encode(hasher.finalize()))
+    }
 
-        for (idx, res_dir) in res_dirs.iter().enumerate() {
-            hash_str(&mut hasher, &format!("res-dir-{idx}"), &res_dir.to_string_lossy());
-            hash_dir_tree(&mut hasher, res_dir)?;
-        }
+    /// Computes a deterministic SHA-256 key for Jetpack Compose `@Preview` rendering covering
+    /// engine version, FQCN, method, config, resources, AAR resources, assets, and compiled classpath.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_compose_key(
+        engine_version: &str,
+        fqcn: &str,
+        method: &str,
+        res_dirs: &[PathBuf],
+        aar_res_dirs: &[PathBuf],
+        asset_dirs: &[PathBuf],
+        manifest_paths: &[PathBuf],
+        classpath_fingerprint: &str,
+        config: &ComposeRenderConfig,
+    ) -> IdeResult<String> {
+        let mut hasher = Sha256::new();
+        hash_str(&mut hasher, "kind", "compose");
+        hash_str(&mut hasher, "engine", engine_version);
+        hash_str(&mut hasher, "fqcn", fqcn);
+        hash_str(&mut hasher, "method", method);
+        let cfg_json = serde_json::to_string(config).map_err(|e| IdeError::internal(e.to_string()))?;
+        hash_str(&mut hasher, "config", &cfg_json);
 
+        hash_common_inputs(&mut hasher, res_dirs, aar_res_dirs, asset_dirs, manifest_paths, classpath_fingerprint)?;
         Ok(hex::encode(hasher.finalize()))
     }
 
@@ -176,6 +242,62 @@ impl PreviewCache {
             std::fs::remove_dir_all(&base)?;
         }
         Ok(before)
+    }
+}
+
+fn hash_common_inputs(
+    hasher: &mut Sha256,
+    res_dirs: &[PathBuf],
+    aar_res_dirs: &[PathBuf],
+    asset_dirs: &[PathBuf],
+    manifest_paths: &[PathBuf],
+    classpath_fingerprint: &str,
+) -> IdeResult<()> {
+    if !classpath_fingerprint.is_empty() {
+        hash_str(hasher, "cp-fp", classpath_fingerprint);
+    }
+    for (idx, manifest) in manifest_paths.iter().enumerate() {
+        hash_str(hasher, &format!("manifest-{idx}"), &manifest.to_string_lossy());
+        if let Ok(bytes) = std::fs::read(manifest) {
+            hash_bytes(hasher, "manifest-bytes", &bytes);
+        }
+    }
+    for (idx, res_dir) in res_dirs.iter().enumerate() {
+        hash_str(hasher, &format!("res-dir-{idx}"), &res_dir.to_string_lossy());
+        hash_dir_tree(hasher, res_dir)?;
+    }
+    for (idx, aar_dir) in aar_res_dirs.iter().enumerate() {
+        hash_str(hasher, &format!("aar-res-{idx}"), &aar_dir.to_string_lossy());
+        if let Some(parent) = aar_dir.parent() {
+            for sibling in ["R.txt", "AndroidManifest.xml"] {
+                if let Ok(meta) = std::fs::metadata(parent.join(sibling)) {
+                    hasher.update(meta.len().to_le_bytes());
+                }
+            }
+        }
+    }
+    for (idx, asset_dir) in asset_dirs.iter().enumerate() {
+        hash_str(hasher, &format!("asset-dir-{idx}"), &asset_dir.to_string_lossy());
+        hash_dir_metadata(hasher, asset_dir);
+    }
+    Ok(())
+}
+
+fn hash_dir_metadata(hasher: &mut Sha256, root: &Path) {
+    if !root.is_dir() {
+        return;
+    }
+    let mut files = Vec::new();
+    let _ = collect_files(root, root, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, full) in files {
+        hash_str(hasher, "meta-file", &rel);
+        if let Ok(meta) = std::fs::metadata(&full) {
+            let nanos =
+                meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0u128, |d| d.as_nanos());
+            hasher.update(meta.len().to_le_bytes());
+            hasher.update(nanos.to_le_bytes());
+        }
     }
 }
 
@@ -331,5 +453,65 @@ mod tests {
         assert_eq!(cleared.files, 4);
         assert!(cleared.bytes > 0);
         assert_eq!(PreviewCache::stats(&data_dir), CacheStats::default());
+    }
+
+    #[test]
+    fn compose_cache_key_tracks_compiled_classes_resources_and_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let classes = tmp.path().join("classes/com/example");
+        std::fs::create_dir_all(&classes).unwrap();
+        let cls = classes.join("MainActivityKt.class");
+        std::fs::write(&cls, b"v1-bytecode").unwrap();
+
+        let class_root = tmp.path().join("classes");
+        let fp1 = PreviewCache::fingerprint_classpath(std::slice::from_ref(&class_root), &[]);
+        let cfg = ComposeRenderConfig::default();
+        let k1 = PreviewCache::compute_compose_key(
+            "17.1.1-32.5.3",
+            "com.example.MainActivityKt",
+            "GreetingPreview",
+            &[],
+            &[],
+            &[],
+            &[],
+            &fp1,
+            &cfg,
+        )
+        .unwrap();
+
+        // Recompiling with different bytecode size invalidates both classpath fingerprint and cache key.
+        std::fs::write(&cls, b"v2-updated-bytecode-longer").unwrap();
+        let fp2 = PreviewCache::fingerprint_classpath(std::slice::from_ref(&class_root), &[]);
+        assert_ne!(fp1, fp2);
+        let k2 = PreviewCache::compute_compose_key(
+            "17.1.1-32.5.3",
+            "com.example.MainActivityKt",
+            "GreetingPreview",
+            &[],
+            &[],
+            &[],
+            &[],
+            &fp2,
+            &cfg,
+        )
+        .unwrap();
+        assert_ne!(k1, k2);
+
+        // Changing fontScale or night mode invalidates the key.
+        let mut dark = cfg.clone();
+        dark.night = true;
+        let k3 = PreviewCache::compute_compose_key(
+            "17.1.1-32.5.3",
+            "com.example.MainActivityKt",
+            "GreetingPreview",
+            &[],
+            &[],
+            &[],
+            &[],
+            &fp2,
+            &dark,
+        )
+        .unwrap();
+        assert_ne!(k2, k3);
     }
 }

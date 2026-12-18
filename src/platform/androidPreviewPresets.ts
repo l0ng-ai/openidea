@@ -19,8 +19,18 @@ export interface AndroidDevicePreset {
 }
 
 export const DEFAULT_PREVIEW_DEVICE_ID = "pixel_8";
+export const COMPOSE_AUTO_DEVICE_ID = "auto";
 export const DEFAULT_PREVIEW_THEME = "auto";
 export const DEFAULT_PREVIEW_API_LEVEL = 35;
+
+export const ANDROID_FONT_SCALE_PRESETS: readonly { value: string; scale: number; name: string }[] = [
+  { value: "0.85", scale: 0.85, name: "0.85×" },
+  { value: "1", scale: 1.0, name: "1.0×" },
+  { value: "1.15", scale: 1.15, name: "1.15×" },
+  { value: "1.3", scale: 1.3, name: "1.3×" },
+  { value: "1.5", scale: 1.5, name: "1.5×" },
+  { value: "2", scale: 2.0, name: "2.0×" },
+];
 
 export const ANDROID_DEVICE_PRESETS: readonly AndroidDevicePreset[] = [
   { id: "pixel_8", name: "Pixel 8", widthPx: 1080, heightPx: 2400, density: 420 },

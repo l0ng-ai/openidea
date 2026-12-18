@@ -3869,7 +3869,6 @@
   "Edit mode": "编辑模式",
   "ERROR, WARN, INFO, DEBUG and TRACE lines take the colour of their level; colours the program prints itself are kept.": "ERROR、WARN、INFO、DEBUG、TRACE 行采用其级别的颜色；程序自行输出的颜色保持不变。",
   "EF Core": "EF Core",
-
   "ESLint": "ESLint",
   "Each JOIN must compare the new table with an earlier table.": "每个 JOIN 都必须比较新表与前面的一个表。",
   "Each action you run shows its name and shortcut in a popup, for screencasts and demos.": "每次执行操作时在弹出窗口中显示其名称和快捷键，适合录屏和演示。",
@@ -14705,5 +14704,19 @@
   "Default device": "默认设备",
   "Device frame selected when opening an Android XML layout preview.": "打开 Android XML 布局预览时默认使用的设备预设。",
   "Default theme": "默认主题",
-  "Theme applied by default when previewing XML layouts; Auto reads android:theme from AndroidManifest.xml.": "预览 XML 布局时默认使用的主题；“自动”会从 AndroidManifest.xml 读取 android:theme。"
+  "Theme applied by default when previewing XML layouts; Auto reads android:theme from AndroidManifest.xml.": "预览 XML 布局时默认使用的主题；“自动”会从 AndroidManifest.xml 读取 android:theme。",
+  "Auto (Wrap Content)": "自动（自适应内容）",
+  "Auto (Light / Dark)": "自动（浅色 / 深色）",
+  "Select @Preview…": "选择 @Preview…",
+  "Compose preview function": "Compose 预览函数",
+  "Font scale": "字号缩放",
+  "Auto-compile on save": "保存时自动编译",
+  "Build & Refresh Preview": "编译并刷新预览",
+  "Jetpack Compose ui-tooling dependency is missing": "缺少 Jetpack Compose ui-tooling 依赖",
+  "Compose preview renders composables through ComposeViewAdapter from the module's runtime classpath. Add the ui-tooling dependency to this module's Gradle build script and refresh:": "Compose 预览需要通过模块运行时 classpath 中的 ComposeViewAdapter 进行渲染。请在当前模块的 Gradle 构建脚本中添加 ui-tooling 依赖后刷新：",
+  "Code changed — click Refresh to compile and update the Compose preview.": "代码已修改 — 点击刷新以重新编译并更新 Compose 预览。",
+  "No @Preview functions found in compiled classes": "编译产物中未找到 @Preview 函数",
+  "Compile the module so OpenIDEA can scan @Preview and Multipreview annotations from compiled bytecode.": "请先编译当前模块，以便 OpenIDEA 从编译后的字节码中扫描 @Preview 和 Multipreview 注解。",
+  "Compiling & scanning previews…": "正在编译并扫描预览…",
+  "Jetpack Compose preview": "Jetpack Compose 预览"
 }

@@ -10,6 +10,7 @@
 //! - Recycles cleanly when idle after 50 renders or when RSS exceeds 1.5 GiB (1536 MiB).
 //! - Stops immediately on project close or trust downgrade via [`PreviewWorker::stop`].
 
+use crate::compose::{ComposePreviewItem, ComposeRenderConfig};
 use crate::jdk::PREVIEW_JVM_ARGS;
 use ide_core::error::ErrorKind;
 use ide_core::process::{kill_tree_of, own_group, prepare};
@@ -28,6 +29,9 @@ use std::time::{Duration, Instant};
 
 /// Default timeout for a single XML layout render.
 pub const XML_RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default timeout for Compose preview render (including Gradle compile budget).
+pub const COMPOSE_RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Number of completed renders after which the worker recycles cleanly.
 pub const MAX_RENDERS_BEFORE_RECYCLE: u32 = 50;
@@ -102,6 +106,9 @@ pub struct WorkerLaunchSpec {
     pub aar_res_dirs: Vec<PathBuf>,
     pub asset_dirs: Vec<PathBuf>,
     pub classpath: Vec<PathBuf>,
+    /// Fingerprint of compiled module `.class` files + jars; changes force a fresh `configure`
+    /// so `ProjectClassLoader` reloads updated bytecode without restarting the JVM.
+    pub classpath_fingerprint: String,
     pub application_id: String,
 }
 
@@ -119,6 +126,7 @@ struct ConfigureKey {
     aar_res_dirs: Vec<PathBuf>,
     asset_dirs: Vec<PathBuf>,
     classpath: Vec<PathBuf>,
+    classpath_fingerprint: String,
     application_id: String,
 }
 
@@ -239,6 +247,8 @@ struct RawWorkerResponse {
     filtered_stub_count: u32,
     #[serde(default)]
     diagnostics: Vec<PreviewDiagnostic>,
+    #[serde(default)]
+    previews: Vec<ComposePreviewItem>,
     #[serde(default, rename = "rssMb")]
     rss_mb: u64,
 }
@@ -304,51 +314,8 @@ impl PreviewWorker {
             return Err(IdeError::cancelled());
         }
 
-        let spawn_key = SpawnKey {
-            java: spec.java.clone(),
-            helper_jar: spec.helper_jar.clone(),
-            engine_dir: spec.engine_dir.clone(),
-        };
-        let configure_key = ConfigureKey {
-            engine_dir: spec.engine_dir.clone(),
-            res_dirs: spec.res_dirs.clone(),
-            aar_res_dirs: spec.aar_res_dirs.clone(),
-            asset_dirs: spec.asset_dirs.clone(),
-            classpath: spec.classpath.clone(),
-            application_id: spec.application_id.clone(),
-        };
+        let running = self.take_and_configure(spec, self.timeout, allow_restart_reset, cancel)?;
 
-        let mut running = self.take_or_spawn(&spawn_key, allow_restart_reset)?;
-
-        // Configure bridge + resource directories when freshly spawned or inputs changed.
-        if running.configured.as_ref() != Some(&configure_key) {
-            let id = self.next_id();
-            let req = serde_json::json!({
-                "id": id,
-                "op": "configure",
-                "engineDir": configure_key.engine_dir.to_string_lossy(),
-                "resDirs": path_strings(&configure_key.res_dirs),
-                "aarResDirs": path_strings(&configure_key.aar_res_dirs),
-                "assetDirs": path_strings(&configure_key.asset_dirs),
-                "classpath": path_strings(&configure_key.classpath),
-                "applicationId": configure_key.application_id,
-            });
-            match self.round_trip(&mut running, id, &req, self.timeout, cancel) {
-                Ok(RoundTrip::Ok(_)) => {
-                    running.configured = Some(configure_key);
-                }
-                Ok(RoundTrip::WorkerError(msg)) => {
-                    self.state.lock().running = Some(running);
-                    return Err(IdeError::internal(msg));
-                }
-                Err(err) => {
-                    self.abort_running(running, &err);
-                    return Err(err);
-                }
-            }
-        }
-
-        // Write into a sibling temp PNG first so cancelled/failed renders never corrupt the cache.
         if let Some(parent) = out_png.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -364,24 +331,182 @@ impl PreviewWorker {
             "config": config,
         });
 
-        let resp = match self.round_trip(&mut running, id, &req, self.timeout, cancel) {
+        self.finish_render(running, id, &req, &tmp_png, out_png, self.timeout, cancel)
+    }
+
+    /// Scans compiled `.class` files via ASM inside the resident JVM worker and returns all
+    /// `@Preview` / Multipreview entries for `source_file` (or the whole module when `None`).
+    pub fn list_compose_previews(
+        &self,
+        spec: &WorkerLaunchSpec,
+        class_dirs: &[PathBuf],
+        source_file: Option<&Path>,
+        expected_package: Option<&str>,
+        allow_restart_reset: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<ComposePreviewItem>> {
+        let _guard = self.render_lock.lock();
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+
+        let spawn_key = SpawnKey {
+            java: spec.java.clone(),
+            helper_jar: spec.helper_jar.clone(),
+            engine_dir: spec.engine_dir.clone(),
+        };
+        let mut running = self.take_or_spawn(&spawn_key, allow_restart_reset)?;
+
+        let id = self.next_id();
+        let mut req = serde_json::json!({
+            "id": id,
+            "op": "list_compose_previews",
+            "classDirs": path_strings(class_dirs),
+            "classpath": path_strings(&spec.classpath),
+        });
+        if let Some(sf) = source_file {
+            req["sourceFile"] = serde_json::json!(sf.to_string_lossy());
+        }
+        if let Some(pkg) = expected_package {
+            req["expectedPackage"] = serde_json::json!(pkg);
+        }
+
+        match self.round_trip(&mut running, id, &req, self.timeout, cancel) {
+            Ok(RoundTrip::Ok(resp)) => {
+                self.state.lock().running = Some(running);
+                Ok(resp.previews)
+            }
+            Ok(RoundTrip::WorkerError(msg)) => {
+                self.state.lock().running = Some(running);
+                Err(IdeError::internal(msg))
+            }
+            Err(err) => {
+                self.abort_running(running, &err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Renders a Jetpack Compose `@Preview` (`fqcn.method`) to `out_png` via `ComposeViewAdapter`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_compose(
+        &self,
+        spec: &WorkerLaunchSpec,
+        fqcn: &str,
+        method: &str,
+        out_png: &Path,
+        config: &ComposeRenderConfig,
+        timeout: Duration,
+        allow_restart_reset: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<WorkerRenderResult> {
+        let _guard = self.render_lock.lock();
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+
+        let effective_timeout = if timeout.is_zero() { COMPOSE_RENDER_TIMEOUT } else { timeout };
+        let running = self.take_and_configure(spec, effective_timeout, allow_restart_reset, cancel)?;
+
+        if let Some(parent) = out_png.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let seq = self.temp_seq.fetch_add(1, Ordering::Relaxed);
+        let tmp_png = out_png.with_extension(format!("tmp-{}-{seq}.png", std::process::id()));
+
+        let id = self.next_id();
+        let req = serde_json::json!({
+            "id": id,
+            "op": "render_compose",
+            "fqcn": fqcn,
+            "method": method,
+            "outPng": tmp_png.to_string_lossy(),
+            "config": config,
+        });
+
+        self.finish_render(running, id, &req, &tmp_png, out_png, effective_timeout, cancel)
+    }
+
+    fn take_and_configure(
+        &self,
+        spec: &WorkerLaunchSpec,
+        timeout: Duration,
+        allow_restart_reset: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<RunningChild> {
+        let spawn_key = SpawnKey {
+            java: spec.java.clone(),
+            helper_jar: spec.helper_jar.clone(),
+            engine_dir: spec.engine_dir.clone(),
+        };
+        let configure_key = ConfigureKey {
+            engine_dir: spec.engine_dir.clone(),
+            res_dirs: spec.res_dirs.clone(),
+            aar_res_dirs: spec.aar_res_dirs.clone(),
+            asset_dirs: spec.asset_dirs.clone(),
+            classpath: spec.classpath.clone(),
+            classpath_fingerprint: spec.classpath_fingerprint.clone(),
+            application_id: spec.application_id.clone(),
+        };
+
+        let mut running = self.take_or_spawn(&spawn_key, allow_restart_reset)?;
+
+        if running.configured.as_ref() != Some(&configure_key) {
+            let id = self.next_id();
+            let req = serde_json::json!({
+                "id": id,
+                "op": "configure",
+                "engineDir": configure_key.engine_dir.to_string_lossy(),
+                "resDirs": path_strings(&configure_key.res_dirs),
+                "aarResDirs": path_strings(&configure_key.aar_res_dirs),
+                "assetDirs": path_strings(&configure_key.asset_dirs),
+                "classpath": path_strings(&configure_key.classpath),
+                "applicationId": configure_key.application_id,
+            });
+            match self.round_trip(&mut running, id, &req, timeout, cancel) {
+                Ok(RoundTrip::Ok(_)) => {
+                    running.configured = Some(configure_key);
+                }
+                Ok(RoundTrip::WorkerError(msg)) => {
+                    self.state.lock().running = Some(running);
+                    return Err(IdeError::internal(msg));
+                }
+                Err(err) => {
+                    self.abort_running(running, &err);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(running)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_render(
+        &self,
+        mut running: RunningChild,
+        id: u64,
+        req: &serde_json::Value,
+        tmp_png: &Path,
+        out_png: &Path,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> IdeResult<WorkerRenderResult> {
+        let resp = match self.round_trip(&mut running, id, req, timeout, cancel) {
             Ok(RoundTrip::Ok(resp)) => resp,
             Ok(RoundTrip::WorkerError(msg)) => {
-                // Worker JVM stayed healthy (e.g. malformed layout XML): keep it warm without
-                // tripping the crash-restart breaker.
-                let _ = std::fs::remove_file(&tmp_png);
+                let _ = std::fs::remove_file(tmp_png);
                 self.state.lock().running = Some(running);
                 return Err(IdeError::internal(msg));
             }
             Err(err) => {
-                let _ = std::fs::remove_file(&tmp_png);
+                let _ = std::fs::remove_file(tmp_png);
                 self.abort_running(running, &err);
                 return Err(err);
             }
         };
 
-        if let Err(io_err) = replace_png(&tmp_png, out_png) {
-            let _ = std::fs::remove_file(&tmp_png);
+        if let Err(io_err) = replace_png(tmp_png, out_png) {
+            let _ = std::fs::remove_file(tmp_png);
             self.park_or_recycle(running, resp.rss_mb);
             return Err(IdeError::from(io_err));
         }

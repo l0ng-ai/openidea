@@ -466,13 +466,19 @@ export const commands = {
 	 */
 	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
 	/**
-	 *  Renders an Android XML layout file to a content-addressed PNG via the project's resident JVM worker.
+	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
+	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 */
+	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
+	/**
+	 *  Renders an Android XML layout file or Compose `@Preview` function to a content-addressed PNG
+	 *  via the project's resident JVM worker.
 	 * 
 	 *  Requires a trusted project. Cancelling `request` immediately kills the worker process tree
 	 *  so the next render starts fresh.
 	 */
 	androidPreviewRender: (request: RequestId, req: AndroidPreviewRenderRequest) => typedError<AndroidPreviewRenderResult, IdeError>(__TAURI_INVOKE("android_preview_render", { request, req })),
-	/**  Read-only status of the Android preview engine, JDK 21+ availability, cache, and optional layout context. */
+	/**  Read-only status of the Android preview engine, JDK 21+ availability, cache, and optional layout/Compose context. */
 	androidPreviewStatus: (filePath: string | null) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_status", { filePath })),
 	/**  Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial. */
 	androidRunTargets: () => typedError<AndroidRunTargets, IdeError>(__TAURI_INVOKE("android_run_targets")),
@@ -6564,9 +6570,29 @@ export type AndroidModule = {
 	sourceRoots: string[],
 };
 
-/**  Parameters for rendering an Android XML layout file to a cached PNG. */
+/**  Whether a preview render request targets an Android XML layout or a Compose `@Preview` function. */
+export type AndroidPreviewKind = "xml" | "compose";
+
+/**  Request to scan compiled `.class` bytecode (via ASM in the Java worker) for Compose `@Preview` functions. */
+export type AndroidPreviewListRequest = {
+	filePath: string,
+	/**  When `true`, compiles the owning module/variant via Gradle before scanning `.class` outputs. */
+	compile?: boolean,
+};
+
+/**  Discovered Compose `@Preview` / Multipreview entries for a Kotlin file plus `ui-tooling` readiness. */
+export type AndroidPreviewListResult = {
+	previews: ComposePreviewItem[],
+	hasUiTooling: boolean,
+	modulePath: string | null,
+	variant: string | null,
+	compiled: boolean,
+};
+
+/**  Parameters for rendering an Android XML layout or Jetpack Compose `@Preview` to a cached PNG. */
 export type AndroidPreviewRenderRequest = {
 	filePath: string,
+	kind?: AndroidPreviewKind,
 	widthPx: number,
 	heightPx: number,
 	density: number,
@@ -6577,6 +6603,25 @@ export type AndroidPreviewRenderRequest = {
 	apiLevel: number,
 	/**  Bypasses cache and resets the automatic restart breaker (used by manual Refresh). */
 	force?: boolean,
+	/**  Compose `@Preview` owning class FQCN (required when `kind == Compose`). */
+	fqcn?: string | null,
+	/**  Compose `@Preview` function name (required when `kind == Compose`). */
+	method?: string | null,
+	/**  Compose width in dp; `None` uses `wrap_content` + `RenderingMode.SHRINK`. */
+	widthDp?: number | null,
+	/**  Compose height in dp; `None` uses `wrap_content` + `RenderingMode.SHRINK`. */
+	heightDp?: number | null,
+	fontScale?: number | null,
+	showBackground?: boolean | null,
+	backgroundColor?: string | null,
+	showSystemUi?: boolean | null,
+	wallpaper?: number | null,
+	device?: string | null,
+	previewWrapperProvider?: string | null,
+	parameterProvider?: string | null,
+	parameterProviderIndex?: number | null,
+	/**  When `true` (Compose), runs Gradle `compile<Variant>Kotlin` + `process<Variant>Resources` first. */
+	compile?: boolean,
 };
 
 /**  Rendered PNG file path, cache/render version key, dimensions, and diagnostics. */
@@ -6590,9 +6635,10 @@ export type AndroidPreviewRenderResult = {
 	resolvedTheme: string,
 	modulePath: string | null,
 	variant: string | null,
+	hasUiTooling: boolean | null,
 };
 
-/**  Snapshot of Android Layout Preview readiness (engine, JDK 21+, cache, trust, and optional file context). */
+/**  Snapshot of Android Preview readiness (engine, JDK 21+, cache, trust, and optional file context). */
 export type AndroidPreviewStatus = {
 	engineInstalled: boolean,
 	engineVersion: string,
@@ -6614,6 +6660,10 @@ export type AndroidPreviewStatus = {
 	resDirs: IpcPath[],
 	modulePath: string | null,
 	variant: string | null,
+	/**  Lightweight `.kt` check whether `file_path` contains a Compose `@Preview` or preview import. */
+	hasComposePreview: boolean,
+	/**  Cached `hasUiTooling` status from the module's last Gradle preview model extraction, if available. */
+	hasUiTooling: boolean | null,
 };
 
 /**
@@ -8606,6 +8656,38 @@ export type ComposeOp = "start" | "stop" | "restart" |
 export type ComposeOverride = {
 	ports: string[],
 	runOptions: string,
+};
+
+/**  One `@Preview` entry (or Multipreview expansion item) discovered by ASM bytecode scanning. */
+export type ComposePreviewItem = {
+	/**  Stable deterministic identifier (`<fqcn>#<method>#<index>`). */
+	id: string,
+	/**  Real JVM class FQCN (respecting `@file:JvmName` / `@file:JvmMultifileClass`). */
+	fqcn: string,
+	/**  Composable function name. */
+	method: string,
+	/**  Human-readable label shown in the preview selector (e.g. `GreetingLightDarkPreview — Dark`). */
+	displayName: string,
+	name?: string,
+	group?: string,
+	apiLevel?: number,
+	widthDp?: number | null,
+	heightDp?: number | null,
+	locale?: string,
+	fontScale?: number | null,
+	showSystemUi?: boolean,
+	showBackground?: boolean,
+	backgroundColor?: string | null,
+	uiMode?: number,
+	night?: boolean,
+	device?: string,
+	wallpaper?: number,
+	previewWrapperProvider?: string | null,
+	parameterProvider?: string | null,
+	parameterLimit?: number | null,
+	parameterCount?: number,
+	sourceFile?: string | null,
+	lineNumber?: number,
 };
 
 /**  Why `composer install` is due in a Composer project. */
