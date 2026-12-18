@@ -232,6 +232,20 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
                     }
                 }));
             }
+            Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS) => {
+                out.extend(config.plugin_tools().map(|(item, children)| {
+                    if children.is_empty() {
+                        render_dynamic(item, config)
+                    } else {
+                        RenderedItem::Submenu {
+                            id: item.item_id(),
+                            title: item.label.replace('&', "&&"),
+                            current: false,
+                            items: children.iter().map(|child| render_dynamic(child, config)).collect(),
+                        }
+                    }
+                }));
+            }
             Entry::Dynamic(slot) if let Some((id, label)) = dynamic_submenu(slot) => {
                 let items = config.dynamic_items(slot);
                 if !items.is_empty() {
@@ -1321,6 +1335,21 @@ mod tests {
         assert!(
             matches!(&children[0], MenuNode::Action { checked: Some(true), arg: Some(a), .. } if a == "perf.memory")
         );
+    }
+
+    #[test]
+    fn plugin_tools_submenus_keep_child_action_routes() {
+        let mut config = MenuConfig::default();
+        let parent = dynamic_item("plugin.notes.menu", None, "Docs & Notes");
+        let child = dynamic_item("plugin.notes.new", None, "New Note");
+        config.dynamic.insert(DYNAMIC_PLUGIN_TOOLS.into(), vec![parent]);
+        config.dynamic.insert("pluginTools/plugin.notes.menu".into(), vec![child.clone()]);
+        let entries = [Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS)];
+        let items = render_items(&entries, &config, &[]);
+        let RenderedItem::Submenu { title, items, .. } = &items[0] else { panic!("missing submenu") };
+        assert_eq!(title, "Docs && Notes");
+        assert!(rendered_action(items, &child.item_id()).is_some());
+        assert_eq!(route(&entries, &child.item_id()).unwrap().action, child.action);
     }
 
     #[test]

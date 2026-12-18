@@ -101,6 +101,7 @@ use std::path::{Path, PathBuf};
 /// `detail-provider` renders the selected node's pane.
 pub const SERVICES_LOCATION: &str = "services";
 pub const MENUS: &str = "menus";
+pub const TOOLS_SUBMENUS: &str = "toolsSubmenus";
 pub const KEYMAPS: &str = "keymaps";
 pub const STATUS_BAR: &str = "statusBar";
 pub const SETTINGS: &str = "settings";
@@ -240,6 +241,32 @@ pub(super) fn project_view_pane(pkg: &Package, decl: toml::Value) -> Result<UiDe
         return Err("contributes.projectViewPanes needs `wasm` and the `project.read` capability".into());
     }
     Ok(UiDecl::new(pane.id.clone(), pane.title.clone(), json(&pane)?))
+}
+
+/// The parent remains a regular Tools command on clients without submenu support.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ToolsSubmenu {
+    command: String,
+    commands: Vec<String>,
+}
+
+pub(super) fn tools_submenu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: ToolsSubmenu = decode(TOOLS_SUBMENUS, decl)?;
+    let ids = commands(pkg);
+    if !ids.contains(&d.command)
+        || !pkg.manifest.declarations(MENUS).iter().any(|m| {
+            m.get("menu").and_then(|v| v.as_str()) == Some("tools")
+                && m.get("command").and_then(|v| v.as_str()) == Some(d.command.as_str())
+        })
+    {
+        return Err("contributes.toolsSubmenus: parent must be a declared Tools command".into());
+    }
+    let mut seen = BTreeSet::from([&d.command]);
+    if d.commands.is_empty() || d.commands.iter().any(|id| !ids.contains(id) || !seen.insert(id)) {
+        return Err("contributes.toolsSubmenus: expected distinct declared commands other than the parent".into());
+    }
+    Ok(UiDecl::new(d.command.clone(), d.command.clone(), json(&d)?))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2223,6 +2250,34 @@ mod tests {
 
         let result = dialog(&current, toml::from_str(&format!("{modeless}\npopup=true")).unwrap());
         assert!(result.is_err_and(|error| error.contains("cannot be combined")));
+    }
+
+    #[test]
+    fn tools_submenu_requires_a_tools_parent_and_distinct_plugin_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = r#"id='test.tools'
+name='Tools'
+version='1.0.0'
+engines.openidea='^1.24'
+[[contributes.commands]]
+id='picker'
+title='Choose'
+[[contributes.commands]]
+id='open'
+title='Open'
+[[contributes.menus]]
+menu='tools'
+command='picker'"#;
+        let pkg = Package::new(ide_extension::Manifest::parse(source).unwrap(), dir.path().into());
+        let check = |parent, children| {
+            let decl = format!("command='{parent}'\ncommands=[{children}]");
+            tools_submenu(&pkg, toml::from_str(&decl).unwrap())
+        };
+        assert_eq!(check("picker", "'open'").unwrap().json["commands"][0], "open");
+        assert!(check("open", "'picker'").is_err());
+        for list in ["", "'picker'", "'unknown'", "'open','open'"] {
+            assert!(check("picker", list).is_err());
+        }
     }
 
     #[test]
