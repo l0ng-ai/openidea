@@ -7,6 +7,8 @@ import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/pla
 import { usePlatform } from "@/platform/platformInfo";
 import {
   provideEditorService,
+  registerDocumentLabel,
+  registerFileEditorProvider,
   registerExternalFileOpenHandler,
   registerProjectViewRoot,
   setFileDecorations,
@@ -162,6 +164,32 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("displays the original name, preserves the archive path and honors the suffix setting", async () => {
+    const path = ROOT + "/Plan.md.packed";
+    fs = new MemoryFs({ [path]: "archive" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme");
+    const release = registerFileEditorProvider({
+      id: "editor",
+      order: 1,
+      matches: (p) => p === path,
+      resolve: () => null,
+    });
+    const off = registerDocumentLabel("editor", { pluginId: "sample", setting: "shortNames", suffix: ".packed" });
+    try {
+      const { rows, row } = setup();
+      await waitFor(() => expect(rows()).toContain("Plan.md"));
+      expect(row("Plan.md").querySelector('[title="Plan.md.packed"]')).toBeTruthy();
+      fireEvent.doubleClick(row("Plan.md"));
+      expect(openFile).toHaveBeenLastCalledWith(path, { focus: true, preview: undefined });
+      act(() => useProject.setState({ settings: { plugins: { sample: { shortNames: false } } } }));
+      await waitFor(() => expect(rows()).toContain("Plan.md.packed"));
+    } finally {
+      act(off);
+      release();
+    }
+  });
+
   it("uses the native pane menu, icons and file opening for a plugin's Go groups", async () => {
     const path = `${ROOT}/src/mod_A_1.go`;
     fs = new MemoryFs({ [path]: "package demo", [`${ROOT}/src/mod_A_2.go`]: "package demo" }, ROOT);

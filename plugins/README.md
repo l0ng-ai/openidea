@@ -4020,6 +4020,43 @@ The tab participates in the standard `EditorDocumentLifecycle` (dirty indicator,
 Save / Don't Save / Cancel prompt on close, Undo / Redo, and read-only toggle).
 `crates/ide-plugin/tests/fixtures/web-content` is a built fixture exercising this flow.
 
+### Plugin-managed document sessions
+
+A plugin can load an editable document on demand and release its resources
+when the editor closes. Declare one optional session contract per plugin.
+For example, a plugin with a default binary custom editor called `packed`
+for `*.packed` files can declare the following.
+
+```toml
+[contributes.documentSessions]
+loadAction = "fetch"
+closeAction = "release"
+label = { editor = "packed", suffix = ".packed", setting = "shortNames" }
+```
+
+Open a content tab with a fresh key, empty content, `readOnly: true` and
+three actions. Give two of them the declared IDs and mark the third
+`save: true`. Tabs without that combination keep their ordinary behavior.
+
+- On first mount the IDE invokes the load action. Reply with the text and
+  `readOnly: false`. If loading fails, the user can retry from the toolbar.
+- On Save, acknowledge with `saved: true` only after committing the changes.
+  A save error leaves the tab dirty.
+- On close the IDE sends the close action with an empty string, even after
+  Discard. Release the session and acknowledge the request. Also clean up
+  on plugin shutdown since a crash can bypass the close notification.
+
+The IDE omits these inputs from session restoration and recently closed
+tabs. Older hosts can skip the declaration and display the actions as
+buttons. Keep credentials and document contents out of the initial input
+and metadata. The plugin owns any encryption and storage.
+
+The optional `label` shortens the displayed name in Project and the binary
+editor title. The owning default binary editor must explicitly match
+`*<suffix>`. The Project tree marks the shortened name with a lock and
+exposes the complete name on hover. Set the named plugin setting to
+`false` to show the full name. File operations use the original path.
+
 ### Translations
 
 A package translates its own text with `locales/<tag>.json`, one file per language

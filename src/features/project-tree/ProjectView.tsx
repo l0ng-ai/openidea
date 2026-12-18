@@ -40,6 +40,8 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  documentLabel,
+  useDocumentLabels,
   useFileDecoration,
   useFileDecorations,
   type DecorationSegment,
@@ -650,6 +652,14 @@ const Row = memo(function Row({
                 <HighlightedText text={deco.label ?? label} indices={matches} tone="accent" />
               )}
             </span>
+            {!deco.label &&
+              node.label.startsWith(label + ".") &&
+              node.label !== label + ".java" &&
+              node.label !== label + ".class" && (
+                <span title={node.label}>
+                  <Icon name="lock" size={12} label={node.label} />
+                </span>
+              )}
             {deco.suffix && <DecorationSuffix segments={deco.suffix} color={deco.suffixColor} />}
             {(detail || showUnavailableDetail) && (
               <span className={styles.detail} title={detailTitle}>
@@ -899,10 +909,13 @@ export function ProjectView() {
   const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
 
+  const labelProviders = useDocumentLabels((s) => s.providers);
+  const pluginSettings = useProject((s) => s.settings?.plugins);
   const fileLabel = useCallback(
     (node: ProjectNode) => {
-      if (node.dir || node.group || node.member || node.placeholder || !/\.(java|class)$/.test(node.label))
-        return node.label;
+      if (node.dir || node.group || node.member || node.placeholder || node.virtualFolder) return node.label;
+      if (!/\.(java|class)$/.test(node.label))
+        return documentLabel(node.path, node.label, labelProviders, pluginSettings);
       const [stem] = splitExtension(node.label);
       if (!isJavaIdentifier(stem)) return node.label;
       // A library's sources and compiled classes, like the project's own.
@@ -913,7 +926,7 @@ export function ProjectView() {
       const kind = rootFor(ownerRoots, relativeTo(ownerRoot, parentOf(node.path)))?.kind;
       return kind === "source" || kind === "test" ? stem : node.label;
     },
-    [root, roots, attached],
+    [root, roots, attached, labelProviders, pluginSettings],
   );
 
   const getLabel = useCallback((node: ProjectNode) => decoratedLabel(node, fileLabel(node)), [fileLabel]);

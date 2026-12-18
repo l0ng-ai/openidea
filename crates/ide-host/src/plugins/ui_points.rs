@@ -101,6 +101,7 @@ use std::path::{Path, PathBuf};
 /// `detail-provider` renders the selected node's pane.
 pub const SERVICES_LOCATION: &str = "services";
 pub const MENUS: &str = "menus";
+pub const DOCUMENT_SESSIONS: &str = "documentSessions";
 pub const TOOLS_SUBMENUS: &str = "toolsSubmenus";
 pub const KEYMAPS: &str = "keymaps";
 pub const STATUS_BAR: &str = "statusBar";
@@ -760,15 +761,20 @@ fn setting(key: &str, raw: &serde_json::value::RawValue, needs: NeedsApi) -> Res
     setting_at(key, raw, 0, needs)
 }
 
+fn validate_setting_key(key: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err(format!("setting {key:?}: keys are 1–64 of [A-Za-z0-9._-]"));
+    }
+    Ok(())
+}
+
 fn setting_at(
     key: &str,
     raw: &serde_json::value::RawValue,
     depth: u8,
     needs: NeedsApi,
 ) -> Result<SettingSchema, String> {
-    if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        return Err(format!("setting {key:?}: keys are 1–64 of [A-Za-z0-9._-]"));
-    }
+    validate_setting_key(key)?;
     let value: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
     let o = value.as_object().ok_or_else(|| format!("setting {key:?}: expected an object"))?;
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1330,6 +1336,91 @@ struct CustomEditorDecl {
     frames: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binary: Option<bool>,
+}
+
+/// A plugin can opt its empty, read-only content tabs into a load/close lifecycle.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DocumentSessionDecl {
+    load_action: String,
+    close_action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<DocumentLabel>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DocumentLabel {
+    editor: String,
+    suffix: String,
+    setting: String,
+}
+
+pub(super) fn document_session(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: DocumentSessionDecl = decode(DOCUMENT_SESSIONS, decl)?;
+    validate_item_id(&d.load_action, "load action")?;
+    validate_item_id(&d.close_action, "close action")?;
+    if d.load_action == d.close_action || pkg.manifest.declarations(DOCUMENT_SESSIONS).len() > 1 {
+        return Err("documentSessions needs one declaration with distinct load and close actions".into());
+    }
+    if let Some(label) = &d.label {
+        validate_setting_key(&label.setting)?;
+        let ext = label.suffix.strip_prefix('.').unwrap_or_default();
+        if !(1..=32).contains(&ext.len()) || !ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+            return Err("documentSessions: expected a literal lowercase file suffix".into());
+        }
+        // A label must not disguise launcher and script extensions as documents.
+        if matches!(
+            ext,
+            "exe"
+                | "com"
+                | "bat"
+                | "cmd"
+                | "ps1"
+                | "vbs"
+                | "vbe"
+                | "js"
+                | "jse"
+                | "wsf"
+                | "wsh"
+                | "msi"
+                | "msp"
+                | "lnk"
+                | "url"
+                | "scr"
+                | "hta"
+                | "pif"
+                | "cpl"
+                | "reg"
+                | "scf"
+                | "app"
+                | "command"
+                | "desktop"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "jar"
+                | "py"
+                | "rb"
+                | "pl"
+        ) {
+            return Err("documentSessions: cannot shorten executable file names".into());
+        }
+        let pattern = format!("*{}", label.suffix);
+        let owns = pkg.manifest.declarations(CUSTOM_EDITORS).into_iter().any(|v| {
+            decode::<CustomEditorDecl>(CUSTOM_EDITORS, v).is_ok_and(|e| {
+                e.id == label.editor
+                    && e.binary == Some(true)
+                    && e.priority == "default"
+                    && e.layout == "tab"
+                    && e.patterns.contains(&pattern)
+            })
+        });
+        if !owns {
+            return Err("documentSessions: suffix must match the plugin's default binary editor".into());
+        }
+    }
+    Ok(UiDecl::new("session", "Document session", json(&d)?))
 }
 
 fn default_priority() -> String {
@@ -2250,6 +2341,32 @@ mod tests {
 
         let result = dialog(&current, toml::from_str(&format!("{modeless}\npopup=true")).unwrap());
         assert!(result.is_err_and(|error| error.contains("cannot be combined")));
+    }
+
+    #[test]
+    fn document_session_checks_actions_and_binary_editor_ownership() {
+        let source = r#"id='test.storage'
+name='Storage'
+version='1.0.0'
+engines.openidea='^1.24'
+[[contributes.customEditors]]
+id='packed'
+title='Packed'
+binary=true
+patterns=['*.packed','*.exe']"#;
+        let pkg = Package::new(ide_extension::Manifest::parse(source).unwrap(), PathBuf::from("/unused"));
+        let check = |extra: &str| {
+            let decl = format!("loadAction='fetch'\ncloseAction='release'\n{extra}");
+            document_session(&pkg, toml::from_str(&decl).unwrap())
+        };
+        assert!(check("").is_ok());
+        let label = "label={editor='packed',suffix='.packed',setting='shortNames'}";
+        assert_eq!(check(label).unwrap().json["label"]["suffix"], ".packed");
+        for bad in [".other", ".*", ".a/b", ".tar.gz", ".exe"] {
+            assert!(check(&label.replace(".packed", bad)).is_err());
+        }
+        assert!(check(&label.replace("editor='packed'", "editor='foreign'")).is_err());
+        assert!(document_session(&pkg, toml::from_str("loadAction='read'\ncloseAction='read'").unwrap()).is_err());
     }
 
     #[test]
