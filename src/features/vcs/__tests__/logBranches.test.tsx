@@ -865,8 +865,9 @@ describe("Git Log branches pane with several repositories", () => {
 
   it("does not send a branch only another repository owns to a log scoped away from it", async () => {
     // `other` exists in /p/b only; the Paths filter scopes this log to /p/a, so /p/a's
-    // query must drop it instead of failing on a revision it cannot resolve.
-    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main", "other"], paths: ["/p/a"] } });
+    // query must drop it instead of failing on a revision it cannot resolve. The path is
+    // a subdirectory so the Recent entry it leaves behind is not labelled like repo "a".
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main", "other"], paths: ["/p/a/src"] } });
     render(<FilterBar />);
     act(() => setLogBranches(["main", "other"]));
     await waitFor(() => expect(vcsLog).toHaveBeenCalled());
