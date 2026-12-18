@@ -1299,25 +1299,41 @@ impl Pool {
     }
 
     async fn cancel_query(&self, sql: String) {
-        if let Pool::Postgres(p) = self
-            && p.transaction_read_only
-        {
-            // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
-            let control = async {
-                let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
-                c.start_read_only().await?;
-                Ok::<_, IdeError>(c)
-            };
-            // Never queue a late cancel after giving up the backend whose PID it names.
-            if let Ok(Ok(mut conn)) = tokio::time::timeout(Duration::from_secs(2), control).await {
-                let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{sql}; ROLLBACK"))).execute(&mut *conn).await;
-            } else {
-                tracing::debug!(
-                    "No PostgreSQL backend available to signal cancellation; discarding the client connection"
-                );
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
+        match self {
+            Pool::Postgres(p) => {
+                let transaction_read_only = p.transaction_read_only;
+                let cancel = async move {
+                    let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                    if transaction_read_only {
+                        c.start_read_only().await?;
+                    }
+                    let stmt = if transaction_read_only { format!("{sql}; ROLLBACK") } else { sql };
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(stmt)).execute(&mut *c).await.map_err(db_err)?;
+                    Ok::<_, IdeError>(())
+                };
+                if tokio::time::timeout(TIMEOUT, cancel).await.is_err() {
+                    tracing::debug!(
+                        "No PostgreSQL backend available to signal cancellation; discarding the client connection"
+                    );
+                }
             }
-        } else {
-            let _ = self.rows(&sql, 1).await;
+            Pool::Mysql(p) => {
+                let cancel = async move {
+                    let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *c).await.map_err(db_err)?;
+                    Ok::<_, IdeError>(())
+                };
+                if tokio::time::timeout(TIMEOUT, cancel).await.is_err() {
+                    tracing::debug!(
+                        "No MySQL backend available to signal cancellation; discarding the client connection"
+                    );
+                }
+            }
+            _ => {
+                let _ = self.rows(&sql, 1).await;
+            }
         }
     }
 
