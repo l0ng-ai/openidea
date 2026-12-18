@@ -1298,6 +1298,9 @@ pub struct GeneralSettings {
     /// Save all files after `idle_seconds` without input.
     pub save_on_idle: bool,
     pub idle_seconds: u32,
+    /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
+    pub hibernate_inactive_tabs: bool,
+    pub hibernate_inactive_tabs_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1327,6 +1330,8 @@ impl Default for GeneralSettings {
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
+            hibernate_inactive_tabs: false,
+            hibernate_inactive_tabs_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
@@ -2257,6 +2262,10 @@ pub struct PhpSettings {
     /// Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
     /// `composer.json` (`wordpress`).
     pub stubs: Vec<String>,
+    /// `composer.json` file (or its folder) used for the Composer install check, Auto PHP
+    /// language level, and Intelephense `ext-*` stubs; empty = automatic discovery. Absolute,
+    /// `~/`, or relative to the project.
+    pub composer_json: String,
     /// PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
     /// `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
     /// `~/`, or relative to the project.
@@ -2920,6 +2929,14 @@ mod tests {
             serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
         assert_eq!(old.languages.php.formatter, PhpFormatterChoice::Auto);
         assert_eq!(old.languages.php.pint_config, "");
+        assert_eq!(old.languages.php.composer_json, "");
+        let composer: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"composerJson":"www/local/composer.json"}}}"#).unwrap();
+        assert_eq!(composer.languages.php.composer_json, "www/local/composer.json");
+        assert_eq!(
+            serde_json::to_value(&composer).unwrap()["languages"]["php"]["composerJson"],
+            "www/local/composer.json"
+        );
         let pint: Settings =
             serde_json::from_str(r#"{"languages":{"php":{"formatter":"pint","pintConfig":"build/pint.json"}}}"#)
                 .unwrap();

@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -31,6 +32,7 @@ import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
 import { installSwipe, scrolledFromTop } from "./swipe";
+import { dismissPhoneSurface } from "./phoneMotion";
 import { hasPrimaryModifier, registerKeyClaim, suspendKeyboardDispatch } from "@/platform/keymap";
 
 /**
@@ -142,11 +144,13 @@ function SheetHeader({
   buttons,
   nav,
   onClose,
+  dismiss,
 }: {
   title?: ReactNode;
   buttons?: readonly DialogButton[];
   nav: SheetNav | null;
   onClose: () => void;
+  dismiss: (action: () => void, back?: boolean) => void;
 }) {
   const given = useGivenTx();
   const cancel = buttons?.find((b) => b.role === "cancel");
@@ -159,7 +163,7 @@ function SheetHeader({
           className={styles.sheetRound}
           aria-label={given(nav.backLabel)}
           title={given(nav.backLabel)}
-          onClick={nav.back}
+          onClick={() => dismiss(nav.back, true)}
         >
           <Icon name="chevron-left" size={18} />
         </button>
@@ -169,7 +173,7 @@ function SheetHeader({
           className={styles.sheetRound}
           aria-label={given(cancel?.label ?? "Cancel")}
           title={given(cancel?.label ?? "Cancel")}
-          onClick={cancel?.onClick ?? onClose}
+          onClick={() => dismiss(cancel?.onClick ?? onClose)}
         >
           <Icon name="close" size={16} />
         </button>
@@ -182,12 +186,12 @@ function SheetHeader({
           aria-label={given(done.label)}
           disabled={done.disabled}
           data-dialog-default=""
-          onClick={done.onClick}
+          onClick={() => done.onClick && dismiss(done.onClick)}
         >
           <Icon name="check" size={18} />
         </button>
       ) : (
-        <span className={styles.sheetSpacer} aria-hidden="true" />
+        <span aria-hidden="true" />
       )}
     </div>
   );
@@ -364,6 +368,10 @@ function DialogInner({
   const popup = asPopup || position === "top" || (title == null && !icon);
   // A phone shows a dialog as a full-screen page: Cancel and the default button in its header.
   const sheet = useFormFactor((s) => s.formFactor === "phone") && !icon;
+  const dismiss = useCallback((action: () => void, back = false) => {
+    const el = ref.current;
+    dismissPhoneSurface(el?.hasAttribute("data-phone-sheet") ? el.parentElement : null, action, back);
+  }, []);
   const [sheetNav, setSheetNav] = useState<SheetNav | null>(null);
   // A macOS sheet has no close button of its own: one without footer buttons gets a Close button
   // so it can still be closed with the mouse.
@@ -566,7 +574,7 @@ function DialogInner({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onCloseRef.current();
+        dismiss(onCloseRef.current);
       } else if (e.key === "Tab") {
         trapTab(e, ref.current);
       } else if (e.key === "Enter" && !e.defaultPrevented && !isImeKey(e) && !e.shiftKey && !e.altKey) {
@@ -592,7 +600,7 @@ function DialogInner({
       layer.release();
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
-  }, [modeless]);
+  }, [modeless, dismiss]);
 
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     if (
@@ -733,7 +741,7 @@ function DialogInner({
       )}
       data-dialog-backdrop=""
       onPointerDown={(e) => {
-        if ((dismissOnBackdrop ?? popup) && e.target === e.currentTarget) onClose();
+        if ((dismissOnBackdrop ?? popup) && e.target === e.currentTarget) dismiss(onClose);
       }}
     >
       <div
@@ -777,7 +785,7 @@ function DialogInner({
         }
       >
         {sheet ? (
-          <SheetHeader title={title ?? label} buttons={buttons} nav={sheetNav} onClose={onClose} />
+          <SheetHeader title={title ?? label} buttons={buttons} nav={sheetNav} onClose={onClose} dismiss={dismiss} />
         ) : icon ? null : popup ? (
           title != null && (
             <div className={styles.popupHeader} data-dialog-drag="">

@@ -159,6 +159,25 @@ it("offers Stop while a build runs in the Build window, as CLion", () => {
   }
 });
 
+it("does not count a build before launch as a second process", () => {
+  setContext("build.running", true);
+  try {
+    useRun.setState({ sessions: [run(npm)] });
+    const { unmount } = render(<RunWidget />);
+    expect(screen.getByRole("button", { name: `Stop '${npm.name}'` })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Stop \(/ })).toBeNull();
+    expect(screen.getByRole("button", { name: `Stop '${npm.name}'` }).closest("[data-run-stop]")).toHaveTextContent("");
+    unmount();
+
+    useRun.setState({ sessions: [run(npm), run(config("other"))] });
+    render(<RunWidget />);
+    const button = screen.getByRole("button", { name: "Stop (2 running)" });
+    expect(button.closest("[data-run-stop]")).toHaveTextContent("2");
+  } finally {
+    setContext("build.running", false);
+  }
+});
+
 it("counts a process with an attached debugger once (#10381)", () => {
   useRun.setState({ sessions: [{ ...run(app), runId: 7 }] });
   useDebugRunSessions.setState({
@@ -229,6 +248,22 @@ it("offers a stop list when the selection is idle and several other sessions run
   render(<RunWidget />);
   expect(screen.getByRole("button", { name: "Stop (2 running)" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Rerun/ })).toBeNull();
+});
+
+it("keeps the full-size stop glyph when the count sits in its corner", () => {
+  useRun.setState({ sessions: [run(npm), run(config("other"))] });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: "Stop (2 running)" });
+  expect(button.querySelector("svg")).toHaveAttribute("width", "16");
+  expect(button.closest("[data-run-stop]")).toHaveTextContent("2");
+});
+
+it("keeps the full-size stop glyph for one process", () => {
+  useRun.setState({ sessions: [run(npm)] });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: `Stop '${npm.name}'` });
+  expect(button.querySelector("svg")).toHaveAttribute("width", "16");
+  expect(button.closest("[data-run-stop]")).toHaveTextContent("");
 });
 
 it("targets the selected debug session while npm runs, and Stop lists both", async () => {

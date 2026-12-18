@@ -52,6 +52,22 @@ pub fn window_group_close(window: WebviewWindow, label: String) -> IdeResult<()>
     groups::close(window.app_handle(), &label)
 }
 
+/// Hibernates project tab `label`: closes its window and keeps the tab as a dormant one.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_group_hibernate(window: WebviewWindow, label: String) -> IdeResult<()> {
+    groups::hibernate(window.app_handle(), &label)
+}
+
+/// This window has unsaved page state or an open dialog, so idle hibernation must skip its tab.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_group_set_hibernation_blocked(window: WebviewWindow, blocked: bool) {
+    window.state::<WindowsState>().set_hibernation_blocked(window.label(), blocked);
+}
+
 /// Closes several project tabs one by one (each asks about its own unsaved changes), then selects `keep`.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -90,9 +106,11 @@ ide_command::desktop_domain!(
     window_group_close_tabs,
     window_group_current,
     window_group_detach,
+    window_group_hibernate,
     window_group_join,
     window_group_merge,
     window_group_reorder,
     window_group_restore,
     window_group_select,
+    window_group_set_hibernation_blocked,
 );

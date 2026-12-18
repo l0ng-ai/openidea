@@ -171,7 +171,11 @@ export async function updateApplication(
   }
 }
 
-export function showApplicationUpdate(sessionId?: string): void {
+/**
+ * Asks how to update the application. From a toolbar button the chooser opens under it; from the
+ * action (shortcut, Find Action) it opens in the middle of the window.
+ */
+export function showApplicationUpdate(sessionId?: string, anchor?: HTMLElement): void {
   const state = useRun.getState();
   const candidates = updatableSessions();
   const session = candidates.find((s) => s.id === (sessionId || state.activeSession)) ?? candidates[0];
@@ -187,16 +191,21 @@ export function showApplicationUpdate(sessionId?: string): void {
     ...(session.config.kind === "tomcat" ? [["redeploy", "Redeploy"]] : []),
     ["restart", session.config.kind === "tomcat" ? "Restart server" : "Restart"],
   ];
-  showContextMenu({ x: window.innerWidth / 2 - 140, y: 100 }, [
-    { kind: "header", label: "Update Application" },
-    ...choices.map(([mode, label]) => ({
-      label: label!,
-      disabled: useApplicationUpdates.getState().ids.has(session.id) || !updateAllowed(session.config, mode!),
-      run: () => {
-        void updateApplication(session, mode!);
-      },
-    })),
-  ]);
+  const rect = anchor?.getBoundingClientRect();
+  showContextMenu(
+    rect ? { x: rect.left, y: rect.bottom } : "center",
+    [
+      { kind: "header", label: "Update Application" },
+      ...choices.map(([mode, label]) => ({
+        label: label!,
+        disabled: useApplicationUpdates.getState().ids.has(session.id) || !updateAllowed(session.config, mode!),
+        run: () => {
+          void updateApplication(session, mode!);
+        },
+      })),
+    ],
+    { owner: anchor },
+  );
 }
 
 export function updateOnDeactivation(): void {

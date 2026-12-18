@@ -2647,7 +2647,8 @@ impl Repo {
     }
     pub fn tags(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        ops::tags(self)
+        let repo = self.gix()?;
+        self.cached_tags(&repo)
     }
     /// Files that differ between revisions `from` and `to`.
     pub fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {

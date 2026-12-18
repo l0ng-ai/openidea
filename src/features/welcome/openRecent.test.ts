@@ -70,17 +70,17 @@ describe("openRecent", () => {
     }
   });
 
-  it("opens a saved SSH host directly even when the same recent was opened through the desktop", async () => {
-    const { registerPhoneHostOpener } = await import("@/phone/project");
+  it("keeps the desktop route intact until the phone verifies the destination", async () => {
+    const { registerPhoneOpener } = await import("@/phone/project");
     vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
     const open = vi.fn(async () => true);
-    const unregister = registerPhoneHostOpener(["box"], open);
+    const unregister = registerPhoneOpener(open);
     const path = "ssh://box/srv/app";
     sessionStorage.setItem("openidea.phone.project", path);
     openPaired.mockClear();
     try {
       expect(await openRecent({ path, name: "app" })).toBe(true);
-      expect(open).toHaveBeenCalledWith("box", "/srv/app");
+      expect(open).toHaveBeenCalledWith(path);
       expect(openPaired).not.toHaveBeenCalled();
     } finally {
       unregister();

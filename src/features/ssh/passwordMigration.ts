@@ -1,6 +1,7 @@
 import type { LegacyPasswordAction } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 
@@ -50,7 +51,8 @@ export function startPasswordMigrationNotice(): () => void {
         });
     }
   }
-  if (isTauri()) void resolve("check");
+  // This migration belongs to the desktop, not a phone viewing one of its projects.
+  if (isTauri() && !useActiveWorkspace.getState().current) void resolve("check");
   return () => {
     disposed = true;
   };

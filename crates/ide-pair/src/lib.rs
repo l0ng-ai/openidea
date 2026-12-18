@@ -1,4 +1,4 @@
-//! Pairing phones with the desktop over iroh.
+//! Pairing phones with a desktop or standalone server over iroh.
 //!
 //! The desktop runs an iroh [`Endpoint`] under a persistent key, so its endpoint id
 //! stays the same across restarts. Pairing shows a [`Ticket`] (a QR code): the
@@ -29,6 +29,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub mod ssh;
 
 /// The protocol both ends announce in the QUIC handshake.
 pub const ALPN: &[u8] = b"openidea/mobile/1";
@@ -146,9 +148,12 @@ impl DeviceStore {
     /// Adds `device`, replacing one with the same id.
     pub fn add(&self, device: Device) -> std::io::Result<()> {
         let mut devices = self.devices.lock();
-        devices.retain(|d| d.id != device.id);
-        devices.push(device);
-        self.save(&devices)
+        let mut next = devices.clone();
+        next.retain(|d| d.id != device.id);
+        next.push(device);
+        self.save(&next)?;
+        *devices = next;
+        Ok(())
     }
 
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
@@ -597,10 +602,11 @@ impl Listener {
 
     /// Forgets a device and drops its connection.
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
-        let removed = self.shared.store.remove(id)?;
+        let removed = self.shared.store.remove(id);
         if let Some(connection) = self.shared.online.lock().remove(id) {
             connection.close(0u32.into(), b"unpaired");
         }
+        let removed = removed?;
         if removed {
             (self.shared.on_change)();
         }

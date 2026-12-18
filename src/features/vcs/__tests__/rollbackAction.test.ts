@@ -5,11 +5,19 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAction } from "@/platform/actions";
+import { useProject } from "@/platform/project";
 import type { FileStatus } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({ notify: vi.fn(), showDialog: vi.fn() }));
 
-vi.mock("@/platform/context", () => ({ getContext: () => ({ activeToolWindow: toolWindow }) }));
+vi.mock("@/platform/context", async (orig) => {
+  const actual = await orig<typeof import("@/platform/context")>();
+  return {
+    ...actual,
+    getContext: () => ({ activeToolWindow: toolWindow, vcsAvailable: true }),
+    setContext: vi.fn(),
+  };
+});
 vi.mock("@/editor/api", async (orig) => {
   const actual = await orig<typeof import("@/editor/api")>();
   return { ...actual, activeEditor: () => undefined };
@@ -177,6 +185,77 @@ describe("vcs.rollback targets", () => {
       expect(mocks.showDialog).toHaveBeenCalledWith([status[0], status[1]]);
     } finally {
       unregister();
+    }
+  });
+
+  it("restores only the working side of an Unstaged Changes row when grouping by staging state without the staging area", async () => {
+    const unregister = registerVcsActions();
+    try {
+      // The default (checkbox) interface with View Options › Group By Staging State: the tree
+      // lists a partially staged file under both Staged Changes and Unstaged Changes (#11265).
+      const partial: FileStatus = {
+        path: "/r/src/main.py",
+        relPath: "src/main.py",
+        staged: "modified",
+        unstaged: "modified",
+        renamedFrom: null,
+      };
+      useProject.setState({
+        project: { name: "p", root: "/r", trusted: true, isGit: true, settings: {} } as never,
+        settings: { vcs: { git: { stagingArea: false }, commit: { nonModal: true } } } as never,
+      });
+      useVcs.setState({
+        status: [partial],
+        byPath: new Map([[partial.path, partial]]),
+        root: "/r",
+        roots: ["/r"],
+        kinds: { "/r": "git" },
+      });
+      useCommit.setState({
+        groupByStaging: true,
+        selection: [partial.path],
+        unstagedSelection: [partial.path],
+      });
+      toolWindow = "commit";
+      await getAction("vcs.rollback")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+      expect(mocks.showDialog).toHaveBeenCalledWith([partial], undefined, "unstaged");
+      expect(mocks.showDialog).not.toHaveBeenCalledWith([partial]);
+    } finally {
+      unregister();
+      useCommit.setState({ groupByStaging: false, unstagedSelection: [] });
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("keeps the whole-file Rollback for a Staged Changes row when grouping by staging state", async () => {
+    const unregister = registerVcsActions();
+    try {
+      const stagedOnly: FileStatus = {
+        path: "/r/src/main.py",
+        relPath: "src/main.py",
+        staged: "modified",
+        unstaged: null,
+        renamedFrom: null,
+      };
+      useProject.setState({
+        project: { name: "p", root: "/r", trusted: true, isGit: true, settings: {} } as never,
+        settings: { vcs: { git: { stagingArea: false }, commit: { nonModal: true } } } as never,
+      });
+      useVcs.setState({
+        status: [stagedOnly],
+        byPath: new Map([[stagedOnly.path, stagedOnly]]),
+        root: "/r",
+        roots: ["/r"],
+        kinds: { "/r": "git" },
+      });
+      useCommit.setState({ groupByStaging: true, selection: [stagedOnly.path], unstagedSelection: [] });
+      toolWindow = "commit";
+      await getAction("vcs.rollback")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+      expect(mocks.showDialog).toHaveBeenCalledWith([stagedOnly]);
+    } finally {
+      unregister();
+      useCommit.setState({ groupByStaging: false, unstagedSelection: [] });
+      useProject.setState({ settings: null });
     }
   });
 

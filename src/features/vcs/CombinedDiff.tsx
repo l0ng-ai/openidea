@@ -26,7 +26,18 @@ import {
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { relativeDir, useProject } from "@/platform/project";
-import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, fileIconName, isPopupOpen } from "@/ui";
+import {
+  Icon,
+  IconButton,
+  Menu,
+  type MenuItem,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  T,
+  fileIconName,
+  isPopupOpen,
+} from "@/ui";
 import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
 import { ResolvedDiffEditor, plainEscape, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
@@ -248,6 +259,7 @@ export function CombinedDiffView({
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,
+  phoneActions,
   files,
 }: {
   items: readonly CombinedDiffItem[];
@@ -262,8 +274,11 @@ export function CombinedDiffView({
   onSeparateTabs?: (index: number) => void;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
+  /** On a phone, merge review actions and viewer options into one overflow menu. */
+  phoneActions?: MenuItem[];
   files?: { content: ReactNode; label: string; storageKey: string };
 }) {
+  const [actionsAnchor, setActionsAnchor] = useState<HTMLElement | null>(null);
   const items = useMemo(() => entries.map((e) => e.data), [entries]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
@@ -435,46 +450,91 @@ export function CombinedDiffView({
           onClose();
         }}
       >
-        <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
-          {toolbarStart && (
+        <div
+          className={clsx(styles.toolbar, phoneActions && styles.phoneToolbar)}
+          role="toolbar"
+          aria-label={tx("Combined Changes Diff")}
+        >
+          {toolbarStart}
+          {toolbarStart && !phoneActions && <span className={styles.sep} />}
+          {(!phoneActions || items.length > 1) && (
             <>
-              {toolbarStart}
-              <span className={styles.sep} />
+              <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => step(-1)} />
+              <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => step(1)} />
             </>
           )}
-          <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => step(-1)} />
-          <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => step(1)} />
-          <IconButton
-            icon={allCollapsed ? "expand-all" : "collapse-all"}
-            title={allCollapsed ? "Expand All Files" : "Collapse All Files"}
-            size="small"
-            onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(keys))}
-          />
-          <span className={styles.sep} />
-          <IconButton
-            icon="diff-side-by-side"
-            title="Side-by-side Viewer"
-            size="small"
-            pressed={mode === "split"}
-            onClick={() => setViewer("split")}
-          />
-          <IconButton
-            icon="diff-unified"
-            title="Unified Viewer"
-            size="small"
-            pressed={mode === "unified"}
-            onClick={() => setViewer("unified")}
-          />
-          {!files && <span className={styles.count}>{fileCount(items.length)}</span>}
-          <span className={styles.grow} />
-          {toolbarEnd}
-          {onSeparateTabs && (
-            <IconButton
-              icon="editor-only"
-              title="Show Files in Separate Diff Tabs"
-              size="small"
-              onClick={() => onSeparateTabs(Math.max(0, current()))}
-            />
+          {phoneActions ? (
+            <>
+              <IconButton
+                icon="more"
+                title="More Actions"
+                aria-haspopup="menu"
+                aria-expanded={!!actionsAnchor}
+                size="small"
+                onClick={(e) => setActionsAnchor(actionsAnchor ? null : e.currentTarget)}
+              />
+              {actionsAnchor && (
+                <Menu
+                  open
+                  anchor={actionsAnchor}
+                  onClose={() => setActionsAnchor(null)}
+                  items={[
+                    {
+                      label: allCollapsed ? "Expand All Files" : "Collapse All Files",
+                      icon: allCollapsed ? "expand-all" : "collapse-all",
+                      run: () => setCollapsed(allCollapsed ? new Set() : new Set(keys)),
+                    },
+                    {
+                      label: "Side-by-side Viewer",
+                      checked: mode === "split",
+                      run: () => setViewer("split"),
+                    },
+                    {
+                      label: "Unified Viewer",
+                      checked: mode === "unified",
+                      run: () => setViewer("unified"),
+                    },
+                    { kind: "separator" },
+                    ...phoneActions,
+                  ]}
+                />
+              )}
+            </>
+          ) : (
+            <>
+              <IconButton
+                icon={allCollapsed ? "expand-all" : "collapse-all"}
+                title={allCollapsed ? "Expand All Files" : "Collapse All Files"}
+                size="small"
+                onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(keys))}
+              />
+              <span className={styles.sep} />
+              <IconButton
+                icon="diff-side-by-side"
+                title="Side-by-side Viewer"
+                size="small"
+                pressed={mode === "split"}
+                onClick={() => setViewer("split")}
+              />
+              <IconButton
+                icon="diff-unified"
+                title="Unified Viewer"
+                size="small"
+                pressed={mode === "unified"}
+                onClick={() => setViewer("unified")}
+              />
+              {!files && <span className={styles.count}>{fileCount(items.length)}</span>}
+              <span className={styles.grow} />
+              {toolbarEnd}
+              {onSeparateTabs && (
+                <IconButton
+                  icon="editor-only"
+                  title="Show Files in Separate Diff Tabs"
+                  size="small"
+                  onClick={() => onSeparateTabs(Math.max(0, current()))}
+                />
+              )}
+            </>
           )}
         </div>
         {files ? (

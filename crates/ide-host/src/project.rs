@@ -3867,6 +3867,9 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
 /// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
     lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
+    if batch.rescan.is_some() {
+        lsp.watched_files_rescanned();
+    }
     let generated = &batch.generated;
     let ignored = &batch.ignored_changes;
     let ignored = [&ignored.created[..], &ignored.modified, &ignored.removed];

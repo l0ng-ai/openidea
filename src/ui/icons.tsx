@@ -33,6 +33,7 @@ const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg",
 });
 
 const ICONS = {
+  "openidea-mark": "openidea/general/openideaMark",
   "project-android": "brands/android",
   "project-flutter": "brands/flutter",
   "project-vite": "brands/vite",
@@ -73,6 +74,11 @@ const ICONS = {
   "project-swift": "brands/swift",
   "project-apple-app": "openidea/projects/appleApp",
   "project-apple-framework": "openidea/projects/appleFramework",
+  "project-csharp": "openidea/projects/csharpProject",
+  "project-solution": "openidea/projects/solution",
+  "project-solution-folder": "openidea/projects/solutionFolder",
+  "project-fsharp": "openidea/projects/fsharpProject",
+  "project-vb": "openidea/projects/vbProject",
   "project-symfony": "brands/symfony",
   "project-vue": "brands/vue",
   "project-xcode": "brands/xcode",
@@ -436,6 +442,7 @@ const ICONS = {
   hide: "general/hide",
   pin: "general/pin",
   eye: "general/show",
+  "show-all-files": "openidea/general/showAllFiles",
   "show-read-access": "actions/showReadAccess",
   "show-write-access": "actions/showWriteAccess",
   "show-import-statements": "actions/showImportStatements",

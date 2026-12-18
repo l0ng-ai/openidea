@@ -567,7 +567,7 @@ export function TomcatSessionPanel({
             title="Update Application"
             shortcut={shortcutLabel("run.updateApplication")}
             disabled={session.status !== "running" || updating}
-            onClick={() => showApplicationUpdate(session.id)}
+            onClick={(e) => showApplicationUpdate(session.id, e.currentTarget)}
           />
         )}
         {canDumpThreads && (

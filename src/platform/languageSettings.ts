@@ -229,6 +229,7 @@ export interface LanguagesValid {
     languageLevel: (typeof PHP_LANGUAGE_LEVELS)[number];
     includePaths: string[];
     stubs: string[];
+    composerJson: string;
     phpstanConfig: string;
     pintConfig: string;
     formatter: PhpFormatterChoice;
@@ -386,6 +387,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     languageLevel: "",
     includePaths: [],
     stubs: [],
+    composerJson: "",
     phpstanConfig: "",
     pintConfig: "",
     formatter: "auto",
@@ -626,6 +628,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       languageLevel: oneOf(php.languageLevel, PHP_LANGUAGE_LEVELS, d.php.languageLevel),
       includePaths: strings(php.includePaths),
       stubs: strings(php.stubs),
+      composerJson: text(php.composerJson, d.php.composerJson),
       phpstanConfig: text(php.phpstanConfig, d.php.phpstanConfig),
       pintConfig: text(php.pintConfig, d.php.pintConfig),
       formatter: oneOf(php.formatter, PHP_FORMATTERS, d.php.formatter),

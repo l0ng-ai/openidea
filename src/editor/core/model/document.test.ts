@@ -12,7 +12,7 @@ import {
 } from "@/editor/api";
 import type { DocId } from "@/platform/ipc";
 import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
-import { _resetLanguages } from "../cm/languages";
+import { _resetLanguages, findLanguageDescription } from "../cm/languages";
 import { heavyExtension } from "../cm/setup";
 import {
   DocModel,
@@ -1460,6 +1460,162 @@ describe("DocumentManager.acquire", () => {
       expect(model.sync.serverVersion).toBe(2);
       expect(model.getMeta().dirty).toBe(false);
     } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+});
+
+describe("dynamic large-file transitions", () => {
+  it("disables language, heavy decorations and contributions when a paste crosses maxCodeInsightFileSizeMb and restores on shrink", async () => {
+    const path = "/p/console.sql";
+    const { backend, manager, frame } = setup({ [path]: "SELECT 1;" }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const folding = vi.spyOn(backend, "folding");
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+      expect(view.state.facet(languageFacet)).not.toBeNull();
+      folding.mockClear();
+
+      const big = "x".repeat(1024 * 1024 + 64);
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: big },
+        userEvent: "input.paste",
+      });
+      await frame();
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+      expect(model.language).toBeNull();
+      expect(view.state.facet(languageFacet)).toBeNull();
+      expect(folding).not.toHaveBeenCalled();
+
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "SELECT 2;" },
+        userEvent: "undo",
+      });
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+      expect(view.state.facet(languageFacet)).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("enforces maxCodeInsightFileSizeMb on open without info.large and restores on shrink", async () => {
+    const path = "/p/persisted-console.sql";
+    const big = "x".repeat(1024 * 1024 + 64);
+    const { backend, manager, frame } = setup({ [path]: big }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const folding = vi.spyOn(backend, "folding");
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+      expect(model.language).toBeNull();
+      expect(view.state.facet(languageFacet)).toBeNull();
+      expect(folding).not.toHaveBeenCalled();
+
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "SELECT 1;" },
+        userEvent: "delete",
+      });
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+      expect(view.state.facet(languageFacet)).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("ignores a late loadLanguage completion once the buffer turns large", async () => {
+    const path = "/p/delayed.erl";
+    const desc = findLanguageDescription("Erlang", path)!;
+    expect(desc).not.toBeNull();
+    const pending = deferred();
+    const origLoad = desc.load.bind(desc);
+    const loadSpy = vi.spyOn(desc, "load").mockImplementation(async () => {
+      await pending.promise;
+      return origLoad();
+    });
+    const { backend, manager, frame } = setup(
+      { [path]: "main(_) -> ok." },
+      { editor: { maxCodeInsightFileSizeMb: 1 } },
+    );
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), uiMode: "Erlang" }));
+    vi.spyOn(DocModel.prototype, "loadLanguage").mockResolvedValueOnce();
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      expect(model.desc).toBe(desc);
+      expect(model.language).toBeNull();
+      const loading = model.loadLanguage();
+      const big = "x".repeat(1024 * 1024 + 64);
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: big },
+        userEvent: "input.paste",
+      });
+      pending.resolve();
+      await loading;
+      await frame();
+      expect(model.ctx().large).toBe(true);
+      expect(model.language).toBeNull();
+      expect(view.state.facet(languageFacet)).toBeNull();
+    } finally {
+      pending.resolve();
+      loadSpy.mockRestore();
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("reconciles resume against an offline shrink instead of reinstating the large banner", async () => {
+    const path = "/p/offline-shrink.sql";
+    const big = "x".repeat(1024 * 1024 + 64);
+    const { backend, manager, frame } = setup({ [path]: big }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), large: true }));
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    try {
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+      model.sync.pause();
+      slot.dispatchLocal({ changes: { from: 0, to: slot.currentState().doc.length, insert: "SELECT 1;" } });
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+
+      await backend.close(model.doc);
+      await manager.resumeDocuments(new AbortController().signal);
+      await frame();
+      expect(slot.currentState().doc.toString()).toBe("SELECT 1;");
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+    } finally {
+      slot.dispose();
       manager.releaseProjectDocuments();
       manager.stop();
     }

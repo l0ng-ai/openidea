@@ -26,6 +26,7 @@ import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
 import { usePlatform } from "./platformInfo";
 import { basename, useProject } from "./project";
+import { useActiveWorkspace } from "./phoneWorkspace";
 
 interface RemoteState {
   session: RemoteSession | null;
@@ -592,6 +593,9 @@ export async function resolveRemoteLocation(location: string): Promise<{ target:
 /** The location of this window's project: remote, else its local root. */
 export function projectLocation(root: string | null | undefined): string | null {
   if (!root) return null;
+  // Editor tabs, terminal attachments and draft storage must not collide across machines.
+  const workspace = useActiveWorkspace.getState().current;
+  if (workspace) return `phone:${JSON.stringify([workspace.key, root])}`;
   const session = useRemote.getState().session;
   return session && session.root === root ? remoteLocation(session.target, root) : root;
 }
