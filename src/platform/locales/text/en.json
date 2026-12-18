@@ -3306,6 +3306,7 @@
   "Loading types…": "Loading types…",
   "Loading usage telemetry…": "Loading usage telemetry…",
   "Loading was cancelled": "Loading was cancelled",
+  "Loading {dir}…": "Loading {dir}…",
   "Loading…": "Loading…",
   "Local": "Local",
   "Local Changes Prevent Merge": "Local Changes Prevent Merge",
