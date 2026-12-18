@@ -345,7 +345,6 @@ function ProjectButton({
         </span>
         {(mode !== "host" || w.via) && (
           <span className={styles.location} title={routeLabel}>
-            <Icon name={kind === "iroh" ? "p2p" : "remote"} size={13} />
             <span className={styles.ellipsis}>{routeLabel}</span>
           </span>
         )}
@@ -557,7 +556,6 @@ function HostDetails({
 function HostGroup({
   host,
   labels,
-  query,
   projects,
   lastUsed,
   online,
@@ -565,7 +563,6 @@ function HostGroup({
 }: {
   host: PhoneHost;
   labels: ReadonlyMap<string, string>;
-  query: string;
   projects: readonly Workspace[];
   lastUsed: boolean;
   online: boolean;
@@ -574,8 +571,6 @@ function HostGroup({
   const t = useTx();
   const [details, setDetails] = useState(false);
   const label = labels.get(host.id)!;
-  const names = projectLabels(projects, labels);
-  const visible = projects.filter((w) => names.matches(w, query));
   const status = connection(host, online);
   const tone = !online || !host.connected ? "neutral" : host.relayed ? "warning" : "success";
   return (
@@ -615,13 +610,6 @@ function HostGroup({
           onClick={() => setDetails(true)}
         />
       </div>
-      {visible.length > 0 && (
-        <div className={styles.children}>
-          {visible.map((w) => (
-            <ProjectRow key={w.key} workspace={w} nested {...names.row(w)} onOpen={() => actions.onOpen(w)} />
-          ))}
-        </div>
-      )}
       {details && (
         <HostDetails
           host={host}
@@ -649,17 +637,16 @@ function Hosts(actions: HomeProps) {
   ];
   const hasDesktops = hosts.some((h) => !h.host);
   const hasServers = hosts.some((h) => h.host);
-  const showSearch = hosts.length > 2 || workspaces.length > 4 || query.length > 0;
+  const showSearch = hosts.length > 2 || query.length > 0;
   const visible = hosts.filter(
     (h) =>
       (servers === undefined || h.host === servers) &&
-      (labels.get(h.id)!.toLowerCase().includes(query.trim().toLowerCase()) ||
-        workspaces.some((w) => w.hostId === h.id && matches(w, query, locationOf(w, labels)))),
+      labels.get(h.id)!.toLowerCase().includes(query.trim().toLowerCase()),
   );
   return (
     <div className={styles.page} onKeyDown={navigateRows}>
       {showSearch && (
-        <Search label="Search hosts or projects" query={query} setQuery={setQuery}>
+        <Search label="Search hosts" query={query} setQuery={setQuery}>
           {hasDesktops && hasServers && (
             <WorkspaceActions
               title={t("Filter hosts")}
@@ -687,7 +674,6 @@ function Hosts(actions: HomeProps) {
                     labels={labels}
                     host={host}
                     projects={workspaces.filter((w) => w.hostId === host.id)}
-                    query={query.trim()}
                     lastUsed={!workspaces.length && host === hosts.find((h) => !h.host)}
                     online={online}
                     actions={actions}
@@ -742,7 +728,6 @@ export function WorkspacePicker({
 }) {
   const t = useTx();
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<string>();
   const online = useOnline();
   const ordered = new Map<string, Workspace>();
   if (previous) ordered.set(previous.key, workspaces.find((w) => w.key === previous.key) ?? previous);
@@ -751,29 +736,11 @@ export function WorkspacePicker({
   const projects = [...ordered.values()];
   const labels = hostLabels(projects.map((w) => ({ id: w.hostId, name: w.via ?? w.hostName })));
   const names = projectLabels(projects, labels);
-  const selectedHost = filter ? names.routes.get(filter) : undefined;
-  const visible = projects.filter((w) => (!selectedHost || filter === destination(w)) && names.matches(w, query));
+  const visible = projects.filter((w) => names.matches(w, query));
   return (
     <Sheet title={t("Switch Project")} onDismiss={onDismiss}>
       <div className={styles.picker} onKeyDown={navigateRows}>
-        <Search label="Search projects" query={query} setQuery={setQuery}>
-          <WorkspaceActions
-            title={t("Filter hosts")}
-            value={selectedHost ? names.route(selectedHost).label : t("All Hosts")}
-            items={[
-              { label: "All Hosts", checked: !selectedHost, run: () => setFilter(undefined) },
-              ...[...names.routes].map(([id, workspace]) => ({
-                id,
-                label: names.route(workspace).label,
-                icon: transportOf(workspace) === "iroh" ? "p2p" : "remote",
-                hint: names.route(workspace).location,
-                verbatim: true,
-                checked: filter === id,
-                run: () => setFilter(id),
-              })),
-            ]}
-          />
-        </Search>
+        <Search label="Search projects" query={query} setQuery={setQuery} />
         {[true, false].map((open) => {
           const group = visible.filter((w) => (w.key === current.key || w.open) === open);
           return (

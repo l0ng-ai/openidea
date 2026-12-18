@@ -93,11 +93,11 @@ it("offers projects for a live desktop and Connect for a disconnected host", () 
   expect(onConnect).toHaveBeenCalledExactlyOnceWith(peer);
 });
 
-it("shows cached projects directly under each host and opens them without connecting the host row", () => {
-  const { onConnect, onOpen } = home();
-  fireEvent.click(screen.getByRole("button", { name: /Open app on Lab via Studio/ }));
-  expect(onOpen).toHaveBeenCalledExactlyOnceWith(via);
-  expect(onConnect).not.toHaveBeenCalled();
+it("keeps host projects collapsed on the home screen and opens host details on demand", () => {
+  const { onConnect } = home();
+  expect(screen.queryByRole("button", { name: /Open app on Lab via Studio/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Connect to Studio" }));
+  expect(onConnect).toHaveBeenCalledExactlyOnceWith(desktop);
 });
 
 it("shows both hops, offers direct access to the right remote, and can rename or forget the first hop offline", () => {
@@ -177,9 +177,9 @@ it("distinguishes unnamed destinations and only shows paths for same-named check
   const sheet = within(screen.getByRole("dialog"));
   expect(sheet.getByText("/work/app")).toBeVisible();
   expect(sheet.getByText("/other/app")).toBeVisible();
-  fireEvent.click(sheet.getByRole("button", { name: "All Hosts" }));
-  expect(screen.getByRole("menu")).not.toHaveTextContent("ssh-mxph1hzy");
-  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "SSH · Remote Server (2)" }));
+  fireEvent.change(sheet.getByRole("textbox", { name: "Search projects" }), {
+    target: { value: "Remote Server (2)" },
+  });
   expect(sheet.queryByText("/work/app")).toBeNull();
   const row = sheet.getByRole("button", { name: /Open app on Remote Server \(2\) via Studio/ });
   expect(row).toHaveTextContent("SSH · Remote Server (2)");
@@ -217,13 +217,9 @@ it("filters the switch sheet by host and path, selects Previous by keyboard, and
   expect(screen.getByRole("dialog", { name: "Switch Project" })).toHaveFocus();
   expect(screen.getByRole("button", { name: /Open app on Studio.*Current/ })).toHaveAttribute("aria-current", "true");
   expect(screen.getByText("Recent Projects")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "All Hosts" }));
-  expect(screen.getByRole("menuitemcheckbox", { name: "SSH · Lab" })).toBeVisible();
-  await user.click(screen.getByRole("menuitemcheckbox", { name: "SSH · Orbit" }));
-  expect(screen.getByRole("button", { name: "SSH · Orbit" })).toHaveFocus();
-  expect(screen.queryByText("Current")).toBeNull();
   const search = screen.getByRole("textbox");
-  await user.type(search, "/users/dev");
+  await user.type(search, "Orbit /users/dev");
+  expect(screen.queryByText("Current")).toBeNull();
   await user.keyboard("{ArrowDown}");
   expect(screen.getByRole("button", { name: /Open app on Orbit.*Previous/ })).toHaveFocus();
   await user.keyboard("{Enter}");

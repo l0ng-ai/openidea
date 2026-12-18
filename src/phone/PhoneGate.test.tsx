@@ -257,7 +257,7 @@ it("lists a newly scanned host under Direct Connections without pairing a deskto
   vi.mocked(phonePair).mockResolvedValueOnce(server);
   mount();
   fireEvent.change(await screen.findByLabelText("Pairing code"), { target: { value: "openidea-pair:example" } });
-  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   fireEvent.click(await screen.findByRole("button", { name: "Pair" }));
   await screen.findByText("No recent projects on box");
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -465,7 +465,8 @@ it("ignores a late reopen once the user leaves recovery and picks another projec
   await act(async () => disconnected());
   act(() => usePhoneRecovery.getState().current!.leave());
   open.mockResolvedValueOnce({ ...data, root: "/work/other" });
-  fireEvent.click(screen.getByText("other"));
+  fireEvent.click(await screen.findByRole("button", { name: /(Projects on|Connect to) Laptop · first-id/ }));
+  fireEvent.click(await screen.findByText("other"));
   await waitFor(() => expect(useProject.getState().project?.root).toBe("/work/other"));
   await act(async () => finish());
   expect(useProject.getState().project?.root).toBe("/work/other");

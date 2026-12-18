@@ -178,7 +178,7 @@ export function PhoneGate({
   const selectHost = async (host: PhoneHost, kind: HostScreen["kind"] = "projects", connected?: PhoneSession) => {
     const id = ++attempt.current;
     const request = { message: tx`Connecting to ${host.name}…`, host, retry: () => void selectHost(host, kind) };
-    setOperation(request);
+    if (!connected && !host.connected) setOperation(request);
     try {
       if (!navigator.onLine) throw new Error(tx("Server disconnected"));
       const session = connected ?? (await connectSaved(host.id, id));

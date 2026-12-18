@@ -340,8 +340,7 @@
   z-index: 1;
   background: var(--bg-popup);
 }
-.picker section,
-.commands {
+.picker section {
   margin-inline: var(--space-1-5);
   margin-top: var(--space-1);
 }
@@ -355,8 +354,13 @@
   --remote-badge-ring: var(--bg-popup);
 }
 .commands {
-  padding-top: var(--space-1);
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-1-5) env(safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--border-popup);
+  background: var(--bg-popup);
 }
 .command,
 .hop {

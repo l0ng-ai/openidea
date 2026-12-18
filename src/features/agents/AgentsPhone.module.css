@@ -38,7 +38,9 @@
   color: inherit;
 }
 .title > span,
+.rowTitle,
 .rowDetail,
+.branch,
 .state > span,
 .scope span {
   display: flex;
@@ -57,7 +59,7 @@
 }
 .title small,
 .title > span > span,
-.rowTitle,
+.rowTitleText,
 .facts > span,
 .team strong,
 .changes button > span:first-of-type {
@@ -81,12 +83,15 @@
 }
 .toolbar,
 .listBar {
-  padding-inline-end: var(--space-1);
   border-bottom: 1px solid var(--border);
+}
+.listBar {
+  padding-inline-end: var(--space-1);
 }
 .toolbar {
   min-height: 44px;
   padding-block: var(--space-1);
+  padding-inline-end: var(--space-2);
 }
 .toolbar h2 {
   margin: 0;
