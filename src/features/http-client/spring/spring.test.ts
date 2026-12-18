@@ -133,6 +133,18 @@ describe("Spring mappings (Java)", () => {
     });
   });
 
+  it("encodes literal query parameters without escaping request variables", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping(path = "/search", params = "tag=R&D")
+    String search(@RequestParam(name = "lang+id", defaultValue = "C++ #1") String lang,
+                  @RequestParam("q") String q) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?lang%2Bid=C%2B%2B%20%231&q={{q}}&tag=R%26D\n",
+    );
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
@@ -199,6 +211,22 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("uses required mapping values for bound request parameters and headers", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"mode=preview", "page"}, headers = "X-Format=short")
+class ReportController {
+    @GetMapping(path = "/report", params = "type=csv")
+    String report(@RequestParam(defaultValue = "all") String mode, @RequestParam("type") String kind,
+                  @RequestParam(defaultValue = "1") int page, @RequestHeader("x-format") String format) {
+        return "";
+    }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### ReportController.report\nGET http://localhost:8080/report?mode=preview&type=csv&page=1\nx-format: short\n",
+    );
+  });
+
   it("keeps a value that has its own '='", () => {
     const [controller] = springControllers(`package demo;
 import org.springframework.web.bind.annotation.*;

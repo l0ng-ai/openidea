@@ -26,7 +26,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { useProject } from "@/platform/project";
 import { provideEditorService, type EditorInput } from "@/workbench/contributions";
-import { diffInput, readDiffSide, type DiffData } from "../diffInput";
+import { diffInput, diffWindowShows, readDiffSide, type DiffData } from "../diffInput";
 import { CommitDetails } from "../log/CommitDetails";
 import { toLogChanges } from "../logChanges";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
@@ -192,5 +192,21 @@ describe("Git Log selection preview", () => {
     render(<CommitDetails commits={[commit]} />);
     await selectSecondFile();
     expect(openInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects the file a diff window moves to, as it does for a diff tab", async () => {
+    render(<CommitDetails commits={[commit]} />);
+    const row = (name: string) => screen.getByText(name).closest("[data-row]");
+    await screen.findByText("b.ts");
+    expect(row("a.ts")).toHaveAttribute("aria-selected", "true");
+
+    act(() => diffWindowShows(toLogChanges(files, commit, "/repo")[1]!.diff));
+    expect(row("b.ts")).toHaveAttribute("aria-selected", "true");
+    expect(row("a.ts")).toHaveAttribute("aria-selected", "false");
+
+    // Another commit's diff of the same file leaves the selection alone.
+    act(() => diffWindowShows(toLogChanges(files, { ...commit, id: "d".repeat(40) }, "/repo")[0]!.diff));
+    expect(row("b.ts")).toHaveAttribute("aria-selected", "true");
+    expect(openInput).not.toHaveBeenCalled();
   });
 });

@@ -502,6 +502,67 @@ describe("Composer # PR and @ Session completions", () => {
     expect(textOf(box)).toContain("Updated token skew window to 60s.");
   });
 
+  it("shortens a session's messages without splitting an emoji or a flag", async () => {
+    const otherTask: AgentTask = {
+      id: "task-emoji",
+      title: "Release notes",
+      provider: "codex",
+      status: "ready",
+      isolation: "local",
+      model: null,
+      cwd: "/p",
+      branch: null,
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: 1,
+      updatedMs: 100,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+    };
+    // The excerpt keeps 319 UTF-16 units: the first one ends in the middle of 🚀 (2 units),
+    // the second one between the two regional indicators of 🇹🇷 (2 units each).
+    const user = `${"a".repeat(318)}🚀 ship it`;
+    const agent = `${"b".repeat(317)}🇹🇷 done`;
+    useAgents.setState({
+      tasks: new Map([[otherTask.id, otherTask]]),
+      entries: new Map([
+        [
+          otherTask.id,
+          [
+            { type: "user", text: user, attachments: [], steered: false },
+            { type: "agent", text: agent },
+          ],
+        ],
+      ]),
+    });
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "@release");
+    await screen.findByRole("listbox", { name: "Files" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(textOf(box)).toContain("Session: Release notes"));
+    const text = textOf(box);
+    expect(text).toContain(`User: ${"a".repeat(318)}…`);
+    expect(text).toContain(`Agent: ${"b".repeat(317)}…`);
+    // Neither half an emoji (a lone surrogate) nor half a flag before the ellipsis.
+    expect(text).not.toMatch(/[\uD800-\uDBFF]…/);
+    expect(text).not.toMatch(/\u{1F1F9}…/u);
+  });
+
   it("skips inserting an async @session reference if the user edited the token while loading", async () => {
     let resolveEntries!: (value: unknown) => void;
     ipcMocks.agentEntries.mockReturnValue(

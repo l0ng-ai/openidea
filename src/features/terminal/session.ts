@@ -59,6 +59,7 @@ import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
+import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
 import { osc52Text } from "./osc52";
 import {
@@ -185,23 +186,9 @@ const CLEAR_LINE_KEY = "\x1b[9999~";
 const ENV_MARK = "OpenIDEA;Env;";
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
-let audio: AudioContext | null = null;
-
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
 function beep() {
-  try {
-    audio ??= new AudioContext();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.08, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.12);
-    osc.connect(gain).connect(audio.destination);
-    osc.start();
-    osc.stop(audio.currentTime + 0.13);
-  } catch {
-    /* no audio */
-  }
+  playTone({ fadeSec: 0.12, durationSec: 0.13 });
 }
 
 /** The terminal font for `t`, resolved against the current editor font (also used by embedded terminals). */

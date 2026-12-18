@@ -605,7 +605,7 @@ fn tool_status(v: Option<&Value>) -> Option<AgentToolStatus> {
 
 fn locations(v: Option<&Value>) -> Vec<IpcPath> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(|p| IpcPath(p.into())).collect())
+        .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(crate::tool_diff::agent_path).collect())
         .unwrap_or_default()
 }
 

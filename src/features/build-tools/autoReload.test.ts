@@ -9,6 +9,7 @@ import {
   noteExternalBuildChange,
   noteIdeSave,
   requestSync,
+  resetBuild,
   syncTool,
   useBuild,
 } from "./store";
@@ -81,6 +82,13 @@ it("tells the IDE's own saves of a build file apart from changes made outside it
   expect(changedOutsideIde(["/p/core/pom.xml"], 2000)).toBe(true);
   noteIdeSave("/p/pom.xml", 20_000);
   expect(changedOutsideIde(["/p/pom.xml", "/p/core/pom.xml"], 20_500)).toBe(true);
+});
+
+it("forgets IDE saves from the previous project when reopening the same POM", () => {
+  const path = "/p/pom.xml";
+  noteIdeSave(path, 1000);
+  resetBuild();
+  expect(changedOutsideIde([path], 2000)).toBe(true);
 });
 
 it("reloads only stale workspace members on external changes and keeps Reload All explicit", async () => {

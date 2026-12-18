@@ -96,6 +96,16 @@ describe("response bodies", () => {
     );
   });
 
+  it("ends raw HTML elements at their closing tag after text that lowercases longer", () => {
+    // "İ".toLowerCase() is two UTF-16 units, so a lowercased copy of the body no longer lines up with it.
+    const nav = "<nav>İLETİŞİM · İÇERİK · İNDİRİM · İADE · İŞ İLANLARI</nav>";
+    expect(prettyMarkup(`<body>${nav}<script>x()</script><p>a</p><pre> b </PRE><p>c</p></body>`, true)).toBe(
+      ["<body>", `  ${nav}`, "  <script>x()</script>", "  <p>a</p>", "  <pre> b </PRE>", "  <p>c</p>", "</body>"].join(
+        "\n",
+      ),
+    );
+  });
+
   it("keeps a `>` inside an attribute value within its tag", () => {
     expect(prettyMarkup("<rules><rule when=\"a > b\"/><rule when='c > d'>x</rule></rules>")).toBe(
       ["<rules>", '  <rule when="a > b"/>', "  <rule when='c > d'>x</rule>", "</rules>"].join("\n"),

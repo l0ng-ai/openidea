@@ -2882,6 +2882,7 @@
   "Could not load the {label} icon": "无法加载 {label} 图标",
   "Could not look up pod": "无法查找 pod",
   "Could not move conversation to a new window": "无法将会话移到新窗口",
+  "Could not move file type overrides": "无法移动文件类型覆盖",
   "Could not open .worktreeinclude": "无法打开 .worktreeinclude",
   "Could not open Android Studio": "无法打开 Android Studio",
   "Could not open Git log": "无法打开 Git 日志",

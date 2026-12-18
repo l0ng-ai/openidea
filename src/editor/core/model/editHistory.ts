@@ -52,6 +52,11 @@ export class EditHistory {
     this.index = 0;
   }
 
+  /** Follows files that were renamed or moved. */
+  movePaths(moved: (path: string) => string) {
+    this.entries = this.entries.map((e) => ({ ...e, path: moved(e.path) }));
+  }
+
   /** Drops the places of a deleted file. */
   removePath(path: string) {
     const before = this.entries.length;

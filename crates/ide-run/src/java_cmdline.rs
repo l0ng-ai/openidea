@@ -125,13 +125,17 @@ const WITH_VALUE: &[&str] = &[
     "--enable-native-access",
 ];
 
+fn ends_vm_options(arg: &str) -> bool {
+    matches!(arg, "-jar" | "-m" | "--module") || arg.starts_with("--module=") || !arg.starts_with(['-', '@'])
+}
+
 /// Indices of the `-cp` and `--module-path` values among the VM options (before the main class).
 fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     let (mut cp, mut mp) = (None, None);
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || !a.starts_with(['-', '@']) {
+        if ends_vm_options(a) {
             break;
         }
         if WITH_VALUE.contains(&a) {
@@ -156,7 +160,7 @@ pub fn vm_options_end(args: &[String]) -> usize {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "-jar" | "-m" | "--module") || a.starts_with("--module=") || !a.starts_with(['-', '@']) {
+        if ends_vm_options(a) {
             return i;
         }
         i += if WITH_VALUE.contains(&a) { 2 } else { 1 };
@@ -315,11 +319,14 @@ pub fn argfile_text(args: &[String]) -> String {
     out
 }
 
-/// Classpath entries as absolute paths: relative ones against `cwd`, `dir/*` expanded to its jars.
+/// Classpath entries as absolute paths: relative ones against `cwd`, `*` and `dir/*` expanded to jars.
 pub fn classpath_entries(classpath: &str, cwd: &Path, windows: bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for e in classpath.split(if windows { ';' } else { ':' }).filter(|e| !e.is_empty()) {
-        let wildcard = e.strip_suffix("/*").or_else(|| e.strip_suffix("\\*"));
+        let wildcard = match e {
+            "*" => Some(""),
+            _ => e.strip_suffix("/*").or_else(|| e.strip_suffix("\\*")),
+        };
         let path = cwd.join(wildcard.unwrap_or(e));
         if wildcard.is_some() {
             let mut jars: Vec<PathBuf> = std::fs::read_dir(&path)
@@ -477,6 +484,20 @@ mod tests {
     }
 
     #[test]
+    fn shortening_preserves_program_arguments_after_inline_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = strings(&["-cp", "extras", "--module-path", "mods"]);
+        let main = strings(&["--module=demo/hello.Main", "-cp", "user.txt", "--module-path", "user-libs"]);
+        args.extend_from_slice(&main);
+        for method in [Shortening::JarManifest, Shortening::ArgFile] {
+            let launch =
+                shorten_as(Path::new("java"), &args, dir.path(), false, dir.path(), Some(method)).unwrap().unwrap();
+            assert!(launch.args.ends_with(&main), "{:?}", launch.args);
+        }
+        assert_eq!(path_options(&main), (None, None));
+    }
+
+    #[test]
     fn vm_options_end_before_the_main_class_or_jar() {
         assert_eq!(vm_options_end(&strings(&["-Xmx1g", "-cp", "x.jar", "Main", "-v"])), 3);
         assert_eq!(vm_options_end(&strings(&["--add-opens", "a/b=ALL", "-jar", "app.jar"])), 2);
@@ -613,6 +634,9 @@ mod tests {
         for f in ["b.jar", "a.JAR", "notes.txt"] {
             std::fs::write(dir.path().join("lib").join(f), "").unwrap();
         }
+        let root_jar = dir.path().join("main app.jar");
+        std::fs::write(&root_jar, "").unwrap();
+        assert_eq!(classpath_entries("*", dir.path(), cfg!(windows)), [root_jar]);
         // An absolute entry stays as is; built from the temp dir so it is absolute on every platform.
         let abs = dir.path().join("abs").join("x.jar");
         let sep = if cfg!(windows) { ";" } else { ":" };

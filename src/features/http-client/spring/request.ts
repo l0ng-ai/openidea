@@ -147,7 +147,11 @@ export const requestAddress = (host: string, path: string) => `${host}${pathVari
 
 /** One `### Name` request block, ending with a line break. */
 export function renderRequest(e: Endpoint, opts: RenderOptions): string {
-  const query = e.query.map((q) => `${q.name}=${q.value ?? `{{${q.name}}}`}`).join("&");
+  const query = e.query
+    .map(
+      ({ name, value }) => `${encodeURIComponent(name)}=${value === null ? `{{${name}}}` : encodeURIComponent(value)}`,
+    )
+    .join("&");
   const lines = [
     `### ${e.className}.${e.methodName}`,
     `${e.httpMethod} ${requestAddress(opts.host, opts.path ?? e.paths[0] ?? "/")}${query ? `?${query}` : ""}`,

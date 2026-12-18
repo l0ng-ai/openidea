@@ -292,7 +292,7 @@ impl ProviderSpec {
         }
 
         if let Some(builtin) = builtin_spec(self.base_id())
-            && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&self.id))
+            && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(self))
         {
             let args = terminal_auth_args
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
@@ -746,9 +746,10 @@ pub(crate) fn is_unlisted(spec: &ProviderSpec) -> bool {
 
 /// Built-in CLI agents whose ACP Registry archive ships a separate ACP server binary
 /// rather than the CLI itself, so the built-in CLI's login subcommand does not apply
-/// to a registry install.
-fn registry_uses_separate_binary(id: &str) -> bool {
-    id == "antigravity-acp"
+/// to a registry install. Newer `antigravity-acp` builds (1.5.32+) ship the CLI itself
+/// with `args = ["acp", …]`, unlike legacy `agy_acp_server.par` installs.
+fn registry_uses_separate_binary(spec: &ProviderSpec) -> bool {
+    spec.id == "antigravity-acp" && !spec.args.iter().any(|a| a == "acp")
 }
 
 pub(crate) fn uses_package_runner(command: &str) -> bool {
@@ -1304,7 +1305,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
         };
         match specs.iter_mut().find(|s| s.id == spec.id) {
             Some(existing) => {
-                if !(matches!(spec.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&spec.id)) {
+                if !(matches!(spec.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&spec)) {
                     spec.login_hint = existing.login_hint.clone();
                 }
                 if !explicit_driver && existing.driver == Driver::Copilot && spec.driver == Driver::Acp {
@@ -1495,6 +1496,32 @@ mod tests {
         let terminal_launch = reg.login_launch(dir.path(), Some(&["--login".into()])).unwrap();
         assert_eq!(terminal_launch.program, bin);
         assert_eq!(terminal_launch.args, ["--login"]);
+
+        let cli_bin = dir.path().join(if cfg!(windows) { "cli_windows_x64.exe" } else { "antigravity" });
+        std::fs::write(&cli_bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        CustomAgent {
+            name: Some("Google Antigravity".into()),
+            base: None,
+            driver: Driver::Acp,
+            command: cli_bin.to_string_lossy().into_owned(),
+            args: vec!["acp".into(), "--process-per-session".into()],
+            additional_args: Vec::new(),
+            env: BTreeMap::new(),
+            registry: Some(RegistryRef { id: "antigravity-acp".into(), version: "1.5.32".into() }),
+        }
+        .write(&dir.path().join("antigravity-acp.toml"))
+        .unwrap();
+        let cli_reg = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
+        assert_eq!(cli_reg.source, AgentSource::Registry { version: "1.5.32".into(), update: None });
+        assert_eq!(cli_reg.login_hint, "Run `agy acp --login` in a terminal.");
+        let cli_login = cli_reg.login_launch(dir.path(), None).unwrap();
+        assert_eq!(cli_login.program, cli_bin);
+        assert_eq!(cli_login.args, ["acp", "--login"]);
 
         std::fs::remove_file(dir.path().join("antigravity-acp.toml")).unwrap();
         let builtin = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();

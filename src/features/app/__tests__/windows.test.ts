@@ -91,7 +91,8 @@ const {
   openProjectWithPolicy,
   windowActions,
 } = await import("../windows");
-const { useProject, startupLaunchHandled, confirmLeaveProject } = await import("@/platform/project");
+const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
+  await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
 const { ask, confirm } = await import("@/workbench/messages");
@@ -145,6 +146,7 @@ beforeEach(() => {
   windowGroupJoin.mockResolvedValue(ok(null));
   windowGroupSelect.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
+  _resetStartupLaunchForTests();
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
   wslResolve.mockResolvedValue(null);
   vi.mocked(connectRemote).mockClear();
@@ -485,6 +487,20 @@ describe("launch", () => {
     await consumeLaunch();
     expect(connectRemote).toHaveBeenCalledWith({ kind: "ssh", config: "box" }, "/srv/idea");
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("marks a launch that opened its project here as an explicit launch", async () => {
+    listen.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ project: "/p", files: [] });
+    await consumeLaunch();
+    expect(startupLaunchedProject()).toBe(true);
+  });
+
+  it("does not mark a files-only launch as an explicit project launch", async () => {
+    listen.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ files: ["/p/a.txt"] });
+    await consumeLaunch();
+    expect(startupLaunchedProject()).toBe(false);
   });
 
   it("serializes launch events while their project is opening", async () => {

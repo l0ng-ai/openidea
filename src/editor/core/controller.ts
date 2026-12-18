@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { movedPath, onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -564,6 +565,15 @@ export class EditorController implements SlotHost {
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+    // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
+    this.disposers.push(
+      onFilesMoved((moves) => {
+        const moved = (path: string) => movedPath(path, moves);
+        this.nav.movePaths(moved);
+        this.vimNav.movePaths(moved);
+        this.edits.movePaths(moved);
+      }),
+    );
     if (this.manager.backend.onDiskConflict)
       this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.doc, e.path, e.deleted)));
     // A save (from any window), a reload or closing the document ends the conflict.
@@ -2539,6 +2549,7 @@ export class EditorController implements SlotHost {
         if (path && removed.some((root) => path === root || path.startsWith(`${root}/`)))
           inputs.set(tab.input.key, tab.input);
       }
+    const gone: string[] = [];
     for (const input of inputs.values()) {
       if (inputDirty(input, kinds) === true || (input.path && this.manager.get(input.path)?.getMeta().dirty)) continue;
       // A pending output/edit can make the document dirty before this queued
@@ -2547,12 +2558,20 @@ export class EditorController implements SlotHost {
         protect: (tab) =>
           inputDirty(tab.input, kinds) === true || !!(tab.input.path && useDocMeta.getState()[tab.input.path]?.dirty),
       });
-      if (input.path) {
-        this.nav.removePath(input.path);
-        this.vimNav.removePath(input.path);
-        this.edits.removePath(input.path);
-      }
+      if (input.path) gone.push(input.path);
     }
+    if (!gone.length) return;
+    const forget = () => {
+      for (const path of gone) {
+        this.nav.removePath(path);
+        this.vimNav.removePath(path);
+        this.edits.removePath(path);
+      }
+    };
+    // The watcher can report a move's old path before the move is published: the history follows it first.
+    const pending = pendingFileMoves(useProject.getState().project?.root ?? null);
+    if (pending) void pending.then(forget);
+    else forget();
   }
 
   // --- service helpers ------------------------------------------------------------------
@@ -2621,6 +2640,15 @@ export class EditorController implements SlotHost {
   /** Input of the tab `tabId` in pane `paneId` (dragging a tab between views), null if there is none. */
   tabInput(paneId: string, tabId: string): EditorInput | null {
     return useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId)?.input ?? null;
+  }
+
+  async withoutNavigationHistory<T>(run: () => Promise<T>): Promise<T> {
+    this.navSuppress++;
+    try {
+      return await run();
+    } finally {
+      this.navSuppress--;
+    }
   }
 
   closePath(path: string): Promise<boolean> {

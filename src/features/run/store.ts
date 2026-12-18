@@ -703,10 +703,11 @@ export function dropStaleContextConfigs(removed: readonly string[]) {
   const root = useProject.getState().project?.root;
   if (!root || !removed.length || !temporary.length) return;
   // Temporary ids carry the project-relative path (the full path outside the root).
-  const gone = new Set(removed.map((p) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p)));
+  const gone = removed.map((p) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p));
   const stale = (id: string) => {
-    const m = /^context:(?:file|build):(.+?)(?:#.+)?$/.exec(id);
-    return !!m && gone.has(m[1]!);
+    const path = /^context:(?:file|build):(.+?)(?:#.+)?$/.exec(id)?.[1];
+    // A removed folder takes the configurations of the files under it.
+    return !!path && gone.some((g) => path === g || path.startsWith(`${g}/`));
   };
   const dropped = temporary.filter(stale);
   if (!dropped.length) return;
