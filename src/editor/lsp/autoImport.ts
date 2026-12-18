@@ -21,6 +21,8 @@ const IDLE_MS = 1500;
  * `using UnityEngine.SceneManagement;`, never with the word "import".
  */
 export const CSHARP_USING_FIX = /^using (?:static )?[\w.]+;$/;
+/** java-analyzer's add-import fix in Chinese UI: `导入 java.util.List` (`Import java.util.List` in English). */
+export const LOCALIZED_IMPORT_FIX = /^导入\s/;
 const IMPORT_TITLE = /\bimport\b/i;
 const importBackoff = featureBackoff();
 
@@ -29,7 +31,7 @@ export function unambiguousImport(actions: readonly CodeAction[]): CodeAction | 
   const imports = actions.filter(
     (a) =>
       !a.disabledReason &&
-      (IMPORT_TITLE.test(a.title) || CSHARP_USING_FIX.test(a.title)) &&
+      (IMPORT_TITLE.test(a.title) || CSHARP_USING_FIX.test(a.title) || LOCALIZED_IMPORT_FIX.test(a.title)) &&
       (!a.kind || a.kind.startsWith("quickfix")),
   );
   return imports.length === 1 ? imports[0]! : null;

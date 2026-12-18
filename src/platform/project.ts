@@ -88,10 +88,26 @@ export function confirmLeaveProject(keepUntitled = true, saveConfirmed = false):
 }
 
 let startupLaunch: Promise<void> | null = null;
+let startupLaunchProject = false;
 
 /** Installs this window's startup launch (the project it was started or created for, features/app/windows.ts). */
 export function provideStartupLaunch(launch: Promise<void>) {
   startupLaunch = launch;
+}
+
+/** Notes that this window's startup launch opened the project itself (an explicit launch). */
+export function markStartupLaunchedProject() {
+  startupLaunchProject = true;
+}
+
+/** True when this window's project came from the startup launch, not from a session restore. */
+export function startupLaunchedProject(): boolean {
+  return startupLaunchProject;
+}
+
+/** Tests only. */
+export function _resetStartupLaunchForTests() {
+  startupLaunchProject = false;
 }
 
 /** Settles once the startup launch has opened its project (if any), so a restore doesn't race it. */
@@ -181,6 +197,15 @@ export function dirname(path: string): string {
   const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(path);
   const i = windows ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
   return i <= 0 ? "/" : path.slice(0, i);
+}
+
+/** Paths compared as the OS does: Windows paths (`C:/…`, `c:\…`) without case. */
+export function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const s = p.replace(/\\/g, "/");
+    return /^[A-Za-z]:\//.test(s) ? s.toLowerCase() : s;
+  };
+  return norm(a) === norm(b);
 }
 
 /** The user-visible folder containing a file; workspace state is never a content root. */

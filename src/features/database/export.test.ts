@@ -25,6 +25,19 @@ it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in
   );
 });
 
+it("keeps Markdown headers and cells on one line for CR, LF and CRLF", () => {
+  const result: ExportData = {
+    driver: "sqlite",
+    table: "notes",
+    columns: [{ name: "first\rlast", type: "text" }],
+    rows: [["one\rtwo"], ["one\ntwo"], ["one\r\ntwo"]],
+  };
+  expect(exportData("markdown", result)).toBe(
+    ["| first last |", "| --- |", "| one two |", "| one two |", "| one two |"].join("\n"),
+  );
+  expect(exportData("csv", result)).toContain('"one\rtwo"');
+});
+
 describe("exact JSON number export", () => {
   it.each([
     ["9007199254740993", "BIGINT", "postgres"],

@@ -242,6 +242,11 @@ describe("completion helpers", () => {
     expect(triggerCharacter('text="@string/', "xml")).toBe("/");
     expect(triggerCharacter("</", "xml")).toBeNull();
     expect(triggerCharacter('id="@+id/', "xml")).toBeNull();
+    expect(triggerCharacter("  android:", "xml")).toBe(":");
+    expect(triggerCharacter('android:gravity="', "xml")).toBe('"');
+    expect(triggerCharacter('android:gravity="top|', "xml")).toBe("|");
+    expect(triggerCharacter('app:srcCompat="', "xml")).toBeNull();
+    expect(triggerCharacter('android:gravity="', "html")).toBeNull();
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();

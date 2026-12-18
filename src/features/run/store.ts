@@ -394,7 +394,7 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
       const config = knownConfigs.find((c) => c.id === attached.config.id) ?? attached.config;
       const rt = newRuntime(config);
       generation = rt.generation;
-      if (attached.info.pty) rt.terminal = new TerminalOutput();
+      if (attached.info.pty) rt.terminal = createTerminalOutput(rt);
       rt.lineListeners.push((line) => noteStartedServer(sessionId, generation, line));
       runtimes.set(sessionId, rt);
       const session: RunSession = {
@@ -703,10 +703,11 @@ export function dropStaleContextConfigs(removed: readonly string[]) {
   const root = useProject.getState().project?.root;
   if (!root || !removed.length || !temporary.length) return;
   // Temporary ids carry the project-relative path (the full path outside the root).
-  const gone = new Set(removed.map((p) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p)));
+  const gone = removed.map((p) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p));
   const stale = (id: string) => {
-    const m = /^context:(?:file|build):(.+?)(?:#.+)?$/.exec(id);
-    return !!m && gone.has(m[1]!);
+    const path = /^context:(?:file|build):(.+?)(?:#.+)?$/.exec(id)?.[1];
+    // A removed folder takes the configurations of the files under it.
+    return !!path && gone.some((g) => path === g || path.startsWith(`${g}/`));
   };
   const dropped = temporary.filter(stale);
   if (!dropped.length) return;
@@ -911,6 +912,13 @@ export function applyConsoleSettings() {
     rt.console.setMaxChars(limit);
     bump(id);
   }
+}
+
+function createTerminalOutput(rt: SessionRuntime): TerminalOutput {
+  return new TerminalOutput((text, kind) => {
+    if (kind !== "system") for (const l of rt.lineListeners) l(text);
+    else for (const l of rt.systemListeners) l(text);
+  });
 }
 
 function newRuntime(config: RunConfig): SessionRuntime {
@@ -1384,7 +1392,7 @@ async function startRunIn(
     // Debug launches read the agent's output lines, `flutter run --machine` speaks JSON: never through a terminal.
     if ((options.launch || launch.isTest || machine) && launch.emulateTerminal)
       launch = { ...launch, emulateTerminal: false };
-    if (launch.emulateTerminal) rt.terminal = new TerminalOutput();
+    if (launch.emulateTerminal) rt.terminal = createTerminalOutput(rt);
     patchSession(sessionId, { terminal: !!launch.emulateTerminal });
     let started =
       launch.params?.framework === "plugin"
@@ -1556,6 +1564,7 @@ function finishSession(sessionId: string, code: number | null) {
       flush(sessionId);
       if (rt.stdout) for (const shown of rt.stdout.end()) rt.console.append(shown);
       rt.console.flush();
+      rt.terminal?.flush();
       await rt.pluginTests?.end();
       if (runtimes.get(sessionId) !== rt) return;
       if (rt.tests && (rt.parser || rt.pluginTests)) {
@@ -1598,6 +1607,7 @@ function finishSession(sessionId: string, code: number | null) {
           );
           rt.console.append({ kind: "system", text: `\n${why}\n` });
           rt.console.flush();
+          rt.terminal?.flush();
         }
       }
       patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });

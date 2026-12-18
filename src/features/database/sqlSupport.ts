@@ -2,7 +2,7 @@
  * Language support of query consoles beyond completion, answered from the
  * data source's schema model without a language server: unresolved-name
  * inspections, Go to Declaration (aliases and CTEs in the text, tables and
- * columns in the Database tool window), Quick Documentation and Reformat Code.
+ * columns in the Database tool window), Quick Documentation, Expand column list and Reformat Code.
  */
 import { EditorState, type Extension } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
@@ -10,6 +10,7 @@ import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_FORMAT,
   CONTRIBUTED_HOVER,
+  intentionProviders,
   offsetToPos,
   type ContributedDefinition,
   type ContributedFormatter,
@@ -17,7 +18,10 @@ import {
 } from "@/editor/api";
 import { setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { showHint } from "@/editor/lsp/hint";
+import { tx } from "@/platform/i18n";
 import type { DbCompletion, DbCompletionTable } from "@/platform/ipc";
+import { expandColumnList } from "./sql/expand";
+import { jdbcDialect } from "./vendors";
 import { sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatSql } from "./sql/format";
 import { editorPrefs, sqlCaseStyle } from "@/platform/editorSettings";
@@ -49,6 +53,8 @@ export function sourceOf(path: string): { id: string | null; driver: SqlDriver; 
 export interface SqlText {
   text(state: EditorState): string;
   at?(state: EditorState, pos: number): boolean;
+  /** Completion text as the host language writes it at `pos` (escaped in a string literal). */
+  escape?(state: EditorState, pos: number, text: string): string;
 }
 
 export const WHOLE_FILE: SqlText = { text: (state) => state.doc.toString() };
@@ -225,6 +231,35 @@ function hover(path: string, sql: SqlText): ContributedHover {
   };
 }
 
+function expandColumns(path: string): Extension {
+  return intentionProviders.of((view) => {
+    const { doc, selection, readOnly } = view.state;
+    const pos = selection.main.head;
+    if (readOnly || selection.ranges.length !== 1 || !doc.sliceString(Math.max(0, pos - 1), pos + 1).includes("*"))
+      return [];
+    const { id, driver, model } = sourceOf(path);
+    if (!model) return [];
+    const dialect = driver === "jdbc" ? (jdbcDialect(sourceById(id)?.url) ?? driver) : driver;
+    const change = expandColumnList(doc.toString(), pos, dialect, model);
+    if (!change) return [];
+    return [
+      {
+        id: "database.expandColumnList",
+        label: tx("Expand column list"),
+        run: () => {
+          if (view.state.doc !== doc || view.state.readOnly) return;
+          view.dispatch({
+            changes: change,
+            selection: { anchor: change.from + change.insert.length },
+            userEvent: "input",
+          });
+          view.focus();
+        },
+      },
+    ];
+  });
+}
+
 function formatter(path: string): ContributedFormatter {
   return (state, range) => {
     const dialect = configuredSqlFileDialect(path);
@@ -233,12 +268,16 @@ function formatter(path: string): ContributedFormatter {
   };
 }
 
-/** Inspections, navigation and documentation for the SQL of `path` (and Reformat Code for SQL files). */
+/** Inspections, navigation and documentation for SQL, with editing actions for SQL files. */
 export function sqlSupport(path: string, sql: SqlText = WHOLE_FILE): Extension {
   const data = {
     [CONTRIBUTED_DEFINITION]: definition(path, sql),
     [CONTRIBUTED_HOVER]: hover(path, sql),
     ...(sql === WHOLE_FILE ? { [CONTRIBUTED_FORMAT]: formatter(path) } : {}),
   };
-  return [inspections(path, sql), EditorState.languageData.of(() => [data])];
+  return [
+    inspections(path, sql),
+    sql === WHOLE_FILE ? expandColumns(path) : [],
+    EditorState.languageData.of(() => [data]),
+  ];
 }

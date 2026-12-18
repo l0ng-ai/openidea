@@ -75,6 +75,7 @@ import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
+import { watchJetbrainsImportOffer } from "./importOffer";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerInstallDependencies } from "./installDependencies";
@@ -1256,6 +1257,15 @@ export function activate(): () => void {
         run: () => testTree.toggleSelectFirstFailed?.(),
       },
       {
+        id: "run.toggleNavigateWithSingleClick",
+        title: "Navigate with Single Click",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => testTree.toggleNavigateOnClick !== null,
+        toggled: () => testTree.navigateOnClick === true,
+        run: () => testTree.toggleNavigateOnClick?.(),
+      },
+      {
         id: "run.reloadConfigs",
         title: "Reload Run Configurations",
         category: "Run",
@@ -1582,6 +1592,7 @@ export function activate(): () => void {
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());
+  disposers.push(watchJetbrainsImportOffer());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(

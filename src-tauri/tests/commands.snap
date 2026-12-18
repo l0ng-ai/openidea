@@ -93,6 +93,7 @@ agent_resume_task                            trusted            project_host bin
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
+agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async
 agent_session_schedule_create                trusted            project_host bindings async
 agent_session_schedule_delete                trusted            project_host bindings async
@@ -467,6 +468,10 @@ http_variable_definitions                    trusted            project_host bin
 index_file_extensions                        always             project_host bindings sync
 index_set_paused                             always             project_host bindings sync
 index_status                                 always             project_host bindings sync
+input_method_layouts                         always             desktop      bindings async
+input_method_set                             always             desktop      bindings async
+input_method_state                           always             desktop      bindings async
+input_method_toggle                          always             desktop      bindings async
 inspect_code                                 trusted            project_host bindings async
 ios_booted_simulators                        trusted            desktop      bindings async
 ios_simulator_boot                           trusted            project_host bindings async
@@ -588,6 +593,7 @@ maven_goto_declaration                       trusted            project_host bin
 maven_local_repository                       always             project_host bindings async
 maven_managed_declarations                   trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
+maven_user_settings_file                     always             project_host bindings async
 mcp_agent_run_closed                         trusted            project_host bindings sync
 mcp_background_projects                      always             project_host bindings sync
 mcp_regenerate_token                         outside_restricted project_host bindings sync
@@ -663,6 +669,7 @@ plugin_assets                                always             desktop      bin
 plugin_cancel_task                           trusted            project_host bindings sync
 plugin_catalog                               always             desktop      bindings async
 plugin_choose_program                        outside_restricted project_host bindings async
+plugin_close_diff_review                     trusted            project_host bindings sync
 plugin_color_presentations                   trusted            project_host bindings async
 plugin_commit_checks                         trusted            project_host bindings async
 plugin_console_links                         trusted            project_host bindings sync
@@ -674,6 +681,7 @@ plugin_decoration_sets                       trusted            project_host bin
 plugin_device_prepare                        trusted            project_host bindings async
 plugin_device_providers                      trusted            project_host bindings async
 plugin_devices                               trusted            project_host bindings async
+plugin_diff_review_action                    trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
@@ -804,6 +812,7 @@ remote_stop_forwarding                       trusted            desktop      bin
 remote_trust_remove_location                 always             desktop      bindings sync
 remote_trust_set                             always             desktop      bindings sync
 remote_trust_status                          always             desktop      bindings sync
+remote_upgrade_server                        always             desktop      bindings async
 remote_upload_into                           trusted            project_host bindings async
 remove_recent                                always             project_host bindings sync
 remove_recent_project                        always             desktop      bindings sync
@@ -868,6 +877,7 @@ sdk_dotnet_pin                               outside_restricted project_host bin
 sdk_dotnet_status                            outside_restricted project_host bindings async
 sdk_dotnet_user_secrets                      trusted            project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
+sdk_inspect                                  outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async
 sdk_php_composer_install                     trusted            project_host bindings async

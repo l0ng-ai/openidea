@@ -141,6 +141,11 @@ export interface PluginsBackend {
     output: Channel<string>,
   ): Promise<import("@/bindings").TerminalInfo>;
   finishOperation(id: string, status: number | null, stopped: boolean): Promise<void>;
+  diffReviewAction(
+    session: string,
+    action: import("@/bindings").DiffReviewAction,
+  ): Promise<import("@/bindings").DiffReview>;
+  closeDiffReview(session: string): Promise<void>;
   contentTabAction(pluginId: string, action: import("@/bindings").ContentTabAction): Promise<void>;
   answerCommit(requestId: string, answer: CommitAnswer): Promise<void>;
   /** This window's clipboard for a plugin's `clipboardRequested`. */
@@ -352,6 +357,10 @@ export const tauriPluginsBackend: PluginsBackend = {
     call(commands.pluginTerminalSessionSpawn(operation, cols, rows, output)),
   finishOperation: async (id, status, stopped) => {
     await call(commands.pluginFinishOperation(id, status, stopped));
+  },
+  diffReviewAction: (session, action) => call(commands.pluginDiffReviewAction(session, action)),
+  closeDiffReview: async (session) => {
+    await call(commands.pluginCloseDiffReview(session));
   },
   contentTabAction: async (pluginId, action) => {
     await call(commands.pluginContentTabAction(pluginId, action));
@@ -872,6 +881,10 @@ export function createMemoryPluginsBackend(
     },
     parseTestResults: async () => null,
     selectTests: async () => null,
+    diffReviewAction: async () => {
+      throw new Error("Unknown review session");
+    },
+    closeDiffReview: async () => {},
     contentTabAction: async () => {},
     answerCommit: async () => {},
     answerClipboard: async () => {},

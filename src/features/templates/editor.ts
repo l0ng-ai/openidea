@@ -20,9 +20,18 @@ import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, typ
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { activeEditor, offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
+import {
+  activeEditor,
+  focusedDiffPane,
+  offsetToPos,
+  posToOffset,
+  whenSynced,
+  type EditorDocContext,
+} from "@/editor/api";
+import { getContext } from "@/platform/context";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
+import { docOf } from "@/editor/lsp/lsp";
 import { hoistRefusal } from "@/editor/refactor/introduce";
 import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
 import {
@@ -51,10 +60,28 @@ import { hasEmmet, loadEmmet } from "./emmet/model";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
+import { isTauri } from "@/platform/ipc";
+import { knownUser, loadUserName } from "./userName";
 
 export interface TemplateDocInfo {
   path: string;
   language: string;
+}
+
+/** The view a template action runs in: the focused editable diff pane, else the active editor. */
+export function templateTarget(): { view: EditorView; ctx: EditorDocContext } | null {
+  const context = getContext();
+  if (context.diffEditorFocus || context.embeddedEditorFocus) {
+    const view = focusedDiffPane(true);
+    if (!view) return null;
+    const info = view.state.facet(templateDoc);
+    return {
+      view,
+      ctx: docOf(view) ?? { doc: -1, path: info.path, language: info.language, uiMode: null, readOnly: false },
+    };
+  }
+  const editor = activeEditor();
+  return editor ? { view: editor.view, ctx: editor.ctx } : null;
 }
 
 /** Document path / language for template contexts. */
@@ -75,11 +102,6 @@ const EXTRA_COMPLETION_KEY = "openideaCompletion";
  * queries only that source (⌘J lists live templates only).
  */
 export const EXCLUSIVE_COMPLETION_KEY = "openideaExclusiveCompletion";
-
-function userName(): string {
-  const root = useProject.getState().project?.root ?? "";
-  return /^\/(?:Users|home)\/([^/]+)/.exec(root)?.[1] ?? /^[A-Za-z]:\\Users\\([^\\]+)/.exec(root)?.[1] ?? "";
-}
 
 async function readClipboard(): Promise<string> {
   try {
@@ -113,6 +135,7 @@ function expansionAt(
   t: Pick<LiveTemplate, "body" | "variables">,
   from: number,
   clipboard: string,
+  user: string,
   opts: ExpandOptions,
 ) {
   const { path, language } = state.facet(templateDoc);
@@ -123,7 +146,7 @@ function expansionAt(
       path,
       language,
       clipboard,
-      user: userName(),
+      user,
       expression: opts.expression,
     }),
     selection: opts.selection,
@@ -139,15 +162,21 @@ async function expandAtSites(
   opts: ExpandOptions = {},
 ): Promise<void> {
   const state = view.state;
-  const clipboard = needsClipboard(t) ? await readClipboard() : "";
+  let clipboard = "";
+  let user = knownUser();
+  if (needsClipboard(t) || user === null) {
+    const [clip, name] = await Promise.all([needsClipboard(t) ? readClipboard() : "", user ?? loadUserName()]);
+    clipboard = clip;
+    user = name;
+  }
   if (view.state.doc !== state.doc || !view.state.selection.eq(state.selection) || view.state.readOnly) return;
-  let expansions = sites.map(({ from }) => expansionAt(state, t, from, clipboard, opts));
+  let expansions = sites.map(({ from }) => expansionAt(state, t, from, clipboard, user, opts));
   if (sites.length > 1) {
     // A variable stays editable everywhere if any caret needs it as a tab stop.
     const editable = new Set(expansions.flatMap((e) => e.fields));
     if (expansions.some((e) => e.fields.length !== editable.size)) {
       const variables = t.variables?.map((v) => (editable.has(v.name) ? { ...v, skipIfDefined: false } : v));
-      expansions = sites.map(({ from }) => expansionAt(state, { ...t, variables }, from, clipboard, opts));
+      expansions = sites.map(({ from }) => expansionAt(state, { ...t, variables }, from, clipboard, user, opts));
     }
   }
   const exp = expansions[0]!;
@@ -536,7 +565,9 @@ export function saveAsLiveTemplate(view: EditorView) {
 
 export function applyPostfix(view: EditorView, t: PostfixTemplate, target: PostfixTarget) {
   if (view.state.selection.ranges.length > 1) return;
-  const withAction = !!t.action && !!getAction(t.action);
+  const ctx = getContext();
+  const diffPane = !!(ctx.diffEditorFocus || ctx.embeddedEditorFocus) && focusedDiffPane(false) === view;
+  const withAction = !!t.action && !!getAction(t.action) && !diffPane;
   const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
     const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;
@@ -673,6 +704,7 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
 export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language)) void loadEmmet().catch(() => {});
+  if (isTauri()) void loadUserName();
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
     fieldCompletion,

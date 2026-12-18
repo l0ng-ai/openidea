@@ -35,7 +35,14 @@ import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { iconResolver } from "@/features/plugins/iconThemeResolver";
-import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
+import {
+  FILES_DRAG,
+  hideContextMenu,
+  registerDropTarget,
+  setFileIconTheme,
+  useContextMenuStore,
+  type MenuItem,
+} from "@/ui";
 import { loadOutline } from "./store";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 
@@ -290,7 +297,45 @@ describe("ProjectView", () => {
     });
   });
 
-  it("toggles Unity metadata and generated files independently in the rendered tree", async () => {
+  it("renders the Unity tree rooted at Assets with Packages alongside and opens files", async () => {
+    fs = new MemoryFs(
+      {
+        "/w/acme/Assets/Scripts/Player.cs": "code",
+        "/w/acme/Assets/Player.cs.meta": "metadata",
+        "/w/acme/Packages/com.demo/package.json": "{}",
+        "/w/acme/ProjectSettings/ProjectVersion.txt": "m_EditorVersion: 6000.0.62f1",
+        "/w/acme/Library/cache": "cache",
+      },
+      ROOT,
+    );
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "Game", null, {
+      editorVersion: "6000.0.62f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
+    const { row, tree } = setup();
+    await waitFor(() => expect(row("Scripts")).toBeInTheDocument());
+    expect(row("Assets")).toHaveTextContent("Unity 6000.0.62f1");
+    expect(row("Packages")).toBeInTheDocument();
+    expect(screen.queryByText("Library")).toBeNull();
+    expect(screen.queryByText("ProjectSettings")).toBeNull();
+    fireEvent.doubleClick(row("Scripts"));
+    await waitFor(() => expect(row("Player.cs")).toBeInTheDocument());
+    fireEvent.doubleClick(row("Player.cs"));
+    expect(openFile).toHaveBeenLastCalledWith(
+      `${ROOT}/Assets/Scripts/Player.cs`,
+      expect.objectContaining({ focus: true }),
+    );
+    fireEvent.pointerDown(row("Packages"), { pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row("Packages"), { pointerId: 1, button: 0 });
+    fireEvent.doubleClick(row("Packages"));
+    await waitFor(() => expect(row("com.demo")).toBeInTheDocument());
+    expect(tree).toBeInTheDocument();
+  });
+
+  it("toggles Unity metadata in the rooted tree", async () => {
     fs = new MemoryFs(
       {
         "/w/acme/Assets/Player.cs": "code",
@@ -308,19 +353,14 @@ describe("ProjectView", () => {
       package: "installed",
     });
     const { rows } = setup();
-    act(() => useProjectTree.setState({ expanded: new Set([ROOT, `${ROOT}/Assets`]) }));
     await waitFor(() => expect(rows()).toContain("Player.cs"));
     expect(rows()).not.toContain("Player.cs.meta");
-    expect(rows()).not.toContain("Library");
     act(() => setViewOption("showUnityMeta", true));
     await waitFor(() => expect(rows()).toContain("Player.cs.meta"));
-    expect(rows()).not.toContain("Game.sln");
-    act(() => setViewOption("showUnityGenerated", true));
-    await waitFor(() => expect(rows()).toContain("Game.sln"));
-    expect(rows()).toContain("Library");
     act(() => setViewOption("showUnityMeta", false));
     expect(rows()).not.toContain("Player.cs.meta");
-    expect(rows()).toContain("Library");
+    expect(rows()).not.toContain("Library");
+    expect(rows()).not.toContain("Game.sln");
   });
 
   it("shows Unity version and generation guidance, then updates when project files arrive", async () => {
@@ -332,7 +372,7 @@ describe("ProjectView", () => {
     });
     const { row } = setup();
     expect(screen.getByText(/C# project files are missing/)).toHaveAttribute("role", "status");
-    await waitFor(() => expect(row("Game")).toHaveTextContent("Unity 6000.0.62f1"));
+    await waitFor(() => expect(row("Assets")).toHaveTextContent("Unity 6000.0.62f1"));
     act(() => {
       useProjectTree.setState({
         unity: {
@@ -2119,6 +2159,54 @@ it("reveals a .NET Dependencies leaf in ProjectView for a csharp: decompiled URI
     });
     expect(openFile).not.toHaveBeenCalled();
   } finally {
+    disposeRoot();
+  }
+});
+
+it("shows a group node's own menu items (a .NET project's Dependencies) and no menu for a group without them", async () => {
+  fs = new MemoryFs({ "/w/acme/App/App.csproj": "<Project />" }, ROOT);
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const manage: MenuItem = { kind: "action", action: "dotnet.managePackages", arg: "/w/acme/App/App.csproj" };
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetProject:/w/acme/App/App.csproj",
+    label: "App",
+    icon: "project-dotnet",
+    path: "/w/acme/App",
+    menuPath: "/w/acme/App/App.csproj",
+    beforeProject: true,
+    children: [
+      {
+        id: "dependencies",
+        label: "Dependencies",
+        icon: "library",
+        menuItems: [manage],
+        children: [
+          {
+            id: "packages",
+            label: "Packages",
+            icon: "package",
+            children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("App"));
+    fireEvent.doubleClick(row("App"));
+    await waitFor(() => expect(rows()).toContain("Dependencies"));
+    fireEvent.contextMenu(row("Dependencies"));
+    expect(useContextMenuStore.getState().menu?.items).toEqual([manage]);
+    act(() => hideContextMenu());
+
+    fireEvent.doubleClick(row("Dependencies"));
+    await waitFor(() => expect(rows()).toContain("Packages"));
+    fireEvent.contextMenu(row("Packages"));
+    expect(useContextMenuStore.getState().menu).toBeNull();
+  } finally {
+    act(() => hideContextMenu());
     disposeRoot();
   }
 });

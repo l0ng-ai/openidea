@@ -264,9 +264,6 @@
   border-bottom: 1px solid var(--border);
   color: var(--fg-subtle);
 }
-.columnHeader:hover {
-  background: var(--bg-app);
-}
 .columnCell {
   flex: 0 1 auto;
   min-width: 0;
@@ -373,14 +370,14 @@
   --log-row-bg: var(--bg-log-current-branch);
   background: var(--log-row-bg);
 }
-.row:hover {
+/* The sticky header stays opaque under the pointer; a translucent tint would let rows show through it. */
+.row:not(.columnHeader, .selected):hover {
   background: var(--bg-tree-hover);
 }
-.list[data-hover-paused] .row:not(.columnHeader):hover {
+.list[data-hover-paused] .row:not(.columnHeader, .selected):hover {
   background: var(--log-row-bg, transparent);
 }
-.selected,
-.selected:hover {
+.selected {
   --log-row-bg: var(--bg-tree-selected-inactive);
   background: var(--log-row-bg);
 }
@@ -751,6 +748,19 @@
 .branchLink {
   text-align: start;
 }
+.containingBranchesHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* The copy button shows on the row under the pointer or with focus, not beside every branch. */
+.containingBranch .branchCopy {
+  opacity: 0;
+}
+.containingBranch:hover .branchCopy,
+.containingBranch:focus-within .branchCopy {
+  opacity: 1;
+}
 .meta .linkButton {
   max-width: 100%;
 }
@@ -1005,7 +1015,6 @@
 .rootCell {
   display: flex;
   align-items: center;
-  cursor: pointer;
   /* IDEA paints the column as an unselected, unhovered row. */
   background: var(--bg-island);
 }

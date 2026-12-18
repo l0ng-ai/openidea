@@ -4,6 +4,7 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
+import { clearDiffReviews } from "@/workbench/review/diffSession";
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
@@ -18,6 +19,7 @@ import {
   contentTabData,
   contentTabKey,
   handleContentTabReplyText,
+  openPluginReviewDiff,
   openPluginDiffRequest,
   PLUGIN_CONTENT_EDITOR_KIND,
   WASM_CONTENT_VIEW,
@@ -100,6 +102,7 @@ import { revealWindowView } from "./views/viewWindows";
 import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
 import { isLive, runPluginCommand, usePlugins } from "./store";
+import { gutterButtonRect } from "./gutterAnchor";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -787,7 +790,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeAction(e.id, e.arg);
+      await executeActionOrThrow(e.id, e.arg);
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {
@@ -817,12 +820,17 @@ function anchoredPick(
   if (anchor.line >= doc.lines) return Promise.resolve(null);
   const docLine = doc.line(anchor.line + 1);
   const coords = view.coordsAtPos(docLine.from);
+  // Opened by a gutter button's action on this line: the list drops down from that button.
+  const button = gutterButtonRect(view, anchor.line);
   const x =
+    button?.left ??
     view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
     coords?.left ??
     view.dom.getBoundingClientRect().left;
   let y: number;
-  if (coords) {
+  if (button) {
+    y = button.bottom;
+  } else if (coords) {
     y = coords.bottom + 2;
   } else {
     // The line is outside the rendered viewport: clamp to the visible content edge
@@ -852,6 +860,7 @@ function anchoredPick(
       kind: "list",
       anchor: { x, y },
       title: prompt.title,
+      compact: !!button,
       items: prompt.items.map((item) => ({
         id: item.key,
         label: item.label,
@@ -957,12 +966,16 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         }),
       );
       return true;
+    case "openReviewDiff":
+      openPluginReviewDiff(e);
+      return true;
     case "openDiff":
       try {
-        const { diff, fileName } = e;
+        const { diff, fileName, at } = e;
         openPluginDiffRequest(
           {
             ...diff,
+            at: at ?? undefined,
             leftLabel: diff.leftLabel ?? undefined,
             rightLabel: diff.rightLabel ?? undefined,
             title: diff.title ?? undefined,
@@ -1147,6 +1160,7 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearDiffReviews();
     clearWebTabs();
     clearPendingWebTabMessages();
     refreshEventKinds();

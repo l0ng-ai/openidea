@@ -150,6 +150,8 @@ export interface BuildSettingsValid {
   focusToolWindow: BuildToolWindowWhen;
   /** Build an Xcode project in the background until it has a build log for code insight. */
   xcodeIndexBuild: boolean;
+  /** Extra javac arguments for projects built from their Project Structure. */
+  javacOptions: string;
 }
 
 export interface ConsoleSettingsValid {
@@ -232,6 +234,7 @@ export interface TerminalSettingsValid {
   rightClickPaste: boolean;
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
+  useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
@@ -410,6 +413,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
+    javacOptions: "",
   },
   console: {
     softWrap: false,
@@ -477,6 +481,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     rightClickPaste: false,
     overrideIdeShortcuts: true,
     shellIntegration: true,
+    useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
     optionAsMeta: false,
@@ -645,6 +650,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
     xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
+    javacOptions: text(v.javacOptions, d.javacOptions),
   };
 }
 
@@ -753,6 +759,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     rightClickPaste: bool(v.rightClickPaste, d.rightClickPaste),
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
+    useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),

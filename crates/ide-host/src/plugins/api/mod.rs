@@ -4,6 +4,7 @@
 use super::http_secrets::{ResponseSecrets, percent_encode_form_value};
 use super::{CommitAnswer, CommitRequest, CommitSelection, PluginContextKey, PluginEvent, PluginEventSink};
 use ide_core::ipc_path::to_ipc;
+use ide_core::real_path::strip_real_prefix;
 use ide_core::{CancellationToken, TextEdit};
 use ide_extension::Capability;
 use ide_extension::Package;
@@ -844,6 +845,7 @@ pub(super) struct Shared {
     pub(super) run_targets: Mutex<super::run_targets::Targets>,
     pub(super) operations: Mutex<BTreeMap<String, super::execution::Operation>>,
     pub(super) active_plugin_runs: Mutex<BTreeMap<ide_core::RunId, super::execution::ActivePluginRun>>,
+    pub(super) diff_reviews: Mutex<BTreeMap<String, super::diff_review::Session>>,
     pub(super) content_tabs: Mutex<BTreeMap<(String, String, String), ide_plugin::ContentTab>>,
     pub(super) content_requests: Mutex<ContentRequests>,
 
@@ -966,6 +968,7 @@ impl Shared {
             run_targets: Mutex::default(),
             operations: Mutex::default(),
             active_plugin_runs: Mutex::default(),
+            diff_reviews: Mutex::default(),
             content_tabs: Mutex::default(),
             content_requests: Mutex::default(),
 
@@ -1135,6 +1138,7 @@ impl Shared {
         self.window_status.lock().retain(|(window, ..), _| window != client);
         self.view_badges.lock().retain(|(window, ..), _| window != client);
         self.operations.lock().retain(|_, op| op.client != client);
+        self.diff_reviews.lock().retain(|_, r| r.client != client);
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
         self.event_editors.write().remove(client);
@@ -1216,6 +1220,7 @@ impl Shared {
         self.run_configurations.write().retain(|(p, _), _| p != plugin);
         self.run_config_refresh_at.lock().retain(|(p, _), _| p != plugin);
         self.operations.lock().retain(|_, op| op.plugin != plugin);
+        self.diff_reviews.lock().retain(|_, r| r.plugin != plugin);
         self.content_tabs.lock().retain(|(p, _, _), _| p != plugin);
         self.content_requests.lock().retain(|(p, _, _), _| p != plugin);
 
@@ -2608,9 +2613,53 @@ impl HostApi for PluginApi {
         }
         Ok(())
     }
-    fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
+    fn register_diff_review(
+        &self,
+        client: &str,
+        diff: &ide_plugin::FileDiff,
+        key: String,
+        path: &str,
+        review: &ide_plugin::DiffReview,
+    ) -> Result<String, HostError> {
+        self.shared.register_diff_review(self.id(), client, diff, key, path, review)
+    }
+
+    fn show_diff_review(
+        &self,
+        client: &str,
+        session: String,
+        diff: ide_plugin::FileDiff,
+        path: String,
+        review: ide_plugin::DiffReview,
+    ) {
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenReviewDiff { plugin_id: self.id().into(), session, diff, path, review },
+        );
+    }
+
+    fn close_diff_review(&self, client: &str, session: &str) {
+        self.shared.close_diff_review(client, session);
+    }
+
+    fn reply_diff_review(
+        &self,
+        client: &str,
+        request: &str,
+        reply: Result<ide_plugin::DiffReview, String>,
+    ) -> Result<(), HostError> {
+        self.shared.reply_diff_review(self.id(), client, request, reply)
+    }
+
+    fn open_diff(
+        &self,
+        client: &str,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        at: Option<ide_plugin::DiffPosition>,
+    ) -> Result<(), HostError> {
         ide_plugin::validate_file_diff(&diff, file_name.as_deref())?;
-        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
+        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name, at });
         Ok(())
     }
     fn open_revision_comparison(
@@ -4866,8 +4915,11 @@ impl HostApi for PluginApi {
 /// Approved write paths are already resolved. Refuse substitutions since approval.
 fn check_write_path(path: &Path) -> Result<(), HostError> {
     let parent = path.parent().ok_or_else(|| HostError::Invalid("no directory to put it in".into()))?;
-    let checked = ide_plugin::resolve_writable_in_root(parent, &to_ipc(path)).map_err(HostError::Invalid)?;
-    if checked != path {
+    // IPC slash conversion breaks Windows verbatim paths. Creating the parent after approval
+    // can also make canonicalization add a verbatim prefix. Every other component must match.
+    let native = path.to_str().ok_or_else(|| HostError::Invalid("invalid UTF-8 in write path".into()))?;
+    let checked = ide_plugin::resolve_writable_in_root(parent, native).map_err(HostError::Invalid)?;
+    if strip_real_prefix(&checked, path) != Some(Path::new("")) {
         return Err(HostError::Invalid(format!("{}: file path changed before writing", path.display())));
     }
     Ok(())

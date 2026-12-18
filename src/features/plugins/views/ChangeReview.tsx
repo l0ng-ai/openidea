@@ -18,7 +18,7 @@ import {
 import { pluginsBackend } from "../backend";
 import { usePluginT } from "../pluginText";
 import { bindReviewControls, runReviewAction } from "./reviewActions";
-import { pluginDiffData } from "./contentTab";
+import { openPluginReviewDiff, pluginDiffData, reviewDiffPath, reviewDiffPrefix } from "./contentTab";
 import { PluginView, openItemMenu, viewItemProps, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
 import styles from "./ChangeReview.module.css";
@@ -27,7 +27,9 @@ import viewStyles from "./PluginView.module.css";
 type Request = (request: ReviewRequest) => Promise<ReviewReply>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function ChangeReview(props: PluginViewProps) {
+type ChangeReviewProps = PluginViewProps & { reviewInEditor?: boolean };
+
+export function ChangeReview(props: ChangeReviewProps) {
   const location = useViewLocation();
   return (
     <VerbatimTextContext.Provider value={true}>
@@ -36,7 +38,7 @@ export function ChangeReview(props: PluginViewProps) {
   );
 }
 
-function ReviewMount(props: PluginViewProps) {
+function ReviewMount(props: ChangeReviewProps) {
   const { pluginId, view } = props;
   const [mount, setMount] = useState<string | null>();
   const [error, setError] = useState<string>();
@@ -69,14 +71,14 @@ function ReviewMount(props: PluginViewProps) {
   if (error) return <EmptyState title={tx("The plugin could not show this view")}>{error}</EmptyState>;
   if (mount === null) return <PluginView {...props} />;
   if (!mount || !request) return <EmptyState title={tx("Loading")} />;
-  return <ReviewPane pluginId={pluginId} view={view} itemMenu={props.itemMenu} mount={mount} request={request} />;
+  return <ReviewPane {...props} mount={mount} request={request} />;
 }
 
 function snapshot(diff: FileDiff, name: string, mount: string, comparison: string) {
   const data = pluginDiffData(diff, name, name);
   return {
     ...data,
-    path: data.path.replace("plugin-diff:/", `plugin-diff:/review/${mount}/${encodeURIComponent(comparison)}/`),
+    path: reviewDiffPath(data.path, mount, comparison),
   };
 }
 
@@ -84,19 +86,18 @@ function ReviewPane({
   pluginId,
   view,
   itemMenu,
+  reviewInEditor,
   mount,
   request,
-}: {
-  pluginId: string;
-  view: string;
-  itemMenu: PluginViewProps["itemMenu"];
+}: ChangeReviewProps & {
   mount: string;
   request: Request;
 }) {
   const t = usePluginT(pluginId);
   const [model, setModel] = useState<ReviewModel>();
   const [selected, setSelected] = useState<string>();
-  const [previewEnabled, setPreviewEnabled] = useState(true);
+  const [previewEnabled, setPreviewEnabled] = useState(!reviewInEditor);
+  const previewInEditor = reviewInEditor && !previewEnabled;
   const [preview, setPreview] = useState<FileDiff | string>();
   const [error, setError] = useState<string>();
   const [reveal, setReveal] = useState<string>();
@@ -217,7 +218,7 @@ function ReviewPane({
     });
   }
 
-  function activate(key: string) {
+  function activate(key: string, preview = false) {
     const entry = files.get(key);
     if (refreshing || !entry) return;
     const value: ReviewTarget = { rowKey: key, comparisonKey: entry.comparisonKey };
@@ -225,17 +226,30 @@ function ReviewPane({
     setError(undefined);
     enqueue(async () => {
       if (mine !== generation.current) return;
+      // Selection and activation share this queue. Keep the exact snapshot already
+      // opened by the first press, including its discussion session and drafts.
+      if (previewInEditor) {
+        const editor = editorService();
+        const prefix = reviewDiffPrefix(mount, value.comparisonKey);
+        const existing = editor
+          .openTabs?.()
+          .find(({ input }) => input.kind === "diff" && input.path?.startsWith(prefix));
+        if (existing) {
+          await editor.openInput(existing.input, { preview, focus: !preview });
+          return;
+        }
+      }
+      const backend = pluginsBackend();
       const reply = await request({ kind: "activate", value });
-      if (
-        live.current &&
-        mine === generation.current &&
-        reply.kind === "opened" &&
-        location === currentViewLocation()
-      ) {
-        await executeAction(
-          "vcs.openDiff",
-          snapshot(reply.value.diff, reply.value.name ?? entry.name, mount, value.comparisonKey),
-        );
+      if (!live.current || mine !== generation.current || location !== currentViewLocation()) {
+        if (reply.kind === "discussion") await backend.closeDiffReview(reply.value.session);
+        return;
+      }
+      if (reply.kind === "discussion") {
+        await openPluginReviewDiff(reply.value, { mount, comparison: value.comparisonKey, preview });
+      } else if (reply.kind === "opened") {
+        const data = snapshot(reply.value.diff, reply.value.name ?? entry.name, mount, value.comparisonKey);
+        await executeAction("vcs.openDiff", preview ? { ...data, preview, focus: false } : data);
       }
     });
   }
@@ -255,6 +269,7 @@ function ReviewPane({
       preview: previewEnabled,
       directory: model.directory,
       togglePreview() {
+        if (previewInEditor) generation.current++;
         setPreview(undefined);
         setPreviewEnabled((on) => !on);
       },
@@ -302,8 +317,10 @@ function ReviewPane({
       onExpandedChange={(_, node, isExpanded) =>
         refresh({ kind: "tree", value: { kind: isExpanded ? "expand" : "collapse", key: node.item.key } })
       }
-      onSelectionChange={(_, node) => {
-        if (node) select(node.item.key);
+      onSelectionChange={(_, node, reason) => {
+        if (!node) return;
+        select(node.item.key);
+        if (previewInEditor && reason !== "contextMenu") activate(node.item.key, true);
       }}
       onActivate={(node) => activate(node.item.key)}
       onContextMenu={itemMenu ? (node, _, e) => node && openItemMenu(e, itemMenu, node.item.key) : undefined}

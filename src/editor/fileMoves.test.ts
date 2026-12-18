@@ -1,7 +1,8 @@
 import { afterEach, expect, it } from "vitest";
-import { onIdeEvent } from "@/platform/ipc";
+import { trackFileMove } from "@/platform/fileOps";
+import { emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
-import { openEditorPaths } from "./api";
+import { getNavigationHistory, openEditorPaths } from "./api";
 import { createMemoryBackend } from "./core/backend";
 import { EditorController, useTabs } from "./core/controller";
 import { initialTabsState } from "./core/model/tabs";
@@ -26,6 +27,7 @@ function setup(files: Record<string, string>) {
     lastTextEditor: () => controller.lastTextEditor(),
     activePath: () => controller.activePath(),
     closePath: (path) => controller.closePath(path),
+    withoutNavigationHistory: (run) => controller.withoutNavigationHistory(run),
     saveAll: async () => {},
   } as Partial<EditorService> as EditorService);
   return { controller, backend };
@@ -111,4 +113,82 @@ it("reports the surviving tab's path when two paths share a document", async () 
   await controller.closePath("/p/lib/a.ts");
   expect(openEditorPaths()).toEqual(["/p/app/a.ts"]);
   expect(controller.lastTextEditor()?.path).toBe("/p/app/a.ts");
+});
+
+const renameOnDisk = (files: Map<string, string>, from: string, to: string) => {
+  for (const [path, text] of [...files])
+    if (path === from || path.startsWith(`${from}/`)) {
+      files.set(to + path.slice(from.length), text);
+      files.delete(path);
+    }
+};
+
+it("Back returns to a place in a renamed file", async () => {
+  const { controller, backend } = setup({ "/p/A.java": "a\n", "/p/B.java": "0\n1\n2\n3\n", "/p/C.java": "c\n" });
+  await controller.openFile("/p/A.java");
+  await controller.openFile("/p/B.java", { selection: { line: 3, col: 1 } });
+  await controller.openFile("/p/C.java");
+  renameOnDisk(backend.files, "/p/B.java", "/p/R.java");
+
+  await editorsFollowAppliedMoves([{ from: "/p/B.java", to: "/p/R.java" }]);
+
+  expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/R.java", "/p/C.java"]);
+  await controller.back();
+  expect(controller.activeCursor()).toMatchObject({ path: "/p/R.java", line: 3, col: 1 });
+  await controller.back();
+  expect(controller.activePath()).toBe("/p/A.java");
+});
+
+it("Back follows files of a renamed folder, including closed ones", async () => {
+  const { controller, backend } = setup({ "/p/d/a.ts": "0\n1\n2\n", "/p/b.ts": "b\n" });
+  await controller.openFile("/p/d/a.ts", { selection: { line: 2, col: 0 } });
+  await controller.openFile("/p/b.ts");
+  await controller.closePath("/p/d/a.ts");
+  renameOnDisk(backend.files, "/p/d", "/p/e");
+
+  await editorsFollowAppliedMoves([{ from: "/p/d", to: "/p/e" }]);
+  await controller.back();
+
+  expect(controller.activeCursor()).toMatchObject({ path: "/p/e/a.ts", line: 2 });
+});
+
+it("Last Edit Location goes to an edit in a renamed file", async () => {
+  const { controller, backend } = setup({ "/p/A.java": "a\n", "/p/B.java": "0\n1\n2\n" });
+  await controller.openFile("/p/B.java", { selection: { line: 2, col: 0 } });
+  controller.onUserEdit(controller.activeSlot!);
+  await controller.openFile("/p/A.java");
+  renameOnDisk(backend.files, "/p/B.java", "/p/R.java");
+
+  await editorsFollowAppliedMoves([{ from: "/p/B.java", to: "/p/R.java" }]);
+
+  expect(await controller.lastEditLocation()).toBe(true);
+  expect(controller.activeCursor()).toMatchObject({ path: "/p/R.java", line: 2 });
+});
+
+it("keeps the history of a renamed file when the watcher reports its old path first", async () => {
+  const { controller, backend } = setup({ "/p/A.java": "a\n", "/p/B.java": "0\n1\n", "/p/C.java": "c\n" });
+  await controller.openFile("/p/A.java");
+  await controller.openFile("/p/B.java", { selection: { line: 1, col: 0 } });
+  await controller.openFile("/p/C.java");
+
+  await trackFileMove(null, async () => {
+    renameOnDisk(backend.files, "/p/B.java", "/p/R.java");
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/R.java"], modified: [], removed: ["/p/B.java"] });
+    await editorsFollowAppliedMoves([{ from: "/p/B.java", to: "/p/R.java" }]);
+  });
+  await Promise.resolve();
+
+  expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/R.java", "/p/C.java"]);
+});
+
+it("still forgets the places of a deleted file", async () => {
+  const { controller, backend } = setup({ "/p/A.java": "a\n", "/p/B.java": "b\n", "/p/C.java": "c\n" });
+  await controller.openFile("/p/A.java");
+  await controller.openFile("/p/B.java");
+  await controller.openFile("/p/C.java");
+  backend.files.delete("/p/B.java");
+
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/B.java"] });
+
+  expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/C.java"]);
 });

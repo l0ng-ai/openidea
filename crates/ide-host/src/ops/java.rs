@@ -296,7 +296,8 @@ pub(crate) async fn resolve_launch(
             // m2e runs inside jdtls on the server JDK and can resolve a different
             // Maven profile/classifier than the module build. Ask the same Maven
             // process that built the module for its runtime/test dependencies.
-            let maven_cp = compile::module_classpaths(root, &model, &probed, test, local_repo, cache, &cancel);
+            let maven_cp =
+                compile::module_classpaths(root, &model, &probed, test, include_provided, local_repo, cache, &cancel);
             merge_maven_launch_classpath(&mut class_paths, &mut info, maven_cp, &snapshotted)?;
         } else {
             append_unique_class_paths(&mut class_paths, std::mem::take(&mut info.class_paths));
@@ -623,9 +624,17 @@ async fn resolve_launch_without_jdtls(
             || {
                 let local_repo = ide_sdk::apply::maven_local_repository(root, settings);
                 if aggregator && policy == BuildPolicy::NoBuild {
-                    compile::module_classpath_without_build(root, &model, &module, test, cache, &cancel)
+                    compile::module_classpath_without_build(
+                        root,
+                        &model,
+                        &module,
+                        test,
+                        include_provided,
+                        cache,
+                        &cancel,
+                    )
                 } else {
-                    compile::module_classpath(root, &model, &module, test, local_repo, cache, &cancel)
+                    compile::module_classpath(root, &model, &module, test, include_provided, local_repo, cache, &cancel)
                 }
             },
         )?;

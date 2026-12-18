@@ -26,6 +26,7 @@ mod database;
 mod dependencies;
 pub mod devices;
 pub(crate) mod diagnostics;
+mod diff_review;
 pub mod docs;
 mod endpoints;
 mod event_paths;
@@ -429,6 +430,8 @@ pub struct PluginHost {
     project_policy: RwLock<ProjectPolicy>,
     engine: PluginEngine,
     plugins_dir: PathBuf,
+    // A remote mirror borrows the desktop secret store only for explicit plugin operations.
+    owns_secrets: bool,
     unpacked_packages: Mutex<HashMap<PathBuf, Arc<tempfile::TempDir>>>,
     sink: Arc<dyn PluginEventSink>,
     limits: Limits,
@@ -625,6 +628,7 @@ impl PluginHost {
             engine: PluginEngine::new().map_err(IdeError::internal)?,
             ledger,
             plugins_dir,
+            owns_secrets: true,
             unpacked_packages: Mutex::default(),
             sink,
             limits,
@@ -1856,16 +1860,19 @@ impl PluginHost {
                 "development plugins are removed by deleting them from .openidea/plugins or unlinking them",
             ));
         }
-        // Its secrets (kept outside its directory, in the OS keychain on the desktop) go with it.
-        let secrets: Vec<String> = plugin
-            .manifest()
-            .contributes
-            .get(providers::SECRETS_POINT)
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
-            .collect();
+        let secrets: Vec<String> = if self.owns_secrets {
+            plugin
+                .manifest()
+                .contributes
+                .get(providers::SECRETS_POINT)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut pending = install::PendingUninstall {
             id: id.to_owned(),
             name: plugin.manifest().name.clone(),
@@ -2307,6 +2314,12 @@ impl PluginHost {
                 format!("plugin {id:?} needs your permission first"),
             ));
         }
+        if what != "run-configurations"
+            && budget.is_none()
+            && let Some(root) = scope_project.as_deref()
+        {
+            self.ensure_run_configurations_cached(id, root);
+        }
         // Twice at most: the instance may be reclaimed between picking it and queueing the call.
         for attempt in 0..2 {
             if cancel.is_some_and(|token| token.is_cancelled()) {
@@ -2556,6 +2569,7 @@ impl PluginHost {
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
         self.close_reviews(window);
+        self.shared.diff_reviews.lock().retain(|_, r| r.client != window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -2738,6 +2752,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
                     )
                 })
@@ -2914,6 +2929,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
                             | WorkbenchEvent::Timer(_)
                     )
@@ -3068,6 +3084,9 @@ impl PluginHost {
         Self::filter_path_events(shared, plugin, client, events, subs)
             .into_iter()
             .filter(|event| {
+                if let WorkbenchEvent::DiffReviewAction(action) = event {
+                    return shared.review_request_live(plugin.id(), client, &action.request_id);
+                }
                 !matches!(
                     event,
                     WorkbenchEvent::FileOpened(_) | WorkbenchEvent::FileSaved(_) | WorkbenchEvent::FilesChanged(_)
@@ -3092,6 +3111,7 @@ impl PluginHost {
                         | EventKind::RunExited
                         | EventKind::TerminalExited
                         | EventKind::ContentTabAction
+                        | EventKind::DiffReviewAction
                         | EventKind::AgentLimitsChanged
                         | EventKind::Timer
                 )
@@ -3349,6 +3369,28 @@ impl PluginHost {
                     })
                     .collect();
                 remote::RemoteLanguage { plugin, language, granted }
+            })
+            .collect()
+    }
+
+    /// `languageServers` entries for a remote project's server (API 1.24), with
+    /// the programs granted to each, as [`remote::RemoteServer`]s.
+    pub fn remote_servers_for(&self, project_key: Option<&str>) -> Vec<remote::RemoteServer> {
+        let subjects: HashMap<String, Subject> =
+            self.plugins.read().iter().map(|(id, p)| (id.clone(), p.subject())).collect();
+        let ledger = self.ledger.lock();
+        self.languages
+            .servers_with_owners()
+            .into_iter()
+            .filter(|(plugin, _, _)| self.is_enabled_for_key(plugin, project_key))
+            .filter_map(|(plugin, server, languages)| {
+                let cap = Capability::Process(server.command.clone());
+                let grant = subjects.get(&plugin).and_then(|subject| ledger.get(subject).cloned());
+                let granted = (grant.is_some_and(|g| g.confirmed && g.has(&cap)))
+                    .then(|| server.command.clone())
+                    .into_iter()
+                    .collect();
+                (!languages.is_empty()).then_some(remote::RemoteServer { plugin, server, languages, granted })
             })
             .collect()
     }
@@ -3979,7 +4021,13 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || !actor.try_stop_idle() {
+            // A standalone review can still need its guest's revision state without a tree mount.
+            // Hold the registry through idle admission so an opening session cannot slip between checks.
+            let reviews = self.shared.diff_reviews.lock();
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor))
+                || reviews.values().any(|session| session.plugin == plugin.id())
+                || !actor.try_stop_idle()
+            {
                 return false;
             }
             *runtime = None;

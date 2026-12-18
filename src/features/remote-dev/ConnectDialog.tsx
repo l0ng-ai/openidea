@@ -2,7 +2,7 @@
  * Picks a remote project, then opens it in this or a new window.
  * In the desktop app it has its own window (`connectWindow.tsx`).
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { open } from "@/platform/dialog";
 import { useTx } from "@/platform/i18n";
@@ -126,6 +126,14 @@ export function ConnectDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [browse, setBrowse] = useState<{ dir: string; folders: RemoteEntry[] } | null>(null);
+  // The folder being listed, the Project directory to restore if that listing is cancelled,
+  // and whether keyboard focus was in the folder list.
+  const [listing, setListing] = useState<{ dir: string; before: string; refocus: boolean } | null>(null);
+  // Only the latest listing may update the dialog: a cancelled one, or one for another host, is dropped.
+  const listingRun = useRef(0);
+  const folderList = useRef<HTMLUListElement>(null);
+  // Keyboard focus was in the folder list when the last listing started: it moves to Cancel, then to the new rows.
+  const refocusList = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -160,6 +168,18 @@ export function ConnectDialog({
   const containerConfigs = scanned?.configs ?? [];
   const config = containerConfigs.includes(pickedConfig) ? pickedConfig : containerConfigs[0];
   const name = wsl ? distro : iroh ? irohHost : ssh;
+  // The host a listing is for; a settings reload can change it without a Select change.
+  const browseTarget = `${kind}:${name}`;
+  const currentTarget = useRef(browseTarget);
+  useEffect(() => {
+    currentTarget.current = browseTarget;
+  }, [browseTarget]);
+  useEffect(() => {
+    if (listing) refocusList.current = listing.refocus;
+    if (!refocusList.current) return;
+    folderList.current?.querySelector("button")?.focus();
+    if (!listing) refocusList.current = false;
+  }, [listing]);
   const target: RemoteTarget = wsl
     ? { kind: "wsl", distro }
     : iroh
@@ -198,20 +218,52 @@ export function ConnectDialog({
   };
 
   const list = async (dir: string) => {
+    const run = ++listingRun.current;
+    const refocus = !!folderList.current?.contains(document.activeElement);
+    const before = path;
+    const from = browseTarget;
     setError(null);
     setBusy(true);
+    setListing({ dir, before, refocus });
+    // Shown at once; the updates below leave alone a path typed while the listing runs.
+    setPath(dir);
     try {
       const entries = iroh
         ? await call(commands.irohBootstrapList(irohHost, dir))
         : await call(commands.remoteBootstrapList(ssh, dir));
+      if (run !== listingRun.current) return;
+      if (from !== currentTarget.current) {
+        setPath((p) => (p === dir ? before : p));
+        return;
+      }
       const shown = listedDirectory(dir, entries);
       setBrowse({ dir: shown, folders: browsableFolders(entries) });
-      setPath(shown);
+      setPath((p) => (p === dir ? shown : p));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (run !== listingRun.current) return;
+      setPath((p) => (p === dir ? before : p));
+      if (from === currentTarget.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (run === listingRun.current) {
+        setBusy(false);
+        setListing(null);
+      }
     }
+  };
+
+  /** Drops the listing in progress and puts back the Project directory it replaced; the
+   * request itself still runs to its end. */
+  const cancelListing = () => {
+    if (!listing) return;
+    listingRun.current++;
+    setBusy(false);
+    setListing(null);
+    setPath((p) => (p === listing.dir ? listing.before : p));
+  };
+
+  const resetBrowse = () => {
+    cancelListing();
+    setBrowse(null);
   };
 
   const pairNewHost = async () => {
@@ -226,7 +278,7 @@ export function ConnectDialog({
       setPickedIroh(paired.id);
       setPairTicket("");
       setPairingOpen(false);
-      setBrowse(null);
+      resetBrowse();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -243,7 +295,7 @@ export function ConnectDialog({
       const updated = await commands.irohHosts();
       setIrohHosts(updated);
       setPickedIroh(updated[0]?.id ?? "");
-      setBrowse(null);
+      resetBrowse();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -338,7 +390,7 @@ export function ConnectDialog({
               ]}
               onChange={(k) => {
                 setKind(k as RemoteTarget["kind"]);
-                setBrowse(null);
+                resetBrowse();
                 setError(null);
                 setPairingOpen(false);
               }}
@@ -367,7 +419,7 @@ export function ConnectDialog({
                 placeholder={tx("No paired P2P hosts")}
                 onChange={(id) => {
                   setPickedIroh(id);
-                  setBrowse(null);
+                  resetBrowse();
                 }}
                 aria-label={tx("Paired P2P host")}
               />
@@ -415,7 +467,7 @@ export function ConnectDialog({
                 placeholder={tx("No SSH configurations")}
                 onChange={(id) => {
                   setSsh(id);
-                  setBrowse(null);
+                  resetBrowse();
                 }}
                 aria-label={tx("SSH configuration")}
               />
@@ -466,24 +518,42 @@ export function ConnectDialog({
             {tx("No dev container configuration found in this folder.")}
           </p>
         )}
-        {browse && (
-          <ul className={styles.folders} aria-label={tx("Remote folders")}>
-            {browse.dir !== "/" && (
-              <li>
-                <button type="button" className={styles.folder} onClick={() => void list(remoteParent(browse.dir))}>
-                  <Icon name="folder" />
-                  ..
-                </button>
+        {(browse || listing) && (
+          <ul
+            ref={folderList}
+            className={styles.folders}
+            aria-label={tx("Remote folders")}
+            aria-busy={listing !== null}
+          >
+            {listing ? (
+              // The old rows give way until the listing arrives, so a stale folder can't be clicked.
+              <li className={styles.listing}>
+                <Spinner size={12} />
+                <span className={styles.flexGrow}>{tx`Loading ${listing.dir}…`}</span>
+                <Button size="small" onClick={cancelListing}>
+                  {tx("Cancel")}
+                </Button>
               </li>
-            )}
-            {browse.folders.map((f) => (
-              <li key={f.path}>
-                <button type="button" className={styles.folder} onClick={() => void list(f.path)}>
-                  <Icon name="folder" />
-                  {f.name}
-                </button>
-              </li>
-            ))}
+            ) : browse ? (
+              <>
+                {browse.dir !== "/" && (
+                  <li>
+                    <button type="button" className={styles.folder} onClick={() => void list(remoteParent(browse.dir))}>
+                      <Icon name="folder" />
+                      ..
+                    </button>
+                  </li>
+                )}
+                {browse.folders.map((f) => (
+                  <li key={f.path}>
+                    <button type="button" className={styles.folder} onClick={() => void list(f.path)}>
+                      <Icon name="folder" />
+                      {f.name}
+                    </button>
+                  </li>
+                ))}
+              </>
+            ) : null}
           </ul>
         )}
         <ConnectProgress />

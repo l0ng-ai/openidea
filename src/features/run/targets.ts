@@ -15,6 +15,7 @@ import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } f
 import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
+import { unittestAt, unittestSelection } from "./testing/pythonUnittest";
 import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
@@ -747,8 +748,11 @@ export function targetConfig(
     case "node":
       return named([...file.args, "-t", jsNamePattern(target)]);
     case "pytest":
-    case "python":
-      return named(withLast(file.args, (f) => `${f}::${target.path.join("::")}`));
+    case "python": {
+      const args = withLast(file.args, (f) => `${f}::${target.path.join("::")}`);
+      if (file.kind !== "pytest" || file.params?.target === undefined) return named(args);
+      return { ...named(args), params: { ...file.params, target: formatArgs([args.at(-1)!]) } };
+    }
     case "phpunit": {
       const filter = !target.pest
         ? phpunitFilter([target.path], target.kind === "test" ? "test" : "suite")
@@ -757,9 +761,14 @@ export function targetConfig(
           : pestFilter(target.path.slice(0, -1), target.path[target.path.length - 1]);
       return named(phpunitArgs(file.args, { target: relToCwd(relPath, file), filter }));
     }
-    case "unittest":
-      // The file's run ends with the module's dotted name: the class or test follows it.
-      return target.unittest ? named(withLast(file.args, (m) => `${m}.${target.path.join(".")}`)) : null;
+    case "unittest": {
+      if (!target.unittest) return null;
+      // A command line the selection can't read ends with the module's dotted name: the class or test follows it.
+      if (unittestAt(file.args) < 0) return named(withLast(file.args, (m) => `${m}.${target.path.join(".")}`));
+      const label = [djangoLabel(relToCwd(relPath, file)), ...target.path].join(".");
+      const tests = unittestSelection(file, { module: label });
+      return { ...named(tests.args), ...(tests.params && { params: tests.params }) };
+    }
     case "django-test": {
       // unittest's loader would call a module-level `test_*` function (or a plain class) to build the suite.
       if (!target.unittest) return null;

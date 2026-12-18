@@ -693,20 +693,21 @@ describe("commit details", () => {
     });
     const tip = { ...c("many-branches"), repo: "/repo" };
     render(<CommitMessage commit={tip} />);
-    const first = await screen.findByRole("button", { name: "main" });
-    const shown = branches.slice(0, 5).map((name) => screen.getByRole("button", { name }));
+    const order = [...branches].sort((a, b) => a.localeCompare(b));
+    const first = await screen.findByRole("button", { name: order[0] });
+    const shown = order.slice(0, 5).map((name) => screen.getByRole("button", { name }));
     expect(new Set(shown.map((button) => button.parentElement)).size).toBe(5);
-    for (const button of [first, ...shown]) {
+    for (const button of shown) {
       expect(button.parentElement?.textContent).toBe(button.textContent);
       expect(getComputedStyle(button.parentElement!).display).toBe("block");
     }
-    expect(screen.queryByRole("button", { name: "hotfix/c" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "release/1.1" })).toBeNull();
     const toggle = screen.getByRole("button", { name: "Show all" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle.parentElement).toHaveTextContent("Containing branches (7)");
     toggle.focus();
     await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("button", { name: "hotfix/c" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "release/1.1" })).toBeInTheDocument();
     expect(toggle).toHaveFocus();
     expect(toggle).toHaveAccessibleName("Show less");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -715,7 +716,7 @@ describe("commit details", () => {
     await userEvent.tab({ shift: true });
     expect(toggle).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    expect(screen.queryByRole("button", { name: "hotfix/c" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "release/1.1" })).toBeNull();
   });
 
   it("keeps the selection when the row tooltip's controls are clicked or typed into", async () => {

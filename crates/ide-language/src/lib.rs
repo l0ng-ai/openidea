@@ -21,7 +21,7 @@ pub mod shader_languages;
 mod syntax;
 pub mod ui_toolkit;
 pub use markers::{arduino_sketch_root, is_arduino_sketch_dir, marked_root, project_spelling};
-pub use plugin_point::PluginLanguages;
+pub use plugin_point::{PluginLanguages, ServerDecl, parse_server_declaration};
 pub use registry::{FileTypes, LanguageRegistry, wildcard_match};
 pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,

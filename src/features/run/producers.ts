@@ -41,6 +41,9 @@ import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
 import { withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
+import { pytestSelection } from "./testing/pytest";
+import { unittestSelection } from "./testing/pythonUnittest";
+import { rspecSelection } from "./rubyTypes";
 import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
@@ -1475,7 +1478,10 @@ function rubyDirectory(
   root: string | null,
 ): Produced | null {
   const rspec = closest(["rspec"]);
-  if (rspec) return make(rspec, label, [...rspec.args, relToCwd(rspec)]);
+  if (rspec) {
+    const tests = rspecSelection(rspec, [relToCwd(rspec) || "."]);
+    return make({ ...rspec, ...tests }, label, tests.args);
+  }
   const rake = closest(["rake"]);
   if (rake && rake.args.at(-1) === "test") {
     // Rake splits `TEST` at commas into patterns, so no braces: two globs.
@@ -1583,10 +1589,15 @@ export function produceDirectory(input: ContextInput): Produced | null {
   const go = closest(["go"]);
   const cargo = closest(["cargo"]);
   if (cargo && /(^|\/)tests$/.test(rel) && !js && !py) return make(cargo, "All Tests", [...cargo.args, "--tests"]);
-  if (py && (!js || /(^|\/)tests?$/.test(rel))) return make(py, testsIn, [...py.args, relToCwd(py)]);
+  if (py && (!js || /(^|\/)tests?$/.test(rel))) {
+    const tests = pytestSelection(py, [relToCwd(py) || "."]);
+    return make({ ...py, ...tests }, testsIn, tests.args);
+  }
   // unittest discovers the folder's `test*.py` modules (the reporter adds `-t` inside a package).
-  if (unittest && (!js || /(^|\/)tests?$/.test(rel)) && relToCwd(unittest))
-    return make(unittest, testsIn, [...unittest.args, "discover", "-s", relToCwd(unittest)]);
+  if (unittest && (!js || /(^|\/)tests?$/.test(rel)) && relToCwd(unittest)) {
+    const tests = unittestSelection(unittest, { folder: relToCwd(unittest) });
+    return make({ ...unittest, ...tests }, testsIn, tests.args);
+  }
   // Django runs a test package by its dotted label (`polls/tests` → `polls.tests`).
   if (django && !js && relToCwd(django)) {
     const tests = djangoTestsOf(django, [djangoLabel(relToCwd(django))]);

@@ -163,6 +163,10 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
         PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
+        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review } => {
+            return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
+                .then_some(event);
+        }
         PluginEvent::OpenWebTab { tab, icon_svg, .. } => {
             return (ide_plugin::validate_web_tab(tab).is_ok() && sanitize_web_tab_svg(tab.icon.as_deref(), icon_svg))
                 .then_some(event);
@@ -392,7 +396,9 @@ impl RemotePlugins {
                 let _ = p.notify(EVENT_NOTIFICATION, PluginEventMessage { window: client.map(str::to_owned), event });
             }
         };
-        let host = Arc::new(PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?);
+        let mut host = PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?;
+        host.owns_secrets = false;
+        let host = Arc::new(host);
         host.set_net_hosts_session_only();
         projects.set_plugin_host(&host);
         host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(projects)))));
@@ -443,6 +449,13 @@ impl RemotePlugins {
         for pkg in packages {
             if !valid_id(&pkg.id) {
                 report.failed.push(format!("{}: invalid plugin id", pkg.id));
+                continue;
+            }
+            // A previous cleanup may have failed (including on an older server).
+            // Finish it before comparing digests or applying grants to a placeholder.
+            let pending = self.host.plugins.read().get(&pkg.id).is_some_and(|p| p.meta.lock().uninstalling);
+            if pending && let Err(e) = self.host.uninstall(&pkg.id) {
+                report.failed.push(format!("{}: {e}", pkg.id));
                 continue;
             }
             if !pkg.enabled {
@@ -747,6 +760,40 @@ mod tests {
         ] {
             assert!(!forwarded(&execute(id)), "{id}");
         }
+    }
+
+    #[test]
+    fn forwarded_reviews_require_a_valid_session_and_snapshot() {
+        let mut event = PluginEvent::OpenReviewDiff {
+            plugin_id: "tools".into(),
+            session: uuid::Uuid::new_v4().to_string(),
+            diff: ide_plugin::FileDiff { right: Some("line".into()), ..Default::default() },
+            path: "src/main.rs".into(),
+            review: ide_plugin::DiffReview::default(),
+        };
+        assert!(forwarded(&event));
+        if let PluginEvent::OpenReviewDiff { session, .. } = &mut event {
+            *session = "../bad".into();
+        }
+        assert!(!forwarded(&event));
+        if let PluginEvent::OpenReviewDiff { session, review, .. } = &mut event {
+            *session = uuid::Uuid::new_v4().to_string();
+            review.threads.push(ide_plugin::ReviewThread {
+                id: "one".into(),
+                side: ide_plugin::ReviewSide::Left,
+                start: 0,
+                end: 0,
+                resolved: false,
+                can_reply: false,
+                can_resolve: false,
+                comments: vec![ide_plugin::ReviewComment {
+                    author: "Reviewer".into(),
+                    body: "text".into(),
+                    date: "Today".into(),
+                }],
+            });
+        }
+        assert!(!forwarded(&event), "the file has no left side");
     }
 
     #[test]

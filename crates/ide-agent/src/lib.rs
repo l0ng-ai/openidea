@@ -164,6 +164,9 @@ pub type RecoverySettingsHook = Arc<
     dyn Fn() -> (ide_core::settings::NetworkRetryWindow, ide_core::settings::ResumeInterruptedPolicy) + Send + Sync,
 >;
 
+/// Returns how long an idle resumable agent stays alive after its turn (`None`: never release on idle).
+pub type IdleReleaseHook = Arc<dyn Fn() -> Option<Duration> + Send + Sync>;
+
 type NetworkProbeFn = dyn Fn(&str) -> bool + Send + Sync;
 
 const NETWORK_PROBE_INITIAL_MS: u64 = 5_000;
@@ -197,6 +200,11 @@ const WARMUP_WINDOW: Duration = Duration::from_secs(30);
 const WARMUP_DELAY: Duration = Duration::from_millis(500);
 /// Backoff cap between those startup retries.
 const WARMUP_MAX_DELAY: Duration = Duration::from_secs(4);
+/// Backoff delays before retrying a Codex `session/load` that failed with
+/// `already has an active writer` (for example while a previous `codex app-server`
+/// is still shutting down or another idle local task just released the thread).
+const WRITER_CONFLICT_RETRY_DELAYS: [Duration; 3] =
+    [Duration::from_millis(150), Duration::from_millis(300), Duration::from_millis(600)];
 const STDERR_LINES: usize = 20;
 /// An agent idle this long after its turn is stopped when it can reload its session
 /// (`session/load`): the next message starts it again where it left off.
@@ -420,8 +428,9 @@ struct Shared {
     terminal_auth_args: RwLock<HashMap<String, Vec<String>>>,
     /// Copilot CLI installs where `--headless` failed and fell back to `--acp`.
     copilot_acp_fallback: Mutex<HashSet<CopilotBinaryKey>>,
-    /// [`IDLE_RELEASE`], in milliseconds (shorter in tests).
-    idle_release_ms: AtomicU64,
+    /// Configured idle-release delay (`None` hook defaults to [`IDLE_RELEASE`]; hook returning
+    /// `None` disables idle release).
+    idle_release_hook: RwLock<Option<IdleReleaseHook>>,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
     /// Other machines swarm members can run on.
@@ -508,7 +517,7 @@ impl Shared {
                 source => source.read(scope?.1).await,
             }
         };
-        let update = tokio::time::timeout(Duration::from_secs(10), request)
+        let update = tokio::time::timeout(Duration::from_secs(20), request)
             .await
             .ok()
             .flatten()
@@ -655,6 +664,14 @@ impl Shared {
             ide_core::settings::NetworkRetryWindow::Hour1,
             ide_core::settings::ResumeInterruptedPolicy::Ask,
         ))
+    }
+
+    fn idle_release_delay(&self) -> Option<Duration> {
+        let hook = self.idle_release_hook.read().clone();
+        match hook {
+            Some(hook) => hook().filter(|d| !d.is_zero()),
+            None => Some(IDLE_RELEASE),
+        }
     }
 
     async fn probe_network(&self, provider: &str) -> bool {
@@ -1216,6 +1233,9 @@ struct TaskState {
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
+    /// When the live session entered idle with no background tasks running, so live changes
+    /// to the idle-release timeout measure elapsed idle time accurately.
+    idle_since: Option<std::time::Instant>,
 }
 
 impl TaskState {
@@ -1444,7 +1464,8 @@ struct SavedFile {
 impl AgentManager {
     #[cfg(test)]
     fn set_idle_release(&self, delay: Duration) {
-        self.shared.idle_release_ms.store(delay.as_millis() as u64, Ordering::Relaxed);
+        self.set_idle_release_hook(Arc::new(move || Some(delay)));
+        self.notify_idle_release_changed();
     }
 
     #[cfg(test)]
@@ -1573,7 +1594,7 @@ impl AgentManager {
             listed_sessions: Mutex::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
             copilot_acp_fallback: Mutex::new(HashSet::new()),
-            idle_release_ms: AtomicU64::new(IDLE_RELEASE.as_millis() as u64),
+            idle_release_hook: RwLock::new(None),
             mcp_servers_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
             machines: RwLock::new(None),
@@ -1707,6 +1728,16 @@ impl AgentManager {
     /// Sets the callback that reads session recovery and transient network retry settings.
     pub fn set_recovery_settings_hook(&self, hook: RecoverySettingsHook) {
         *self.shared.recovery_settings.write() = Some(hook);
+    }
+
+    /// Sets the callback that reads how long an idle resumable agent stays alive (`None`: never).
+    pub fn set_idle_release_hook(&self, hook: IdleReleaseHook) {
+        *self.shared.idle_release_hook.write() = Some(hook);
+    }
+
+    /// Returns the currently configured idle-release delay (`None`: disabled).
+    pub fn idle_release_delay(&self) -> Option<Duration> {
+        self.shared.idle_release_delay()
     }
 
     /// Unique identifier for this `AgentManager` process incarnation.
@@ -4279,6 +4310,11 @@ impl AgentManager {
 
     /// Renames the task. A blank title clears the custom name: the title from before
     /// the user named it comes back, and the agent's own later titles apply again.
+    /// The agent's own id for task `id`'s session (what its CLI resumes), once it has one.
+    pub fn session_id(&self, id: &str) -> IdeResult<Option<String>> {
+        Ok(self.task(id)?.state.lock().session_id.clone())
+    }
+
     pub fn rename(&self, id: &str, title: &str) -> IdeResult<()> {
         let title = title.trim();
         let task = self.task(id)?;
@@ -5635,6 +5671,22 @@ impl AgentManager {
         }
     }
 
+    /// Re-evaluates idle release for currently idle tasks after the timeout setting changes.
+    pub fn notify_idle_release_changed(&self) {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let live_tasks: Vec<Arc<Task>> = tasks
+            .into_iter()
+            .filter(|task| task.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()))
+            .collect();
+        if live_tasks.is_empty() {
+            return;
+        }
+        let delay = self.shared.idle_release_delay();
+        for task in live_tasks {
+            task.schedule_idle_release_with(delay, true, None);
+        }
+    }
+
     /// Stops sending events to UI sinks (project closing).
     pub fn detach_sinks(&self) {
         self.shared.sinks.write().clear();
@@ -5881,6 +5933,7 @@ impl Task {
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
+                idle_since: None,
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -6230,6 +6283,7 @@ impl Task {
                 }
                 s.autonomous = AutonomousTurn::Running;
                 s.busy = true;
+                s.idle_since = None;
                 s.active_scheduled_turn = None;
                 s.change_status(AgentStatus::Running, None);
             }
@@ -7295,6 +7349,7 @@ impl Task {
             if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
         };
         if let Some(live) = live {
+            self.state.lock().idle_since = None;
             tracing::debug!("agent task {}: recycling idle resumable session", self.id);
             live.peer.kill();
             self.cancel_permissions();
@@ -7466,34 +7521,126 @@ impl Task {
     }
 
     fn release_when_idle(self: &Arc<Self>) {
+        let since = std::time::Instant::now();
+        {
+            let mut state = self.state.lock();
+            if state.busy || state.task.status == AgentStatus::Archived {
+                return;
+            }
+            state.idle_since = if state.background_tasks.is_empty() { Some(since) } else { None };
+        }
+        self.schedule_idle_release(false);
+    }
+
+    fn schedule_idle_release(self: &Arc<Self>, use_existing_since: bool) {
+        if !self.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
+            self.idle_epoch.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        let delay = self.shared.idle_release_delay();
+        self.schedule_idle_release_with(delay, use_existing_since, None);
+    }
+
+    fn schedule_idle_release_with(
+        self: &Arc<Self>,
+        delay: Option<Duration>,
+        use_existing_since: bool,
+        expected_epoch: Option<u64>,
+    ) {
+        let Some(delay) = delay else {
+            // Disabling idle release voids any pending timer even if the task is transiently busy.
+            self.idle_epoch.fetch_add(1, Ordering::AcqRel);
+            return;
+        };
+        let wait = {
+            let state = self.state.lock();
+            if state.busy || state.task.status == AgentStatus::Archived {
+                // Leave `idle_epoch` untouched while transiently busy (e.g. `checkout_branch`):
+                // active turns bump `turns` and reschedule on completion; non-turn guards keep
+                // their existing timer, which re-reads the updated delay on wakeup.
+                return;
+            }
+            if !state.background_tasks.is_empty() {
+                delay
+            } else if use_existing_since {
+                match state.idle_since {
+                    Some(since) => delay.saturating_sub(since.elapsed()),
+                    None => delay,
+                }
+            } else {
+                delay
+            }
+        };
+        if !self.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
+            return;
+        }
+        let epoch = match expected_epoch {
+            Some(prev) => {
+                if self.idle_epoch.compare_exchange(prev, prev + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                    return;
+                }
+                prev + 1
+            }
+            None => self.idle_epoch.fetch_add(1, Ordering::AcqRel) + 1,
+        };
         let turn = self.turns.load(Ordering::Acquire);
-        let epoch = self.idle_epoch.load(Ordering::Acquire);
         let shutdown = self.shared.shutdown_epoch();
-        let delay = Duration::from_millis(self.shared.idle_release_ms.load(Ordering::Relaxed));
         let task = Arc::downgrade(self);
         self.shared.runtime.spawn(async move {
-            tokio::time::sleep(delay).await;
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
             let Some(task) = task.upgrade() else { return };
-            if task.shared.shut_down_since(shutdown)
-                || task.turns.load(Ordering::Acquire) != turn
-                || task.idle_epoch.load(Ordering::Acquire) != epoch
-                || task.state.lock().busy
-                || !task.permissions.lock().is_empty()
-            {
+            let is_stale = || {
+                task.shared.shut_down_since(shutdown)
+                    || task.turns.load(Ordering::Acquire) != turn
+                    || task.idle_epoch.load(Ordering::Acquire) != epoch
+            };
+            if is_stale() {
+                return;
+            }
+            let Some(current_delay) = task.shared.idle_release_delay() else { return };
+            if is_stale() {
+                return;
+            }
+            let (busy, archived, waiting, since) = {
+                let s = task.state.lock();
+                (s.busy, s.task.status == AgentStatus::Archived, !s.background_tasks.is_empty(), s.idle_since)
+            };
+            if busy || archived || !task.permissions.lock().is_empty() || is_stale() {
                 return;
             }
             // Stopping now would orphan what the agent still runs in the background: its
             // result would never reach the conversation. Wait for the last task; when it
             // is done, its report voids this schedule and starts the delay over.
-            let waiting = !task.state.lock().background_tasks.is_empty();
             if waiting && task.live.lock().as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
                 tracing::debug!("agent task {}: idle, waiting for its background tasks", task.id);
-                task.release_when_idle();
+                task.schedule_idle_release_with(Some(current_delay), false, Some(epoch));
                 return;
+            }
+            if let Some(since) = since {
+                let remaining = current_delay.saturating_sub(since.elapsed());
+                if !remaining.is_zero() {
+                    task.schedule_idle_release_with(Some(current_delay), true, Some(epoch));
+                    return;
+                }
             }
             let live = {
                 let mut live = task.live.lock();
-                if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
+                let mut state = task.state.lock();
+                if is_stale()
+                    || state.busy
+                    || state.task.status == AgentStatus::Archived
+                    || !state.background_tasks.is_empty()
+                    || !task.permissions.lock().is_empty()
+                {
+                    None
+                } else if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
+                    state.idle_since = None;
+                    live.take()
+                } else {
+                    None
+                }
             };
             if let Some(live) = live {
                 tracing::debug!("agent task {}: idle, stopping the agent until the next message", task.id);
@@ -7723,7 +7870,11 @@ impl Task {
     async fn turn(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> Result<String, Failure> {
         self.turns.fetch_add(1, Ordering::AcqRel);
         self.turn_started.store(false, Ordering::Release);
-        self.state.lock().task.resets_ms = None;
+        {
+            let mut s = self.state.lock();
+            s.task.resets_ms = None;
+            s.idle_since = None;
+        }
         let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
         if self.shared.shut_down_since(epoch) {
             return Ok("cancelled".into());
@@ -7906,6 +8057,112 @@ impl Task {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(WARMUP_MAX_DELAY);
         }
+    }
+
+    /// Releases any idle local Codex peer in this manager that still holds `session_id`
+    /// (for example another task whose idle-release timer has not fired yet), so this
+    /// task can take over the thread's writer lock without disturbing busy tasks.
+    fn release_idle_codex_writer(&self, session_id: &str) -> usize {
+        let Some(tasks_map) = self.shared.all_tasks.get().and_then(Weak::upgrade) else {
+            return 0;
+        };
+        let others: Vec<Arc<Task>> = {
+            let map = tasks_map.read();
+            map.values().filter(|t| t.id != self.id).cloned().collect()
+        };
+        let mut released = 0;
+        for other in others {
+            let stale = {
+                let mut live = other.live.lock();
+                let mut state = other.state.lock();
+                if state.busy
+                    || !state.background_tasks.is_empty()
+                    || !other.permissions.lock().is_empty()
+                    || !live.as_ref().is_some_and(|l| {
+                        l.driver == provider::Driver::Codex
+                            && l.session == session_id
+                            && l.resumable
+                            && !l.peer.is_closed()
+                    })
+                {
+                    None
+                } else {
+                    state.idle_since = None;
+                    live.take()
+                }
+            };
+            if let Some(live) = stale {
+                tracing::info!(
+                    "agent task {}: releasing idle Codex session {} held by task {} before retrying session/load",
+                    self.id,
+                    session_id,
+                    other.id
+                );
+                live.peer.kill();
+                other.clear_shown_background();
+                released += 1;
+            }
+        }
+        released
+    }
+
+    /// Loads a saved session, recovering from transient Codex `already has an active writer`
+    /// conflicts by releasing any idle local task holding the same thread and retrying with
+    /// bounded backoff while an exiting `codex app-server` releases its lock.
+    #[allow(clippy::too_many_arguments)]
+    async fn load_session_with_recovery(
+        self: &Arc<Self>,
+        peer: &acp::Conn,
+        init: &acp::Negotiated,
+        tried_auth: &mut bool,
+        driver: provider::Driver,
+        session_id: &str,
+        params: Value,
+        clear_replayed: bool,
+        epoch: u64,
+    ) -> Result<Value, RpcError> {
+        let mut result = self.request_with_auth(peer, init, tried_auth, "session/load", params.clone()).await;
+        let Err(ref error) = result else {
+            return result;
+        };
+        if !is_codex_writer_conflict(driver, error) {
+            return result;
+        }
+        for (attempt, delay) in WRITER_CONFLICT_RETRY_DELAYS.iter().copied().enumerate() {
+            let released = self.release_idle_codex_writer(session_id);
+            if self.shared.shut_down_since(epoch) || peer.is_closed() {
+                return result;
+            }
+            tracing::info!(
+                task = %self.id,
+                session = session_id,
+                attempt = attempt + 1,
+                released,
+                "Codex session/load hit active writer conflict; retrying in {delay:?}"
+            );
+            tokio::time::sleep(delay).await;
+            if self.shared.shut_down_since(epoch) || peer.is_closed() {
+                return result;
+            }
+            if clear_replayed {
+                self.take_entries();
+            }
+            result = self.request_with_auth(peer, init, tried_auth, "session/load", params.clone()).await;
+            match &result {
+                Ok(_) => {
+                    tracing::info!(
+                        task = %self.id,
+                        session = session_id,
+                        attempt = attempt + 1,
+                        "Codex session/load recovered after active writer conflict"
+                    );
+                    return result;
+                }
+                Err(err) if !is_codex_writer_conflict(driver, err) => return result,
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// A task holding a recorded session but none of its history (an import whose load failed or
@@ -8281,7 +8538,18 @@ impl Task {
                 self.replaying.store(true, Ordering::Release);
                 let mut params = opening_params.clone();
                 params["sessionId"] = json!(&id);
-                let loaded = self.request_with_auth(&peer, &init, &mut tried_auth, "session/load", params).await;
+                let loaded = self
+                    .load_session_with_recovery(
+                        &peer,
+                        &init,
+                        &mut tried_auth,
+                        spec.driver,
+                        &id,
+                        params,
+                        shown.is_some(),
+                        epoch,
+                    )
+                    .await;
                 tokio::time::sleep(REPLAY_GRACE).await;
                 self.replaying.store(false, Ordering::Release);
                 if let Some(shown) = shown {
@@ -8310,8 +8578,16 @@ impl Task {
                         }
                         // Warm-up, timeouts and writer conflicts can clear before the next attempt,
                         // and only a message whose failure the user sees may give up the session.
-                        let writer_conflict = spec.driver == provider::Driver::Codex
-                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"));
+                        let writer_conflict = is_codex_writer_conflict(spec.driver, &e);
+                        if writer_conflict && open_for != OpenFor::History {
+                            return Err(SessionOpenError::no_fallback(format!(
+                                "Couldn't reopen this conversation's {} session: {}\n\nAnother Codex process or \
+                                 session still holds this thread's writer lock. Close it and Retry, or Fork to \
+                                 continue in a new writable session.",
+                                spec.name,
+                                self.describe(e)
+                            )));
+                        }
                         if acp::service_warming_up(&e)
                             || matches!(e, RpcError::Timeout)
                             || writer_conflict
@@ -9463,6 +9739,7 @@ impl Task {
             peer.kill();
         }
         let live = self.live.lock().take()?;
+        self.state.lock().idle_since = None;
         live.peer.kill();
         self.clear_shown_background();
         Some(live.peer)
@@ -10892,6 +11169,8 @@ mod replay;
 mod replay_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod writer_conflict_tests;
 
 /// The name agents know the built-in server by (its tools are `mcp__OpenIDEA__…` in Claude Code).
 const BUILTIN_SERVER: &str = "OpenIDEA";
@@ -11104,6 +11383,11 @@ fn tool_event(
         streamed.tools.remove(&key);
     }
     Some(AgentEvent::Entry { task: task.to_owned(), subagent: key.0, index: i as u32, entry: entry.clone() })
+}
+
+fn is_codex_writer_conflict(driver: provider::Driver, error: &RpcError) -> bool {
+    driver == provider::Driver::Codex
+        && matches!(error, RpcError::Server { message, .. } if message.contains("already has an active writer"))
 }
 
 struct SessionOpenError {

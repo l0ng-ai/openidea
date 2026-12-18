@@ -1119,6 +1119,38 @@ pub fn decode_semantic_tokens(data: &[i64], enc: Encoding, text: Option<&DocText
     out.into_flattened()
 }
 
+/// Applies a `SemanticTokensDelta`'s `edits` to the raw (relative) data they were computed
+/// from. `None` when an edit is malformed, overlaps another or falls outside `base`.
+pub fn apply_semantic_token_edits(base: &[i64], edits: &[Value]) -> Option<Vec<i64>> {
+    let mut parsed = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let start = usize::try_from(edit.get("start")?.as_u64()?).ok()?;
+        let delete = usize::try_from(edit.get("deleteCount")?.as_u64()?).ok()?;
+        let data = match edit.get("data") {
+            None | Some(Value::Null) => &[][..],
+            Some(Value::Array(a)) => a.as_slice(),
+            Some(_) => return None,
+        };
+        parsed.push((start, delete, data));
+    }
+    parsed.sort_by_key(|&(start, ..)| start);
+    let inserted: usize = parsed.iter().map(|(_, _, d)| d.len()).sum();
+    let mut out = Vec::with_capacity(base.len() + inserted);
+    let mut at = 0;
+    for (start, delete, data) in parsed {
+        if start < at || start.checked_add(delete)? > base.len() {
+            return None;
+        }
+        out.extend_from_slice(&base[at..start]);
+        for n in data {
+            out.push(n.as_i64()?);
+        }
+        at = start + delete;
+    }
+    out.extend_from_slice(&base[at..]);
+    Some(out)
+}
+
 pub fn code_lens(conv: &Conv, path: &Path, l: lsp::CodeLens) -> CodeLens {
     CodeLens { range: conv.range(path, l.range), command: l.command.map(command) }
 }
@@ -1153,6 +1185,7 @@ pub fn document_color(conv: &Conv, path: &Path, server: ServerId, c: lsp::ColorI
         blue: unit(c.color.blue),
         alpha: unit(c.color.alpha),
         server,
+        resource: false,
     }
 }
 
@@ -1750,6 +1783,33 @@ mod tests {
         ]);
         // A token that would start before the document is dropped rather than wrapped.
         assert_eq!(decode_semantic_tokens(&[0, -1, 2, 0, 0, 0, 5, 1, 0, 0], Encoding::Utf16, None), [0, 4, 1, 0, 0]);
+    }
+
+    #[test]
+    fn semantic_token_edits() {
+        let base = [0, 0, 3, 1, 0, 1, 2, 4, 2, 0, 0, 6, 1, 3, 0];
+        let edits = |v: Value| v.as_array().unwrap().clone();
+        // Replace the second token, append one, out of order (the spec doesn't sort them).
+        let out = apply_semantic_token_edits(
+            &base,
+            &edits(serde_json::json!([
+                { "start": 15, "deleteCount": 0, "data": [1, 0, 2, 5, 0] },
+                { "start": 5, "deleteCount": 5, "data": [1, 4, 4, 2, 1] },
+            ])),
+        );
+        assert_eq!(out.unwrap(), [0, 0, 3, 1, 0, 1, 4, 4, 2, 1, 0, 6, 1, 3, 0, 1, 0, 2, 5, 0]);
+        // A deletion without `data`.
+        let out = apply_semantic_token_edits(&base, &edits(serde_json::json!([{ "start": 0, "deleteCount": 5 }])));
+        assert_eq!(out.unwrap(), base[5..]);
+        // Past the end, overlapping or malformed: rejected, so the caller asks for everything.
+        for bad in [
+            serde_json::json!([{ "start": 14, "deleteCount": 2 }]),
+            serde_json::json!([{ "start": 0, "deleteCount": 6 }, { "start": 5, "deleteCount": 0, "data": [] }]),
+            serde_json::json!([{ "start": 0, "deleteCount": 0, "data": ["x"] }]),
+            serde_json::json!([{ "deleteCount": 0 }]),
+        ] {
+            assert_eq!(apply_semantic_token_edits(&base, &edits(bad)), None);
+        }
     }
 
     #[test]

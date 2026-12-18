@@ -17,7 +17,7 @@ import {
 
 export interface QueryParam {
   name: string;
-  /** `defaultValue`, if any. */
+  /** Required mapping value or `defaultValue`, if any. */
   value: string | null;
 }
 
@@ -255,7 +255,7 @@ const isMap = (type: string) =>
 /** `name=value` of a `params`/`headers` condition. Only the first "=" divides it: `Accept=text/plain;charset=UTF-8`. */
 function condition(cond: string): [name: string, value: string | undefined] {
   const at = cond.indexOf("=");
-  return at < 0 ? [cond, undefined] : [cond.slice(0, at), cond.slice(at + 1)];
+  return at < 0 ? [cond.trim(), undefined] : [cond.slice(0, at).trim(), cond.slice(at + 1).trim()];
 }
 
 function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
@@ -286,15 +286,20 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
       headers.push({ name, value: c.string(rh.args.get("defaultValue")) ?? `{{${name}}}` });
     } else if (annotation(p, "RequestBody")) bodyType = p.type || "Object";
   }
-  // `params = "a=1"` / `headers = "X-Api=1"` narrow the mapping: the request must carry them.
+  // Spring checks mapping conditions before it binds arguments or applies their defaults.
   for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
     const [name, value] = condition(cond);
-    if (name && !cond.includes("!") && !query.some((q) => q.name === name.trim()))
-      query.push({ name: name.trim(), value: value?.trim() ?? null });
+    if (!name || cond.includes("!")) continue;
+    const param = query.find((q) => q.name === name);
+    if (!param) query.push({ name, value: value ?? null });
+    else if (value !== undefined) param.value = value;
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
     const [name, value] = condition(cond);
-    if (name && !cond.includes("!") && value !== undefined) headers.push({ name: name.trim(), value: value.trim() });
+    if (!name || cond.includes("!") || value === undefined) continue;
+    const header = headers.find((h) => h.name.toLowerCase() === name.toLowerCase());
+    if (header) header.value = value;
+    else headers.push({ name, value });
   }
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;

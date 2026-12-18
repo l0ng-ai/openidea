@@ -84,6 +84,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
+    &["agents", "idleReleaseMinutes"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
     &["database", "globalSqlDialect"],
@@ -92,6 +93,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["webServer"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
+    &["languages", "sdks"],
+    &["languages", "java", "addedJdks"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -1523,6 +1526,45 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_shared_sdk_keeps_the_other_projects_selected_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        let registry = "languages.sdks.rust";
+        let toolchain = "languages.rust.toolchain";
+        let stable = "/rust/stable/bin";
+        let nightly = "/rust/nightly/bin";
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root.join(".openidea")).unwrap();
+            std::fs::write(root.join(".openidea/settings.toml"), "[projectStructure]\ncompilerOutput = 'classes'\n")
+                .unwrap();
+        }
+        let load = |root: &Path| SettingsStore::load(&config, Some(root));
+        let a = load(&first);
+        a.set(SettingsScope::Global, registry, json!([stable])).unwrap();
+        assert_eq!(a.global_layer().unwrap()["languages"]["sdks"]["rust"], json!([stable]));
+        a.set(SettingsScope::Project, toolchain, json!(stable)).unwrap();
+        let b = load(&second);
+        assert_eq!(b.effective().languages.sdks["rust"], [stable]);
+        b.set(SettingsScope::Project, toolchain, json!(stable)).unwrap();
+        assert!(b.set(SettingsScope::Project, registry, json!([nightly])).is_err());
+        let other_file = second.join(".openidea/settings.toml");
+        let before = std::fs::read(&other_file).unwrap();
+
+        a.set(SettingsScope::Global, registry, json!([nightly])).unwrap();
+        a.set(SettingsScope::Project, toolchain, json!(nightly)).unwrap();
+
+        let a = load(&first).effective();
+        let b = load(&second).effective();
+        assert_eq!(a.languages.rust.toolchain, nightly);
+        assert_eq!(b.languages.sdks["rust"], [nightly]);
+        assert_eq!(b.languages.rust.toolchain, stable);
+        assert_eq!(std::fs::read(other_file).unwrap(), before);
+        assert_eq!(a.project_structure.compiler_output, "classes");
+    }
+
+    #[test]
     fn the_interpreter_list_and_its_view_options_are_user_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -2536,6 +2578,42 @@ mod tests {
         assert!(!s.agents.confirm_terminate_on_close);
         let s = settings.set(SettingsScope::Project, "agents.networkRetryWindow", json!("15m")).unwrap();
         assert_eq!(s.agents.network_retry_window, NetworkRetryWindow::Minutes15);
+    }
+
+    #[test]
+    fn agent_idle_release_minutes_is_user_only_persists_and_falls_back_on_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // A project file cannot override agents.idleReleaseMinutes.
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nidleReleaseMinutes = 0\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().agents.idle_release_minutes, 5);
+        assert!(settings.set(SettingsScope::Project, "agents.idleReleaseMinutes", json!(0)).is_err());
+
+        // Global scope persists 0 (disabled) and custom positive values across reloads.
+        let s = settings.set(SettingsScope::Global, "agents.idleReleaseMinutes", json!(0)).unwrap();
+        assert_eq!(s.agents.idle_release_minutes, 0);
+        assert_eq!(SettingsStore::load(&config, Some(&project)).effective().agents.idle_release_minutes, 0);
+
+        let s = settings.set(SettingsScope::Global, "agents.idleReleaseMinutes", json!(30)).unwrap();
+        assert_eq!(s.agents.idle_release_minutes, 30);
+        assert_eq!(SettingsStore::load(&config, Some(&project)).effective().agents.idle_release_minutes, 30);
+
+        // Invalid values in global settings.toml drop to the default (5), never silently to 0 (off).
+        for bad in ["\"off\"", "-1"] {
+            std::fs::write(
+                config.join("settings.toml"),
+                format!("[agents]\nshowCost = true\nidleReleaseMinutes = {bad}\n"),
+            )
+            .unwrap();
+            let loaded = SettingsStore::load(&config, Some(&project));
+            assert_eq!(loaded.effective().agents.idle_release_minutes, 5, "bad={bad}");
+            assert!(loaded.effective().agents.show_cost, "other valid keys stay: bad={bad}");
+            assert!(!loaded.warnings().is_empty(), "invalid value warns: bad={bad}");
+        }
     }
 
     #[test]

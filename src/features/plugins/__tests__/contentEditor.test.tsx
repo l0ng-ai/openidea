@@ -229,6 +229,28 @@ describe("plugin-backed content editor tabs", () => {
     }
   });
 
+  it("scrolls a plugin's diff to the line open-file-diff-at names, clamped to that side", () => {
+    const diffs: { line?: number; lineSide?: string }[] = [];
+    const unregisterDiff = registerActions([
+      { id: "vcs.openDiff", title: "Open Diff", run: ({ arg }) => void diffs.push(arg as never) },
+    ]);
+    try {
+      const sides = { left: "a\nb\n", right: "a\nb\nc\nd\n", fileName: "src/review.ts" };
+      openPluginDiffRequest({ ...sides, at: { line: 2, side: "right" } }, 10);
+      openPluginDiffRequest({ ...sides, at: { line: 40, side: "left" } }, 10);
+      openPluginDiffRequest({ ...sides, at: { line: -1, side: "right" } }, 10);
+      openPluginDiffRequest({ ...sides, at: { line: 1, side: "middle" } }, 10);
+      expect(diffs.map((d) => [d.line, d.lineSide])).toEqual([
+        [2, "right"],
+        [2, "left"],
+        [undefined, undefined],
+        [undefined, undefined],
+      ]);
+    } finally {
+      unregisterDiff();
+    }
+  });
+
   it("opens a plugin's open-diff request in the IDE diff viewer and rejects invalid ones", () => {
     const diffs: unknown[] = [];
     const unregisterDiff = registerActions([

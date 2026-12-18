@@ -222,6 +222,99 @@ describe("shelf scope and diffs", () => {
     await waitFor(() => expect(mocks.unshelve).toHaveBeenCalledTimes(2));
     expect(mocks.unshelve.mock.calls.map((c) => c[2])).toEqual(["a.txt", "binary.dat"]);
   });
+  describe("Unshelve dialog changelist", () => {
+    const lists = (names: string[], active = "target") =>
+      useChangelists.setState({
+        loaded: true,
+        state: {
+          lists: [
+            { id: "target", name: "Target", comment: "" },
+            ...names.map((name) => ({ id: name.toLowerCase(), name, comment: "" })),
+          ],
+          active,
+          files: {},
+        },
+      });
+    const openDialog = (shelf: ShelvedChangeList = entry) => {
+      mocks.ipc
+        .mockReset()
+        .mockResolvedValueOnce({ applied: ["a.txt"], conflicts: [] })
+        .mockResolvedValue([]);
+      render(<VcsDialogHost />);
+      act(() => unshelve(shelf));
+      return screen.getByRole("textbox", { name: "Target changelist" }) as HTMLInputElement;
+    };
+    const unshelveButton = () => screen.getByRole("button", { name: "Unshelve" });
+    const cancel = () => {
+      const button = screen.queryByRole("button", { name: "Cancel" });
+      if (button) fireEvent.click(button);
+    };
+    afterEach(cancel);
+
+    it("starts on the changelist named like the shelf, else on the active one", () => {
+      lists(["Work"]);
+      expect(openDialog().value).toBe("Work");
+      cancel();
+      cleanup();
+      expect(openDialog({ ...entry, name: "Experiment" }).value).toBe("Target");
+      expect(screen.queryByText("New")).toBeNull();
+    });
+
+    it("adds a changelist with a typed new name and unshelves into it", async () => {
+      lists([]);
+      const field = openDialog();
+      fireEvent.change(field, { target: { value: "  Spike  " } });
+      expect(screen.getByText("New")).toBeInTheDocument();
+      fireEvent.click(unshelveButton());
+      await waitFor(() => expect(useChangelists.getState().state.lists).toHaveLength(2));
+      const { lists: all, files, active } = useChangelists.getState().state;
+      const spike = all.find((l) => l.name === "Spike");
+      expect(spike).toBeDefined();
+      expect(files).toEqual({ "a.txt": spike!.id });
+      expect(active).toBe("target");
+    });
+
+    it("reuses an existing changelist typed in another case", async () => {
+      lists(["Work"]);
+      const field = openDialog({ ...entry, name: "Experiment" });
+      fireEvent.change(field, { target: { value: "work" } });
+      expect(screen.queryByText("New")).toBeNull();
+      fireEvent.click(unshelveButton());
+      await waitFor(() => expect(useChangelists.getState().state.files).toEqual({ "a.txt": "work" }));
+      expect(useChangelists.getState().state.lists).toHaveLength(2);
+    });
+
+    it("keeps Unshelve disabled for a blank name", () => {
+      lists([]);
+      fireEvent.change(openDialog(), { target: { value: "   " } });
+      expect(unshelveButton()).toBeDisabled();
+      expect(mocks.unshelve).not.toHaveBeenCalled();
+    });
+
+    it("follows the changelists that load after the dialog opened", () => {
+      useChangelists.setState({
+        loaded: false,
+        state: { lists: [{ id: "default", name: "Changes", comment: "" }], active: "default", files: {} },
+      });
+      const field = openDialog();
+      expect(field).toBeDisabled();
+      expect(field.value).toBe("Changes");
+      act(() => lists(["Work"]));
+      expect(field).toBeEnabled();
+      expect(field.value).toBe("Work");
+    });
+
+    it("adds no changelist when nothing was unshelved", async () => {
+      lists([]);
+      const field = openDialog();
+      mocks.ipc.mockReset().mockResolvedValueOnce({ applied: [], conflicts: [] }).mockResolvedValue([]);
+      fireEvent.change(field, { target: { value: "Spike" } });
+      fireEvent.click(unshelveButton());
+      await waitFor(() => expect(mocks.ipc).toHaveBeenCalledTimes(2));
+      expect(useChangelists.getState().state.lists.map((l) => l.name)).toEqual(["Target"]);
+    });
+  });
+
   it("copies only the selected file patch through the scoped patch command", async () => {
     const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const writeText = vi.fn().mockResolvedValue(undefined);

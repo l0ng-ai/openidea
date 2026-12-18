@@ -7,7 +7,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { call, commands, type Profile } from "@/platform/ipc";
-import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
+import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T, showContextMenu } from "@/ui";
 import { editorService, notifications } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
 import {
@@ -241,50 +241,74 @@ function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
   );
 }
 
+/** Keys of `start` and its heaviest descendants, at most 30 deep. */
+function hottestPath(profile: Profile, start: number | undefined): Set<string> {
+  const set = new Set<string>();
+  let cur = start;
+  for (let i = 0; cur !== undefined && i < 30; i++) {
+    set.add(String(cur));
+    cur = profile.nodes[cur]!.children[0];
+  }
+  return set;
+}
+
 function CallTree({ profile }: { profile: Profile }) {
+  const tx = useTx();
   const total = profile.total ?? 0;
-  const roots = useMemo(() => profile.nodes[0]?.children ?? [], [profile]);
+  // Focus on Subtree: the node shown as the only root. Kept with its profile, since
+  // picking another thread swaps the profile and its node ids.
+  const [focused, setFocused] = useState<{ profile: Profile; node: number } | null>(null);
+  const focus = focused?.profile === profile ? focused.node : null;
+  const roots = useMemo(() => (focus !== null ? [focus] : (profile.nodes[0]?.children ?? [])), [profile, focus]);
   const [expanded, setExpanded] = useState<Set<string> | null>(null);
   // The heaviest path starts expanded (IDEA expands the hottest call chain).
-  const initial = useMemo(() => {
-    const set = new Set<string>();
-    let cur = roots[0];
-    for (let i = 0; cur !== undefined && i < 30; i++) {
-      set.add(String(cur));
-      cur = profile.nodes[cur]!.children[0];
-    }
-    return set;
-  }, [profile, roots]);
+  const initial = useMemo(() => hottestPath(profile, roots[0]), [profile, roots]);
+  const focusOn = (node: number) => {
+    setFocused({ profile, node });
+    setExpanded((prev) => new Set([...(prev ?? initial), ...hottestPath(profile, node)]));
+  };
   return (
-    <Tree<number>
-      aria-label="Call tree"
-      className={styles.tree}
-      roots={roots}
-      getKey={(n) => String(n)}
-      getLabel={(n) => profile.frames[profile.nodes[n]!.frame]!.name}
-      getChildren={(n) => (profile.nodes[n]!.children.length ? profile.nodes[n]!.children : undefined)}
-      isExpandable={(n) => profile.nodes[n]!.children.length > 0}
-      expanded={expanded ?? initial}
-      onExpandedChange={(next) => setExpanded(next)}
-      activateExpandable
-      onActivate={(n) => openFrame(profile, profile.nodes[n]!.frame)}
-      renderNode={(n) => {
-        const node = profile.nodes[n]!;
-        const location = frameLocation(profile, node.frame);
-        return (
-          <span className={styles.treeRow}>
-            <span className={styles.share}>{share(node.total ?? 0, total)}</span>
-            <span className={styles.name}>{profile.frames[node.frame]!.name}</span>
-            <TypeMark profile={profile} frame={node.frame} />
-            {location && <span className={styles.muted}>{location}</span>}
-            <span className={styles.weight}>
-              {formatWeight(node.total ?? 0, profile.unit)}
-              {(node.selfWeight ?? 0) > 0 && ` · self ${formatWeight(node.selfWeight ?? 0, profile.unit)}`}
+    <>
+      {focus !== null && (
+        <div className={styles.treeBar}>
+          <IconButton icon="close" size="small" title="Reset Focus" onClick={() => setFocused(null)} />
+          <span className={styles.muted}>{tx`Focused on ${profile.frames[profile.nodes[focus]!.frame]!.name}`}</span>
+        </div>
+      )}
+      <Tree<number>
+        aria-label="Call tree"
+        className={styles.tree}
+        roots={roots}
+        getKey={(n) => String(n)}
+        getLabel={(n) => profile.frames[profile.nodes[n]!.frame]!.name}
+        getChildren={(n) => (profile.nodes[n]!.children.length ? profile.nodes[n]!.children : undefined)}
+        isExpandable={(n) => profile.nodes[n]!.children.length > 0}
+        expanded={expanded ?? initial}
+        onExpandedChange={(next) => setExpanded(next)}
+        activateExpandable
+        onActivate={(n) => openFrame(profile, profile.nodes[n]!.frame)}
+        onContextMenu={(n, _selection, e) => {
+          if (n === null) return;
+          showContextMenu(e, [{ id: "focusOnSubtree", label: "Focus on Subtree", run: () => focusOn(n) }]);
+        }}
+        renderNode={(n) => {
+          const node = profile.nodes[n]!;
+          const location = frameLocation(profile, node.frame);
+          return (
+            <span className={styles.treeRow}>
+              <span className={styles.share}>{share(node.total ?? 0, total)}</span>
+              <span className={styles.name}>{profile.frames[node.frame]!.name}</span>
+              <TypeMark profile={profile} frame={node.frame} />
+              {location && <span className={styles.muted}>{location}</span>}
+              <span className={styles.weight}>
+                {formatWeight(node.total ?? 0, profile.unit)}
+                {(node.selfWeight ?? 0) > 0 && ` · self ${formatWeight(node.selfWeight ?? 0, profile.unit)}`}
+              </span>
             </span>
-          </span>
-        );
-      }}
-    />
+          );
+        }}
+      />
+    </>
   );
 }
 

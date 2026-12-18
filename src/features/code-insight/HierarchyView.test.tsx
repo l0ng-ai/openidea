@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { HierarchyItem } from "@/bindings";
 
 // The tree mounts the rows of its virtual window only: here the first ten.
@@ -25,10 +25,13 @@ vi.mock("./ipc", async (orig) => ({
   lspRequest: async <T,>(run: () => Promise<T>) => run(),
 }));
 
-const { HierarchyView } = await import("./HierarchyView");
+const { HierarchyView, useHierarchyOptions } = await import("./HierarchyView");
 const { useHierarchy, childId, ROOT_ID } = await import("./hierarchy");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useHierarchyOptions.setState({ sortAlphabetically: false });
+});
 
 const typeItem = (name: string, line: number): HierarchyItem => ({
   name,
@@ -55,4 +58,48 @@ it("loads the level ahead of the rows on screen only", async () => {
   await vi.waitFor(() => expect(useHierarchy.getState().children.size).toBe(10));
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(lspTypeHierarchy).toHaveBeenCalledTimes(9);
+});
+
+it("sorts each level by name with Sort Alphabetically, off by default as in IDEA", () => {
+  const items = ["Zeta", "beta10", "Alpha", "beta2"].map((name, i) => typeItem(name, i));
+  const alpha = childId(ROOT_ID, items[2]!);
+  // Below Alpha: same-named classes in other packages, ordered by package.
+  const nested = [
+    { ...typeItem("Impl", 10), detail: "com.example.z" },
+    { ...typeItem("Base", 11), detail: null },
+    { ...typeItem("Impl", 12), detail: "com.example.a" },
+  ];
+  useHierarchy.setState((s) => ({
+    mode: "type",
+    direction: "outgoing",
+    root: { name: "Runnable", path: "/p/Runnable.java", line: 0, col: 0 },
+    children: new Map([
+      [ROOT_ID, items.map((item) => ({ id: childId(ROOT_ID, item), item }))],
+      [alpha, nested.map((item) => ({ id: childId(alpha, item), item }))],
+    ]),
+    expanded: [ROOT_ID, alpha],
+    generation: s.generation + 1,
+  }));
+  expect(useHierarchyOptions.getState().sortAlphabetically).toBe(false);
+  render(<HierarchyView />);
+  // "name:line" from each row's tooltip; the line tells the two Impl classes apart.
+  const rows = () =>
+    screen.getAllByRole("treeitem").map((row) => {
+      const [name, location] = (row.querySelector("[title]")?.getAttribute("title") ?? "").split("\n");
+      return `${name}:${location?.split(":").pop()}`;
+    });
+  const unsorted = ["Runnable:1", "Zeta:1", "beta10:2", "Alpha:3", "Impl:11", "Base:12", "Impl:13", "beta2:4"];
+  expect(rows()).toEqual(unsorted);
+
+  const sort = screen.getByRole("button", { name: "Sort Alphabetically" });
+  expect(sort.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(sort);
+  expect(sort.getAttribute("aria-pressed")).toBe("true");
+  expect(rows()).toEqual(["Runnable:1", "Alpha:3", "Base:12", "Impl:13", "Impl:11", "beta2:4", "beta10:2", "Zeta:1"]);
+  expect(JSON.parse(localStorage.getItem("openidea.hierarchy.view.v1") ?? "{}")).toMatchObject({
+    sortAlphabetically: true,
+  });
+
+  fireEvent.click(sort);
+  expect(rows()).toEqual(unsorted);
 });

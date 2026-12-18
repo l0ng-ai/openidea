@@ -9,6 +9,8 @@ export interface DebugViewCommands {
   view: "frames" | "variables";
   setValue?: () => void;
   jumpToSource?: () => void;
+  /** Move Watch Up (-1) / Down (1) on the selected watch. */
+  moveWatch?: (delta: -1 | 1) => void;
 }
 
 let current: DebugViewCommands | null = null;

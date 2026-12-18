@@ -195,7 +195,8 @@ export function namesForType(type: DeclaredType): string[] {
 /** The declaration under the caret in a Java file (not in a comment or string), or null. */
 export function javaDeclarationAt(ctx: CompletionContext): { type: DeclaredType; typed: string } | null {
   if (ctx.state.facet(lspDoc)?.language !== "java") return null;
-  const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
+  // Not `resolveInner`: in a string with embedded SQL it would answer with the SQL's node.
+  const node = syntaxTree(ctx.state).resolve(ctx.pos, -1);
   if (/Comment|String|TextBlock/.test(node.name)) return null;
   const line = ctx.state.doc.lineAt(ctx.pos);
   return declarationAt(line.text.slice(0, ctx.pos - line.from));

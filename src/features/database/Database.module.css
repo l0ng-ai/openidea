@@ -77,7 +77,6 @@
 }
 .headerSort {
   flex: none;
-  cursor: pointer;
   margin-left: auto;
   color: var(--fg-muted);
 }
@@ -1219,7 +1218,6 @@
   min-height: 0;
 }
 .headerFilter {
-  cursor: pointer;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -1999,4 +1997,22 @@
 }
 .historyClear:hover {
   background: var(--bg-toolbar-selected);
+}
+
+/* Column drag ghost: the dragged names only, one per line — no full-width row frame. */
+.dragGhost {
+  padding: 2px 10px;
+  border-radius: var(--radius-selection);
+  font-size: var(--fs-ui);
+  white-space: nowrap;
+}
+
+/* Drop cursor: the insertion caret shown where a column drag's text will land. */
+.dropCursor {
+  position: fixed;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: var(--z-tooltip);
 }

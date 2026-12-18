@@ -7,7 +7,17 @@ import type { FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, relativeTo } from "./paths";
+import type { MenuItem } from "@/ui/Menu";
+import {
+  ancestorsWithin,
+  insideAnyOf,
+  isInside,
+  isSameOrInside,
+  joinPath,
+  nameOf,
+  parentOf,
+  relativeTo,
+} from "./paths";
 
 export interface TreeOptions {
   /** Applied only by the Unity pane, never persisted as a user preference. */
@@ -74,6 +84,8 @@ export interface ProjectNode {
   virtualFolderId?: string;
   /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
   menuPath?: string;
+  /** A group node: its own context menu (a project's Dependencies). */
+  menuItems?: MenuItem[];
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
@@ -92,6 +104,22 @@ export interface TreeModel {
 }
 
 export type Listings = ReadonlyMap<string, readonly FileEntry[]>;
+
+/** The project's assets folder: the root of the Unity view. */
+export const unityAssetsRoot = (root: string) => joinPath(root, "Assets");
+/** The package folder shown alongside the assets root in the Unity view. */
+export const unityPackagesRoot = (root: string) => joinPath(root, "Packages");
+
+/** Top-level roots of the Unity view, in display order: Assets, then Packages. */
+export function unityViewRoots(root: string): [assets: string, packages: string] {
+  return [unityAssetsRoot(root), unityPackagesRoot(root)];
+}
+
+/** The Unity view root containing `path` (Assets or Packages), if any. */
+export function unityViewRootFor(root: string, path: string): string | null {
+  for (const viewRoot of unityViewRoots(root)) if (isSameOrInside(path, viewRoot)) return viewRoot;
+  return null;
+}
 
 export function unityPathVisible(path: string, opts: TreeOptions): boolean {
   if (opts.unityRoot && path.startsWith(opts.unityRoot + "/")) {
@@ -356,6 +384,8 @@ export interface ExtraRoot {
   leaf?: boolean;
   /** A group node: the file whose context-menu groups the node shows. */
   menuPath?: string;
+  /** A group node: its own context menu. */
+  menuItems?: MenuItem[];
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -612,6 +642,7 @@ export function withExtraRoots(
       note: extra.note,
       group: true,
       menuPath: extra.menuPath,
+      menuItems: extra.menuItems,
       readOnly: true,
     };
     out.byKey.set(key, node);

@@ -533,11 +533,19 @@ pub struct BuildSettings {
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
+    /// Compiler › Java Compiler › Additional command line parameters: extra `javac` arguments
+    /// for projects built from their Project Structure.
+    pub javac_options: String,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
-        Self { open_tool_window: "onError".into(), focus_tool_window: "never".into(), xcode_index_build: true }
+        Self {
+            open_tool_window: "onError".into(),
+            focus_tool_window: "never".into(),
+            xcode_index_build: true,
+            javac_options: String::new(),
+        }
     }
 }
 
@@ -722,6 +730,7 @@ pub struct TerminalSettings {
     pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
+    pub use_project_sdks: bool,
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
@@ -762,6 +771,7 @@ impl Default for TerminalSettings {
             right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
+            use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
             option_as_meta: false,
@@ -865,6 +875,14 @@ mod tests {
             let saved: BuildSettings = serde_json::from_value(serde_json::json!({"openToolWindow": when})).unwrap();
             assert_eq!(saved.open_tool_window, when);
         }
+    }
+
+    #[test]
+    fn project_sdks_are_opt_in_for_existing_terminals() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"shellIntegration":true}"#).unwrap();
+        assert!(!old.use_project_sdks);
+        let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
+        assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
     }
 
     #[test]

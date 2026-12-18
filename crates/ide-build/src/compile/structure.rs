@@ -19,6 +19,16 @@ pub struct StructureRoots {
     pub resources: Vec<PathBuf>,
     pub test_resources: Vec<PathBuf>,
     pub excluded: Vec<PathBuf>,
+    /// javac's `-encoding` for the sources: the project's file encoding (`None`: UTF-8).
+    pub encoding: Option<String>,
+    /// Extra javac arguments (Compiler › Additional command line parameters), after the IDE's own.
+    pub javac_options: Vec<String>,
+}
+
+impl StructureRoots {
+    fn encoding(&self) -> &str {
+        self.encoding.as_deref().map(str::trim).filter(|e| !e.is_empty()).unwrap_or("UTF-8")
+    }
 }
 
 /// The JDK compiling the project.
@@ -285,12 +295,13 @@ pub fn structure_plan(
         fs::write(&args_file, text)
             .map_err(|e| IdeError::internal(format!("cannot write {} ({e})", args_file.display())))?;
         let mut step = BuildStep::new(&javac, &[], root, Format::Gradle);
-        step.args.extend(["-encoding".into(), "UTF-8".into(), "-g".into()]);
+        step.args.extend(["-encoding".into(), roots.encoding().to_owned(), "-g".into()]);
         step.args.extend(["-d".into(), out.to_string_lossy().into_owned()]);
         if !cp.is_empty() {
             step.args.extend(["-cp".into(), classpath(cp)]);
         }
         step.args.extend(single::release_args(level, jdk.map(|j| j.major)));
+        step.args.extend(roots.javac_options.iter().cloned());
         step.args.push(format!("@{}", args_file.to_string_lossy()));
         step.env = env.clone();
         step.mkdirs = vec![out.to_path_buf()];
@@ -974,6 +985,8 @@ fn structure_javac_options(
     generated: &Path,
     level: Option<u32>,
     jdk_major: u32,
+    encoding: &str,
+    extra: &[String],
 ) -> Vec<String> {
     let separator = if cfg!(windows) { ";" } else { ":" };
     let classpath = std::iter::once(out.to_string_lossy().into_owned())
@@ -990,10 +1003,11 @@ fn structure_javac_options(
         "-s".into(),
         generated.to_string_lossy().into_owned(),
         "-encoding".into(),
-        "UTF-8".into(),
+        encoding.into(),
         "-g".into(),
     ];
     args.extend(single::release_args(level, Some(jdk_major)));
+    args.extend(extra.iter().cloned());
     args
 }
 
@@ -1041,7 +1055,15 @@ fn build_structure_set(
     any_work: &mut bool,
 ) -> IdeResult<bool> {
     if !sources.is_empty() || state_file.is_file() {
-        let options = structure_javac_options(out, cp, generated_dir, level, ctx.jdk.major);
+        let options = structure_javac_options(
+            out,
+            cp,
+            generated_dir,
+            level,
+            ctx.jdk.major,
+            ctx.roots.encoding(),
+            &ctx.roots.javac_options,
+        );
         let libraries: Vec<PathBuf> =
             cp.iter().filter(|e| *e != out && !upstream_states.iter().any(|(u, _)| u == *e)).cloned().collect();
         let force = BTreeSet::new();
@@ -1058,7 +1080,7 @@ fn build_structure_set(
             processor_states: Vec::new(),
             java_home: ctx.jdk.home.clone(),
             jvm_args: Vec::new(),
-            encoding: Some("UTF-8"),
+            encoding: Some(ctx.roots.encoding()),
             state_file: state_file.to_path_buf(),
             generated_dir: generated_dir.to_path_buf(),
             force: &force,
@@ -1448,6 +1470,19 @@ mod tests {
             .unwrap()
             .unwrap();
         let javac = &plan.steps[0];
+        assert!(javac.args.windows(2).any(|w| w == ["-encoding", "UTF-8"]), "{:?}", javac.args);
+        let gbk = StructureRoots {
+            encoding: Some("GBK".into()),
+            javac_options: vec!["-Xlint:unchecked".into(), "-parameters".into()],
+            ..roots.clone()
+        };
+        let plan = structure_plan(&root, &ps, &gbk, Some(&jdk), "21", BuildKind::Build, &tmp.path().join("c"))
+            .unwrap()
+            .unwrap();
+        assert!(plan.steps[0].args.windows(2).any(|w| w == ["-encoding", "GBK"]), "{:?}", plan.steps[0].args);
+        let args = &plan.steps[0].args;
+        assert!(args.windows(2).any(|w| w == ["-Xlint:unchecked", "-parameters"]), "{args:?}");
+        assert!(args.last().is_some_and(|a| a.starts_with('@')), "the source list comes last: {args:?}");
         assert!(!javac.args.iter().any(|a| a == "-cp"), "{:?}", javac.args);
         assert!(javac.args.windows(4).any(|w| w == ["-source", "1.8", "-target", "1.8"]));
         assert!(
@@ -1886,9 +1921,12 @@ mod tests {
     fn structure_javac_options_supports_jdk8_and_modern_jdks() {
         let out = Path::new("/tmp/out");
         let generated = Path::new("/tmp/gen");
-        let opts8 = structure_javac_options(out, &[], generated, Some(8), 8);
+        let opts8 = structure_javac_options(out, &[], generated, Some(8), 8, "UTF-8", &[]);
+        let gbk = structure_javac_options(out, &[], generated, Some(8), 8, "GBK", &["-parameters".into()]);
+        assert!(gbk.windows(2).any(|w| w == ["-encoding", "GBK"]), "{gbk:?}");
+        assert_eq!(gbk.last().map(String::as_str), Some("-parameters"));
         assert!(opts8.windows(4).any(|w| w == ["-source", "1.8", "-target", "1.8"]), "{opts8:?}");
-        let opts21 = structure_javac_options(out, &[], generated, Some(17), 21);
+        let opts21 = structure_javac_options(out, &[], generated, Some(17), 21, "UTF-8", &[]);
         assert!(opts21.windows(2).any(|w| w == ["--release", "17"]), "{opts21:?}");
     }
 
@@ -2050,6 +2088,41 @@ mod tests {
             steps,
             ["Clean out/production/shop, out/test/shop", "javac shop (main, 5 files)", "javac shop (tests, 2 files)",]
         );
+    }
+
+    #[test]
+    fn incremental_structure_build_reads_sources_in_the_project_encoding() {
+        let Some(jdk) = test_jdk() else {
+            eprintln!("skipped: needs JAVA_HOME");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("gbk");
+        let cache = tmp.path().join("cache");
+        // "// 中文" in GBK: not valid UTF-8.
+        let mut source = b"package com.a;\n// \xD6\xD0\xCE\xC4\n".to_vec();
+        source.extend_from_slice(b"public class A {}\n");
+        fs::create_dir_all(root.join("src/com/a")).unwrap();
+        fs::write(root.join("src/com/a/A.java"), source).unwrap();
+
+        let ps = ProjectStructureSettings::default();
+        let roots =
+            StructureRoots { sources: vec![root.join("src")], encoding: Some("GBK".into()), ..Default::default() };
+        let service = crate::jbuild::JavaBuildService::default();
+        let level = jdk.major.min(17).to_string();
+        let ctx = StructureBuildContext {
+            root: &root,
+            ps: &ps,
+            roots: &roots,
+            jdk: &jdk,
+            language_level: &level,
+            cache: &cache,
+            jar: Path::new(JAVA_BUILD_JAR),
+            service: &service,
+        };
+        let res = structure_build(&ctx, BuildKind::Build, &CancellationToken::new(), &|_| {}).unwrap().unwrap();
+        assert!(res.success, "{:?}", res.messages);
+        assert!(root.join("out/production/gbk/com/a/A.class").is_file());
     }
 
     fn write_jar(path: &Path) {

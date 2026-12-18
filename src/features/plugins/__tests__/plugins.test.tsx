@@ -14,7 +14,7 @@ import {
   useContributedIconThemes,
   useContributedSchemes,
 } from "@/platform/themes";
-import { ContextMenuHost, hideContextMenu } from "@/ui";
+import { ContextMenuHost, Toast, hideContextMenu } from "@/ui";
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { MessagesHost } from "@/workbench/messages";
 import {
@@ -871,6 +871,62 @@ describe("bridge events", () => {
     }
   });
 
+  it("reports an IDE action failure back to the plugin", async () => {
+    const answerCommand = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...backend, answerCommand });
+    const run = vi.fn(async () => {
+      throw new Error("Automatic input-method switching is not available on this platform");
+    });
+    const dispose = registerAction({ id: "test.failing-host-command", title: "Fail", run });
+    try {
+      handleRuntimeEvent({
+        type: "executeCommand",
+        requestId: "fail",
+        id: "test.failing-host-command",
+        arg: null,
+        chain: ["caller"],
+      });
+      await waitFor(() =>
+        expect(answerCommand).toHaveBeenCalledWith("fail", {
+          kind: "failed",
+          value: "Automatic input-method switching is not available on this platform",
+        }),
+      );
+    } finally {
+      dispose();
+    }
+  });
+
+  it("fails a registered but disabled IDE action instead of reporting success", async () => {
+    const answerCommand = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...backend, answerCommand });
+    const run = vi.fn();
+    const dispose = registerAction({
+      id: "test.disabled-host-command",
+      title: "Disabled",
+      enabled: () => false,
+      run,
+    });
+    try {
+      handleRuntimeEvent({
+        type: "executeCommand",
+        requestId: "disabled",
+        id: "test.disabled-host-command",
+        arg: null,
+        chain: ["caller"],
+      });
+      await waitFor(() =>
+        expect(answerCommand).toHaveBeenCalledWith("disabled", {
+          kind: "failed",
+          value: "Action unavailable: test.disabled-host-command",
+        }),
+      );
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it("runs notification buttons as commands of the publishing plugin with their arguments", async () => {
     const runCommand = vi.fn().mockResolvedValue(null);
     setPluginsBackend({ ...backend, runCommand });
@@ -913,6 +969,62 @@ describe("bridge events", () => {
     open.mockRestore();
     handlePluginEvent({ type: "themeChanged", theme: null });
     expect(usePlugins.getState().activeTheme).toBeNull();
+  });
+
+  it("uses the plugin's icon for info notifications and keeps severity icons for warning/error", () => {
+    const slackSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#E01E5A" d="M2 2h4v4H2z"/></svg>';
+    usePlugins.setState({
+      plugins: [
+        plugin({
+          id: "dengliu.slack",
+          name: "Slack",
+          icon: { light: slackSvg, dark: null },
+        }),
+      ],
+    });
+
+    handlePluginEvent({
+      type: "notification",
+      pluginId: "dengliu.slack",
+      level: "info",
+      title: "Slack DM",
+      body: "Hello",
+      actions: [],
+    });
+    handlePluginEvent({
+      type: "notification",
+      pluginId: "dengliu.slack",
+      level: "warning",
+      title: "Slack Session Expired",
+      body: "Sign in again",
+      actions: [],
+    });
+    handlePluginEvent({
+      type: "notification",
+      pluginId: "dengliu.slack",
+      level: "error",
+      title: "Slack Error",
+      body: "Failed",
+      actions: [],
+    });
+
+    expect(notes).toHaveLength(3);
+    expect(notes[0]!.icon).toMatch(/^ext:pluginIcon\/dengliu\.slack\//);
+    expect(notes[1]!.icon).toBeUndefined();
+    expect(notes[2]!.icon).toBeUndefined();
+
+    const { container } = render(
+      <>
+        <Toast level="info" icon={notes[0]!.icon} title={notes[0]!.title} body={notes[0]!.body} />
+        <Toast level="info" title="Default info" />
+      </>,
+    );
+    const svgs = container.querySelectorAll("svg");
+    expect(svgs).toHaveLength(2);
+    expect(svgs[0]!.innerHTML).toContain('fill="#E01E5A"');
+    expect(svgs[0]!.getAttribute("class")).not.toContain("level-info");
+    expect(svgs[1]!.getAttribute("class")).toContain("level-info");
   });
 });
 

@@ -594,6 +594,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["rust.trait", "Types › Trait", "rust-trait", "type"],
       ["rust.typeParameter", "Types › Type parameter", "rust-type-parameter", "type"],
       ["rust.lifetime", "Lifetime", "rust-lifetime", "decorator"],
+      ["rust.formatSpecifier", "Format specifier", "rust-format-specifier", "escape"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(id, name, ["Rust"], token, { inherit }), language: "Rust" })),
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.

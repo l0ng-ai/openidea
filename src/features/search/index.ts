@@ -39,6 +39,7 @@ import {
   updateBookmarks,
   useBookmarkPopups,
   useBookmarks,
+  useBookmarksHeaderMenu,
 } from "./bookmarks/store";
 import { openLocation } from "./common/open";
 import { maybeToolWindowService } from "./common/services";
@@ -268,6 +269,7 @@ export function activate(): void | (() => void) {
       stripe: "onUse",
       component: lazyComponent(() => import("./bookmarks/BookmarksView").then((m) => m.BookmarksView)),
       headerActions: lazyComponent(() => import("./bookmarks/BookmarksView").then((m) => m.BookmarksActions)),
+      headerMenu: useBookmarksHeaderMenu,
       useBadge: () => null,
     }),
     registerToolWindow({
