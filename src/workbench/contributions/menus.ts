@@ -145,6 +145,8 @@ export interface MenuGroupContext {
   line?: number;
   /** Copy Path/Reference… in the editor: the selection's last line, when it spans several. */
   endLine?: number;
+  /** Copy Path/Reference… in the editor: whether the main selection is non-empty (false for a caret only). */
+  editorSelection?: boolean;
   /** Zero-based UTF-16 column for problem/search result commands. */
   column?: number;
   /** The tab's input, when the menu is for an editor tab without a path. */
