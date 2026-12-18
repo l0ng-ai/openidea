@@ -198,7 +198,7 @@ describe("Python usages through a base", () => {
   });
 });
 
-describe("Vue component usages", () => {
+describe("Vue and Svelte component usages", () => {
   const vue = { doc: 8, path: "/p/Hello.vue", language: "vue", uiMode: "Vue", readOnly: false };
 
   it("offers Show component usages above a .vue file, and nothing extra elsewhere", async () => {
@@ -210,6 +210,17 @@ describe("Vue component usages", () => {
     const rust = editor();
     await settle();
     expect(titles(rust)).not.toContain("Show component usages");
+  });
+
+  it("offers Show component usages above a .svelte file", async () => {
+    ipc.docOutline.mockResolvedValue(ok([]));
+    const svelte = { doc: 9, path: "/p/Button.svelte", language: "svelte", uiMode: "Svelte", readOnly: false };
+    const view = editor(1, undefined, svelte);
+    await settle();
+    expect(view.state.facet(codeLenses).find((l) => l.title === "Show component usages")).toMatchObject({
+      pos: 0,
+      kind: "usages",
+    });
   });
 
   it("is hidden with the usages hints", async () => {

@@ -1315,7 +1315,8 @@ pub async fn plugin_line_marker_languages(
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
-/// usages). Cancel with `cancel_request(request)`.
+/// usages); for a Svelte component, also its tags and script references. Cancel with
+/// `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn lsp_file_references(
     host: &Host,

@@ -1478,7 +1478,8 @@ export const commands = {
 	lspExtractInterfaceInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<ExtractInterfaceInfo, IdeError>(__TAURI_INVOKE("lsp_extract_interface_info", { request, doc, pos })),
 	/**
 	 *  Where other files import the document's file (Find Usages on a file, a Vue component's
-	 *  usages). Cancel with `cancel_request(request)`.
+	 *  usages); for a Svelte component, also its tags and script references. Cancel with
+	 *  `cancel_request(request)`.
 	 */
 	lspFileReferences: (request: RequestId, doc: DocId) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_file_references", { request, doc })),
 	lspFormat: (doc: DocId, range: {
