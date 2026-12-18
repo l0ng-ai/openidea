@@ -14543,3 +14543,72 @@ async fn svelte_server_follows_typescript_documents_opened_under_another_case() 
     assert_eq!(svelte.notified(METHOD)[1], json!({ "uri": uri_of(&util) }));
     h.mgr.shutdown_all().await;
 }
+
+/// svelte-language-server has no `workspace/willRenameFiles`: its `$/getEditsForFileRename` is
+/// asked for each move, then for the way back; what the other servers already update is left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_server_edits_join_a_file_move() {
+    const METHOD: &str = "$/getEditsForFileRename";
+    let mut ts_caps = incremental_caps();
+    ts_caps["workspace"] = json!({ "fileOperations": {
+        "willRename": { "filters": [{ "scheme": "file", "pattern": { "glob": "**/*.ts", "matches": "file" } }] }
+    }});
+    let svelte_servers = [("svelte-language-server", incremental_caps())];
+    let ts_servers = [("ts", ts_caps)];
+    let h = harness_languages(&[("svelte", "svelte", &svelte_servers), ("typescript", "ts", &ts_servers)], |_| {});
+    let (_, app) = h.open("App.svelte", "<script lang=\"ts\">\n  import { value } from './util';\n</script>\n");
+    let main = h.root.join("main.ts");
+    std::fs::write(&main, "import { value } from './util';\n").unwrap();
+    let util = h.root.join("util.ts");
+    std::fs::write(&util, "export const value = 1;\n").unwrap();
+    let to = h.root.join("lib/util.ts");
+    let r = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    h.launcher.state("ts").respond(
+        "workspace/willRenameFiles",
+        json!({ "changes": { uri_of(&main): [{ "range": r(0, 23, 29), "newText": "./lib/util" }] } }),
+    );
+    let svelte = h.launcher.state("svelte-language-server");
+    eventually(|| !svelte.notified("textDocument/didOpen").is_empty()).await;
+    svelte.respond(
+        METHOD,
+        json!({ "documentChanges": [
+            { "textDocument": { "uri": uri_of(&main), "version": null },
+              "edits": [{ "range": r(0, 23, 29), "newText": "./lib/util" }] },
+            { "textDocument": { "uri": uri_of(&app), "version": null },
+              "edits": [{ "range": r(1, 25, 31), "newText": "./lib/util" }] },
+            // The moved file's own imports, named by where it goes.
+            { "textDocument": { "uri": uri_of(&to), "version": null },
+              "edits": [{ "range": r(0, 0, 0), "newText": "// moved\n" }] }
+        ] }),
+    );
+
+    let result = h.mgr.will_rename_files(&[(util.clone(), to.clone())], CancellationToken::new()).await.unwrap();
+    assert!(result.servers.contains(&"svelte-language-server".to_owned()), "{:?}", result.servers);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    // Then the way back, which restores its project (the answer is not used).
+    assert_eq!(
+        svelte.requested(METHOD),
+        [
+            json!({ "oldUri": uri_of(&util), "newUri": uri_of(&to) }),
+            json!({ "oldUri": uri_of(&to), "newUri": uri_of(&util) })
+        ]
+    );
+    let edits = |path: &Path| -> Vec<(Range, String)> {
+        result
+            .edit
+            .files
+            .iter()
+            .filter_map(|f| match f {
+                FileEdit::Edit { path: p, edits, .. } if p.to_path_buf() == path => Some(edits.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|e| (e.range, e.new_text))
+            .collect()
+    };
+    assert_eq!(edits(&main), [(rng(0, 23, 0, 29), "./lib/util".to_owned())]);
+    assert_eq!(edits(&app), [(rng(1, 25, 1, 31), "./lib/util".to_owned())]);
+    assert_eq!(edits(&util), [(rng(0, 0, 0, 0), "// moved\n".to_owned())]);
+    assert!(edits(&to).is_empty());
+    h.mgr.shutdown_all().await;
+}
