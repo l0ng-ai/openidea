@@ -297,7 +297,7 @@ const APPEARANCE = editorPage({
   id: "editor.general.appearance",
   title: "Appearance",
   order: 1,
-  keywords: ["caret", "line numbers", "whitespace", "indent guides", "distraction free", "zen"],
+  keywords: ["caret", "line numbers", "whitespace", "indent guides", "distraction free", "zen", "color preview"],
   sections: [
     {
       title: "Caret",
@@ -348,6 +348,7 @@ const APPEARANCE = editorPage({
           },
         },
         { t: "check", key: `${P}.appearance.methodSeparators`, label: "Show method separators" },
+        { t: "check", key: `${P}.appearance.colorPreviewBackground`, label: "Show CSS color preview as background" },
         {
           t: "check",
           key: `${P}.appearance.indentGuides`,
