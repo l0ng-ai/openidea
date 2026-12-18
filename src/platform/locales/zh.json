@@ -99,6 +99,7 @@
   "app.update.installingMessage": "正在安装…",
   "app.update.installUncancellable": "正在安装更新，此步骤无法取消",
   "app.update.none": "OpenIDEA {version} 已是最新版本",
+  "app.update.packageManaged": "此安装由系统的包管理器管理，请用它更新 OpenIDEA（例如 Arch Linux 上的 pacman 或 AUR 助手）。",
   "app.update.progress": "{done} MB / {total} MB",
   "app.update.progressUnknown": "{done} MB",
   "app.update.restart": "重启",
