@@ -5,6 +5,7 @@
 //! servers, and keeps what they didn't already update.
 
 use crate::uri::path_to_uri;
+use crate::{LspManager, Target};
 use ide_core::{FileEdit, IpcPath, TextEdit, WorkspaceEdit};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -42,18 +43,44 @@ pub(crate) fn merge(edit: &mut WorkspaceEdit, svelte: WorkspaceEdit, moves: &[(P
     for file in svelte.files {
         let FileEdit::Edit { path, edits, .. } = file else { continue };
         let path: IpcPath = before_move(&path, moves).into();
+        // A server may name a file in several entries (one per move).
+        let edits: Vec<TextEdit> = edits
+            .into_iter()
+            .filter(|e| {
+                !edit.files.iter().any(|f| match f {
+                    FileEdit::Edit { path: p, edits, .. } => *p == path && edits.iter().any(|o| overlaps(e, o)),
+                    _ => false,
+                })
+            })
+            .collect();
+        if edits.is_empty() {
+            continue;
+        }
         let existing = edit.files.iter_mut().find_map(|f| match f {
             FileEdit::Edit { path: p, edits, .. } if *p == path => Some(edits),
             _ => None,
         });
         match existing {
-            Some(existing) => {
-                let new: Vec<TextEdit> =
-                    edits.into_iter().filter(|e| !existing.iter().any(|o| overlaps(e, o))).collect();
-                existing.extend(new);
+            Some(existing) => existing.extend(edits),
+            None => edit.files.push(FileEdit::Edit { path, edits, version: None }),
+        }
+    }
+}
+
+impl LspManager {
+    /// Sends the documents open on `t` at or in `from` again. Asked for a folder's move, the
+    /// server drops the documents in it, and asking for the way back reopens none: it would read
+    /// them from the disk, without their unsaved text.
+    pub(crate) fn reopen_svelte_documents(&self, t: &Target, from: &Path) {
+        let docs = self.docs.lock();
+        for d in docs.values().filter(|d| d.notebook.is_none() && d.path.starts_with(from)) {
+            if !d.servers.iter().any(|a| a.server.id == t.server.id && a.opened_gen == Some(t.run.generation)) {
+                continue;
             }
-            None if !edits.is_empty() => edit.files.push(FileEdit::Edit { path, edits, version: None }),
-            None => {}
+            let language_id = self.languages.server_language_id(&d.language, &t.server.name);
+            if let Err(e) = t.run.peer.notify("textDocument/didOpen", d.did_open_params(&language_id)) {
+                tracing::debug!("{}: didOpen: {e}", t.server.name);
+            }
         }
     }
 }
@@ -102,6 +129,31 @@ mod tests {
                 file("/p/src/App.svelte", vec![text_edit(2, 25, 31, "./lib/util")]),
             ]
         );
+    }
+
+    #[test]
+    fn leaves_out_edits_any_entry_for_the_file_makes() {
+        let moves = [
+            (PathBuf::from("/p/src/a.ts"), PathBuf::from("/p/src/lib/a.ts"), false),
+            (PathBuf::from("/p/src/b.ts"), PathBuf::from("/p/src/lib/b.ts"), false),
+        ];
+        let mut edit = WorkspaceEdit {
+            files: vec![
+                file("/p/src/main.ts", vec![text_edit(0, 18, 21, "./lib/a")]),
+                file("/p/src/main.ts", vec![text_edit(1, 18, 21, "./lib/b")]),
+            ],
+            ..Default::default()
+        };
+        let svelte = WorkspaceEdit {
+            files: vec![
+                file("/p/src/main.ts", vec![text_edit(0, 18, 21, "./lib/a.js")]),
+                file("/p/src/main.ts", vec![text_edit(1, 18, 21, "./lib/b.js")]),
+            ],
+            ..Default::default()
+        };
+        let before = edit.files.clone();
+        merge(&mut edit, svelte, &moves);
+        assert_eq!(edit.files, before);
     }
 
     #[test]

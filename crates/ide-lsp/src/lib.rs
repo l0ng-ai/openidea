@@ -4616,6 +4616,9 @@ impl LspManager {
                     out.servers.push(t.server.name.clone());
                     let opened = self.open_for_file_op(&t, &moves);
                     for (from, to, _) in &moves {
+                        if cancel.is_cancelled() {
+                            return Err(IdeError::cancelled());
+                        }
                         let r: IdeResult<Option<lsp::WorkspaceEdit>> = self
                             .call(
                                 &t,
@@ -4625,9 +4628,11 @@ impl LspManager {
                                 LONG_TIMEOUT,
                             )
                             .await;
-                        // The server takes the request for the move itself: its project then holds
-                        // the file at `to`, read before anything is there. Asking for the way back
-                        // restores its project, whether the move is made or not.
+                        // VS Code asks after the move; here the edits join the move's preview and
+                        // undo, so the request comes first. The server takes it for the move
+                        // itself: its project then holds the file at `to`, read before anything is
+                        // there. Asking for the way back restores its project, whether the move is
+                        // made or not; the documents it dropped are sent again.
                         let back: IdeResult<Value> = self
                             .call(
                                 &t,
@@ -4640,6 +4645,7 @@ impl LspManager {
                         if let Err(e) = back {
                             tracing::debug!("{}: {}: {e:?}", t.server.name, svelte_file_moves::METHOD);
                         }
+                        self.reopen_svelte_documents(&t, from);
                         match r {
                             Ok(Some(edit)) => {
                                 svelte.files.extend(convert::workspace_edit(&self.conv(t.enc()), edit).files)

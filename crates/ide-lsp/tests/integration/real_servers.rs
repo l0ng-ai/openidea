@@ -2662,3 +2662,78 @@ async fn svelte_file_moves_update_imports_in_svelte_files() {
     .await;
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
+
+/// A folder move that is not made (its preview cancelled): the Svelte server's requests drop the
+/// components open in the folder from its documents; they are sent again, with their unsaved
+/// text. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with `npm i svelte-language-server`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires svelte-language-server (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn svelte_folder_move_edits_keep_open_components_served() {
+    use ide_core::{CancellationToken, FileEdit};
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let node = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
+    std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
+        .unwrap();
+    let src = root.join("src");
+    let widgets = src.join("widgets");
+    std::fs::create_dir_all(&widgets).unwrap();
+    std::fs::write(src.join("util.ts"), "export const value: number = 1;\n").unwrap();
+    let card = widgets.join("Card.svelte");
+    let card_disk = "<script lang=\"ts\">\n  import { value } from '../util';\n</script>\n\n<p>{value}</p>\n";
+    std::fs::write(&card, card_disk).unwrap();
+    // Open with an unsaved line.
+    let card_text = format!("{card_disk}<b>{{value}}</b>\n");
+    let app = src.join("App.svelte");
+    let app_text = "<script lang=\"ts\">\n  import Card from './widgets/Card.svelte';\n</script>\n\n<Card />\n";
+    std::fs::write(&app, app_text).unwrap();
+
+    let registry = LanguageRegistry::load(None).unwrap();
+    let mut svelte = registry.get(&LanguageId::new("svelte")).unwrap();
+    svelte.language_servers.retain(|s| s.name == "svelte-language-server");
+    svelte.language_servers[0].command = node;
+    svelte.language_servers[0]
+        .args
+        .insert(0, tools.join("node_modules/svelte-language-server/bin/server.js").to_string_lossy().into_owned());
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![svelte]));
+    let card_doc = DocId::next();
+    mgr.did_open(card_doc, &card, &LanguageId::new("svelte"), 1, &card_text);
+    let app_doc = DocId::next();
+    mgr.did_open(app_doc, &app, &LanguageId::new("svelte"), 1, app_text);
+    let hover_value = |what: &'static str, pos: Pos, timeout: u64| {
+        let mgr = mgr.clone();
+        retry(what, Duration::from_secs(timeout), move || {
+            let mgr = mgr.clone();
+            async move {
+                let hover = mgr.hover(card_doc, pos, Default::default()).await.ok().flatten()?;
+                hover.contents.value.contains("value: number").then_some(())
+            }
+        })
+    };
+    hover_value("hover on value", Pos::new(5, 4), 90).await;
+
+    let moved = mgr.will_rename_files(&[(widgets.clone(), src.join("ui"))], CancellationToken::new()).await.unwrap();
+    let app_edits: Vec<String> = moved
+        .edit
+        .files
+        .iter()
+        .filter_map(|f| match f {
+            FileEdit::Edit { path, edits, .. } if path.to_path_buf() == app => Some(edits.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|e| e.new_text)
+        .collect();
+    assert_eq!(app_edits, ["./ui/Card.svelte"], "{moved:?}");
+
+    // Not moved: the server has the component's unsaved text, and follows its edits.
+    hover_value("hover on the unsaved line after the move was not made", Pos::new(5, 4), 20).await;
+    let end = Pos::new(card_text.matches('\n').count() as u32, 0);
+    let text = format!("{card_text}<i>{{value}}</i>\n");
+    let change = AppliedChange { range: Range::new(end, end), text: "<i>{value}</i>\n".into() };
+    mgr.did_change(card_doc, 2, &[change], &|| text.clone());
+    hover_value("hover on an edit after the move was not made", Pos::new(6, 4), 20).await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
