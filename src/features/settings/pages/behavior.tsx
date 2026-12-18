@@ -51,7 +51,7 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
-import { APP_ICON_PRESETS, appIconPair, readAppIcon, svgDataUrl } from "../appIcon";
+import { appIconPair, readAppIcon, svgDataUrl } from "../appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
@@ -706,9 +706,7 @@ function BackgroundImageRows() {
 
 const APP_ICON_LABELS: Record<AppIconChoice, string> = {
   default: "Default",
-  adaptive: "Light and dark",
   gradient: "Gradient",
-  original: "First release",
   custom: "Custom",
 };
 
@@ -718,7 +716,6 @@ function AppIconRows() {
   const wayland = usePlatform((s) => s.wayland);
   const name = useId();
   const tr = useTx();
-  const custom = appIconPair({ ...icon, choice: "custom" });
   return (
     <div className={styles.appIconGroup}>
       <Row
@@ -731,7 +728,7 @@ function AppIconRows() {
       >
         <div className={styles.appIcons} role="radiogroup" aria-label={tr("App icon")}>
           {APP_ICON_CHOICES.map((choice) => {
-            const pair = choice === "custom" ? custom : APP_ICON_PRESETS[choice];
+            const pair = appIconPair({ ...icon, choice });
             return (
               <label key={choice} className={styles.appIcon}>
                 <input
@@ -763,12 +760,20 @@ function AppIconRows() {
           })}
         </div>
       </Row>
-      {icon.choice === "custom" && (
-        <Indented>
-          <AppIconFile label="Light mode" svg={icon.light} onChange={(light) => setIcon({ ...icon, light })} />
-          <AppIconFile label="Dark mode" svg={icon.dark} onChange={(dark) => setIcon({ ...icon, dark })} />
-        </Indented>
-      )}
+      <Indented>
+        {icon.choice === "custom" ? (
+          <>
+            <AppIconFile label="Light mode" svg={icon.light} onChange={(light) => setIcon({ ...icon, light })} />
+            <AppIconFile label="Dark mode" svg={icon.dark} onChange={(dark) => setIcon({ ...icon, dark })} />
+          </>
+        ) : (
+          <Toggle
+            label="Follow the light and dark mode of the OS"
+            checked={icon.followSystem}
+            onChange={(followSystem) => setIcon({ ...icon, followSystem })}
+          />
+        )}
+      </Indented>
     </div>
   );
 }

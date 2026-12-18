@@ -37,11 +37,13 @@ export type BackgroundImageAnchor = (typeof BACKGROUND_IMAGE_ANCHORS)[number];
 
 export type BackgroundImageScope = "surfaces" | "window";
 
-export const APP_ICON_CHOICES = ["default", "adaptive", "gradient", "original", "custom"] as const;
+export const APP_ICON_CHOICES = ["default", "gradient", "custom"] as const;
 export type AppIconChoice = (typeof APP_ICON_CHOICES)[number];
 /** Appearance › App icon; `light` and `dark` are the user's own SVG documents. */
 export interface AppIconValid {
   choice: AppIconChoice;
+  /** Built-in icons: use the dark variant while the OS is in dark mode. Custom ones always do. */
+  followSystem: boolean;
   light: string;
   dark: string;
 }
@@ -266,7 +268,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectTabs: true,
   showProjectWindowRail: false,
   navigationBar: "statusBar",
-  appIcon: { choice: "default", light: "", dark: "" },
+  appIcon: { choice: "default", followSystem: false, light: "", dark: "" },
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
   glass: null,
   presentationAssistant: {
@@ -425,6 +427,7 @@ function validateAppIcon(raw: unknown): AppIconValid {
   const d = DEFAULT_APPEARANCE_EXTRAS.appIcon;
   return {
     choice: oneOf(icon.choice, APP_ICON_CHOICES, d.choice),
+    followSystem: bool(icon.followSystem, d.followSystem),
     light: typeof icon.light === "string" ? icon.light : d.light,
     dark: typeof icon.dark === "string" ? icon.dark : d.dark,
   };

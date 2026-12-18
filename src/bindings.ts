@@ -6579,8 +6579,10 @@ export type AppIconImages = {
 
 /**  Appearance › App icon. */
 export type AppIconSettings = {
-	/**  `default` (the installed icon) | `adaptive` | `gradient` | `original` | `custom`. */
+	/**  `default` (the installed icon) | `gradient` | `custom`. */
 	choice?: string,
+	/**  Use the icon's dark variant while the OS is in dark mode. */
+	followSystem?: boolean,
 	/**  The user's own SVG documents for the OS light and dark mode; one of them may be empty. */
 	light?: string,
 	dark?: string,

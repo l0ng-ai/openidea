@@ -9,10 +9,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   commands: { appIconApplied: ipc.applied, appIconSet: ipc.set },
 }));
 
-import { APP_ICON_PRESETS, APP_ICON_SIZES, appIconPair, applyAppIcon, readAppIcon, sizedSvg } from "../appIcon";
+import { APP_ICON_SIZES, appIconPair, applyAppIcon, readAppIcon, sizedSvg } from "../appIcon";
 import { validateAppearanceExtras } from "../model/behaviorSchema";
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><path d="M0 0h9v9z"/></svg>';
+const NONE = { followSystem: false, light: "", dark: "" };
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 describe("app icon", () => {
@@ -27,25 +28,36 @@ describe("app icon", () => {
   });
 
   it("defaults to the installed icon and drops unknown values", () => {
-    const installed = { choice: "default", light: "", dark: "" };
+    const installed = { choice: "default", followSystem: false, light: "", dark: "" };
     expect(validateAppearanceExtras({}).appIcon).toEqual(installed);
     expect(validateAppearanceExtras({ appIcon: { choice: "x", light: 1 } }).appIcon).toEqual(installed);
-    expect(appIconPair({ choice: "default", light: SVG, dark: SVG })).toBeNull();
   });
 
-  it("uses one custom SVG for both modes, and the installed icon without any", () => {
-    expect(appIconPair({ choice: "custom", light: "", dark: "d" })).toEqual({ light: "d", dark: "d" });
-    expect(appIconPair({ choice: "custom", light: "l", dark: "" })).toEqual({ light: "l", dark: "l" });
-    expect(appIconPair({ choice: "custom", light: "l", dark: "d" })).toEqual({ light: "l", dark: "d" });
-    expect(appIconPair({ choice: "custom", light: "", dark: "" })).toBeNull();
+  it("uses the dark variant of a built-in icon only when it follows the OS", () => {
+    for (const choice of ["default", "gradient"] as const) {
+      const fixed = appIconPair({ ...NONE, choice })!;
+      const following = appIconPair({ ...NONE, choice, followSystem: true })!;
+      expect(fixed.dark).toBe(fixed.light);
+      expect(following.light).toBe(fixed.light);
+      expect(following.dark).not.toBe(following.light);
+    }
+  });
+
+  it("uses one custom SVG for both modes when the other is missing", () => {
+    const custom = (light: string, dark: string) => appIconPair({ ...NONE, choice: "custom", light, dark });
+    expect(custom("", "d")).toEqual({ light: "d", dark: "d" });
+    expect(custom("l", "")).toEqual({ light: "l", dark: "l" });
+    expect(custom("l", "d")).toEqual({ light: "l", dark: "d" });
+    expect(custom("", "")).toBeNull();
   });
 
   it("gives an SVG the size it is drawn at and keeps its proportions", () => {
     const sized = sizedSvg(SVG, 16);
     expect(sized).toContain('viewBox="0 0 10 20"');
     expect(sized).toContain('width="16"');
-    for (const { light, dark } of Object.values(APP_ICON_PRESETS))
-      for (const svg of [light, dark]) expect(sizedSvg(svg, 32)).toContain('height="32"');
+    for (const choice of ["default", "gradient"] as const)
+      for (const svg of Object.values(appIconPair({ ...NONE, choice, followSystem: true })!))
+        expect(sizedSvg(svg, 32)).toContain('height="32"');
   });
 
   it("rejects files that can't be an icon", async () => {
@@ -62,22 +74,23 @@ describe("app icon", () => {
   });
 
   it("renders every size once, goes back to the default, and skips an icon already in use", async () => {
-    applyAppIcon({ choice: "gradient", light: "", dark: "" });
-    applyAppIcon({ choice: "gradient", light: "", dark: "" });
+    applyAppIcon({ ...NONE, choice: "gradient" });
+    applyAppIcon({ ...NONE, choice: "gradient" });
     await settle();
     expect(ipc.set).toHaveBeenCalledTimes(1);
     expect(ipc.set.mock.calls[0]![1].dark).toEqual(APP_ICON_SIZES.map(String));
-    applyAppIcon({ choice: "default", light: "", dark: "" });
+    applyAppIcon({ ...NONE, choice: "default" });
     await settle();
     expect(ipc.set).toHaveBeenLastCalledWith("", null);
     ipc.applied.mockResolvedValue(true);
-    applyAppIcon({ choice: "original", light: "", dark: "" });
+    applyAppIcon({ ...NONE, choice: "default", followSystem: true });
     await settle();
     expect(ipc.set).toHaveBeenCalledTimes(2);
   });
 
   it("leaves the icon picked last when choices change quickly", async () => {
-    for (const choice of ["original", "adaptive", "gradient"] as const) applyAppIcon({ choice, light: "", dark: "" });
+    for (const followSystem of [false, true]) applyAppIcon({ ...NONE, choice: "default", followSystem });
+    applyAppIcon({ ...NONE, choice: "gradient" });
     await settle();
     expect(ipc.set).toHaveBeenCalledTimes(1);
     expect(ipc.set.mock.calls[0]![0]).toContain('"gradient"');

@@ -1582,8 +1582,10 @@ impl Default for PresentationAssistantSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppIconSettings {
-    /// `default` (the installed icon) | `adaptive` | `gradient` | `original` | `custom`.
+    /// `default` (the installed icon) | `gradient` | `custom`.
     pub choice: String,
+    /// Use the icon's dark variant while the OS is in dark mode.
+    pub follow_system: bool,
     /// The user's own SVG documents for the OS light and dark mode; one of them may be empty.
     pub light: String,
     pub dark: String,
@@ -1591,7 +1593,7 @@ pub struct AppIconSettings {
 
 impl Default for AppIconSettings {
     fn default() -> Self {
-        Self { choice: "default".into(), light: String::new(), dark: String::new() }
+        Self { choice: "default".into(), follow_system: false, light: String::new(), dark: String::new() }
     }
 }
 

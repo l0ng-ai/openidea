@@ -12,10 +12,17 @@ test("App icon offers the official icons and the user's own SVGs", async ({ work
 
   const icons = dialog.getByRole("radiogroup", { name: "App icon", exact: true });
   await expect(icons.getByRole("radio", { name: "Default", exact: true })).toBeChecked();
+  const follow = dialog.getByRole("checkbox", { name: "Follow the light and dark mode of the OS", exact: true });
+  const variants = icons.locator("label", { hasText: "Default" }).locator("img");
+  await expect(variants).toHaveCount(1);
+  await follow.check();
+  await expect(variants).toHaveCount(2);
   await icons.getByRole("radio", { name: "Default", exact: true }).focus();
-  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
+  for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowRight");
   await expect(icons.getByRole("radio", { name: "Custom", exact: true })).toBeChecked();
 
+  // A custom icon has a file per mode instead of the switch.
+  await expect(follow).toHaveCount(0);
   const [light, dark] = [0, 1].map((i) => dialog.locator('input[type="file"]').nth(i));
   const preview = icons.locator("label", { hasText: "Custom" }).locator("img");
   await light!.setInputFiles({ name: "a.svg", mimeType: "image/svg+xml", buffer: svg('<image href="a.png"/>') });

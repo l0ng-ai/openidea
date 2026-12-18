@@ -3,9 +3,9 @@
  * small icon is drawn from the vector instead of being scaled down from a large one; the backend
  * stores the images and gives them to the Dock, taskbar, shortcuts and menus.
  */
-import adaptiveDark from "@/assets/app-icons/classic-dark.svg?raw";
+import classicDark from "@/assets/app-icons/classic-dark.svg?raw";
+import gradientDark from "@/assets/app-icons/gradient-dark.svg?raw";
 import gradient from "@/assets/app-icons/gradient.svg?raw";
-import original from "@/assets/app-icons/original.svg?raw";
 import classic from "@/assets/openidea-logo.svg?raw";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -22,19 +22,16 @@ const RENDER_VERSION = 1;
 
 type IconPair = { light: string; dark: string };
 
-export const APP_ICON_PRESETS: Record<Exclude<AppIconChoice, "custom">, IconPair> = {
-  default: { light: classic, dark: classic },
-  adaptive: { light: classic, dark: adaptiveDark },
-  gradient: { light: gradient, dark: gradient },
-  original: { light: original, dark: original },
+const PRESETS: Record<Exclude<AppIconChoice, "custom">, IconPair> = {
+  default: { light: classic, dark: classicDark },
+  gradient: { light: gradient, dark: gradientDark },
 };
 
-/** The SVGs to show; `null` is the installed icon. A single custom SVG serves both modes. */
-export function appIconPair(icon: AppIconValid): IconPair | null {
-  if (icon.choice === "default") return null;
-  if (icon.choice !== "custom") return APP_ICON_PRESETS[icon.choice];
-  const light = icon.light || icon.dark;
-  return light ? { light, dark: icon.dark || icon.light } : null;
+/** The SVGs for the light and dark mode of the OS; `null` without a custom SVG. */
+export function appIconPair({ choice, followSystem, light, dark }: AppIconValid): IconPair | null {
+  if (choice === "custom") return light || dark ? { light: light || dark, dark: dark || light } : null;
+  const pair = PRESETS[choice];
+  return followSystem ? pair : { light: pair.light, dark: pair.light };
 }
 
 export const svgDataUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -97,7 +94,8 @@ let queue: Promise<void> = Promise.resolve();
 /** Gives the chosen icon to the OS. Every window calls this; the first one does the work. */
 export function applyAppIcon(icon: AppIconValid): void {
   if (!isTauri() || isWebMode()) return;
-  const pair = appIconPair(icon);
+  // The default icon as installed: nothing to render or store.
+  const pair = icon.choice === "default" && !icon.followSystem ? null : appIconPair(icon);
   const { os } = usePlatform.getState();
   const key = pair && JSON.stringify([RENDER_VERSION, os, icon.choice, pair.light, pair.dark]);
   const id = key ?? "default";
