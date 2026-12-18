@@ -573,6 +573,8 @@ export interface EditorService {
   closePath?(path: string): Promise<boolean>;
   /** Closes the tab of the input with this `key` (e.g. a merge editor once applied), like `closePath`. */
   closeInput?(key: string): Promise<boolean>;
+  /** Runs `run` without recording its tab switches in Back / Forward (editors reopening after a rename). */
+  withoutNavigationHistory?<T>(run: () => Promise<T>): Promise<T>;
   /** Reloads clean open file buffers from disk (e.g. after a server replaces a stub in place). */
   reloadFromDisk?(paths: string[]): Promise<void>;
   /** Reformat Code on the whole open document at `path` (quietly); whether anything changed. */

@@ -583,10 +583,13 @@ export function ConsoleView({
     mount,
   });
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
   const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? appendedFind.find(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
+    () =>
+      findOpen
+        ? appendedFind.find(lines, query, findOptions, findAnchor.current)
+        : { matches: [], overflow: false, invalid: false },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
     [appendedFind, findOpen, lines, version, query, findOptions],
   );

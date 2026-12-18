@@ -71,6 +71,7 @@ import {
   previewClickNavigation,
   publishPreviewSelection,
   publishPreviewTop,
+  type LiveMarkdown,
   stepMarkdownPreviewFontZoom,
   useLiveMarkdown,
 } from "./live";
@@ -825,6 +826,7 @@ function MarkdownPreview({
   const scrolledTo = useRef<number | null>(null);
   /** The offset a mount restore clamped short of (content not drawn yet), retried on the next settle. */
   const restoreRetry = useRef<number | null>(null);
+  const restoreAnchor = useRef<LiveMarkdown["previewAnchor"]>(undefined);
   const scrollFrame = useRef(0);
   /** `<details>` the reader opened or closed, by position: each edit re-renders them as written. */
   const toggled = useRef(new Map<number, boolean>());
@@ -1304,20 +1306,46 @@ function MarkdownPreview({
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
+    const interrupt = () => {
+      if (restoreAnchor.current) restoreRetry.current = null;
+      restoreAnchor.current = undefined;
+    };
     const onScroll = () => {
+      if (restoreAnchor.current) return;
       // A clamped restore keeps the saved offset until it is applied in full.
       if (restoreRetry.current !== null && Math.abs(root.scrollTop - (scrolledTo.current ?? -1)) < 1) return;
-      publishPreviewTop(path, root.scrollTop);
+      const top = root.scrollTop;
+      let anchor: LiveMarkdown["previewAnchor"];
+      if (!sync && top > 0 && blocks.current.length > 0) {
+        let line = previewLineAtOffset(blocks.current, top);
+        let offset = top - previewOffsetForLine(blocks.current, line, root.scrollHeight);
+        const next = blocks.current.find((block) => block.line > line);
+        if (next && Math.abs(next.top - top) < Math.abs(offset)) {
+          line = next.line;
+          offset = top - next.top;
+        }
+        anchor = { line, offset };
+      }
+      publishPreviewTop(path, top, anchor);
     };
+    const surface = root.parentElement?.parentElement ?? root;
+    const events = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    for (const event of events) surface.addEventListener(event, interrupt, { capture: true, passive: true });
     root.addEventListener("scroll", onScroll, { passive: true });
-    return () => root.removeEventListener("scroll", onScroll);
-  }, [path]);
+    return () => {
+      for (const event of events) surface.removeEventListener(event, interrupt, true);
+      root.removeEventListener("scroll", onScroll);
+    };
+  }, [path, sync]);
 
   // Restore it on mount; in split mode the sync effect positions the preview.
   useLayoutEffect(() => {
     const root = ref.current;
+    restoreAnchor.current = undefined;
     if (!root || sync) return;
-    const saved = useLiveMarkdown.getState()[path]?.previewTop ?? 0;
+    const state = useLiveMarkdown.getState()[path];
+    const saved = state?.previewTop ?? 0;
+    restoreAnchor.current = saved > 0 ? state?.previewAnchor : undefined;
     if (saved <= 0) return;
     root.scrollTop = saved;
     scrolledTo.current = root.scrollTop;
@@ -1325,6 +1353,35 @@ function MarkdownPreview({
     // applied again by the settle effect below.
     restoreRetry.current = root.scrollTop < saved ? saved : null;
   }, [path, sync]);
+
+  // Equation and image layout can change the height of blocks above the reader.
+  useLayoutEffect(() => {
+    const root = ref.current;
+    const content = root?.firstElementChild;
+    if (
+      !root ||
+      !content ||
+      sync ||
+      !shown ||
+      !restoreAnchor.current ||
+      !rendered.ready ||
+      renderedSource !== nextSource
+    )
+      return;
+    const restore = () => {
+      const anchor = restoreAnchor.current;
+      if (!anchor || !root.isConnected || !blocks.current.length || anchor.line >= renderedSource.lines) return;
+      root.scrollTop = previewOffsetForLine(blocks.current, anchor.line, root.scrollHeight) + anchor.offset;
+      scrolledTo.current = root.scrollTop;
+      restoreRetry.current = null;
+      setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
+    };
+    restore();
+    if (!window.ResizeObserver) return;
+    const observer = new ResizeObserver(restore);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [markup, graphicsDrawn, fontZoom, fontSize, path, sync, shown, rendered.ready, renderedSource, nextSource]);
 
   // A restore that clamped to the not-yet-drawn document is applied again on
   // each settle, until it fits or a scroll hands the position back to the reader.
@@ -1351,6 +1408,7 @@ function MarkdownPreview({
     const navigated = navSeq !== seenNav.current;
     seenNav.current = navSeq;
     if (sync) return;
+    restoreAnchor.current = undefined;
     if (find && find.currentMatchIndex >= 0) {
       const { current } = findPreviewMatches(root, find);
       if (current) {
@@ -1403,6 +1461,7 @@ function MarkdownPreview({
       if (current) {
         openDetailsContaining(current, root, toggled.current);
         if (seenFindMatch.current !== find.currentMatchIndex) {
+          restoreAnchor.current = undefined;
           seenFindMatch.current = find.currentMatchIndex;
           if (revealPreviewRange(current, root) && !sync) {
             scrolledTo.current = root.scrollTop;
@@ -1540,7 +1599,7 @@ function MarkdownPreview({
 
   const onScroll = () => {
     const root = ref.current;
-    if (!root || sync || scrollFrame.current) return;
+    if (!root || sync || scrollFrame.current || restoreAnchor.current) return;
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
       const own = scrolledTo.current !== null && Math.abs(root.scrollTop - scrolledTo.current) < 1;

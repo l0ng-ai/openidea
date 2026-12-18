@@ -496,6 +496,23 @@ pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(MODEL_LINE)?).ok()).collect()
 }
 
+/// `(project path, task)` of the included builds' projects printed by `gradle-model.gradle`:
+/// `gradle tasks --all` lists only the root build's. Apart from [`ReportedProject`], which hot
+/// paths clone.
+pub fn parse_reported_tasks(output: &str) -> Vec<(String, GradleTask)> {
+    #[derive(Deserialize)]
+    struct Project {
+        path: String,
+        #[serde(default)]
+        tasks: Vec<GradleTask>,
+    }
+    output
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Project>(l.trim_end().strip_prefix(MODEL_LINE)?).ok())
+        .flat_map(|p| p.tasks.into_iter().map(move |t| (p.path.clone(), t)))
+        .collect()
+}
+
 /// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
 /// role wins over [`ReportedRoot::Hidden`] (one module's other variant may be another's selected root).
 fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: ReportedRoot, owner: &str) {

@@ -40,6 +40,7 @@ export interface LiveMarkdown {
   fontZoom: number;
   /** The preview div's own scrollTop, kept so Preview Only survives a remount. */
   previewTop: number;
+  previewAnchor?: { line: number; offset: number } | null;
   /** 0-based caret line, set when the caret moves without an edit (navigation). */
   caretLine: number;
   /** Bumped with `caretLine`, so going to the same place again still scrolls. */
@@ -113,8 +114,8 @@ export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLEleme
 }
 
 /** Records the preview's own scroll offset, published by the preview's scroll listener. */
-export function publishPreviewTop(path: string, top: number) {
-  publish(path, { previewTop: top });
+export function publishPreviewTop(path: string, top: number, anchor?: LiveMarkdown["previewAnchor"]) {
+  publish(path, { previewTop: top, previewAnchor: anchor });
 }
 
 /** Records single-line text selected in the preview so a split editor highlights its occurrences. */

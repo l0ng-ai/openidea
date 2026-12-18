@@ -279,3 +279,43 @@ fn a_rename_git_has_not_been_told_about_stays_the_file_of_the_index() {
         assert!(fx.index().contains(&rename.old.to_owned()));
     });
 }
+
+#[test]
+fn status_paths_finds_modified_file_with_different_disk_case() {
+    for_each(|fx, rename| {
+        if !rename.edited {
+            return;
+        }
+        fx.git(&["reset", "-q", "HEAD"]);
+        let on_disk = fx.path(rename.new);
+        let dir_scope = rename.new.contains('/').then(|| {
+            fx.write("top/DIR/untracked.txt", "new\n");
+            fx.path("top/DIR")
+        });
+        for cli in [false, true] {
+            let repo = fx.repo();
+            repo.set_cli_status(cli);
+            let scoped = repo.status_paths(std::slice::from_ref(&on_disk)).unwrap();
+            let file = scoped
+                .iter()
+                .find(|file| file.rel_path == rename.old)
+                .unwrap_or_else(|| panic!("cli={cli}: status_paths({on_disk:?}) missed {} -> {scoped:?}", rename.old));
+            assert_eq!((file.path.0.as_path(), file.unstaged), (on_disk.as_path(), Some(ChangeKind::Modified)));
+            if let Some(dir) = &dir_scope {
+                let scoped_dir = repo.status_paths(std::slice::from_ref(dir)).unwrap();
+                assert!(
+                    scoped_dir.iter().any(|f| f.rel_path == rename.old && f.unstaged == Some(ChangeKind::Modified)),
+                    "cli={cli}: dir status_paths({dir:?}) missed {} -> {scoped_dir:?}",
+                    rename.old
+                );
+                assert!(
+                    scoped_dir
+                        .iter()
+                        .any(|f| f.path.0 == fx.path("top/DIR/untracked.txt")
+                            && f.unstaged == Some(ChangeKind::Untracked)),
+                    "cli={cli}: dir status_paths({dir:?}) missed untracked file -> {scoped_dir:?}"
+                );
+            }
+        }
+    });
+}

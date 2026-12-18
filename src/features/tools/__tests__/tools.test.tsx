@@ -77,6 +77,8 @@ describe("tool updates (#7365)", () => {
 
     // Installing the update drops it, from the stored copy too.
     await refreshTools();
+    expect(useToolUpdates.getState().canInstall["rust-analyzer"]).toBe(true);
+    expect(useToolUpdates.getState().canInstall["solargraph"]).toBe(false);
     await installTool("rust-analyzer");
     expect(useToolUpdates.getState().latest).toEqual({});
     expect(JSON.parse(localStorage.getItem("openidea.tools.updates.v1")!).updates).toEqual([]);

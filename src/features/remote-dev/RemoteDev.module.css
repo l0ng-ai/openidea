@@ -43,6 +43,14 @@
   border: 1px solid var(--border);
   border-radius: 4px;
 }
+.listing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 3px 8px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
 .folder {
   display: flex;
   align-items: center;

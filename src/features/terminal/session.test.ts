@@ -375,6 +375,19 @@ describe("openFileLink", () => {
     expect(workbench.openFile).toHaveBeenCalledWith("D:/lib/index.js", { selection: { line: 2, col: 6 }, focus: true });
   });
 
+  it("opens the file under a non-ASCII folder, not a same-named one elsewhere", async () => {
+    ipc.commands.fsReadDir.mockImplementation(async (dir: string) =>
+      dir === "/p/src/组件" ? [{ name: "App.tsx", kind: "file" }] : [],
+    );
+    ipc.commands.findFiles.mockResolvedValue([{ path: "/p/src/App.tsx", relPath: "src/App.tsx" }]);
+    await openFileLink(fileLink("error at src/组件/App.tsx:12:5"), "/p");
+    expect(workbench.openFile).toHaveBeenCalledWith("/p/src/组件/App.tsx", {
+      selection: { line: 11, col: 4 },
+      focus: true,
+    });
+    expect(ipc.commands.findFiles).not.toHaveBeenCalled();
+  });
+
   it("falls back to the bare name for a basename-only link", async () => {
     ipc.commands.fsReadDir.mockResolvedValue([]);
     ipc.commands.findFiles.mockResolvedValue([{ path: "/p/x/main.php", relPath: "x/main.php" }]);

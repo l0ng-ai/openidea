@@ -108,6 +108,19 @@ describe("clipboard history (Paste from History)", () => {
     expect(clipLabel("first\rsecond\r").detail).toBe("2 lines");
   });
 
+  it("shortens a row label without splitting an emoji, a flag or a joined emoji", () => {
+    expect(clipLabel(`${"x".repeat(8)}🚀 launch`, 10).label).toBe(`${"x".repeat(8)}…`);
+    expect(clipLabel(`${"x".repeat(7)}🚀 launch`, 10).label).toBe(`${"x".repeat(7)}🚀…`);
+    expect(clipLabel(`${"x".repeat(7)}🇹🇷 Istanbul`, 10).label).toBe(`${"x".repeat(7)}…`);
+    expect(clipLabel(`${"x".repeat(5)}👩‍💻 dev`, 10).label).toBe(`${"x".repeat(5)}…`);
+    expect(clipLabel(`${"x".repeat(8)}🚀`, 10).label).toBe(`${"x".repeat(8)}🚀`);
+    expect(clipLabel(`${"x".repeat(6)}👩‍💻 dev`, 10).label).toBe(`${"x".repeat(6)}…`);
+    expect(clipLabel("e\u0301".repeat(10), 10).label).toBe(`${"e\u0301".repeat(4)}…`);
+    // A character longer than the label is kept whole rather than leaving only "…".
+    expect(clipLabel(`a${"\u0301".repeat(20)}bc`, 10).label).toBe(`a${"\u0301".repeat(20)}…`);
+    expect(clipLabel("👨‍👩‍👧‍👦 family", 10).label).toBe("👨‍👩‍👧‍👦…");
+  });
+
   describe("outside editors", () => {
     let dispose: () => void;
     afterEach(() => dispose());

@@ -82,6 +82,61 @@ describe("preview-only scroll position", () => {
     second.unmount();
   });
 
+  it("restores the saved source block when rendered heights change and yields to reader input", async () => {
+    const view = open(mdCtx);
+    activate(view);
+    act(() =>
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "# Title\n\nParagraph\n\n## Target" } }),
+    );
+    const anchor = { line: 4, offset: -20 };
+    act(() =>
+      useLiveMarkdown.setState((s) => ({
+        [mdCtx.path]: { ...s[mdCtx.path]!, previewTop: 280, previewAnchor: anchor },
+      })),
+    );
+    let blockTop = 300;
+    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get() {
+        return this.dataset?.line === "4" ? blockTop : 0;
+      },
+    });
+    try {
+      act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
+      render(
+        <MarkdownEditor path={mdCtx.path} tabId="t">
+          <div />
+        </MarkdownEditor>,
+      );
+      const preview = screen.getByRole("document", { name: "Markdown preview" });
+      await vi.waitFor(() => expect(preview.querySelector("[data-line='4']")).not.toBeNull());
+      expect(preview.scrollTop).toBe(280);
+
+      blockTop = 800;
+      await act(async () => {
+        useLiveMarkdown.setState((s) => ({ [mdCtx.path]: { ...s[mdCtx.path]!, fontZoom: 2 } }));
+      });
+      expect(preview.scrollTop).toBe(780);
+
+      await act(async () => {
+        preview.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        preview.scrollTop = 820;
+        preview.dispatchEvent(new Event("scroll"));
+      });
+      expect(useLiveMarkdown.getState()[mdCtx.path]?.previewTop).toBe(820);
+      expect(useLiveMarkdown.getState()[mdCtx.path]?.previewAnchor).toEqual({ line: 4, offset: 20 });
+      blockTop = 1000;
+      await act(async () => {
+        useLiveMarkdown.setState((s) => ({ [mdCtx.path]: { ...s[mdCtx.path]!, fontZoom: 3 } }));
+      });
+      expect(preview.scrollTop).toBe(820);
+    } finally {
+      if (offsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", offsetTop);
+      else delete (HTMLElement.prototype as unknown as { offsetTop?: unknown }).offsetTop;
+    }
+  });
+
   it("handles a long preview gesture from its first pixel and leaves nested scrolling native while it can move", () => {
     open(mdCtx);
     act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));

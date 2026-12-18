@@ -72,7 +72,9 @@ export function prettyMarkup(body: string, html = false, indent = "  "): string 
     const tok = m[0];
     const name = /^<\s*([\w:.-]+)/.exec(tok)?.[1]?.toLowerCase();
     if (html && name && VERBATIM_HTML.has(name) && !tok.endsWith("/>")) {
-      const close = body.toLowerCase().indexOf(`</${name}`, re.lastIndex);
+      const closer = new RegExp(`</${name}`, "gi");
+      closer.lastIndex = re.lastIndex;
+      const close = closer.exec(body)?.index ?? -1;
       const end = close < 0 ? body.length : body.indexOf(">", close) + 1 || body.length;
       tokens.push(body.slice(m.index, end));
       re.lastIndex = end;
