@@ -854,7 +854,6 @@ export function ConsoleView({
         icon: "trash",
         disabled: !onClear,
         run: () => {
-          setPaused(null);
           onClear?.();
         },
       },
