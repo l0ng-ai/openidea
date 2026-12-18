@@ -44,9 +44,7 @@ pub fn rpm_install_args(package: &Path) -> Vec<std::ffi::OsString> {
 /// `openidea-bin` package owns the installation) ship none, so the updater cannot install its
 /// RPM package there.
 pub fn rpm_on_path() -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join("rpm").is_file())
-    })
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("rpm").is_file()))
 }
 
 /// The error for an rpm-based build on a system without `rpm` on `PATH` (e.g. an AUR install on
@@ -70,16 +68,13 @@ pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
     let dir = tempfile::Builder::new().prefix("openidea-update-").tempdir()?;
     let package = dir.path().join("update.rpm");
     std::fs::write(&package, bytes)?;
-    let output = std::process::Command::new("pkexec")
-        .args(rpm_install_args(&package))
-        .output()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                rpm_unavailable_error()
-            } else {
-                IdeError::unavailable(format!("cannot run pkexec: {error}"))
-            }
-        })?;
+    let output = std::process::Command::new("pkexec").args(rpm_install_args(&package)).output().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            rpm_unavailable_error()
+        } else {
+            IdeError::unavailable(format!("cannot run pkexec: {error}"))
+        }
+    })?;
     if output.status.success() {
         return Ok(());
     }
