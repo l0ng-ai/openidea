@@ -882,6 +882,19 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
+    /// Active HTTP Client environment selected in `client`'s window for `path` (or active `.http` editor).
+    fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Sets the active HTTP Client environment in `client`'s window for `path` (or active `.http` editor).
+    fn set_http_environment(
+        &self,
+        _client: Option<&str>,
+        _path: Option<&str>,
+        _environment: Option<&str>,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
     /// A setting of the plugin as JSON (project over global over the schema default).
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String>;
     /// Reads and decodes a text file outside the project, whose real path an
@@ -1412,6 +1425,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::AgentLimitsChanged(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "agent-limits-changed".into(),
             data: serde_json::to_string(&value).expect("agent limits event serializes"),
+        }),
+        WorkbenchEvent::HttpEnvironmentChanged(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "http-environment-changed".into(),
+            data: serde_json::to_string(&value).expect("http environment event serializes"),
         }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),

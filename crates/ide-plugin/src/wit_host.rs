@@ -1021,6 +1021,14 @@ impl ui::Host for StoreData {
     fn locale(&mut self) -> wasmtime::Result<String> {
         Ok(self.host.locale())
     }
+
+    fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
+        Ok(self.host.http_environment(self.client(), path.as_deref()))
+    }
+
+    fn set_http_environment(&mut self, path: Option<String>, environment: Option<String>) -> Fallible<()> {
+        Ok(self.host.set_http_environment(self.client(), path.as_deref(), environment.as_deref()).map_err(to_wit))
+    }
 }
 
 impl storage::Host for StoreData {

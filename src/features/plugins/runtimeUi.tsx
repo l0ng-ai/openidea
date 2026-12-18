@@ -65,6 +65,8 @@ import {
   maybeCommitService,
   maybeDatabaseService,
   maybeEditorService,
+  maybeHttpClientEnvironmentService,
+  onHttpEnvironmentChanged,
   registerStatusItem,
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
@@ -507,6 +509,12 @@ export function refreshEventKinds() {
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
       postProjectTreeExpanded(projectViewExpanded());
+      if (wanted.has("http-environment-changed")) {
+        const envByFile = maybeHttpClientEnvironmentService()?.environmentsByFile() ?? {};
+        for (const [path, environment] of Object.entries(envByFile)) {
+          post({ kind: "httpEnvironmentChanged", value: { path, environment: environment ?? null } });
+        }
+      }
       syncInputMethodWatch(true);
     })
     .catch(() => {});
@@ -526,7 +534,8 @@ function post(event: WorkbenchEvent) {
   if (
     event.kind === "projectTreeExpanded" ||
     event.kind === "inputModeChanged" ||
-    event.kind === "inputMethodChanged"
+    event.kind === "inputMethodChanged" ||
+    event.kind === "httpEnvironmentChanged"
   ) {
     queue.push(event);
     if (postTimer) {
@@ -672,6 +681,10 @@ function trackWorkbenchEvents(): () => void {
   };
   const offProblems = onIdeEvent("diagnostics", problemsChanged);
   const offLocalProblems = onLocalDiagnostics(problemsChanged);
+  const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
+    if (!wanted.has("http-environment-changed")) return;
+    post({ kind: "httpEnvironmentChanged", value: { path, environment } });
+  });
   return () => {
     offEditor();
     offActive();
@@ -681,6 +694,7 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    offHttpEnv();
     window.removeEventListener("focus", onWindowFocus);
     stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
@@ -1000,6 +1014,28 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "contextChanged":
       refreshContextKeys();
       return true;
+    case "httpEnvironmentChanged": {
+      const httpEnv = maybeHttpClientEnvironmentService();
+      if (!httpEnv) return true;
+      const activePath = useEditorRegistry.getState().active?.ctx.path ?? null;
+      const targetPath =
+        e.path ?? (activePath && (activePath.endsWith(".http") || activePath.endsWith(".rest")) ? activePath : null);
+      if (targetPath) {
+        const cur = httpEnv.environmentsByFile()[targetPath] ?? null;
+        if (cur !== (e.environment ?? null)) {
+          httpEnv.setEnvironment(targetPath, e.environment ?? null);
+        }
+      } else {
+        // Apply to all tracked .http files when no specific path was supplied
+        const envByFile = httpEnv.environmentsByFile();
+        for (const p of Object.keys(envByFile)) {
+          if ((envByFile[p] ?? null) !== (e.environment ?? null)) {
+            httpEnv.setEnvironment(p, e.environment ?? null);
+          }
+        }
+      }
+      return true;
+    }
     case "windowStatusItemChanged":
       setStatusItem(e.pluginId, e.id, e.item, true);
       return true;

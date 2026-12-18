@@ -2740,6 +2740,20 @@ impl PluginHost {
             editors.remove(client);
         }
         drop(editors);
+        // Record native HTTP Client environment updates reported by this window.
+        for ev in &events {
+            if let WorkbenchEvent::HttpEnvironmentChanged(change) = ev {
+                let mut map = self.shared.http_environments.write();
+                let entry = map.entry(client.to_owned()).or_default();
+                if let Some(env) = change.environment.as_deref().filter(|s| !s.is_empty()) {
+                    entry.insert(change.path.clone(), env.to_owned());
+                    entry.insert(String::new(), env.to_owned());
+                } else {
+                    entry.remove(&change.path);
+                    entry.remove("");
+                }
+            }
+        }
         self.post_events(
             Some(client),
             events

@@ -193,6 +193,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "java-classes-redefined",
     "agent-limits-changed",
     "input-method-changed",
+    "http-environment-changed",
 ];
 
 impl std::fmt::Display for ActivationEvent {

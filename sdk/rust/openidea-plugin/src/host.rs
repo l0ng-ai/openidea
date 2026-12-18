@@ -307,6 +307,14 @@ mod imp {
         wit::ui::locale()
     }
 
+    pub fn http_environment(path: Option<&str>) -> Option<String> {
+        wit::ui::http_environment(path)
+    }
+
+    pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+        wit::ui::set_http_environment(path, environment).map_err(error)
+    }
+
     pub fn storage_get(key: &str) -> Result<Option<String>, Error> {
         wit::storage::get(key).map_err(error)
     }
@@ -2790,6 +2798,19 @@ pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
 /// a change of language.
 pub fn locale() -> String {
     imp::locale()
+}
+
+/// Returns the active HTTP Client environment selected in the calling window
+/// for `path` (or the active `.http` editor when `path` is `None`).
+pub fn http_environment(path: Option<&str>) -> Option<String> {
+    imp::http_environment(path)
+}
+
+/// Sets the active HTTP Client environment in the calling window for `path`
+/// (or the active `.http` editor when `path` is `None`), immediately updating
+/// OpenIDEA's native `.http` toolbar dropdown.
+pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+    imp::set_http_environment(path, environment)
 }
 
 /// Subscribe to project-relative path globs for file-opened, file-saved or files-changed.
