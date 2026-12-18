@@ -75,9 +75,15 @@ export const hasDotnetMarker = (files: ReadonlySet<string>) =>
   [...files].some((name) => PROJECT_TYPES.dotnet.markers.some((marker) => matches(name, marker)));
 
 export function detectProjectType(files: ReadonlySet<string>): ProjectType | null {
+  return detectProjectTypes(files)[0] ?? null;
+}
+
+/** Every type the file names mark, first hit first (a Tauri root: `cargo` and `node`). */
+export function detectProjectTypes(files: ReadonlySet<string>): ProjectType[] {
+  const types: ProjectType[] = [];
   for (const [id, type] of definitions) {
     if (type.requires?.some((name) => !files.has(name))) continue;
-    if (type.markers.some((marker) => [...files].some((name) => matches(name, marker)))) return id;
+    if (type.markers.some((marker) => [...files].some((name) => matches(name, marker)))) types.push(id);
   }
-  return null;
+  return types;
 }
