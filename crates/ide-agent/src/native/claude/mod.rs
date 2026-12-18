@@ -36,6 +36,9 @@ use crate::provider::ProviderSpec;
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long command and model discovery may take. Claude Code loads its plugins, hooks and
+/// settings before it answers `initialize`, which takes well over five seconds on some setups.
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(60);
 /// A stop that arrives this long before its prompt (the two race) still stops it.
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 
@@ -102,7 +105,7 @@ pub(crate) struct Discovered {
 /// Discover the slash commands and the model, mode, effort and ultracode options without a
 /// prompt, ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
-    tokio::time::timeout(Duration::from_secs(5), async move {
+    tokio::time::timeout(DISCOVER_TIMEOUT, async move {
         let spec = tokio::task::spawn_blocking(move || {
             let spec = spec.resolve_for_launch(&cwd).prepare_node(&cwd)?;
             Ok::<_, ide_core::IdeError>((spec, cwd))
