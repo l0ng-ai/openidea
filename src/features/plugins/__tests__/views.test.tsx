@@ -6,7 +6,7 @@ import type { View, ViewEvent } from "@/bindings";
 import { executeAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
-import { menuGroupItems, registerFileEditorProvider } from "@/workbench/contributions";
+import { menuGroupItems, registerFileEditorProvider, useMenuSlotItems } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
@@ -38,6 +38,30 @@ function backendWith(render: (view: string) => View, events: ViewEvent[] = []): 
 }
 
 describe("view helpers", () => {
+  it("scopes a Tools submenu to the plugin's own commands and disposes its children", () => {
+    const plugin = { id: "notes", name: "Notes", status: "active", enabled: true } as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    const slot = "pluginTools/plugin.notes.picker";
+    syncUiContributions(
+      [
+        {
+          pluginId: "notes",
+          point: "toolsSubmenus",
+          key: "picker",
+          decl: { command: "picker", commands: ["new", "find"] },
+        },
+      ],
+      [plugin],
+    );
+    expect(useMenuSlotItems.getState().slots[slot]?.map((i) => i.action)).toEqual([
+      "plugin.notes.new",
+      "plugin.notes.find",
+    ]);
+    syncUiContributions([], []);
+    expect(useMenuSlotItems.getState().slots[slot] ?? []).toEqual([]);
+  });
+
   it("builds the tree from the flat item list", () => {
     const item = (key: string, parent: string | null = null) => ({
       key,

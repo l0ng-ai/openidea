@@ -799,6 +799,15 @@ export function defineViewUiPoints(): () => void {
       title: "Menus",
       project: ({ pluginId, decl }, { plugin }) => projectMenu(pluginId, decl, plugin),
     }),
+    defineUiPoint<{ command: string; commands: string[] }>("toolsSubmenus", {
+      project: ({ pluginId, decl }) => {
+        const slot = `pluginTools/${pluginActionId(pluginId, decl.command)}`;
+        const dispose = decl.commands.map((id) =>
+          registerMenuSlotItem(slot, { action: pluginActionId(pluginId, id), label: id, verbatim: true }),
+        );
+        return () => dispose.forEach((off) => off());
+      },
+    }),
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
