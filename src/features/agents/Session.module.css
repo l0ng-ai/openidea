@@ -6,6 +6,7 @@
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -791,8 +792,8 @@
   display: block;
   background: none;
   box-shadow: none;
-  /* A chosen code size wins over the chat-derived one; inline code stays with the chat. */
-  font-size: var(--agent-fs-code-chosen, var(--agent-fs-small, var(--fs-small)));
+  /* A chosen code size wins; inline code stays with the chat. */
+  font-size: var(--agent-fs-code-chosen, var(--agent-fs-code, var(--fs-code)));
 }
 .codeBlock {
   position: relative;
