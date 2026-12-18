@@ -140,7 +140,7 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
   return [...found];
 }
 
-const supports = new Map<string, Promise<LanguageSupport | null>>();
+const supports = new Map<LanguageDescription, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
@@ -535,17 +535,17 @@ function patchedMode(desc: LanguageDescription): FencedCodeMode {
 
 /** Loads (once) the CodeMirror language for `desc`. */
 export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport | null> {
-  let p = supports.get(desc.name);
+  let p = supports.get(desc);
   if (!p) {
     p = desc
       .load()
       .then((support) => patchSupport(desc, support))
       .catch((e) => {
         console.warn(`failed to load language ${desc.name}`, e);
-        supports.delete(desc.name);
+        supports.delete(desc);
         return null;
       });
-    supports.set(desc.name, p);
+    supports.set(desc, p);
   }
   return p;
 }

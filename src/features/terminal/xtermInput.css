@@ -58,3 +58,15 @@
 .terminal.xterm > .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider.xterm-active {
   background: var(--scrollbar-thumb-hover) content-box;
 }
+
+/* Without OffscreenCanvas text metrics (WebKit before Safari 16.4) xterm measures the cell with a
+   span of 32 "W"s in its helpers. xterm 6's stylesheet no longer hides it, so it was drawn over
+   the first row of every terminal. */
+.xterm .xterm-char-measure-element {
+  display: inline-block;
+  visibility: hidden;
+  position: absolute;
+  top: 0;
+  left: -9999em;
+  line-height: normal;
+}

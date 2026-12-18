@@ -1455,6 +1455,100 @@ describe("project producers", () => {
     }
   });
 
+  it("unittest: a saved suite is narrowed to the selected method, class, module or folder", () => {
+    const command = ".venv/bin/python";
+    const args = ["-m", "unittest", "tests.test_models", "-v", "-k", "fast"];
+    const base = cfg({
+      id: "suite",
+      kind: "unittest",
+      isTest: true,
+      detected: false,
+      command,
+      args: [...args],
+      params: { command, runnerArgs: "", target: "tests.test_models", options: "-v -k fast" },
+      cwd: "app",
+      env: { MODE: "test" },
+      debugAdapter: "debugpy",
+    });
+    const input = {
+      root: ROOT,
+      path: `${ROOT}/app/tests/test_views.py`,
+      configs: [base],
+      content: "import unittest\nclass ViewTests(unittest.TestCase):\n    def test_list(self): pass",
+    };
+    const expected = (target: string) => ({
+      command,
+      args: ["-m", "unittest", target, "-v", "-k", "fast"],
+      cwd: "app",
+      env: base.env,
+      debugAdapter: "debugpy",
+    });
+    expect(produceFile(input, ALL)?.config).toMatchObject({
+      ...expected("tests.test_views"),
+      params: { ...base.params, target: "tests.test_views" },
+    });
+    expect(produceContext({ ...input, line: 1 }, ALL)?.config).toMatchObject({
+      ...expected("tests.test_views.ViewTests"),
+      params: { ...base.params, target: "tests.test_views.ViewTests" },
+    });
+    expect(produceContext({ ...input, line: 2 }, ALL)?.config).toMatchObject({
+      ...expected("tests.test_views.ViewTests.test_list"),
+      params: { ...base.params, target: "tests.test_views.ViewTests.test_list" },
+    });
+    expect(produceDirectory({ ...input, path: `${ROOT}/app/tests/test_api` })?.config).toMatchObject({
+      args: ["-m", "unittest", "discover", "-s", "tests/test_api", "-v", "-k", "fast"],
+      params: { ...base.params, target: "discover -s tests/test_api", options: "-v -k fast" },
+    });
+    expect(base.args).toEqual(args);
+    expect(base.params?.target).toBe("tests.test_models");
+  });
+
+  it.each([
+    ["options", ["-s", "tests", "-p", "*_test.py", "-t", "."]],
+    ["long options", ["--start-directory=tests", "--pattern", "*_test.py", "--top-level-directory=."]],
+    ["attached values", ["-stests", "-p*_test.py", "-t."]],
+    ["positional arguments", ["tests", "*_test.py", "."]],
+  ] as const)("unittest: a saved discover run with %s keeps its pattern", (_, discover) => {
+    const base = cfg({
+      id: "discover",
+      kind: "unittest",
+      isTest: true,
+      command: "uv",
+      args: ["run", "python", "-m", "unittest", "discover", ...discover, "-b"],
+    });
+    const content = "import unittest\nclass ApiTests(unittest.TestCase):\n    def test_get(self): pass";
+    const input = { root: ROOT, path: `${ROOT}/tests/api_test.py`, configs: [base], content };
+    expect(produceFile(input, ALL)?.config?.args).toEqual(["run", "python", "-m", "unittest", "tests.api_test", "-b"]);
+    expect(produceDirectory({ ...input, path: `${ROOT}/tests/test_api` })?.config?.args).toEqual([
+      ..."run python -m unittest discover -s tests/test_api -p *_test.py".split(" "),
+      "-b",
+    ]);
+  });
+
+  it("unittest: a command line without `-m unittest` still narrows a class to its module", () => {
+    const base = cfg({ id: "attached", kind: "unittest", isTest: true, command: "python3", args: ["-munittest"] });
+    const content = "import unittest\nclass ViewTests(unittest.TestCase):\n    def test_list(self): pass";
+    const input = { root: ROOT, path: `${ROOT}/tests/test_views.py`, configs: [base], content };
+    expect(produceFile(input, ALL)?.config?.args).toEqual(["-munittest", "tests.test_views"]);
+    expect(produceContext({ ...input, line: 1 }, ALL)?.config?.args).toEqual([
+      "-munittest",
+      "tests.test_views.ViewTests",
+    ]);
+  });
+
+  it("unittest: a hand-written run drops its own test names and keeps option values", () => {
+    const args = ["-m", "unittest", "--durations", "5", "tests.test_models", "-k", "slow", "tests.test_forms"];
+    const base = cfg({ id: "mixed", kind: "unittest", isTest: true, command: "python3", args });
+    const content = "import unittest\nclass ViewTests(unittest.TestCase):\n    def test_list(self): pass";
+    const input = { root: ROOT, path: `${ROOT}/tests/test_views.py`, configs: [base], content };
+    expect(produceFile(input, ALL)?.config?.args).toEqual([
+      "-m",
+      "unittest",
+      "tests.test_views",
+      ..."--durations 5 -k slow".split(" "),
+    ]);
+  });
+
   it("python: test function > test class > file; __main__ runs the file", () => {
     const src = [
       "class TestMath:",

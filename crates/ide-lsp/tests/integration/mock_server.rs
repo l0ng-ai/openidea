@@ -1382,6 +1382,94 @@ async fn roslyn_hears_a_new_source_files_project_as_changed() {
     }
 }
 
+/// A new C# file in a Unity project reloads only the project that owns it: the nearest
+/// `.asmdef`/`.asmref`, or the Unity default assembly rules when no definition applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_reports_only_the_owning_unity_project_for_a_new_source_file() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let write = |relative: &str, text: &str| {
+        let path = h.root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.0.1f1\n");
+    let default_project = write("Assembly-CSharp.csproj", "<Project />");
+    let editor_project = write("Assembly-CSharp-Editor.csproj", "<Project />");
+    let game_project = write("Game.csproj", "<Project />");
+    let game_guid = "0123456789abcdef0123456789abcdef";
+    write("Assets/Game/Game.asmdef", r#"{"name":"Game"}"#);
+    write("Assets/Game/Game.asmdef.meta", &format!("fileFormatVersion: 2\nguid: {game_guid}\n"));
+    write("Assets/Shared/Shared.asmref", &format!(r#"{{"reference":"GUID:{game_guid}"}}"#));
+    write("Assets/Shared/Shared.asmref.meta", "fileFormatVersion: 2\nguid: ffffffffffffffffffffffffffffffff\n");
+
+    h.open("Player.cs", "class Player {}");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    let s = h.launcher.state(ROSLYN);
+    let changed = || s.notified("workspace/didChangeWatchedFiles");
+    let notify = |created: &[PathBuf]| h.mgr.watched_files_changed(created, &[], &[], &[]);
+
+    let script = write("Assets/Scripts/New.cs", "class New {}");
+    notify(std::slice::from_ref(&script));
+    eventually(|| changed().len() == 1).await;
+    assert_eq!(
+        changed()[0]["changes"],
+        json!([
+            { "uri": uri_of(&script), "type": 1 },
+            { "uri": uri_of(&default_project), "type": 2 },
+        ])
+    );
+
+    let game_script = write("Assets/Game/NewGame.cs", "class NewGame {}");
+    notify(std::slice::from_ref(&game_script));
+    eventually(|| changed().len() == 2).await;
+    assert_eq!(
+        changed()[1]["changes"],
+        json!([
+            { "uri": uri_of(&game_script), "type": 1 },
+            { "uri": uri_of(&game_project), "type": 2 },
+        ])
+    );
+
+    let shared_script = write("Assets/Shared/NewShared.cs", "class NewShared {}");
+    notify(std::slice::from_ref(&shared_script));
+    eventually(|| changed().len() == 3).await;
+    assert_eq!(
+        changed()[2]["changes"],
+        json!([
+            { "uri": uri_of(&shared_script), "type": 1 },
+            { "uri": uri_of(&game_project), "type": 2 },
+        ])
+    );
+
+    let editor_script = write("Assets/Editor/Tool.cs", "class Tool {}");
+    notify(std::slice::from_ref(&editor_script));
+    eventually(|| changed().len() == 4).await;
+    assert_eq!(
+        changed()[3]["changes"],
+        json!([
+            { "uri": uri_of(&editor_script), "type": 1 },
+            { "uri": uri_of(&editor_project), "type": 2 },
+        ])
+    );
+
+    // Outside Assets and without an asmdef, ownership is unclear: keep reporting the projects above.
+    let external = write("Tools/External.cs", "class External {}");
+    notify(std::slice::from_ref(&external));
+    eventually(|| changed().len() == 5).await;
+    let reported: Vec<String> = changed()[4]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| change["type"] == 2)
+        .map(|change| change["uri"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = vec![uri_of(&default_project), uri_of(&editor_project), uri_of(&game_project)];
+    expected.sort();
+    assert_eq!(reported, expected);
+    h.mgr.shutdown_all().await;
+}
+
 /// Roslyn looks for projects only when it starts, so those Unity generates later are opened for
 /// it, git-ignored or not (#9925): each once, without the copies in ignored folders. One opened
 /// before a project it references is reported as changed to resolve the reference.
@@ -6688,6 +6776,115 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
 }
 
+/// Writes the archive `path` with `entries`.
+fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, text) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+/// A source opened from a library's archive is the server's document of its class, from that very
+/// archive: no server knows the archive entry, so nothing in it could be navigated. Only with the
+/// entry's own text: another JDK's class or a decompiled one would show other code.
+#[tokio::test(flavor = "multi_thread")]
+async fn library_sources_open_as_the_class_document_of_jdtls() {
+    let mut caps = incremental_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    h.open("App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let source = "package p.q;\n\n/** A library class. */\npublic class Lib {}\n";
+    let newer = "package p.q;\n\n/** A library class. */\npublic class Lib {\n    public static Lib of() { return new Lib(); }\n}\n";
+    for file in [
+        "jdk/lib/jrt-fs.jar",
+        "other/lib/jrt-fs.jar",
+        "newer/lib/jrt-fs.jar",
+        "files-2.1/g/a/1/aa/a-1.jar",
+        "files-2.1/g/b/1/aa/b-1.jar",
+    ] {
+        let file = h.root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    let with_crlf = source.replace('\n', "\r\n");
+    write_zip(&h.root.join("jdk/lib/src.zip"), &[("java.base/p/q/Lib.java", &with_crlf)]);
+    write_zip(&h.root.join("other/lib/src.zip"), &[("java.base/p/q/Lib.java", source)]);
+    write_zip(&h.root.join("newer/lib/src.zip"), &[("java.base/p/q/Lib.java", newer)]);
+    write_zip(&h.root.join("files-2.1/g/a/1/bb/a-1-sources.jar"), &[("p/q/Lib.java", source)]);
+    write_zip(&h.root.join("files-2.1/g/b/1/bb/b-1-sources.jar"), &[("p/q/Lib.java", source)]);
+    let jdt = |container: &str, jar: &str, tail: &str| {
+        let jar = h.root.join(jar).to_string_lossy().replace('\\', "/").replace('/', "%5C/");
+        format!("jdt://contents/{container}/p.q/Lib.class?=demo/{jar}{tail}%3Cp.q%28Lib.class")
+    };
+    let module = jdt("java.base", "jdk/lib/jrt-fs.jar", "%60java.base");
+    let jar = jdt("a-1.jar", "files-2.1/g/a/1/aa/a-1.jar", "");
+    let unattached = jdt("b-1.jar", "files-2.1/g/b/1/aa/b-1.jar", "");
+    let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":0}});
+    s.respond(
+        "workspace/symbol",
+        json!([
+            {"name":"Lib", "kind":5, "location":{"uri":module,"range":range}},
+            {"name":"Lib", "kind":5, "location":{"uri":jar,"range":range}},
+            {"name":"Lib", "kind":5, "location":{"uri":unattached,"range":range}}
+        ]),
+    );
+    s.respond("java/classFileContents", json!(source));
+    let open = |archive: &str, entry: &'static str| {
+        let archive = h.root.join(archive);
+        let mgr = h.mgr.clone();
+        async move { mgr.java_library_source(&archive, entry).await.map(|(uri, _)| uri) }
+    };
+    assert_eq!(open("jdk/lib/src.zip", "java.base/p/q/Lib.java").await.unwrap(), module);
+    assert_eq!(open("files-2.1/g/a/1/bb/a-1-sources.jar", "p/q/Lib.java").await.unwrap(), jar);
+    assert!(open("other/a-2-sources.jar", "p/q/Lib.java").await.is_err());
+    // The server has the classes of its own JDK only: another JDK's source is its class when
+    // they read the same, and else opens as itself.
+    let other_jdk = h.mgr.java_library_source(&h.root.join("other/lib/src.zip"), "java.base/p/q/Lib.java").await;
+    assert_eq!(other_jdk.unwrap(), (module, Some(h.root.join("jdk/lib/src.zip"))));
+    assert!(open("newer/lib/src.zip", "java.base/p/q/Lib.java").await.is_err());
+    assert!(open("jdk/lib/src.zip", "java.base/p/q/package-info.java").await.is_err());
+    // Without the sources attached, jdtls decompiles the class: the source opens as itself.
+    s.respond("java/classFileContents", json!("// Decompiled\npackage p.q;\n\npublic class Lib {\n}\n"));
+    assert!(open("files-2.1/g/b/1/bb/b-1-sources.jar", "p/q/Lib.java").await.is_err());
+}
+
+/// java-analyzer finds a class by its name whatever the archive is, so its answer counts only
+/// when its source comes from the archive the user opened, and reads as the source opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn library_sources_open_as_the_class_document_of_java_analyzer() {
+    let caps = json!({"experimental":{"java-analyzer/classFile":true,"java-analyzer/sourceOrigin":true}});
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    h.open("App.java", "class App {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let entry = "java.base/java/util/Collections.java";
+    let source = "package java.util;\n\npublic class Collections {}\n";
+    let (zip, other_jdk, newer_jdk) =
+        (h.root.join("src.zip"), h.root.join("other/src.zip"), h.root.join("newer/src.zip"));
+    write_zip(&zip, &[(entry, source)]);
+    write_zip(&other_jdk, &[(entry, source)]);
+    write_zip(&newer_jdk, &[(entry, "package java.util;\n\npublic class Collections {\n    void added() {}\n}\n")]);
+    let zip = dunce::canonicalize(&zip).unwrap();
+    let cached: PathBuf = ["cache", "java", "util", "Collections.java"].iter().fold(h.root.clone(), |p, s| p.join(s));
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, source).unwrap();
+    s.respond("java-analyzer/classFile", json!({ "uri": uri_of(&cached) }));
+    s.respond("java-analyzer/sourceOrigin", json!({ "archive": uri_of(&zip), "entry": entry, "decompiled": false }));
+    let cached = ide_core::ipc_path::to_ipc(&cached);
+    assert_eq!(h.mgr.java_library_source(&zip, entry).await.unwrap(), (cached.clone(), None));
+    assert_eq!(s.requested("java-analyzer/classFile")[0]["entry"], "java/util/Collections.class");
+    assert_eq!(h.mgr.java_library_source(&other_jdk, entry).await.unwrap(), (cached, Some(zip)));
+    assert!(h.mgr.java_library_source(&newer_jdk, entry).await.is_err());
+    let other_jar = h.root.join("other/lib-sources.jar");
+    assert!(h.mgr.java_library_source(&other_jar, "java/util/Collections.java").await.is_err());
+}
+
 /// #8613: with no build file at the project root (modules linked from below it), an output
 /// class opens through the jdtls of its module, as the module's sources do.
 #[tokio::test(flavor = "multi_thread")]
@@ -8349,6 +8546,8 @@ async fn java_library_scope_requires_server_support_and_an_explicit_request() {
 
         let all = search(true).await.unwrap();
         assert!(!all.libraries_skipped);
+        // Says whether the answer covers them: a server without the search has the project's alone.
+        assert_eq!((first.libraries_searched, all.libraries_searched), (false, supported));
         if !supported {
             assert_eq!(all.locations, first.locations);
             assert!(s.requested(METHOD).is_empty());
@@ -8364,6 +8563,126 @@ async fn java_library_scope_requires_server_support_and_an_explicit_request() {
         assert_eq!(malformed.locations, first.locations);
         assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
     }
+}
+
+/// jdtls has a URI per project of the workspace for a library class: an open one keeps its own in
+/// the answers, so its declaration is not a jump to the same source in another tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project() {
+    let uri = |project: &str, class: &str| {
+        format!("jdt://contents/lib.jar/p/{class}.java?={project}/%5C/m2%5C/lib.jar%3Cp%28{class}.class")
+    };
+    let mut caps = incremental_caps();
+    caps["definitionProvider"] = json!(true);
+    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let s = h.launcher.state("jdtls");
+    h.open("App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let range = json!({"start":{"line":0,"character":6},"end":{"line":0,"character":9}});
+    let at = |class: &str| json!({"uri": uri("core", class), "range": range});
+    s.respond("textDocument/definition", json!([at("Lib")]));
+    s.respond(
+        "workspace/executeCommand",
+        json!([{"location": at("Lib"), "kind": "unknown"}, {"location": at("Other"), "kind": "unknown"}]),
+    );
+    let text = "class Lib { Lib next; }";
+    s.respond("java/classFileContents", json!(text));
+    let doc = DocId::next();
+    h.mgr.did_open_virtual(doc, &uri("app", "Lib"), &h.lang, 0, text);
+    let pos = Pos::new(0, 7);
+    let uris = |locs: &[ide_core::Location]| locs.iter().map(|l| l.uri.clone().unwrap()).collect::<Vec<_>>();
+    let declaration = h.mgr.goto(doc, pos, GotoKind::Definition).await.unwrap();
+    assert_eq!(uris(&declaration), [uri("app", "Lib")]);
+    let usages = h.mgr.references_streaming(doc, pos, false, true, true, Default::default(), None).await.unwrap();
+    assert_eq!(uris(&usages.locations), [uri("app", "Lib"), uri("core", "Other")]);
+    assert_eq!(usages.classified[0].location, usages.locations[0]);
+}
+
+/// java-analyzer searches the dependencies but not the JDK: its classes that mention a JDK
+/// symbol are opened for the search, and closed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
+    let mut caps = incremental_caps();
+    caps["definitionProvider"] = json!(true);
+    caps["experimental"] = json!({
+        "java-analyzer/findUsagesInLibraries": true, "java-analyzer/classFile": true, "java-analyzer/sourceOrigin": true
+    });
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let s = h.launcher.state("java-analyzer");
+    let jdk = tempfile::tempdir().unwrap();
+    let jdk = dunce::canonicalize(jdk.path()).unwrap();
+    let cached = jdk.join("cache/java/util");
+    std::fs::create_dir_all(&cached).unwrap();
+    let sources = jdk.join("src.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&sources).unwrap());
+    for (name, text) in [("Declares", "void target();"), ("Uses", "{ target(); }"), ("Other", "{ targets(); }")] {
+        std::fs::write(cached.join(format!("{name}.java")), text).unwrap();
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(format!("java.base/java/util/{name}.java"), options).unwrap();
+        std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let range = json!({"start":{"line":0,"character":5},"end":{"line":0,"character":11}});
+    let declaration = json!({"uri": uri_of(&cached.join("Declares.java")), "range": range});
+    let declared_in_jdk = Arc::new(AtomicBool::new(true));
+    let unresolved = Arc::new(AtomicBool::new(false));
+    let (in_jdk, archive, missing) = (declared_in_jdk.clone(), uri_of(&sources), unresolved.clone());
+    let project = uri_of(&h.root.join("App.java"));
+    *s.responder.lock() = Some(Arc::new(move |s, method, params| match method {
+        "textDocument/references" => {
+            Some(Value::Array(s.docs.lock().iter().flat_map(|(uri, text)| occurrences(uri, text)).collect()))
+        }
+        "textDocument/definition" if in_jdk.load(Ordering::SeqCst) => Some(declaration.clone()),
+        "textDocument/definition" => Some(json!({"uri": project, "range": range})),
+        "java-analyzer/findUsages" => Some(json!({"usages": [], "complete": true})),
+        "java-analyzer/sourceOrigin" => {
+            Some(json!({"archive": archive, "entry": "java.base/java/util/Declares.java", "decompiled": false}))
+        }
+        "java-analyzer/classFile" => {
+            let class = params["entry"].as_str().unwrap().rsplit('/').next().unwrap().replace(".class", ".java");
+            if missing.load(Ordering::SeqCst) && class == "Uses.java" {
+                return Some(Value::Null);
+            }
+            Some(json!({"uri": uri_of(&cached.join(class))}))
+        }
+        _ => None,
+    }));
+    let (doc, _) = h.open("App.java", "target();");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    eventually(|| s.docs.lock().len() == 1).await;
+    let partials = Mutex::new(Vec::new());
+    let shown = |r: References| partials.lock().push(r);
+    let search = |libraries| {
+        h.mgr.references_streaming(doc, Pos::new(0, 1), false, true, libraries, Default::default(), Some(&shown))
+    };
+    let names = |r: &References| {
+        let mut names: Vec<_> =
+            r.locations.iter().map(|l| l.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let all = search(true).await.unwrap();
+    // The mock lists the declaration too; a longer name is no mention.
+    assert_eq!(names(&all), ["App.java", "Declares.java", "Uses.java"]);
+    assert_eq!(all.incomplete, None);
+    assert!(partials.lock().iter().all(|r| names(r) == ["App.java"] && r.libraries_searched));
+    assert_eq!(s.requested("java-analyzer/classFile").len(), 2);
+    // The JDK's classes are asked for by the sources they were found in: java-analyzer finds
+    // them by name in its own JDK, whatever the archive.
+    assert_eq!(s.requested("java-analyzer/classFile")[0]["archive"], json!(uri_of(&sources)));
+    eventually(|| s.docs.lock().len() == 1).await;
+    // Nothing in the JDK uses the project's own symbols, and Project Files leave it out.
+    assert_eq!(names(&search(false).await.unwrap()), ["App.java"]);
+    declared_in_jdk.store(false, Ordering::SeqCst);
+    assert_eq!(names(&search(true).await.unwrap()), ["App.java"]);
+    assert_eq!(s.requested("java-analyzer/classFile").len(), 2);
+    // A class the server can't open leaves its usages out: the result says it is incomplete.
+    declared_in_jdk.store(true, Ordering::SeqCst);
+    unresolved.store(true, Ordering::SeqCst);
+    let partial = search(true).await.unwrap();
+    assert_eq!(names(&partial), ["App.java", "Declares.java"]);
+    assert_eq!(partial.incomplete, Some(ReferencesIncomplete::FilesSkipped));
 }
 
 /// The Java command must participate in the same widening contract as standard LSP.
@@ -8550,6 +8869,7 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
     let line = |r: &References| r.classified.iter().find(|c| c.location.uri.is_some()).and_then(|c| c.text.clone());
     assert_eq!(line(&refs).as_deref(), Some("    target();"));
     assert!(!refs.libraries_skipped);
+    assert!(refs.libraries_searched && partials.iter().all(|r| r.libraries_searched));
     let scopes: Vec<_> =
         s.requested("workspace/executeCommand").iter().map(|p| p["arguments"].get(4).cloned()).collect();
     assert_eq!(scopes, [Some(json!("sources")), Some(json!("sources")), None]);
@@ -8570,7 +8890,7 @@ async fn java_usages_in_the_sources_arrive_before_the_dependencies() {
         .unwrap();
     let partials = partials.into_inner();
     assert_eq!(partials.iter().map(paths).collect::<Vec<_>>(), [[(a.clone(), false)]]);
-    assert!(project.libraries_skipped);
+    assert!(project.libraries_skipped && !project.libraries_searched);
     assert_eq!(project.locations.len(), 2);
     assert!(project.locations.iter().all(|l| l.uri.is_none()));
     let scopes: Vec<_> =
@@ -13963,5 +14283,192 @@ async fn java_analyzer_receives_project_structure_libraries() {
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     eventually(|| server.requested(REPLACE).len() == 5).await;
     assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_completion_and_diagnostics_use_the_cached_project_model() {
+    let h = harness_for("jsonc", "asmdef", &[], &[]);
+    let write = |relative: &str, text: &str| {
+        let path = h.root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.0.1f1\n");
+    write("Assets/Scripts/Self.asmdef", r#"{"name":"Self"}"#);
+    write("Assets/Scripts/Self.asmdef.meta", "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
+    let game = write("Assets/Scripts/Game.asmdef", r#"{"name":"Game","references":["Self",""]}"#);
+    let text = std::fs::read_to_string(&game).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &game, &h.lang, 1, &text);
+
+    let offset = text.find(r#"""]}"#).unwrap() + 1;
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    assert!(list.items.is_empty(), "no other project assembly exists yet");
+
+    let kit = write("Assets/Scripts/Kit.asmdef", r#"{"name":"Kit"}"#);
+    write("Assets/Scripts/Kit.asmdef.meta", "fileFormatVersion: 2\nguid: 22222222222222222222222222222222\n");
+    h.mgr.watched_files_changed(std::slice::from_ref(&kit), &[], &[], &[]);
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["GUID:22222222222222222222222222222222", "Kit"],
+        "self and already referenced assemblies are excluded; names and GUIDs are offered"
+    );
+    let item = list.items.iter().find(|item| item.label == "Kit").unwrap();
+    assert_eq!(item.kind, Some(CompletionKind::Module));
+    assert_eq!(item.replace_range, Some(rng(0, offset as u32, 0, offset as u32)));
+    assert_eq!(item.server, ServerId(0));
+
+    // Assemblies referenced by GUID are not suggested again by name.
+    let guid_text = r#"{"name":"Game","references":["GUID:22222222222222222222222222222222",""]}"#;
+    let guid_doc = DocId::next();
+    h.mgr.did_open(guid_doc, &game, &h.lang, 1, guid_text);
+    let guid_offset = guid_text.find(r#"""]"#).unwrap() + 1;
+    let list = h.mgr.completion(guid_doc, Pos::new(0, guid_offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert!(labels.contains(&"Self"), "{labels:?}");
+    assert!(labels.contains(&"GUID:33333333333333333333333333333333"), "{labels:?}");
+    assert!(!labels.contains(&"Kit"), "{labels:?}");
+    assert!(!labels.contains(&"GUID:22222222222222222222222222222222"), "{labels:?}");
+
+    let platform_text = r#"{"name":"Game","includePlatforms":[""]}"#;
+    std::fs::write(&game, platform_text).unwrap();
+    let platform_doc = DocId::next();
+    h.mgr.did_open(platform_doc, &game, &h.lang, 1, platform_text);
+    let offset = platform_text.find(r#"[""]"#).unwrap() + 2;
+    let list = h.mgr.completion(platform_doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert!(labels.contains(&"Editor"), "{labels:?}");
+    assert!(labels.contains(&"Android"), "{labels:?}");
+    assert!(labels.contains(&"WebGL"), "{labels:?}");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_completion_deduplicates_items_from_the_json_server() {
+    let h = harness_for("jsonc", "asmdef", &[("json", incremental_caps())], &[]);
+    let dir = h.root.join("Assets/Scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(h.root.join("ProjectSettings")).unwrap();
+    std::fs::write(h.root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.1f1\n").unwrap();
+    let path = dir.join("Game.asmdef");
+    let text = r#"{"name":"Game","includePlatforms":[""]}"#;
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &path, &h.lang, 1, text);
+    h.wait_status("json", ServerStatus::Ready).await;
+    h.launcher.state("json").respond(
+        "textDocument/completion",
+        json!({
+            "isIncomplete": false,
+            "items": [
+                { "label": "Android" },
+                { "label": "JSON Server Only" },
+            ]
+        }),
+    );
+    let offset = text.find(r#"[""]"#).unwrap() + 2;
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels.iter().filter(|label| **label == "Android").count(), 1, "{labels:?}");
+    assert!(labels.contains(&"JSON Server Only"), "{labels:?}");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_diagnostics_are_published_on_open_change_and_resend() {
+    let h = harness_for("jsonc", "asmdef", &[], &[]);
+    let dir = h.root.join("Assets/Scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(h.root.join("ProjectSettings")).unwrap();
+    std::fs::write(h.root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.1f1\n").unwrap();
+    std::fs::write(dir.join("Core.asmdef"), r#"{"name":"Core"}"#).unwrap();
+    let path = dir.join("Broken.asmdef");
+    let text = r#"{"rootNamespace": 1, "bogus": true, "references": ["Missing", "Core"]}"#;
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &path, &h.lang, 1, text);
+    let items = || {
+        h.events.lock().iter().rev().find_map(|event| match event {
+            IdeEvent::Diagnostics { path: p, source, items } if p.0 == path && source == "unity-asmdef" => {
+                Some(items.clone())
+            }
+            _ => None,
+        })
+    };
+    let published = items().expect("asmdef diagnostics were published");
+    let messages: Vec<&str> = published.iter().map(|item| item.message.as_str()).collect();
+    assert!(messages.iter().any(|m| m.contains("Missing required field \"name\"")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("Unknown field \"bogus\"")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("Unknown assembly reference \"Missing\"")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains("Unknown assembly reference \"Core\"")), "{messages:?}");
+
+    let fixed = r#"{"name":"Broken","references":["Core"]}"#;
+    h.mgr.did_change(doc, 2, &[AppliedChange { range: rng(0, 0, 0, text.len() as u32), text: fixed.into() }], &|| {
+        fixed.into()
+    });
+    let published = items().expect("change re-published asmdef diagnostics");
+    assert!(published.is_empty(), "{published:?}");
+
+    h.events.lock().clear();
+    h.mgr.resend_diagnostics();
+    assert!(h.events.lock().iter().any(|event| matches!(
+        event,
+        IdeEvent::Diagnostics { path: p, source, items } if p.0 == path && source == "unity-asmdef" && items.is_empty()
+    )));
+    h.mgr.shutdown_all().await;
+}
+
+/// Unity go-to-definition reuses a lazy GUID index and follows watched `.meta` changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn unity_guid_navigation_uses_the_index_and_follows_watcher_events() {
+    let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+    let write_asset = |relative: &str, guid: &str| {
+        let asset = h.root.join(relative);
+        std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+        std::fs::write(&asset, "").unwrap();
+        let meta = h.root.join(format!("{relative}.meta"));
+        std::fs::write(&meta, format!("fileFormatVersion: 2\nguid: {guid}\n")).unwrap();
+        (asset, meta)
+    };
+    let first_guid = "0123456789abcdef0123456789abcdef";
+    let second_guid = "ffffffffffffffffffffffffffffffff";
+    let (first, first_meta) = write_asset("Assets/Core/First.cs", first_guid);
+    let text = format!("  m_Script: {{fileID: 11500000, guid: {first_guid}, type: 3}}");
+    let (scene, _) = h.open("Assets/Scene.unity", &text);
+    let offset = text.find(first_guid).unwrap();
+    let pos = Pos::new(0, offset as u32);
+    let found = h.mgr.goto(scene, pos, GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), first);
+
+    // The repeat lookup answers from the index without walking the disk again.
+    std::fs::remove_file(&first_meta).unwrap();
+    let found = h.mgr.goto(scene, pos, GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), first);
+
+    let (second, second_meta) = write_asset("Assets/Core/Second.cs", second_guid);
+    h.mgr.watched_files_changed(&[second_meta], &[], &[first_meta], &[]);
+    let text = format!("  m_Script: {{fileID: 11500000, guid: {second_guid}, type: 3}}");
+    let (doc, _) = h.open("Assets/Scene2.unity", &text);
+    let offset = text.find(second_guid).unwrap();
+    let found = h.mgr.goto(doc, Pos::new(0, offset as u32), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), second);
+
+    // A rescan drops the cache so a file created without a watcher event is found again.
+    let third_guid = "33333333333333333333333333333333";
+    let (third, _) = write_asset("Assets/Core/Third.cs", third_guid);
+    h.mgr.watched_files_rescanned();
+    let text = format!("  m_Script: {{fileID: 11500000, guid: {third_guid}, type: 3}}");
+    let (doc, _) = h.open("Assets/Scene3.unity", &text);
+    let offset = text.find(third_guid).unwrap();
+    let found = h.mgr.goto(doc, Pos::new(0, offset as u32), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_path_buf(), third);
     h.mgr.shutdown_all().await;
 }

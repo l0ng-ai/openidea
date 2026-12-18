@@ -144,6 +144,18 @@ export class NavigationHistory {
     this.emit();
   }
 
+  /** Follows files that were renamed or moved: text places keep their position at the new path. */
+  movePaths(moved: (path: string) => string) {
+    let changed = false;
+    this.entries = this.entries.map((entry) => {
+      const path = entry.input ? entry.path : moved(entry.path);
+      if (path === entry.path) return entry;
+      changed = true;
+      return { ...entry, path };
+    });
+    if (changed) this.emit();
+  }
+
   clear() {
     this.entries = [];
     this.index = -1;

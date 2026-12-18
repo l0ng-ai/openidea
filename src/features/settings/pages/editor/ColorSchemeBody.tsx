@@ -15,7 +15,20 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Button, Checkbox, Icon, Input, SplitGroup, SplitHandle, SplitPanel, Tree, type TreeHandle, T } from "@/ui";
+import {
+  Checkbox,
+  Icon,
+  IconButton,
+  Input,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  Tree,
+  showContextMenu,
+  type MenuItem,
+  type TreeHandle,
+  T,
+} from "@/ui";
 import { fontWeightVars, type CustomColorSchemes, type TextAttributesOverride } from "@/platform/editorSettings";
 import {
   ATTRIBUTES,
@@ -23,7 +36,7 @@ import {
   overrideDeclarations,
   effectiveScheme,
   resolvedSchemeTokens,
-  schemeLanguageAttributes,
+  fileLanguageAttributes,
   resolvedAttribute,
   CLEAR_COLOR,
   SCHEMES,
@@ -154,7 +167,7 @@ function previewVars(
       vars["--syn-function-call"] = "var(--syn-php-function-call)";
     }
     for (const [key, value] of overrideDeclarations(
-      schemeLanguageAttributes(id, customs, redGreen || !!themeTokens),
+      fileLanguageAttributes(id, customs, redGreen || !!themeTokens),
       language,
     ))
       vars[key] = value;
@@ -1347,6 +1360,64 @@ const SAMPLES: Record<string, CodeSample> = {
       [["}", "csharp.operator"]],
     ],
   },
+  SQL: {
+    code: [
+      [["-- Adult users and their orders", "sql.lineComment"]],
+      [
+        ["SELECT ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["name", "sql.column"],
+        [", ", "sql.operator"],
+        ["count", "sql.functionCall"],
+        ["(", "sql.operator"],
+        ["o", "sql.alias"],
+        [".", "sql.operator"],
+        ["id", "sql.column"],
+        [") ", "sql.operator"],
+        ["AS ", "sql.keyword"],
+        ["total", "sql.alias"],
+      ],
+      [
+        ["FROM ", "sql.keyword"],
+        ["users", "sql.table"],
+        [" ", "sql.operator"],
+        ["u", "sql.alias"],
+        [" JOIN ", "sql.keyword"],
+        ["orders", "sql.table"],
+        [" ", "sql.operator"],
+        ["o", "sql.alias"],
+        [" ON ", "sql.keyword"],
+        ["o", "sql.alias"],
+        [".", "sql.operator"],
+        ["user_id", "sql.column"],
+        [" = ", "sql.operator"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["id", "sql.column"],
+      ],
+      [
+        ["WHERE ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["age", "sql.column"],
+        [" >= ", "sql.operator"],
+        ["18", "sql.number"],
+        [" AND ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["role", "sql.column"],
+        [" <> ", "sql.operator"],
+        ["'admin'", "sql.string"],
+        [" AND ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["city", "sql.column"],
+        [" = ", "sql.operator"],
+        ["@city", "sql.parameter"],
+      ],
+    ],
+  },
   "C/C++": {
     code: [
       [
@@ -2204,32 +2275,40 @@ export function ColorSchemePage({
       ),
     [],
   );
+  const restoreDefaults = () =>
+    setOverrides(Object.fromEntries(Object.entries(overrides ?? {}).filter(([k]) => k !== id)));
+  const schemeMenu = (): MenuItem[] => [
+    { label: "Import…", disabled: busy, run: () => void executeAction("editor.colorScheme.import") },
+    { label: "Export…", disabled: busy, run: () => void executeAction("editor.colorScheme.export") },
+    { label: "Restore", icon: "undo", disabled: !mine, run: restoreDefaults },
+    // Only imported schemes can be deleted; built-in and theme schemes stay.
+    ...(customs[id]
+      ? ([
+          { kind: "separator" },
+          {
+            label: "Delete…",
+            icon: "trash",
+            danger: true,
+            disabled: busy,
+            run: () => void executeAction("editor.colorScheme.delete"),
+          },
+        ] satisfies MenuItem[])
+      : []),
+  ];
   return (
     <div className={landing ? styles.page : styles.schemePage}>
       <div className={styles.schemeRow}>
-        <Row label="Scheme">
+        <Row label="Scheme" className={styles.schemeField}>
           <Select value={scheme} options={options} onChange={setScheme} aria-label="Scheme" />
+          <IconButton
+            icon="settings"
+            title="Show Scheme Actions"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              showContextMenu({ x: r.left, y: r.bottom + 2 }, schemeMenu());
+            }}
+          />
         </Row>
-        <Button size="small" disabled={busy} onClick={() => void executeAction("editor.colorScheme.import")}>
-          <T>Import Scheme</T>
-        </Button>
-        <Button size="small" disabled={busy} onClick={() => void executeAction("editor.colorScheme.export")}>
-          <T>Export Scheme</T>
-        </Button>
-        <Button
-          size="small"
-          disabled={busy || !customs[id]}
-          onClick={() => void executeAction("editor.colorScheme.delete")}
-        >
-          <T>Delete Scheme</T>
-        </Button>
-        <Button
-          size="small"
-          disabled={!mine}
-          onClick={() => setOverrides(Object.fromEntries(Object.entries(overrides ?? {}).filter(([k]) => k !== id)))}
-        >
-          <T>Restore Defaults</T>
-        </Button>
       </div>
       {report && (
         <div role="status" className={styles.note}>

@@ -1113,10 +1113,11 @@ impl EventFilter {
             self.gitignore.reload_repo_level();
             rule_dirs.insert(self.root.clone());
         }
-        for dir in changes.iter().filter(|(_, c)| !matches!(c, Change::Modified | Change::Vcs)).map(|(p, _)| p) {
-            // A directory that appeared or vanished takes its cached rules with it.
-            self.gitignore.invalidate_tree(dir);
-        }
+        // A directory that appeared or vanished takes its cached rules with it. One call for the
+        // whole batch: the caches are walked once, not once per created or removed path.
+        self.gitignore.invalidate_trees(
+            changes.iter().filter(|(_, c)| !matches!(c, Change::Modified | Change::Vcs)).map(|(p, _)| p.as_path()),
+        );
 
         let mut batch = FsBatch::default();
         let mut excluded_dirs = BTreeSet::new();

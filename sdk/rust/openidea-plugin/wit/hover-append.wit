@@ -1,4 +1,4 @@
-package openidea:plugin@1.24.0;
+package openidea:plugin@1.25.0;
 
 /// Optional export for `hover-append` providers. Runs after the original
 /// mouse-hover documentation is mounted, outside the edit-path budget.

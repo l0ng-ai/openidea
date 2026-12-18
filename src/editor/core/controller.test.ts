@@ -105,6 +105,27 @@ describe("restoring an editor session", () => {
     return { editor, selected };
   }
 
+  it("distinguishes a restored tab from an explicit request to reveal the same file", async () => {
+    storeSession(root, {
+      version: 1,
+      layout: { kind: "pane", tabs: [{ path: existing }], active: 0 },
+      activePane: 0,
+      files: {},
+    });
+    controller = new EditorController(createMemoryBackend({ [existing]: text }));
+    controller.start();
+    const change = vi.fn();
+    const off = controller.onActiveInputChange(change, { includeReselect: true });
+    try {
+      await controller.restoreSession(root);
+      expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: existing }), "restore");
+      await controller.openFile(existing, { focus: false });
+      expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ path: existing }));
+    } finally {
+      off();
+    }
+  });
+
   it("silently drops a deleted selected file and restores the remaining tab", async () => {
     const notify = vi.fn();
     vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
@@ -1116,7 +1137,7 @@ describe("EditorController", () => {
     }
   });
 
-  it("passes the caret line and the selected line range to Copy Agent Reference", async () => {
+  it("passes the selected line range, and no line for a caret, to Copy Agent Reference", async () => {
     const path = "/p/a.ts";
     ctrl = new EditorController(createMemoryBackend({ [path]: "first\nsecond\nthird\n" }));
     ctrl.start();
@@ -1128,7 +1149,8 @@ describe("EditorController", () => {
     vi.spyOn(view, "posAtCoords").mockReturnValue(null);
     try {
       for (const [selection, lines] of [
-        [{ anchor: 7 }, { from: 2, to: 2 }],
+        // A caret alone gives a plain path (#11195).
+        [{ anchor: 7 }, undefined],
         [
           { anchor: 0, head: 13 },
           { from: 1, to: 2 },

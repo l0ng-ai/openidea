@@ -187,30 +187,36 @@ function tokens(text: string, offset: number): Token[] {
   return [...text.matchAll(TOKEN)].map((m) => ({ text: m[0], from: offset + m.index! }));
 }
 
-/** Tokens of `after` that are not part of the longest common token subsequence with `before`. */
-function insertedTokens(before: Token[], after: Token[]): Token[] {
-  const n = before.length;
-  const m = after.length;
-  if (n * m > 4_000_000) return after;
+/**
+ * The items of `a` and of `b` outside their longest common subsequence (compared by
+ * `text`); null when the table would exceed `cells`.
+ */
+function unmatched<T extends { text: string }>(a: readonly T[], b: readonly T[], cells: number) {
+  const n = a.length;
+  const m = b.length;
+  if (n * m > cells) return null;
   const lcs = new Uint32Array((n + 1) * (m + 1));
   const at = (i: number, j: number) => i * (m + 1) + j;
   for (let i = n - 1; i >= 0; i--)
     for (let j = m - 1; j >= 0; j--)
       lcs[at(i, j)] =
-        before[i]!.text === after[j]!.text
-          ? lcs[at(i + 1, j + 1)]! + 1
-          : Math.max(lcs[at(i + 1, j)]!, lcs[at(i, j + 1)]!);
-  const out: Token[] = [];
+        a[i]!.text === b[j]!.text ? lcs[at(i + 1, j + 1)]! + 1 : Math.max(lcs[at(i + 1, j)]!, lcs[at(i, j + 1)]!);
+  const out = { a: [] as T[], b: [] as T[] };
   let i = 0;
   let j = 0;
-  while (j < m) {
-    if (i < n && before[i]!.text === after[j]!.text) {
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i]!.text === b[j]!.text) {
       i++;
       j++;
-    } else if (i < n && lcs[at(i + 1, j)]! >= lcs[at(i, j + 1)]!) i++;
-    else out.push(after[j++]!);
+    } else if (j >= m || (i < n && lcs[at(i + 1, j)]! >= lcs[at(i, j + 1)]!)) out.a.push(a[i++]!);
+    else out.b.push(b[j++]!);
   }
   return out;
+}
+
+/** Tokens of `after` that are not part of the longest common token subsequence with `before`. */
+function insertedTokens(before: Token[], after: Token[]): Token[] {
+  return unmatched(before, after, 4_000_000)?.b ?? after;
 }
 
 /** Names servers give new declarations before the user names them. */
@@ -244,6 +250,68 @@ function insideTypeArgs(text: string, from: number): boolean {
   return false;
 }
 
+/** A whole one-line import statement, trimmed: Java / Kotlin / Python, TypeScript, Go, Rust / PHP, C#, C / C++. */
+const IMPORT_STATEMENT =
+  /^(?:import\s+(?:static\s+)?[\w.]+(?:\.\*)?(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*\s*;?|from\s+[\w.]+\s+import\s+[\w ,*]+|import\s+(?:type\s+)?(?:[\w$*{}, ]+ from\s+)?["'][^"']+["'];?|import\s+(?:[\w.]+\s+)?"[^"]+"|(?:pub(?:\([^)]*\))?\s+)?use\s+[\w\\][\w:\\{}, *]*(?:\s+as\s+\w+)?\s*;|(?:global\s+)?using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>, ]+)?\s*;|#\s*include\s*[<"][^>"]+[>"])$/;
+/** The first line of a multi-line import list, trimmed (`import React, {`, `from m import (`, `use a::{`, Go's `import (`). */
+const IMPORT_LIST =
+  /^(?:import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{|import\s+\(|from\s+[\w.]+\s+import\s*\(|(?:pub(?:\([^)]*\))?\s+)?use\s+[\w:\\]+::\{)$/;
+
+/** The lines of `text` that belong to an import statement, multi-line lists included. */
+function importLines(text: string): { from: number; text: string }[] {
+  const out: { from: number; text: string }[] = [];
+  let depth = 0;
+  let previous = -1;
+  for (let from = 0; from < text.length;) {
+    const newline = text.indexOf("\n", from);
+    const to = newline < 0 ? text.length : newline + 1;
+    const line = text.slice(from, to);
+    // A trailing `# …` / `// …` comment may hold brackets.
+    const code = line
+      .trimEnd()
+      .replace(/\s(?:#|\/\/).*$/, "")
+      .trim();
+    const list = depth > 0 || IMPORT_LIST.test(code);
+    if (list || IMPORT_STATEMENT.test(code) || (!code && out.at(-1)?.from === previous)) {
+      // A blank line after an import goes with it: servers add one with a new import group.
+      out.push({ from, text: line });
+      if (list) for (const c of code) depth += c === "(" || c === "{" ? 1 : c === ")" || c === "}" ? -1 : 0;
+      depth = Math.max(depth, 0);
+    }
+    previous = from;
+    from = to;
+  }
+  return out;
+}
+
+/** The import lines of each side that the other side does not have, by a line diff of the two import lists. */
+function changedImports(before: string, after: string) {
+  const changed = unmatched(importLines(before), importLines(after), 1_000_000);
+  return { before: changed?.a ?? [], after: changed?.b ?? [] };
+}
+
+/** `text` without `lines`, and a map from offsets in the result back to `text`. */
+function withoutLines(text: string, lines: readonly { from: number; text: string }[]) {
+  let out = "";
+  let from = 0;
+  const cuts: { at: number; removed: number }[] = [];
+  for (const l of lines) {
+    out += text.slice(from, l.from);
+    cuts.push({ at: out.length, removed: (cuts.at(-1)?.removed ?? 0) + l.text.length });
+    from = l.from + l.text.length;
+  }
+  out += text.slice(from);
+  const original = (offset: number) => {
+    let removed = 0;
+    for (const c of cuts) {
+      if (c.at > offset) break;
+      removed = c.removed;
+    }
+    return offset + removed;
+  };
+  return { text: out, original };
+}
+
 /**
  * The name a refactoring introduced, and every place the edit wrote it, from
  * the text before and after (servers may apply the edit through a command,
@@ -256,6 +324,25 @@ function insideTypeArgs(text: string, from: number): boolean {
  * inside `<...>` and the real name sits immediately before `=`.
  */
 export function introducedName(before: string, after: string): { name: string; spans: Span[] } | null {
+  // A server may also import the declared type (`import java.util.Set;` + `Set entrySet = …`).
+  // The type is then new twice too, and the import would stretch the changed region over
+  // everything between it and the edit: find the name in the code without the changed imports.
+  const imports = changedImports(before, after);
+  if (!imports.after.length && !imports.before.length) return introducedNameIn(before, after);
+  const code = withoutLines(after, imports.after);
+  // Not found there: the name is the imported one itself or not new, never a type the edit imported.
+  const found = introducedNameIn(withoutLines(before, imports.before).text, code.text);
+  if (!found) return null;
+  return {
+    name: found.name,
+    spans: found.spans.map((s) => {
+      const from = code.original(s.from);
+      return { from, to: from + s.to - s.from };
+    }),
+  };
+}
+
+function introducedNameIn(before: string, after: string): { name: string; spans: Span[] } | null {
   let start = 0;
   const max = Math.min(before.length, after.length);
   while (start < max && before[start] === after[start]) start++;

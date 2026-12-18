@@ -152,6 +152,13 @@ fn file_variable(line: &str) -> Option<(String, String)> {
     Some((name.to_owned(), value.trim().to_owned()))
 }
 
+/// RFC 9110 uppercase extension method token (`PROPFIND`, `LOCK`, `MKCOL`, …).
+fn is_custom_method(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
 /// `METHOD url [HTTP/x]` or a bare URL (GET).
 fn request_line(line: &str) -> Option<(String, String)> {
     let t = line.trim();
@@ -166,6 +173,8 @@ fn request_line(line: &str) -> Option<(String, String)> {
         if rest.is_empty() {
             return None;
         }
+        (first.to_owned(), rest)
+    } else if is_custom_method(first) && looks_like_url(rest) {
         (first.to_owned(), rest)
     } else if looks_like_url(t) {
         ("GET".to_owned(), t)
@@ -731,6 +740,18 @@ Content-Type: application/json
 ### bare
 https://example.com/health
 "#;
+
+    #[test]
+    fn parses_custom_http_methods_only_with_url_targets() {
+        let f = parse("### Lock\nLOCK https://{{host}}/locks/1 HTTP/1.1\n\n### Propfind\nPROPFIND /files/doc\n");
+        assert_eq!(f.request_len(), 2);
+        assert_eq!(f.request(0).block.method, "LOCK");
+        assert_eq!(f.request(0).block.url, "https://{{host}}/locks/1");
+        assert_eq!(f.request(1).block.method, "PROPFIND");
+        assert_eq!(f.request(1).block.url, "/files/doc");
+        // Plain uppercase prose without a URL target is not mistaken for a request line.
+        assert_eq!(parse("TODO finish this later\n").request_len(), 0);
+    }
 
     #[test]
     fn parses_requests_names_and_blocks() {

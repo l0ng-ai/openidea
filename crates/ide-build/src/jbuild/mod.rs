@@ -22,7 +22,8 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::{ClassFile, ConstantValue, class_file_name, constant_fields};
+pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
+pub(crate) use javac::with_heap_limit;
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -37,9 +38,9 @@ use crate::process;
 use crate::{BuildModel, maven};
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, Range, Severity};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn subdir(root: &Path, rel: &str) -> PathBuf {
@@ -509,6 +510,10 @@ pub struct IncrementalOutcome {
     pub written_classes: Vec<PathBuf>,
 }
 
+/// Resolves a fallback Java charset name for a source root or module folder when the build file
+/// declares no encoding (`None`: javac's default, UTF-8).
+pub type FallbackEncoding<'a> = &'a (dyn Fn(&Path) -> Option<String> + Sync);
+
 /// One build of the IDE's Java build service.
 pub struct JavaBuild<'a> {
     pub root: &'a Path,
@@ -521,9 +526,12 @@ pub struct JavaBuild<'a> {
     pub local_repo: Option<PathBuf>,
     /// Explicit Maven goals the project's settings allow the IDE to skip in compile phases.
     pub ignored_maven_compile_goals: &'a [String],
+    pub javac_heap_mb: Option<u32>,
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
+    /// Fallback source encoding when the build file declares none.
+    pub fallback_encoding: Option<FallbackEncoding<'a>>,
 }
 
 /// A build the service compiles: a Maven reactor (its top project) or a Gradle build.
@@ -787,7 +795,13 @@ fn feature(version: &str) -> Option<u32> {
 
 /// javac options for a source set, as maven-compiler-plugin builds them, except for the
 /// annotation processors' output, which goes to `generated` in the IDE's outputs.
-fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_major: Option<u32>) -> Vec<String> {
+fn javac_options(
+    set: &SourceSet,
+    classpath: &[PathBuf],
+    generated: &Path,
+    jdk_major: Option<u32>,
+    fallback_encoding: Option<&str>,
+) -> Vec<String> {
     let c = set.compiler.clone().unwrap_or_default();
     let mut args: Vec<String> = vec!["-d".into(), set.output.to_string_lossy().into_owned()];
     let separator = if cfg!(windows) { ";" } else { ":" };
@@ -827,7 +841,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     if c.show_deprecation == Some(true) {
         args.push("-deprecation".into());
     }
-    if let Some(encoding) = c.encoding.as_deref().filter(|e| !e.is_empty()) {
+    if let Some(encoding) = c.encoding.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         args.extend(["-encoding".into(), encoding.to_owned()]);
     }
     let modern = jdk_major.is_none_or(|m| m >= 9);
@@ -865,7 +879,19 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     args.extend(
         c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a) && !is_launcher_option(a)).cloned(),
     );
+    if explicit_encoding_arg(&args).is_none()
+        && let Some(encoding) = fallback_encoding.map(str::trim).filter(|e| !e.is_empty())
+    {
+        args.extend(["-encoding".into(), encoding.to_owned()]);
+    }
     args
+}
+
+/// The last `-encoding <charset>` option in `args`, if any.
+fn explicit_encoding_arg(args: &[String]) -> Option<&str> {
+    args.windows(2)
+        .rev()
+        .find_map(|pair| (pair[0] == "-encoding").then(|| pair[1].trim()).filter(|enc| !enc.is_empty()))
 }
 
 /// The source javac must compile for `source`: itself when it is a source of the set, or the
@@ -1278,30 +1304,32 @@ impl JavaBuild<'_> {
                 })
                 .chain(upstream)
                 .collect();
-            let total = projects.len();
             // This reactor's own errors: those of the builds above are in `upstream_failure`.
             let own_messages = messages.len();
-            for (i, (project, tests)) in projects.iter().enumerate() {
-                on_event(BuildEvent::Progress {
-                    message: format!("Compiling {}", project.artifact_id),
-                    fraction: Some(i as f32 / total.max(1) as f32),
-                });
-                let set = SetBuild { top, dir: &dir, project, test: *tests, outputs: &outputs, force: &force };
-                if self.compile_set(&set, cancel, on_event, &mut messages, &mut written_classes)? {
-                    let errors: Vec<String> = messages[own_messages..]
-                        .iter()
-                        .filter(|m| m.severity == Severity::Error)
-                        .take(5)
-                        .map(|m| message_text(m).trim_end().to_owned())
-                        .collect();
-                    let failure = format!("Build failed:\n{}", errors.join("\n"));
-                    return Ok(Built::Done(LaunchOutputs {
-                        class_paths: class_path,
-                        failure: joined_failure(upstream_failure, Some(failure)),
-                        messages,
-                        written_classes,
-                    }));
-                }
+            if self.compile_projects(
+                top,
+                &dir,
+                &projects,
+                &outputs,
+                &force,
+                cancel,
+                on_event,
+                &mut messages,
+                &mut written_classes,
+            )? {
+                let errors: Vec<String> = messages[own_messages..]
+                    .iter()
+                    .filter(|m| m.severity == Severity::Error)
+                    .take(5)
+                    .map(|m| message_text(m).trim_end().to_owned())
+                    .collect();
+                let failure = format!("Build failed:\n{}", errors.join("\n"));
+                return Ok(Built::Done(LaunchOutputs {
+                    class_paths: class_path,
+                    failure: joined_failure(upstream_failure, Some(failure)),
+                    messages,
+                    written_classes,
+                }));
             }
         }
         Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: upstream_failure, messages, written_classes }))
@@ -1661,6 +1689,162 @@ impl JavaBuild<'_> {
         Ok(())
     }
 
+    /// Compiles `projects` in dependency order, running independent source sets concurrently.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_projects(
+        &self,
+        top: Reactor<'_>,
+        dir: &Path,
+        projects: &[(&ProjectModel, bool)],
+        outputs: &HashMap<PathBuf, PathBuf>,
+        force: &BTreeSet<PathBuf>,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        messages: &mut Vec<BuildMessage>,
+        written_classes: &mut Vec<PathBuf>,
+    ) -> IdeResult<bool> {
+        self.compile_projects_with_workers(
+            top,
+            dir,
+            projects,
+            outputs,
+            force,
+            compile_workers(projects.len()),
+            cancel,
+            on_event,
+            messages,
+            written_classes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_projects_with_workers(
+        &self,
+        top: Reactor<'_>,
+        dir: &Path,
+        projects: &[(&ProjectModel, bool)],
+        outputs: &HashMap<PathBuf, PathBuf>,
+        force: &BTreeSet<PathBuf>,
+        workers: usize,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        messages: &mut Vec<BuildMessage>,
+        written_classes: &mut Vec<PathBuf>,
+    ) -> IdeResult<bool> {
+        let total = projects.len();
+        let workers = workers.min(total);
+        if workers <= 1 {
+            for (i, (project, tests)) in projects.iter().enumerate() {
+                on_event(BuildEvent::Progress {
+                    message: format!("Compiling {}", project.artifact_id),
+                    fraction: Some(i as f32 / total.max(1) as f32),
+                });
+                let set = SetBuild { top, dir, project, test: *tests, outputs, force };
+                if self.compile_set(&set, cancel, on_event, messages, written_classes)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+
+        let (remaining_deps, dependents) = compile_dependencies(projects);
+        let ready: VecDeque<usize> =
+            remaining_deps.iter().enumerate().filter(|(_, d)| **d == 0).map(|(i, _)| i).collect();
+        struct ScheduleState {
+            ready: VecDeque<usize>,
+            remaining_deps: Vec<usize>,
+            in_flight: usize,
+            completed: usize,
+            failed: bool,
+            error: Option<IdeError>,
+            results: Vec<Option<(Vec<BuildMessage>, Vec<PathBuf>)>>,
+        }
+        let state = Mutex::new(ScheduleState {
+            ready,
+            remaining_deps,
+            in_flight: 0,
+            completed: 0,
+            failed: false,
+            error: None,
+            results: (0..total).map(|_| None).collect(),
+        });
+        let cv = Condvar::new();
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let (idx, fraction) = {
+                            let mut s = state.lock().unwrap();
+                            while s.ready.is_empty()
+                                && !s.failed
+                                && s.error.is_none()
+                                && !cancel.is_cancelled()
+                                && s.in_flight > 0
+                            {
+                                s = cv.wait(s).unwrap();
+                            }
+                            if s.failed || s.error.is_some() || cancel.is_cancelled() {
+                                break;
+                            }
+                            let Some(idx) = s.ready.pop_front() else {
+                                break;
+                            };
+                            s.in_flight += 1;
+                            (idx, s.completed as f32 / total.max(1) as f32)
+                        };
+                        let (project, tests) = projects[idx];
+                        on_event(BuildEvent::Progress {
+                            message: format!("Compiling {}", project.artifact_id),
+                            fraction: Some(fraction),
+                        });
+                        let set = SetBuild { top, dir, project, test: tests, outputs, force };
+                        let mut local_messages = Vec::new();
+                        let mut local_written = Vec::new();
+                        let outcome = self.compile_set(&set, cancel, on_event, &mut local_messages, &mut local_written);
+                        let mut s = state.lock().unwrap();
+                        s.in_flight -= 1;
+                        match outcome {
+                            Ok(failed) => {
+                                s.results[idx] = Some((local_messages, local_written));
+                                s.completed += 1;
+                                if failed {
+                                    s.failed = true;
+                                } else {
+                                    for &next in &dependents[idx] {
+                                        s.remaining_deps[next] -= 1;
+                                        if s.remaining_deps[next] == 0 {
+                                            s.ready.push_back(next);
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                if s.error.is_none() {
+                                    s.error = Some(err);
+                                }
+                            }
+                        }
+                        cv.notify_all();
+                    }
+                });
+            }
+        });
+
+        let mut s = state.into_inner().unwrap();
+        if let Some(err) = s.error.take() {
+            return Err(err);
+        }
+        if cancel.is_cancelled() && s.completed < total {
+            return Err(IdeError::cancelled());
+        }
+        for result in s.results.into_iter().flatten() {
+            messages.extend(result.0);
+            written_classes.extend(result.1);
+        }
+        Ok(s.failed)
+    }
+
     /// Compiles what changed in one source set (see [`incremental`]). Returns whether it failed.
     fn compile_set(
         &self,
@@ -1685,7 +1869,10 @@ impl JavaBuild<'_> {
         } else {
             set.classpath.clone()
         };
-        let options = javac_options(set, &classpath, &generated_dir, jdk_major(&java_home));
+        let fallback_encoding = self.fallback_encoding(project, set);
+        let options =
+            javac_options(set, &classpath, &generated_dir, jdk_major(&java_home), fallback_encoding.as_deref());
+        let encoding = explicit_encoding_arg(&options).map(str::to_owned);
         let upstream_states: Vec<(PathBuf, PathBuf)> = classpath
             .iter()
             .filter(|e| **e != set.output)
@@ -1704,9 +1891,9 @@ impl JavaBuild<'_> {
             upstream_states,
             processor_states: processor_states(&config, &classpath, outputs),
             processor_path: config.processor_path.unwrap_or_default(),
-            jvm_args: jvm_config(top, &subdir(self.root, top.rel_dir())),
+            jvm_args: with_heap_limit(jvm_config(top, &subdir(self.root, top.rel_dir())), self.javac_heap_mb),
             java_home,
-            encoding: config.encoding.as_deref(),
+            encoding: encoding.as_deref(),
             state_file: state_path(dir, project, test, "compile"),
             generated_dir,
             force,
@@ -1736,6 +1923,12 @@ impl JavaBuild<'_> {
                 None => "No JDK is installed to compile the module".to_owned(),
             })
         })
+    }
+
+    fn fallback_encoding(&self, project: &ProjectModel, set: &SourceSet) -> Option<String> {
+        let resolve = self.fallback_encoding?;
+        let target = set.source_roots.first().unwrap_or(&project.dir);
+        resolve(target).map(|e| e.trim().to_owned()).filter(|e| !e.is_empty())
     }
 }
 
@@ -1916,6 +2109,49 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
     let mut out = Vec::new();
     visit(target, test, &by_output, &by_test_output, &mut HashSet::new(), &mut out);
     out
+}
+
+/// Worker count for parallel source-set compilation: 75% of logical cores, capped at 8.
+fn compile_workers(projects_len: usize) -> usize {
+    if projects_len <= 1 {
+        return 1;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    ((cores * 3) / 4).clamp(1, 8).min(projects_len)
+}
+
+/// Intra-reactor DAG among `projects` (already topologically ordered by [`select`]):
+/// returns `(remaining_deps, dependents)` indexed by position in `projects`.
+fn compile_dependencies(projects: &[(&ProjectModel, bool)]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let mut by_output: HashMap<&Path, usize> = HashMap::with_capacity(projects.len());
+    let mut by_dir_main: HashMap<&Path, usize> = HashMap::new();
+    let mut remaining_deps = vec![0usize; projects.len()];
+    let mut dependents = vec![Vec::new(); projects.len()];
+    for (idx, (project, test)) in projects.iter().enumerate() {
+        let mut deps = BTreeSet::new();
+        if *test && let Some(&main_idx) = by_dir_main.get(project.dir.as_path()) {
+            deps.insert(main_idx);
+        }
+        let set = project.set(*test);
+        if let Some(&prev_idx) = by_output.get(set.output.as_path()) {
+            deps.insert(prev_idx);
+        }
+        let processors = set.compiler.iter().flat_map(|c| c.processor_path.iter().flatten());
+        for entry in set.classpath.iter().chain(&set.runtime_classpath).chain(processors) {
+            if let Some(&dep_idx) = by_output.get(entry.as_path()) {
+                deps.insert(dep_idx);
+            }
+        }
+        remaining_deps[idx] = deps.len();
+        for dep in deps {
+            dependents[dep].push(idx);
+        }
+        by_output.insert(set.output.as_path(), idx);
+        if !*test {
+            by_dir_main.insert(project.dir.as_path(), idx);
+        }
+    }
+    (remaining_deps, dependents)
 }
 
 /// The launch classpath: the target's class folders, then its runtime classpath.

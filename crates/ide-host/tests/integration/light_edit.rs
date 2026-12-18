@@ -179,7 +179,10 @@ async fn light_windows_stay_restricted_when_folder_trust_changes() {
     for class in [TrustClass::OutsideRestricted, TrustClass::Trusted] {
         assert!(host.authorize("main", class).is_err(), "{class:?}");
     }
-    assert!(host.authorize("main", TrustClass::Always).is_ok());
+    // What takes nothing from the folder, such as a plugin's editor panel, works without a project.
+    for class in [TrustClass::OutsideProject, TrustClass::Always] {
+        assert!(host.authorize("main", class).is_ok(), "{class:?}");
+    }
 
     let doc = ops::doc::doc_open(&host, "main", other.join("two.js")).await.unwrap();
     let error = ops::lsp::lsp_format(

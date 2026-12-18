@@ -143,7 +143,7 @@ function hunkNewLine(line: string): number | null {
 }
 
 /** Renders unified diff lines from tool output with theme diff tokens; falls back to plain output. */
-function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
+export function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
   const tx = useTx();
   const lines = text.split("\n");
   const looksLikeDiff = lines.some((l) => l.startsWith("@@ ") || l.startsWith("+++ ") || l.startsWith("--- "));

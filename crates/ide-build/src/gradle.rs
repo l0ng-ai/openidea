@@ -101,6 +101,10 @@ pub struct GradleModel {
     pub synced_at: Option<f64>,
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// Linked in IntelliJ IDEA (`.idea/gradle.xml`) and not found by discovery.
+    #[serde(default)]
+    #[specta(optional)]
+    pub linked_in_idea: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -319,32 +323,74 @@ pub fn build_dir(root: &Path) -> Option<PathBuf> {
     build_dirs(root).into_iter().next()
 }
 
-/// How long [`cached_build_dirs`] reuses a walk. Project roots, content roots and the index
+/// How long [`cached_builds`] reuses a walk. Project roots, content roots and the index
 /// ask for the builds many times while a project opens; on a network share each walk is
 /// thousands of round trips. A build file changing in a project calls [`forget_build_dirs`].
 const BUILD_DIRS_TTL: Duration = Duration::from_secs(30);
 
-type BuildDirsCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+/// The builds of a project whose settings link none.
+#[derive(Clone, Default)]
+struct Builds {
+    discovered: Vec<PathBuf>,
+    /// Further builds IntelliJ IDEA links ([`idea_links`]), e.g. one nested in a discovered build.
+    idea: Vec<PathBuf>,
+}
+
+type BuildDirsCache = HashMap<PathBuf, (Instant, Builds)>;
 
 static BUILD_DIRS: Mutex<Option<BuildDirsCache>> = Mutex::new(None);
 
-/// Walks for builds now; the result also refreshes [`cached_build_dirs`].
+/// Build folders `.idea/gradle.xml` links (`GradleProjectSettings`), without those that hold no
+/// build now; in the form [`normalize_linked_projects`] saves them.
+fn idea_links(root: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(root.join(".idea/gradle.xml")) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(&text) else { return Vec::new() };
+    let mut out = Vec::new();
+    for option in doc.descendants().filter(|n| n.attribute("name") == Some("externalProjectPath")) {
+        let Some(value) = option.attribute("value") else { continue };
+        let dir = value.replace("$PROJECT_DIR$", &root.to_string_lossy());
+        let dir = match dirs::home_dir() {
+            Some(home) => dir.replace("$USER_HOME$", &home.to_string_lossy()),
+            None => dir,
+        };
+        for dir in normalize_linked_projects(root, &[dir]).unwrap_or_default() {
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+    }
+    out
+}
+
 fn build_dirs(root: &Path) -> Vec<PathBuf> {
+    let builds = builds(root);
+    builds.discovered.into_iter().chain(builds.idea).collect()
+}
+
+/// Walks for builds now; the result also refreshes [`cached_builds`].
+fn builds(root: &Path) -> Builds {
     let markers: Vec<_> = SETTINGS_FILES.iter().chain(BUILD_FILES).copied().collect();
-    let dirs = ide_core::project_roots::discover_jvm(root, &markers, |_| false);
+    let discovered = ide_core::project_roots::discover_jvm(root, &markers, |_| false);
+    let idea = idea_links(root).into_iter().map(|dir| root.join(dir)).filter(|dir| !discovered.contains(dir)).collect();
+    let builds = Builds { discovered, idea };
     let now = Instant::now();
     let mut guard = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     map.retain(|_, (at, _)| now.duration_since(*at) < BUILD_DIRS_TTL);
-    map.insert(root.to_path_buf(), (now, dirs.clone()));
-    dirs
+    map.insert(root.to_path_buf(), (now, builds.clone()));
+    builds
 }
 
 fn cached_build_dirs(root: &Path) -> Vec<PathBuf> {
+    let builds = cached_builds(root);
+    builds.discovered.into_iter().chain(builds.idea).collect()
+}
+
+fn cached_builds(root: &Path) -> Builds {
     let cached = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(root)).cloned();
     match cached {
-        Some((at, dirs)) if at.elapsed() < BUILD_DIRS_TTL => dirs,
-        _ => build_dirs(root),
+        Some((at, builds)) if at.elapsed() < BUILD_DIRS_TTL => builds,
+        _ => builds(root),
     }
 }
 
@@ -494,6 +540,23 @@ pub(crate) const MODEL_LINE: &str = "@openidea-model\t";
 /// The projects printed by `gradle-model.gradle`; malformed lines are skipped.
 pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(MODEL_LINE)?).ok()).collect()
+}
+
+/// `(project path, task)` of the included builds' projects printed by `gradle-model.gradle`:
+/// `gradle tasks --all` lists only the root build's. Apart from [`ReportedProject`], which hot
+/// paths clone.
+pub fn parse_reported_tasks(output: &str) -> Vec<(String, GradleTask)> {
+    #[derive(Deserialize)]
+    struct Project {
+        path: String,
+        #[serde(default)]
+        tasks: Vec<GradleTask>,
+    }
+    output
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Project>(l.trim_end().strip_prefix(MODEL_LINE)?).ok())
+        .flat_map(|p| p.tasks.into_iter().map(move |t| (p.path.clone(), t)))
+        .collect()
 }
 
 /// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
@@ -724,6 +787,17 @@ pub fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSett
     linked_dirs_from(root, settings, cached_build_dirs)
 }
 
+/// The build folders to import one by one instead of leaving it to a tool's own discovery: the ones
+/// the settings link or, when they link none, all builds once IntelliJ IDEA links one that
+/// discovery does not find.
+pub fn explicit_links(root: &Path, settings: &ide_core::settings::GradleSettings) -> Option<Vec<String>> {
+    settings.linked_projects.clone().or_else(|| {
+        let builds = cached_builds(root);
+        (!builds.idea.is_empty())
+            .then(|| builds.discovered.iter().chain(&builds.idea).map(|dir| rel(root, dir)).collect())
+    })
+}
+
 fn linked_dirs_from(
     root: &Path,
     settings: &ide_core::settings::GradleSettings,
@@ -758,11 +832,16 @@ pub fn load_linked_skipping(
     settings: &ide_core::settings::GradleSettings,
     skip_dir: impl Fn(&Path) -> bool,
 ) -> Vec<GradleModel> {
-    linked_dirs(root, settings)
-        .iter()
-        .filter(|dir| settings.linked_projects.is_some() || dir.is_empty() || !skip_dir(&root.join(dir)))
-        .filter_map(|dir| load_build(root, Path::new(dir)))
-        .collect()
+    if settings.linked_projects.is_some() {
+        return linked_dirs(root, settings).iter().filter_map(|dir| load_build(root, Path::new(dir))).collect();
+    }
+    let builds = builds(root);
+    let discovered = builds.discovered.iter().filter(|dir| dir.as_path() == root || !skip_dir(dir));
+    let mut models: Vec<GradleModel> = discovered.filter_map(|dir| load_build(root, dir)).collect();
+    models.extend(
+        builds.idea.iter().filter_map(|dir| Some(GradleModel { linked_in_idea: true, ..load_build(root, dir)? })),
+    );
+    models
 }
 
 /// A build's task paths are local to it, so sync caches must be local to its identity too.
@@ -821,11 +900,16 @@ fn is_dependency_configuration(name: &str) -> bool {
 /// `(group, artifact, version)` of the external dependencies a build script declares:
 /// `implementation 'g:a:v'`, `api("g:a:v:classifier@jar")`, the map notation
 /// `implementation group: 'g', name: 'a', version: 'v'` (Groovy) / `group = "g", …` (Kotlin),
-/// and whole-statement references into an `ext` map from an applied script
-/// (`compile libraries.exampleCommon`, see [`assigned_map`]).
+/// version catalog accessors (`implementation(libs.spring.boot.starter.web)`, see
+/// [`read_version_catalogs`]), and whole-statement references into an `ext` map from an
+/// applied script (`compile libraries.exampleCommon`, see [`assigned_map`]).
 /// Versions written as `${gsonVersion}` are filled in from `properties` (`ext` values, see
-/// [`script_properties`]); ranges, unknown names and catalog aliases (`libs.x`) are skipped.
-pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) -> Vec<(String, String, String)> {
+/// [`script_properties`]); ranges and unknown names are skipped.
+pub fn script_dependencies(
+    text: &str,
+    properties: &BTreeMap<String, String>,
+    catalogs: &VersionCatalogs,
+) -> Vec<(String, String, String)> {
     let text = strip_comments(text);
     let mut out = Vec::new();
     for line in text.lines().flat_map(statements) {
@@ -841,12 +925,7 @@ pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) ->
             let after = rest[i + key.len()..].trim_start().strip_prefix([':', '='])?;
             literals(after).into_iter().next()
         };
-        let split = |l: &str| {
-            let l = l.split('@').next().unwrap_or(l);
-            let mut parts = l.split(':');
-            Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
-        };
-        let coordinates: Vec<(String, String, String)> =
+        let mut coordinates: Vec<(String, String, String)> =
             match (map_value("group"), map_value("name"), map_value("version")) {
                 (Some(g), Some(a), Some(v)) => vec![(g, a, v)],
                 _ => match lits.first() {
@@ -871,6 +950,7 @@ pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) ->
                     }
                 },
             };
+        coordinates.extend(catalogs.resolve(rest));
         for (g, a, v) in coordinates {
             let v = interpolate(&v, properties);
             let plain = |s: &str| {
@@ -880,6 +960,249 @@ pub fn script_dependencies(text: &str, properties: &BTreeMap<String, String>) ->
                 out.push((g, a, v));
             }
         }
+    }
+    out
+}
+
+/// The version catalogs of one Gradle build: every `gradle/<name>.versions.toml` under its
+/// settings directory, keyed by the catalog name the scripts use (`libs`, `deps`, …).
+/// Libraries and bundles are keyed by their normalized accessor segments (Gradle turns
+/// `-`, `_` and `.` into accessor levels and folds a leading capital run). Entries that
+/// cannot be resolved to a plain coordinate are skipped.
+#[derive(Default, Clone, Debug)]
+pub struct VersionCatalogs {
+    catalogs: BTreeMap<String, Catalog>,
+}
+
+#[derive(Default, Clone, Debug)]
+struct Catalog {
+    /// Accessor path (without the catalog name) → coordinates; bundles under `bundles.<path>`.
+    entries: BTreeMap<String, Vec<(String, String, String)>>,
+}
+
+/// Members of the `Provider` an accessor returns; the frontend keeps the same list in
+/// `src/features/build-tools/versionCatalog.ts`.
+const PROVIDER_MEMBERS: &[&str] = &[
+    "asProvider",
+    "filter",
+    "flatMap",
+    "get",
+    "getOrElse",
+    "getOrNull",
+    "isPresent",
+    "map",
+    "orElse",
+    "orNull",
+    "present",
+    "zip",
+];
+
+/// Gradle's property name for an accessor segment: a leading capital run followed by a
+/// lowercase letter keeps its last capital (`JSONPath` → `jsonPath`).
+fn property_name(segment: &str) -> String {
+    let upper = segment.chars().take_while(char::is_ascii_uppercase).count();
+    let fold = match upper {
+        0 => return segment.to_owned(),
+        1 => 1,
+        _ if upper < segment.chars().count() && segment.chars().nth(upper).is_some_and(|c| c.is_ascii_lowercase()) => {
+            upper - 1
+        }
+        _ => upper,
+    };
+    let mut chars = segment.chars();
+    let folded: String = chars.by_ref().take(fold).collect::<String>().to_ascii_lowercase();
+    folded + chars.as_str()
+}
+
+/// The accessor segments Gradle generates for an alias: `-`, `_` and `.` all separate.
+fn accessor_segments(alias: &str) -> Vec<String> {
+    alias.split(['-', '_', '.']).filter(|s| !s.is_empty()).map(property_name).collect()
+}
+
+/// The catalogs a build's scripts can reference, from its `gradle/` directory.
+pub fn read_version_catalogs(build_dir: &Path) -> VersionCatalogs {
+    let mut out = VersionCatalogs::default();
+    let dir = build_dir.join("gradle");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return out };
+    let mut files: Vec<PathBuf> =
+        entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".versions.toml")).collect();
+    files.sort();
+    for file in files {
+        let Some(name) = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".versions.toml"))
+        else {
+            continue;
+        };
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Ok(table) = text.parse::<toml::Table>() else { continue };
+        out.catalogs.insert(name.to_owned(), parse_catalog(&table));
+    }
+    out
+}
+
+fn parse_catalog(table: &toml::Table) -> Catalog {
+    let mut catalog = Catalog::default();
+    let versions = table
+        .get("versions")
+        .and_then(toml::Value::as_table)
+        .map(|t| {
+            t.iter()
+                .filter_map(|(key, value)| version_value(value, &BTreeMap::new()).map(|v| (key.clone(), v)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut libraries = BTreeMap::new();
+    if let Some(entries) = table.get("libraries").and_then(toml::Value::as_table) {
+        for (alias, value) in entries {
+            let Some(coordinate) = library_coordinate(value, &versions) else { continue };
+            let key = accessor_segments(alias).join(".");
+            libraries.insert(key.clone(), coordinate.clone());
+            catalog.entries.insert(key, vec![coordinate]);
+        }
+    }
+    if let Some(entries) = table.get("bundles").and_then(toml::Value::as_table) {
+        for (alias, value) in entries {
+            let coordinates = value
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str())
+                        .filter_map(|member| libraries.get(&accessor_segments(member).join(".")).cloned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !coordinates.is_empty() {
+                catalog.entries.insert(format!("bundles.{}", accessor_segments(alias).join(".")), coordinates);
+            }
+        }
+    }
+    catalog
+}
+
+/// A `[versions]` value or a library's `version` field: written directly, or as a
+/// `{ ref = … }` / `{ require|strictly|prefer = … }` table.
+fn version_value(value: &toml::Value, versions: &BTreeMap<String, String>) -> Option<String> {
+    if let Some(s) = value.as_str() {
+        return Some(s.to_owned());
+    }
+    let t = value.as_table()?;
+    if let Some(reference) = t.get("ref").and_then(toml::Value::as_str) {
+        return versions.get(reference).cloned();
+    }
+    ["require", "strictly", "prefer"]
+        .iter()
+        .find_map(|key| t.get(*key).and_then(toml::Value::as_str).map(str::to_owned))
+}
+
+/// A `[libraries]` entry: a `"g:a:v"` string, `{ module = "g:a:v" }` (the version field,
+/// when present, replaces an inline one) or the `{ group, artifact|name, version }` form.
+fn library_coordinate(value: &toml::Value, versions: &BTreeMap<String, String>) -> Option<(String, String, String)> {
+    let (module, version) = if let Some(s) = value.as_str() {
+        (s.to_owned(), None)
+    } else {
+        let t = value.as_table()?;
+        match t.get("module").and_then(toml::Value::as_str) {
+            Some(module) => (
+                module.to_owned(),
+                match t.get("version") {
+                    Some(v) => Some(version_value(v, versions)?),
+                    None => None,
+                },
+            ),
+            None => {
+                let group = t.get("group").and_then(toml::Value::as_str)?;
+                let artifact = t.get("artifact").or_else(|| t.get("name")).and_then(toml::Value::as_str)?;
+                (format!("{group}:{artifact}"), Some(version_value(t.get("version")?, versions)?))
+            }
+        }
+    };
+    let mut parts = module.split('@').next().unwrap_or(&module).split(':');
+    let group = parts.next()?.to_owned();
+    let artifact = parts.next()?.to_owned();
+    let version = version.or_else(|| parts.next().map(str::to_owned))?;
+    (!group.is_empty() && !artifact.is_empty() && !version.is_empty()).then_some((group, artifact, version))
+}
+
+/// `g:a:v` (`classifier` and `@ext` suffixes dropped); a catalog shorthand or an `ext` entry.
+fn split(l: &str) -> Option<(String, String, String)> {
+    let l = l.split('@').next().unwrap_or(l);
+    let mut parts = l.split(':');
+    Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()?.to_owned()))
+}
+
+impl VersionCatalogs {
+    /// The coordinates the catalog accessor chains in `rest` (a dependency statement's
+    /// arguments) refer to. A chain may end in the members of the returned `Provider`.
+    fn resolve(&self, rest: &str) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for chain in identifier_chains(rest) {
+            let Some(catalog) = self.catalogs.get(&chain[0]) else { continue };
+            let segments: Vec<String> = chain[1..].iter().map(|s| property_name(s)).collect();
+            catalog.lookup(&chain[1..], &segments, &mut out);
+        }
+        out
+    }
+}
+
+impl Catalog {
+    /// Longest accessor-prefix lookup, mirroring the frontend's `catalogEntry`: the section
+    /// (`bundles`/`versions`/`plugins`) is stripped, and anything past the entry must be a
+    /// `Provider` member. `raw` and `segments` are the same chain before and after folding.
+    fn lookup(&self, raw: &[String], segments: &[String], out: &mut Vec<(String, String, String)>) {
+        let (prefix, offset) = match segments.first().map(String::as_str) {
+            Some("versions") | Some("plugins") => return,
+            Some("bundles") => ("bundles.", 1),
+            _ => ("", 0),
+        };
+        for n in (1..=segments.len() - offset).rev() {
+            let key = format!("{}{}", prefix, segments[offset..offset + n].join("."));
+            match self.entries.get(&key) {
+                Some(found) => {
+                    if n + offset == segments.len()
+                        || raw.get(n + offset).is_some_and(|tail| PROVIDER_MEMBERS.contains(&tail.as_str()))
+                    {
+                        out.extend(found.iter().cloned());
+                    }
+                    return;
+                }
+                None => continue,
+            }
+        }
+    }
+}
+
+/// Dotted identifier chains outside quoted strings, longest first-wins (`libs.foo.get`).
+fn identifier_chains(text: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < text.len() {
+        let c = text[index..].chars().next().unwrap();
+        if c == '"' || c == '\'' {
+            index += literal(&text[index..]).map_or(text.len() - index, |(_, used)| used);
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let (word, _) = identifier(&text[index..]);
+            let mut chain = vec![word.to_owned()];
+            let mut next = index + word.len();
+            while text[next..].starts_with('.') {
+                let (member, _) = identifier(&text[next + 1..]);
+                if member.is_empty() {
+                    break;
+                }
+                chain.push(member.to_owned());
+                next += 1 + member.len();
+            }
+            index = next;
+            if chain.len() > 1 {
+                out.push(chain);
+            }
+            continue;
+        }
+        index += c.len_utf8();
     }
     out
 }
@@ -1514,6 +1837,56 @@ mod tests {
     }
 
     #[test]
+    fn builds_linked_in_idea_join_the_discovered_ones_until_the_settings_link_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        for dir in ["workspace", "workspace/mc/1.7.10", "workspace/mc/1.12.2", "workspace/mc/other", "external"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+            std::fs::write(base.join(dir).join("settings.gradle"), "").unwrap();
+        }
+        let settings = ide_core::settings::GradleSettings::default();
+        let dirs = || {
+            let models = super::load_linked(&root, &settings);
+            models.into_iter().map(|m| (m.dir, m.linked_in_idea)).collect::<Vec<_>>()
+        };
+        assert_eq!(dirs(), [(String::new(), false)], "a build nested in another is not discovered");
+        assert_eq!(super::explicit_links(&root, &settings), None);
+
+        let link = |path: &str| {
+            format!(
+                r#"<GradleProjectSettings><option name="externalProjectPath" value="{path}" /><option name="modules">
+                   <set><option value="$PROJECT_DIR$/mc/other" /></set></option></GradleProjectSettings>"#
+            )
+        };
+        let links =
+            ["$PROJECT_DIR$", "$PROJECT_DIR$/mc/1.12.2", "$PROJECT_DIR$/mc/1.7.10", "$PROJECT_DIR$/../external"];
+        let links = links.into_iter().chain(["$PROJECT_DIR$/gone"]).map(link).collect::<String>();
+        std::fs::create_dir(root.join(".idea")).unwrap();
+        std::fs::write(
+            root.join(".idea/gradle.xml"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><project version="4"><component name="GradleSettings">
+                   <option name="linkedExternalProjectsSettings">{links}</option></component></project>"#
+            ),
+        )
+        .unwrap();
+        let external = super::rel(&root, &base.join("external"));
+        let expected =
+            [(String::new(), false), ("mc/1.12.2".into(), true), ("mc/1.7.10".into(), true), (external.clone(), true)];
+        assert_eq!(dirs(), expected);
+        let all = ["", "mc/1.12.2", "mc/1.7.10", external.as_str()];
+        assert_eq!(super::linked_dirs_cached(&root, &settings), all);
+        assert_eq!(super::explicit_links(&root, &settings).unwrap(), all);
+
+        let unlinked =
+            ide_core::settings::GradleSettings { linked_projects: Some(vec!["".into()]), ..settings.clone() };
+        assert_eq!(super::load_linked(&root, &unlinked).len(), 1, "the project's own links win");
+        std::fs::write(root.join(".idea/gradle.xml"), "<project").unwrap();
+        assert_eq!(dirs().len(), 1);
+    }
+
+    #[test]
     fn internal_build_dirs_lists_sibling_builds_inside_the_root_only() {
         let temp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(temp.path()).unwrap();
@@ -1634,7 +2007,7 @@ dependencies {
     classpath 'not:a:library'
 }
 "#;
-        let deps = script_dependencies(script, &BTreeMap::new());
+        let deps = script_dependencies(script, &BTreeMap::new(), &VersionCatalogs::default());
         let names: Vec<String> = deps.iter().map(|(g, a, v)| format!("{g}:{a}:{v}")).collect();
         assert_eq!(
             names,
@@ -1644,6 +2017,91 @@ dependencies {
                 "junit:junit:4.13.2",
                 "org.projectlombok:lombok:1.18.30",
                 "com.h2database:h2:2.2.224",
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_accessors_fold_separators_and_capitals() {
+        assert_eq!(accessor_segments("spring-boot"), ["spring", "boot"]);
+        assert_eq!(accessor_segments("log4j2_api"), ["log4j2", "api"]);
+        assert_eq!(property_name("JSONPath"), "jsonPath");
+        assert_eq!(property_name("JSON"), "json");
+        assert_eq!(property_name("Json"), "json");
+        assert_eq!(property_name("foo"), "foo");
+        assert_eq!(property_name(""), "");
+    }
+
+    #[test]
+    fn script_dependencies_resolve_version_catalog_aliases() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let gradle = dir.path().join("gradle");
+        std::fs::create_dir_all(&gradle).expect("create gradle dir");
+        std::fs::write(
+            gradle.join("libs.versions.toml"),
+            r#"
+[versions]
+springboot = "3.5.16"
+slf4j = { require = "2.0.9" }
+
+[libraries]
+spring-boot-starter-web = { group = "org.springframework.boot", artifact = "spring-boot-starter-web", version.ref = "springboot" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+gson = "com.google.code.gson:gson:2.11.0"
+lombok = { group = "org.projectlombok", name = "lombok", version = "1.18.36" }
+groovy-JSON = { module = "org.apache.groovy:groovy-json", version = "4.0.21" }
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version = "2.1.21" }
+dynamic = { module = "org.x:dynamic", version = "${ghost}" }
+broken = { group = "org.x", artifact = "broken" }
+junit = "junit:junit:4.13.2"
+mockito = { module = "org.mockito:mockito-core", version = "5.12.0" }
+
+[bundles]
+testing = ["junit", "mockito", "absent"]
+
+[plugins]
+spring-boot = { id = "org.springframework.boot", version.ref = "springboot" }
+"#,
+        )
+        .expect("write libs.versions.toml");
+        std::fs::write(
+            gradle.join("deps.versions.toml"),
+            "[libraries]\ncommons = \"org.apache.commons:commons-lang3:3.14.0\"\n",
+        )
+        .expect("write deps.versions.toml");
+        let catalogs = read_version_catalogs(dir.path());
+        let script = r#"
+dependencies {
+    implementation(libs.spring.boot.starter.web)
+    implementation libs.slf4j.api
+    compileOnly(libs.lombok)
+    runtimeOnly(libs.gson)
+    implementation(libs.groovy.JSON)
+    implementation(platform(libs.kotlin.stdlib))
+    implementation(libs.bundles.testing)
+    implementation(deps.commons.get())
+    implementation(libs.versions.springboot.get())
+    api(libs.unknown.alias)
+    implementation("text with libs.not.a.chain inside")
+    implementation(libs.dynamic)
+}
+"#;
+        let names: Vec<String> = script_dependencies(script, &BTreeMap::new(), &catalogs)
+            .into_iter()
+            .map(|(g, a, v)| format!("{g}:{a}:{v}"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "org.springframework.boot:spring-boot-starter-web:3.5.16",
+                "org.slf4j:slf4j-api:2.0.9",
+                "org.projectlombok:lombok:1.18.36",
+                "com.google.code.gson:gson:2.11.0",
+                "org.apache.groovy:groovy-json:4.0.21",
+                "org.jetbrains.kotlin:kotlin-stdlib:2.1.21",
+                "junit:junit:4.13.2",
+                "org.mockito:mockito-core:5.12.0",
+                "org.apache.commons:commons-lang3:3.14.0",
             ]
         );
     }
@@ -1686,7 +2144,7 @@ dependencies {
                 implementation "org.x:unknown:${missing}"
             }
         "#;
-        let names: Vec<String> = script_dependencies(script, &script_properties(script))
+        let names: Vec<String> = script_dependencies(script, &script_properties(script), &VersionCatalogs::default())
             .into_iter()
             .map(|(g, a, v)| format!("{g}:{a}:{v}"))
             .collect();
@@ -1712,7 +2170,7 @@ dependencies {
         ] {
             let script = format!("{declaration}\ndependencies {{ implementation \"g:a:${{x}}\" }}");
             assert_eq!(
-                script_dependencies(&script, &script_properties(&script)),
+                script_dependencies(&script, &script_properties(&script), &VersionCatalogs::default()),
                 [("g".into(), "a".into(), "1.2".into())],
                 "{declaration}"
             );
@@ -1747,7 +2205,7 @@ dependencies {
             }
         "#;
         assert_eq!(
-            script_dependencies(script, &script_properties(script)),
+            script_dependencies(script, &script_properties(script), &VersionCatalogs::default()),
             [
                 ("com.example".into(), "example-common".into(), "1.0.30-SNAPSHOT".into()),
                 ("org.springframework".into(), "spring-web".into(), "2.0.8.RELEASE".into()),
@@ -1775,7 +2233,7 @@ dependencies {
         let script = r#"dependencies { implementation "g:a:${v}"; api(group = "g", name = "b", version = "${v}-RC1") }; dependencies { runtimeOnly 'g:c:2' }"#;
         let properties = BTreeMap::from([("v".into(), "1.2".into())]);
         assert_eq!(
-            script_dependencies(script, &properties),
+            script_dependencies(script, &properties, &VersionCatalogs::default()),
             [
                 ("g".into(), "a".into(), "1.2".into()),
                 ("g".into(), "b".into(), "1.2-RC1".into()),
@@ -1798,7 +2256,7 @@ dependencies {
             implementation 'g:dynamic:1.+'
         }"#;
         let properties = BTreeMap::from([("cycle".into(), "${cycle}".into())]);
-        assert!(script_dependencies(script, &properties).is_empty());
+        assert!(script_dependencies(script, &properties, &VersionCatalogs::default()).is_empty());
     }
 
     #[test]
@@ -1810,7 +2268,7 @@ dependencies {
             implementation "g:d:${extra["x"]}"
         }"#;
         let properties = BTreeMap::from([("x".into(), "1".into())]);
-        assert_eq!(script_dependencies(script, &properties).len(), 4);
+        assert_eq!(script_dependencies(script, &properties, &VersionCatalogs::default()).len(), 4);
     }
 
     #[test]

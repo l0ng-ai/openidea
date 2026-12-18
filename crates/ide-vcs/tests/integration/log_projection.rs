@@ -876,3 +876,58 @@ fn many_tips_preserve_followed_renames_and_recreation_exclusions() {
         }
     }
 }
+
+#[test]
+fn mainline_branches_keep_a_merged_side_branch_out_of_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let base = commit(dir, "a", "base");
+    git(dir, &["checkout", "-qb", "side"]);
+    let side = commit(dir, "b", "side work");
+    git(dir, &["checkout", "-q", "main"]);
+    let main_work = commit(dir, "c", "main work");
+    git(dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    let merge = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["update-ref", "refs/remotes/origin/main", &merge]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+
+    // The side commit was merged into `main` and is reachable from `origin/main`, but it is not on
+    // either branch's own line, so the graph keeps it on the branch that made it.
+    let log = repo.log(&LogQuery::default()).unwrap();
+    let at = |id: &str| {
+        let mut branches = log.iter().find(|c| c.id == id).unwrap().containing_branches.clone();
+        branches.sort();
+        branches
+    };
+    assert_eq!(at(&side), ["side"]);
+    assert_eq!(at(&main_work), ["main", "origin/main"]);
+    assert_eq!(at(&merge), ["main", "origin/main"]);
+    assert!(at(&base).contains(&"main".to_string()));
+
+    // The details panel keeps every branch that reaches the commit.
+    let mut detail = repo.log_details(&side).unwrap().containing_branches;
+    detail.sort();
+    assert_eq!(detail, ["main", "origin/main", "side"]);
+}
+
+#[test]
+fn a_single_commit_query_carries_the_branches_that_colour_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let tip = commit(dir, "a", "tip");
+    git(dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+
+    // The one-commit query returns through the fast path; it must carry the same branch projection
+    // as a page of the log, or its graph row has no colour to show.
+    let single = repo.log(&LogQuery { skip: 0, limit: 1, summary_only: false, ..Default::default() }).unwrap();
+    assert_eq!(single.len(), 1);
+    let mut branches = single[0].containing_branches.clone();
+    branches.sort();
+    assert_eq!(branches, ["main", "origin/main"]);
+
+    let page = repo.log(&LogQuery::default()).unwrap();
+    assert_eq!(page[0].containing_branches, single[0].containing_branches);
+}

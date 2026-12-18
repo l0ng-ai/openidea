@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTx } from "@/platform/i18n";
 import { phoneLink, type PhoneLink } from "./route";
-import { phoneHostLabel } from "./project";
 import styles from "./PhoneLinkStatus.module.css";
 
 export function PhoneLinkStatus() {
@@ -28,7 +27,7 @@ export function PhoneLinkStatus() {
   }, []);
   if (!link) return null;
   const value = link.rttMs === 0 ? "<1" : String(link.rttMs);
-  const name = phoneHostLabel(link.peer);
+  const name = link.peer;
   const peer = link.relayed ? t`Via relay to ${name}` : t`Direct to ${name}`;
   return (
     <div className={styles.footer}>

@@ -169,6 +169,14 @@ pub enum IdeEvent {
     UnityPipeline {
         state: UnityPipelineState,
     },
+    /// The Unity Test Runner's current run started, progressed or finished.
+    UnityTests {
+        run: UnityTestRun,
+    },
+    /// New output captured from the running Unity Editor's Console.
+    UnityConsole {
+        entries: Vec<UnityConsoleEntry>,
+    },
     /// Files or directories changed on disk (after debouncing, ignore rules applied).
     FsChanged {
         created: Vec<crate::IpcPath>,
@@ -535,6 +543,131 @@ pub enum UnityRecompileResult {
     },
 }
 
+/// Which Unity Editor view to capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityScreenshotView {
+    Game,
+    Scene,
+}
+
+/// A Unity Editor screenshot stored in the IDE-managed temporary folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityScreenshot {
+    pub view: UnityScreenshotView,
+    pub path: crate::IpcPath,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Which Unity test suite to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityTestMode {
+    EditMode,
+    PlayMode,
+}
+
+/// A single Unity test's outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityTestOutcome {
+    Passed,
+    Failed,
+    Skipped,
+    Inconclusive,
+}
+
+/// Aggregate counts for a Unity test run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestSummary {
+    pub total: u32,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub inconclusive: u32,
+}
+
+/// A source location reported for a Unity test failure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestLocation {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// The result of one Unity test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestCase {
+    pub full_name: String,
+    pub status: UnityTestOutcome,
+    pub duration_ms: u64,
+    pub message: Option<String>,
+    pub stack_trace: Option<String>,
+    pub location: Option<UnityTestLocation>,
+}
+
+/// The lifecycle state of a Unity test run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityTestRunStatus {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// A snapshot of the current or last Unity test run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityTestRun {
+    pub mode: UnityTestMode,
+    pub filter: Option<String>,
+    pub status: UnityTestRunStatus,
+    pub summary: UnityTestSummary,
+    pub results: Vec<UnityTestCase>,
+    pub duration_ms: u64,
+    pub message: Option<String>,
+}
+
+/// The severity of a captured Unity Editor Console entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnityConsoleLevel {
+    #[default]
+    Log,
+    Warning,
+    Error,
+}
+
+/// A workspace source location parsed from a Unity Console stack trace or log message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityConsoleLocation {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// One entry captured from the Unity Editor Console.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnityConsoleEntry {
+    /// Unity's console sequence number; repeated polls of the same entry share it.
+    pub seq: u64,
+    pub level: UnityConsoleLevel,
+    pub message: String,
+    pub stack_trace: Option<String>,
+    /// Unity's capture time (UTC, as reported by the pipeline).
+    pub timestamp: Option<String>,
+    /// The first `Assets/` or `Packages/` frame of the entry, when it has one.
+    pub location: Option<UnityConsoleLocation>,
+}
+
 /// See [`IdeEvent::Direnv`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -629,6 +762,9 @@ pub enum DebugEvent {
     Terminated,
     Exited {
         code: i32,
+        /// The signal the IDE stopped the program with, when its adapter did not report
+        /// `exited` itself (java-debug on a launch Stop).
+        signal: Option<i32>,
     },
     /// java-debug's `hotcodereplace` event: `change_type` is `BUILD_COMPLETE` (classes
     /// changed and can be reloaded), `STARTING`, `END`, `WARNING` or `ERROR`.
@@ -762,6 +898,13 @@ mod tests {
             json!({"kind": "jvmBackend", "state": {"kind": "degraded", "detail": "x"}})
         );
         assert_eq!(serde_json::to_value(DebugEvent::Capabilities).unwrap(), json!({"kind": "capabilities"}));
+    }
+
+    #[test]
+    fn exited_event_signal_is_optional() {
+        let exited = |code, signal| serde_json::to_value(DebugEvent::Exited { code, signal }).unwrap();
+        assert_eq!(exited(0, None), json!({"kind": "exited", "code": 0, "signal": null}));
+        assert_eq!(exited(143, Some(15)), json!({"kind": "exited", "code": 143, "signal": 15}));
     }
 
     #[test]

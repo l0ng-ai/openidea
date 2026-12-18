@@ -7,7 +7,8 @@ import { ConsoleView } from "./ConsoleView";
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 20,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, start: index * 20, key: index })),
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({ index, start: index * 20, size: 20, key: index })),
     scrollToIndex: () => {},
     measureElement: () => {},
     measure: () => {},
@@ -154,5 +155,15 @@ describe("Run console find", () => {
     expect(screen.getByRole("search")).toBeInTheDocument();
     fireEvent.keyDown(input(), { key: "Escape" });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("finds from the line in view when the first letter matches more than the cap above it", () => {
+    const { log } = setup(Array.from({ length: 3_000 }, (_, i) => `line ${i} a\n`).join(""));
+    log.scrollTop = 2_500 * 20;
+    openFind(log);
+    type("a");
+    // The 500 lines from the one in view, after the 1 500 nearest above it: not the first 2 000 lines.
+    expect(screen.getByText("1501/2000+")).toBeInTheDocument();
+    expect(log.querySelector("[data-find-current]")?.closest("[data-index]")?.textContent).toContain("line 2500 a");
   });
 });

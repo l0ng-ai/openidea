@@ -1135,6 +1135,13 @@ impl MenuConfig {
         self.dynamic.get(slot).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// A plugin's Tools entry may provide one level of children under its own action id.
+    pub fn plugin_tools(&self) -> impl Iterator<Item = (&DynamicItem, &[DynamicItem])> {
+        self.dynamic_items(DYNAMIC_PLUGIN_TOOLS)
+            .iter()
+            .map(|item| (item, self.dynamic_items(&format!("{DYNAMIC_PLUGIN_TOOLS}/{}", item.action))))
+    }
+
     pub fn layout_menus(&self) -> Vec<LayoutMenu<'_>> {
         self.dynamic_items(DYNAMIC_LAYOUTS)
             .iter()
@@ -1253,17 +1260,25 @@ pub fn recent_items(
         Remote(&'a RemoteRecent),
     }
 
+    // A project is listed by its name, or by its path when another recent project has the same
+    // name, followed by the branch it was on.
+    let mut names = std::collections::HashMap::<&str, usize>::new();
+    for p in recent {
+        *names.entry(p.name.as_str()).or_default() += 1;
+    }
     let local = recent.iter().map(|p| {
-        let shown = match home.and_then(|h| p.path.strip_prefix(h).ok()) {
-            Some(rest) => format!("~/{}", rest.display()),
-            None => p.path.display().to_string(),
+        let mut label = if names.get(p.name.as_str()).copied().unwrap_or(0) > 1 {
+            match home.and_then(|h| p.path.strip_prefix(h).ok()) {
+                Some(rest) => format!("~/{}", rest.display()),
+                None => p.path.display().to_string(),
+            }
+        } else {
+            p.name.clone()
         };
-        (
-            p.opened_at_ms,
-            Candidate::Local {
-                path: p.path.to_string_lossy().into_owned(), label: format!("{}  —  {shown}", p.name)
-            },
-        )
+        if let Some(branch) = p.branch.as_deref().filter(|b| !b.is_empty()) {
+            label = format!("{label} [{branch}]");
+        }
+        (p.opened_at_ms, Candidate::Local { path: p.path.to_string_lossy().into_owned(), label })
     });
     let remote_candidates = remote.iter().map(|r| (r.opened_at_ms, Candidate::Remote(r)));
     let mut items: Vec<(f64, Candidate<'_>)> = local.chain(remote_candidates).collect();
@@ -1335,6 +1350,21 @@ pub enum MenuNode {
     Separator,
 }
 
+#[test]
+fn plugin_tools_submenu_replaces_only_its_parent_and_preserves_child_order() {
+    let mut config = MenuConfig::default();
+    let item = |action: &str| DynamicItem { action: action.into(), arg: None, label: action.into(), checked: None };
+    config.dynamic.insert(DYNAMIC_PLUGIN_TOOLS.into(), vec![item("plugin.a.menu"), item("plugin.b.menu")]);
+    let entries = [Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS)];
+    assert!(matches!(model(&entries, &[], &config)[0], MenuNode::Action { .. }));
+    config.dynamic.insert("pluginTools/plugin.a.menu".into(), vec![item("plugin.a.new"), item("plugin.a.find")]);
+    let nodes = model(&entries, &[], &config);
+    let MenuNode::Submenu { children, .. } = &nodes[0] else { panic!("missing submenu") };
+    assert!(matches!(&children[..], [MenuNode::Action { id: a, .. }, MenuNode::Action { id: b, .. }]
+        if a == "plugin.a.new" && b == "plugin.a.find"));
+    assert!(matches!(&nodes[1], MenuNode::Action { id, .. } if id == "plugin.b.menu"));
+}
+
 /// The spec as [`MenuNode`]s; native role items (macOS only) are left out.
 pub fn model(spec: &[Entry], recent: &[RecentItem], config: &MenuConfig) -> Vec<MenuNode> {
     let mut out = Vec::new();
@@ -1361,6 +1391,20 @@ pub fn model(spec: &[Entry], recent: &[RecentItem], config: &MenuConfig) -> Vec<
                             .into_iter()
                             .map(|item| item.map_or(MenuNode::Separator, |item| item.model()))
                             .collect(),
+                    }
+                }));
+            }
+            Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS) => {
+                out.extend(config.plugin_tools().map(|(item, children)| {
+                    if children.is_empty() {
+                        item.model()
+                    } else {
+                        MenuNode::Submenu {
+                            id: item.item_id(),
+                            label: item.label.clone(),
+                            current: None,
+                            children: children.iter().map(DynamicItem::model).collect(),
+                        }
                     }
                 }));
             }

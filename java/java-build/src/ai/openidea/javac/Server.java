@@ -16,7 +16,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticListener;
 import javax.tools.FileObject;
@@ -30,8 +34,8 @@ import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 
 /**
- * A resident javac for the IDE's Java build: one JVM per JDK, compiling requests one at a
- * time with the JDK's own compiler, in process, annotation processors included.
+ * A resident javac for the IDE's Java build: one JVM per JDK, compiling independent requests
+ * concurrently with the JDK's own compiler, in process, annotation processors included.
  *
  * <p>Protocol: one JSON object per line. Requests on stdin:
  * {@code {"id":1,"op":"compile","options":[...],"sources":[...],"encoding":"UTF-8"}},
@@ -56,32 +60,13 @@ public final class Server {
         }
         send("{\"kind\":\"ready\",\"version\":" + Json.quote(System.getProperty("java.version")) + "}");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        final AtomicReference<Request> running = new AtomicReference<>();
-        final java.util.concurrent.BlockingQueue<Request> queue = new java.util.concurrent.LinkedBlockingQueue<>();
-        Thread worker = new Thread(() -> {
-            while (true) {
-                Request request;
-                try {
-                    request = queue.take();
-                } catch (InterruptedException e) {
-                    return;
-                }
-                if (request.exit) return;
-                running.set(request);
-                try {
-                    compile(compiler, request);
-                } catch (Throwable t) {
-                    StringWriter trace = new StringWriter();
-                    t.printStackTrace(new PrintWriter(trace));
-                    send("{\"id\":" + request.id + ",\"kind\":\"diagnostic\",\"severity\":\"error\",\"message\":"
-                        + Json.quote("javac crashed: " + trace) + "}");
-                    send("{\"id\":" + request.id + ",\"kind\":\"done\",\"success\":false,\"cancelled\":false}");
-                } finally {
-                    running.set(null);
-                }
-            }
-        }, "javac");
-        worker.start();
+        final ConcurrentHashMap<Long, Request> active = new ConcurrentHashMap<>();
+        final AtomicInteger workerIndex = new AtomicInteger(1);
+        final ExecutorService pool = Executors.newFixedThreadPool(workerCount(), r -> {
+            Thread t = new Thread(r, "javac-" + workerIndex.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        });
         String line;
         while ((line = in.readLine()) != null) {
             if (line.trim().isEmpty()) continue;
@@ -94,25 +79,48 @@ public final class Server {
             }
             String op = (String) message.get("op");
             if ("cancel".equals(op)) {
-                Request current = running.get();
                 long id = ((Number) message.get("id")).longValue();
-                if (current != null && current.id == id) current.cancelled = true;
-                for (Request queued : queue) if (queued.id == id) queued.cancelled = true;
+                Request current = active.get(id);
+                if (current != null) current.cancelled = true;
             } else if ("exit".equals(op)) {
                 break;
             } else if ("compile".equals(op)) {
-                queue.add(Request.of(message));
+                final Request request = Request.of(message);
+                active.put(request.id, request);
+                pool.execute(() -> {
+                    try {
+                        compile(compiler, request);
+                    } catch (Throwable t) {
+                        StringWriter trace = new StringWriter();
+                        t.printStackTrace(new PrintWriter(trace));
+                        send("{\"id\":" + request.id + ",\"kind\":\"diagnostic\",\"severity\":\"error\",\"message\":"
+                            + Json.quote("javac crashed: " + trace) + "}");
+                        send("{\"id\":" + request.id + ",\"kind\":\"done\",\"success\":false,\"cancelled\":false}");
+                    } finally {
+                        active.remove(request.id);
+                    }
+                });
             }
         }
-        Request exit = new Request();
-        exit.exit = true;
         // Requests already sent finish first; the host cancels the ones it no longer wants.
-        queue.add(exit);
+        pool.shutdown();
         try {
-            worker.join();
+            pool.awaitTermination(30, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
         }
         System.exit(0);
+    }
+
+    private static int workerCount() {
+        String configured = System.getProperty("openidea.javac.threads");
+        if (configured != null) {
+            try {
+                return Math.max(1, Integer.parseInt(configured.trim()));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int cores = Runtime.getRuntime().availableProcessors();
+        return Math.max(1, Math.min(8, (cores * 3) / 4));
     }
 
     static void send(String json) {
@@ -129,7 +137,6 @@ public final class Server {
         List<String> sources = new ArrayList<>();
         String encoding;
         volatile boolean cancelled;
-        boolean exit;
 
         @SuppressWarnings("unchecked")
         static Request of(Map<String, Object> message) {

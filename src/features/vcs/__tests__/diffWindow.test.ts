@@ -4,8 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { executeAction } from "@/platform/actions";
 import { registerFontZoomSurface } from "@/workbench/contributions";
-import { activateDiffWindow, showDiffWindow } from "../DiffWindow";
-import { chainNeighbour, openDiff, withChain, workingDiffData } from "../diffInput";
+import { activateDiffWindow, installDiffEditorHost, showDiffWindow } from "../DiffWindow";
+import { chainNeighbour, diffInput, onDiffWindowInput, openDiff, withChain, workingDiffData } from "../diffInput";
 import { setAllInOneDiff } from "../allInOneDiff";
 
 const ask = vi.hoisted(() => vi.fn());
@@ -151,5 +151,59 @@ it("registers font-size actions in standalone diff windows so the keymap zooms t
     stop();
     release();
     host.remove();
+  }
+});
+
+it("tells its project window each diff it shows, F7 along the chain included", async () => {
+  mockWindows("diff-main-3");
+  const reported = vi.fn();
+  const diffs = ["/repo/a.ts", "/repo/b.ts"].map((path) => workingDiffData(path));
+  const first = withChain(diffs, 0);
+  // Without event mocks, which would swallow emit_to.
+  mockIPC((command, args) => {
+    switch (command) {
+      case "window_take_launch":
+        return { diffWindow: first };
+      case "project_current":
+        return { name: "repo", root: "/repo", settings: {} };
+      case "vcs_roots":
+        return [{ root: "/repo" }];
+      case "plugin:event|emit_to":
+        reported(args);
+    }
+    return null;
+  });
+  const shown = (path: string) =>
+    expect.objectContaining({
+      target: { kind: "AnyLabel", label: "main" },
+      event: "openidea://diff/shown",
+      payload: expect.objectContaining({ path }),
+    });
+  const stop = activateDiffWindow("main");
+  try {
+    await vi.waitFor(() => expect(reported).toHaveBeenLastCalledWith(shown("/repo/a.ts")));
+    await openDiff(chainNeighbour(first, 1)!);
+    await vi.waitFor(() => expect(reported).toHaveBeenLastCalledWith(shown("/repo/b.ts")));
+    expect(reported.mock.lastCall![0].payload).not.toHaveProperty("chain");
+  } finally {
+    stop();
+  }
+});
+
+it("hands a diff window's shown diff to the project window's changes trees", async () => {
+  mockWindows("main");
+  mockIPC(() => null, { shouldMockEvents: true });
+  const seen = vi.fn();
+  const off = onDiffWindowInput(seen);
+  const stop = installDiffEditorHost();
+  const data = workingDiffData("/repo/b.ts");
+  try {
+    await vi.waitFor(async () => {
+      await emit("openidea://diff/shown", data);
+      expect(seen).toHaveBeenCalledWith(expect.objectContaining({ kind: "diff", key: diffInput(data).key }));
+    });
+  } finally {
+    stop();
+    off();
   }
 });

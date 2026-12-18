@@ -390,12 +390,16 @@ async fn exposes_the_project_model_and_assembly_graph() {
     assert!(ops::unity::unity_project_model(&host, "main", ide_core::RequestId(1)).await.is_err());
     host.close_project("main");
 }
+const TINY_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
 /// A minimal com.unity.pipeline server for the project at `root`.
 struct FakePipeline {
     port: u16,
     token: String,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    console: Arc<std::sync::Mutex<serde_json::Value>>,
+    commands: Arc<std::sync::Mutex<Vec<String>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -408,7 +412,19 @@ impl FakePipeline {
         let token = "integration-token".to_owned();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let root_text = root.to_string_lossy().into_owned();
-        let (state, auth) = (stop.clone(), token.clone());
+        let console = Arc::new(std::sync::Mutex::new(serde_json::json!({
+            "entries": [],
+            "cursor": 0,
+            "session": "integration-session",
+            "returned": 0,
+            "dropped": false,
+            "reset": false,
+            "counts": {"error": 0, "warn": 0, "log": 0},
+            "groundTruth": null,
+        })));
+        let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (state, auth, console_state, seen_commands) =
+            (stop.clone(), token.clone(), console.clone(), commands.clone());
         let thread = std::thread::spawn(move || {
             use std::io::{Read, Write};
             while !state.load(std::sync::atomic::Ordering::Acquire) {
@@ -477,6 +493,7 @@ impl FakePipeline {
                 } else if path == "/api/exec" {
                     let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                     let command = request.get("command").and_then(|v| v.as_str()).unwrap_or_default();
+                    seen_commands.lock().unwrap().push(command.to_owned());
                     let response = match command {
                         "script recompile" => serde_json::json!({
                             "success": true,
@@ -489,6 +506,55 @@ impl FakePipeline {
                                 "failed": true,
                                 "errors": [format!("{root_text}/Assets/Player.cs(4,2): error CS1002: ; expected")],
                                 "compilationFailed": true,
+                            },
+                        }),
+                        "script run_tests" | "run_tests" => serde_json::json!({
+                            "success": true,
+                            "result": "running",
+                            "statusPath": "Temp/pipeline_test_status.json",
+                        }),
+                        "script test_status" | "test_status" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "status": "completed",
+                                "duration": 0.75,
+                                "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "inconclusive": 0},
+                                "results": [
+                                    {"fullName": "Game.Tests.PlayerTests.PlayerMoves", "status": "Passed", "duration": 0.25},
+                                    {
+                                        "fullName": "Game.Tests.PlayerTests.PlayerDies",
+                                        "status": "Failed",
+                                        "duration": 0.5,
+                                        "message": "Expected true",
+                                        "stackTrace": "Game.Tests.PlayerTests.PlayerDies () (at Assets/Tests/PlayerTests.cs:42)",
+                                    },
+                                ],
+                            },
+                        }),
+                        "console get" => serde_json::json!({
+                            "success": true,
+                            "result": console_state.lock().unwrap().clone(),
+                        }),
+                        "capture game_view" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "width": 1280,
+                                "height": 720,
+                                "encoding": "png",
+                                "base64": TINY_PNG,
+                                "bytes": 68,
+                                "source": "screen",
+                            },
+                        }),
+                        "capture scene_view" => serde_json::json!({
+                            "success": true,
+                            "result": {
+                                "width": 800,
+                                "height": 600,
+                                "encoding": "png",
+                                "base64": TINY_PNG,
+                                "bytes": 68,
+                                "source": "sceneView",
                             },
                         }),
                         other => serde_json::json!({"success": false, "error": format!("Command not found: {other}")}),
@@ -505,7 +571,7 @@ impl FakePipeline {
                 let _ = stream.flush();
             }
         });
-        Self { port, token, stop, thread: Some(thread) }
+        Self { port, token, stop, console, commands, thread: Some(thread) }
     }
 
     fn open(&self, root: &std::path::Path) {
@@ -587,5 +653,250 @@ async fn pipeline_status_and_recompile_publish_problems() {
         assert!(std::time::Instant::now() < deadline, "compiler diagnostics not published");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_test_run_emits_progress_and_publishes_failures() {
+    use ide_core::event::{UnityTestMode, UnityTestOutcome, UnityTestRunStatus};
+    use ide_core::{IdeEvent, Severity};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets/Tests", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    std::fs::write(root.join("Assets/Tests/PlayerTests.cs"), "class PlayerTests {}\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+    pipeline.open(&root);
+
+    let tests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let diagnostics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen_tests, seen_diagnostics) = (tests.clone(), diagnostics.clone());
+    let sink: ide_core::SharedSink = Arc::new(move |event| match event {
+        IdeEvent::UnityTests { run } => seen_tests.lock().unwrap().push(run),
+        IdeEvent::Diagnostics { path, source, items } if source == "unity-tests" => {
+            seen_diagnostics.lock().unwrap().push((path, items));
+        }
+        _ => {}
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    let run = ops::unity::unity_run_tests(
+        &host,
+        "main",
+        UnityTestMode::EditMode,
+        Some("Player".into()),
+        ide_core::RequestId(3),
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.mode, UnityTestMode::EditMode);
+    assert_eq!(run.filter.as_deref(), Some("Player"));
+    assert_eq!(run.status, UnityTestRunStatus::Completed);
+    assert_eq!(run.summary.total, 2);
+    assert_eq!(run.summary.failed, 1);
+    assert_eq!(run.results[1].status, UnityTestOutcome::Failed);
+    assert_eq!(run.results[1].location.as_ref().unwrap().line, 42);
+    {
+        let emitted = tests.lock().unwrap();
+        assert_eq!(emitted.first().unwrap().status, UnityTestRunStatus::Running);
+        assert_eq!(emitted.iter().filter(|run| run.status == UnityTestRunStatus::Completed).count(), 1);
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = diagnostics
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(path, _)| path.0 == root.join("Assets/Tests/PlayerTests.cs"))
+            .cloned();
+        if let Some((_, items)) = found {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].severity, Severity::Error);
+            assert!(items[0].message.contains("Game.Tests.PlayerTests.PlayerDies"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "failed test diagnostics not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Cancelling the request stops the run and reports the Cancelled status instead of a failure.
+    let cancelled = ide_core::RequestId(4);
+    host.cancel_request(cancelled);
+    let run = ops::unity::unity_run_tests(&host, "main", UnityTestMode::PlayMode, None, cancelled).await.unwrap();
+    assert_eq!(run.status, UnityTestRunStatus::Cancelled);
+    assert_eq!(run.mode, UnityTestMode::PlayMode);
+    assert_eq!(tests.lock().unwrap().last().unwrap().status, UnityTestRunStatus::Cancelled);
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_console_publishes_and_clears_console_diagnostics() {
+    use ide_core::event::UnityConsoleLevel;
+    use ide_core::{IdeEvent, Pos, Range, Severity};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets/Scripts", "Packages/com.game.runtime", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    std::fs::write(root.join("Assets/Scripts/Player.cs"), "class Player {}\n").unwrap();
+    std::fs::write(root.join("Packages/com.game.runtime/Player.cs"), "class RuntimePlayer {}\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+    *pipeline.console.lock().unwrap() = serde_json::json!({
+        "entries": [{
+            "seq": 7,
+            "timestampUtc": "2026-01-02T03:04:05Z",
+            "level": "warn",
+            "logType": "Warning",
+            "message": "Player health is low",
+            "stackTrace": "Player.Update () (at Packages/com.game.runtime/Player.cs:9)",
+            "seeded": false,
+        }],
+        "cursor": 7,
+        "session": "session-7",
+        "returned": 1,
+        "dropped": false,
+        "reset": false,
+        "counts": {"error": 0, "warn": 1, "log": 0},
+        "groundTruth": null,
+    });
+    pipeline.open(&root);
+
+    let console_entries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let diagnostics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen_console, seen_diagnostics) = (console_entries.clone(), diagnostics.clone());
+    let sink: ide_core::SharedSink = Arc::new(move |event| match event {
+        IdeEvent::UnityConsole { entries } => seen_console.lock().unwrap().extend(entries),
+        IdeEvent::Diagnostics { path, source, items } if source == "unity-console" => {
+            seen_diagnostics.lock().unwrap().push((path, items));
+        }
+        _ => {}
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let _ = ops::unity::unity_pipeline_state(&host, "main").await.unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let found =
+            console_entries.lock().unwrap().iter().find(|entry| entry.message == "Player health is low").cloned();
+        if let Some(entry) = found {
+            assert_eq!(entry.level, UnityConsoleLevel::Warning);
+            let location = entry.location.as_ref().unwrap();
+            assert_eq!(location.file, root.join("Packages/com.game.runtime/Player.cs").to_string_lossy());
+            assert_eq!((location.line, location.column), (9, 1));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "console entries not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let package = root.join("Packages/com.game.runtime/Player.cs");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = diagnostics.lock().unwrap().iter().find(|(path, _)| path.0 == package).cloned();
+        if let Some((_, items)) = found {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].severity, Severity::Warning);
+            assert_eq!(items[0].range, Range::new(Pos::new(8, 0), Pos::new(8, 1)));
+            assert_eq!(items[0].message, "Player health is low");
+            assert_eq!(items[0].source.as_deref(), Some("unity-console"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "console diagnostics not published");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    *pipeline.console.lock().unwrap() = serde_json::json!({
+        "entries": [],
+        "cursor": 7,
+        "session": "session-7",
+        "returned": 0,
+        "dropped": false,
+        "reset": false,
+        "counts": {"error": 0, "warn": 0, "log": 0},
+        "groundTruth": null,
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let cleared = diagnostics.lock().unwrap().iter().any(|(path, items)| path.0 == package && items.is_empty());
+        if cleared {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "stale console diagnostics not cleared");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_capture_screenshot_writes_the_png_to_ide_temp_outside_the_project() {
+    use ide_core::event::UnityScreenshotView;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("Game");
+    for name in ["Assets", "ProjectSettings", "Library"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.7.0f1\n").unwrap();
+    let pipeline = FakePipeline::start(&root);
+
+    let host = Host::new(common::host_config(&base));
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+
+    let missing =
+        ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game, ide_core::RequestId(10))
+            .await
+            .unwrap_err();
+    assert_eq!(missing.kind, ide_core::error::ErrorKind::Unavailable);
+    assert_eq!(missing.message, "No Unity Editor Pipeline service has this project open");
+    pipeline.open(&root);
+
+    let cancelled = ide_core::RequestId(11);
+    host.cancel_request(cancelled);
+    let error =
+        ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game, cancelled).await.unwrap_err();
+    assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+
+    let game = ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Game, ide_core::RequestId(12))
+        .await
+        .unwrap();
+    assert_eq!(game.view, UnityScreenshotView::Game);
+    assert_eq!((game.width, game.height), (1280, 720));
+    let game_path = game.path.into_path_buf();
+    let temp_dir = std::env::temp_dir();
+    assert!(game_path.starts_with(&temp_dir), "{}", game_path.display());
+    assert!(!game_path.starts_with(&root), "{}", game_path.display());
+    assert!(!root.join("Temp").exists(), "captures never write into the project");
+    assert!(std::fs::read(&game_path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let scene =
+        ops::unity::unity_capture_screenshot(&host, "main", UnityScreenshotView::Scene, ide_core::RequestId(13))
+            .await
+            .unwrap();
+    assert_eq!(scene.view, UnityScreenshotView::Scene);
+    assert_eq!((scene.width, scene.height), (800, 600));
+    let scene_path = scene.path.into_path_buf();
+    assert!(scene_path.starts_with(&temp_dir));
+    assert!(!scene_path.starts_with(&root));
+    assert_ne!(game_path, scene_path);
+    assert!(std::fs::read(&scene_path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(*pipeline.commands.lock().unwrap(), ["capture game_view".to_owned(), "capture scene_view".to_owned()]);
+    let _ = std::fs::remove_file(game_path);
+    let _ = std::fs::remove_file(scene_path);
     host.close_project("main");
 }

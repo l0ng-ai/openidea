@@ -19,9 +19,10 @@ The left side is a tree; the right side shows details of the selected item (a co
 
 Only types you add appear here: choose **Add Service › Run Configuration Type**; each type is a group, kept until you remove it with **Remove from Services**. Removing a type or a single configuration takes effect at once, even while it runs: the run moves to the Run tool window, so its console stays reachable. Running a configuration of a type you have not added keeps its output in the Run or Debug tool window too.
 
-- Group actions: **Run All**, **Restart All**, **Stop All**, **Open in Browser**.
+- Group actions (a type or a folder): **Run All**, **Debug All**, **Restart All**, **Stop All**, **Open in Browser**. **Run All** and **Debug All** start only the configurations that are not running.
 - Configuration actions: **Run** (or **Rerun**), **Debug**, **Stop**, **Open in Browser**, **Update Application** (for configurations that support it).
 - Context menu: **Show in Run Tool Window**, **Show in Debug Tool Window**, **Edit Configuration…**, **Remove from Services**.
+- **Group Configurations…** (context menu of one or more selected configurations) moves them into a folder of that name, the same folders as in **Run › Edit Configurations…**; **Ungroup** on a folder moves its configurations back to their type.
 
 A configuration that ran shows its console in the detail pane; one debugged from here shows the whole debugger there (Threads & Variables, Console, Memory), and a breakpoint keeps the Services tool window in front. Reorder configurations within a group by dragging them or with **Move Up** / **Move Down**; the order is saved per project.
 
@@ -74,7 +75,7 @@ Selecting an item shows tabs in the detail pane:
 - **Image**: **Dashboard** (tags, containers using it, environment, labels), **Layers** and **Inspect**.
 - **Volume** and **network**: **Dashboard** (including live volume disk usage) and **Inspect**.
 
-**Open Log in Editor** opens the log in an editor tab with **Timestamps**, **Soft-wrap**, **Find in Logs** and **Clear**.
+**Open Log in Editor** opens the log in an editor tab with **Timestamps**, **Soft-wrap**, **Find in Logs**, **Scroll to End** and **Clear**.
 
 ## Dockerfiles and Compose files
 
@@ -156,7 +157,7 @@ The actions work on the selection in the Project view, or on the file in the act
 - **Delete from Server**
 - **Automatic Upload**: turns automatic upload on (Always) or off.
 - **Open in Browser (Deployed)**: opens the file's URL on the web server.
-- **Browse Remote Host**: opens the **Remote Host** tool window, a tree of the server's files with **Open** (edit a copy; saving uploads it back), **Download to Project**, **New Folder…**, **Rename…**, **Delete…**, **Refresh** and **Copy Path**. On an SFTP server, **Start SSH Session in Directory** opens a terminal tab with a login shell in the chosen folder (a file's parent folder, or the root on empty space).
+- **Browse Remote Host**: opens the **Remote Host** tool window, a tree of the server's files with **Open** (edit a copy; saving uploads it back), **Download to Project**, **New Folder…**, **Rename…**, **Delete…**, **Refresh** and **Copy Path**. **Compare with Local Version** opens a mapped file in the diff viewer next to its local version, as **Compare with Deployed Version** does from the project. On an SFTP server, **Start SSH Session in Directory** opens a terminal tab with a login shell in the chosen folder (a file's parent folder, or the root on empty space).
 
 Drag files or folders from **Project** or your desktop file manager into **Remote Host** to upload them without configuring mappings. Drop onto a folder to upload inside it, onto a file to use its parent folder, or onto the root path or empty tree space to use the displayed root. **Upload Files…** in the context menu opens a file picker (multiple files), and **Upload Folder…** opens a folder picker. The selected folder is uploaded under its own name, including its contents. Existing names ask for confirmation before replacing files and merging folders; cancelling leaves them unchanged. The transfer appears in background tasks and can be cancelled. These direct uploads do not apply deployment exclusions; source symbolic links are skipped. Desktop file-manager drops are not available in Remote Development windows; dragging paths from that window's **Project** tree is supported.
 

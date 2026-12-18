@@ -5,6 +5,7 @@ import { registerLanguageSemantics } from "../languages";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpHighlight } from "./highlighting";
 import { phpLocalName } from "./locals";
+import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
@@ -12,6 +13,7 @@ const STYLE = {
   promotedProperty: "cm-sem-php-promoted-property",
   enumCase: "cm-sem-php-enum-case",
   classConstant: "cm-sem-php-class-constant",
+  classReference: "cm-sem-php-class-reference",
   cast: "cm-sem-php-cast",
   attributeBracket: "cm-sem-php-attribute-bracket",
   metadata: "cm-sem-annotation",
@@ -82,6 +84,7 @@ const phpSemantics: LanguageSemantics = {
     )
       token.local = false;
   },
+  intentions: phpReplaceQuotesIntentions,
 };
 
 registerLanguageSemantics("php", phpSemantics);

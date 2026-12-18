@@ -5,14 +5,14 @@
  */
 import { activeEditor } from "@/editor/api";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { splitCommandLine } from "@/platform/commandLine";
+import { parseArgs } from "@/platform/commandLine";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onWorkflowSettingsChange, workflowSettings, type ExternalToolValid } from "@/platform/workflowSettings";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { notifications, projectViewContextLead, registerMenuGroup } from "@/workbench/contributions";
-import { promptValue } from "./dialogs";
+import { MACRO_RE, resolveToolMacros } from "./toolMacros";
 import { startRun, useRun } from "./store";
 
 export interface MacroContext {
@@ -22,9 +22,9 @@ export interface MacroContext {
   line: number | null;
   column: number | null;
   selectedText: string;
+  values?: Record<string, string>;
+  selection?: Record<string, string>;
 }
-
-const MACRO_RE = /\$([A-Za-z]+)\$/g;
 
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
@@ -33,6 +33,10 @@ function extOf(name: string): string {
 
 /** Value of one macro, or `undefined` for unknown macros (left as typed). */
 export function macroValue(name: string, ctx: MacroContext): string | undefined {
+  if (name.startsWith("UnixSeparators("))
+    return expandMacros(name.slice(name.indexOf("(") + 1, -1), ctx).replaceAll("\\", "/");
+  if (ctx.values && Object.hasOwn(ctx.values, name)) return ctx.values[name];
+  if (ctx.selection && Object.hasOwn(ctx.selection, name)) return ctx.selection[name];
   const file = ctx.filePath;
   const dir = file ? file.slice(0, Math.max(file.lastIndexOf("/"), 0)) || "/" : "";
   const base = file ? file.slice(file.lastIndexOf("/") + 1) : "";
@@ -72,7 +76,7 @@ export function macroValue(name: string, ctx: MacroContext): string | undefined 
 
 /** Expands macros in `text`; `$Prompt$` takes `prompt`. */
 export function expandMacros(text: string, ctx: MacroContext, prompt = ""): string {
-  return text.replace(MACRO_RE, (all, name: string) => (name === "Prompt" ? prompt : (macroValue(name, ctx) ?? all)));
+  return text.replace(MACRO_RE, (all, name: string) => macroValue(name, ctx) ?? (name === "Prompt" ? prompt : all));
 }
 
 /**
@@ -94,6 +98,12 @@ function currentContext(): MacroContext | null {
   let line: number | null = null;
   let column: number | null = null;
   let selectedText = "";
+  const selection: Record<string, string> = {
+    SelectionStartLine: "",
+    SelectionEndLine: "",
+    SelectionStartColumn: "",
+    SelectionEndColumn: "",
+  };
   // The caret macros describe the editor, so only when it shows the file the macros use.
   if (ed && ed.ctx.path === filePath) {
     const state = ed.view.state;
@@ -102,6 +112,15 @@ function currentContext(): MacroContext | null {
     line = l.number;
     column = sel.head - l.from + 1;
     selectedText = state.sliceDoc(sel.from, sel.to);
+    if (!sel.empty)
+      for (const [edge, pos] of [
+        ["Start", sel.from],
+        ["End", sel.to],
+      ] as const) {
+        const row = state.doc.lineAt(pos);
+        selection["Selection" + edge + "Line"] = String(row.number);
+        selection["Selection" + edge + "Column"] = String(pos - row.from + 1);
+      }
   }
   return {
     projectRoot: project.root,
@@ -110,13 +129,19 @@ function currentContext(): MacroContext | null {
     line,
     column,
     selectedText,
+    selection,
   };
 }
 
 /** The run configuration a tool expands to (no `$Prompt$` handling). */
 export function toolRunConfig(tool: ExternalToolValid, ctx: MacroContext, prompt = ""): RunConfig {
   const program = expandMacros(tool.program.trim(), ctx, prompt);
-  const args = splitCommandLine(tool.arguments).map((a) => expandMacros(a, ctx, prompt));
+  // Keep spaces and quotes in parameterized macros out of the argument tokenizer.
+  const tokens: string[] = [];
+  const input = tool.arguments.replace(MACRO_RE, (m) => "\0" + (tokens.push(m) - 1) + "\0");
+  const args = parseArgs(input).map((a) =>
+    a.replace(/\0(\d+)\0/g, (_, i) => expandMacros(tokens[Number(i)]!, ctx, prompt)),
+  );
   const cwd = expandMacros(tool.workingDirectory.trim(), ctx, prompt) || ctx.projectRoot;
   return {
     id: `external:${tool.id}`,
@@ -126,6 +151,9 @@ export function toolRunConfig(tool: ExternalToolValid, ctx: MacroContext, prompt
     args,
     cwd,
     env: {},
+    ...(Object.keys(ctx.values ?? {}).some((k) => k === "Password" || k.startsWith("Password:"))
+      ? { params: { sensitiveArguments: "true" } }
+      : {}),
     detected: false,
     isTest: false,
     debugAdapter: null,
@@ -140,18 +168,25 @@ export async function externalToolConfig(tool: ExternalToolValid): Promise<RunCo
     notifications().notify({ level: "warning", title: `External tool '${tool.name}' has no program` });
     return null;
   }
-  const uses = (m: string) => [tool.program, tool.arguments, tool.workingDirectory].some((t) => t.includes(m));
-  let prompt = "";
-  if (uses("$Prompt$")) {
-    const value = await promptValue(tool.name);
-    if (value === null) return null;
-    prompt = value;
-  }
-  if (!ctx.filePath && ["$FilePath$", "$FileDir$", "$FileName$", "$FileRelativePath$"].some(uses)) {
+  const fields = [tool.program, tool.arguments, tool.workingDirectory];
+  if (
+    !ctx.filePath &&
+    fields.some((field) =>
+      Array.from(field.matchAll(MACRO_RE)).some(
+        ([, key]) => key === "FILE" || (key?.startsWith("File") && key !== "FilePrompt"),
+      ),
+    )
+  ) {
     notifications().notify({ level: "warning", title: `'${tool.name}' needs an open file` });
     return null;
   }
-  return toolRunConfig(tool, ctx, prompt);
+  try {
+    if (!(await resolveToolMacros(ctx, fields, tool.name))) return null;
+  } catch (error) {
+    notifications().notify({ level: "error", title: tool.name, body: String(error) });
+    return null;
+  }
+  return toolRunConfig(tool, ctx);
 }
 
 export async function runExternalTool(tool: ExternalToolValid) {

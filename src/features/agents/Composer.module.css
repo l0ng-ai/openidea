@@ -762,15 +762,28 @@
   font-size: var(--fs-tiny, 11px);
 }
 
-.phoneModel {
+.draft {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 44px;
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+.phoneModel {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 36px;
   padding-inline: var(--space-1);
   color: var(--fg-strong);
   border-radius: var(--radius-control);
   font-size: var(--fs-ui);
+}
+.phoneModel::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 .phoneModel > span {
   overflow: hidden;
@@ -802,7 +815,7 @@
 }
 .phoneRow button {
   width: 100%;
-  min-height: 44px;
+  min-height: var(--phone-hit, 44px);
   justify-content: flex-end;
   gap: var(--space-2);
   padding-inline: 0;
@@ -828,8 +841,41 @@
 :global(:root[data-form-factor="phone"]) .leadingDivider {
   display: none;
 }
-:global(:root[data-form-factor="phone"]) .composerButton,
-:global(:root[data-form-factor="phone"]) .actions > button {
-  min-width: 44px;
-  min-height: 44px;
+:global(:root[data-form-factor="phone"]) {
+  .composerButton,
+  .actions > button,
+  .attachment .removeChip,
+  .image .removeImage,
+  .previewImage,
+  .expandButton {
+    position: relative;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .composerButton::after,
+  .actions > button::after,
+  .attachment .removeChip::after,
+  .image .removeImage::after,
+  .expandButton::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+  .attachment,
+  .image {
+    height: 36px;
+  }
+  .image {
+    display: flex;
+    width: calc(var(--phone-hit, 44px) * 2);
+  }
+  .image .removeImage {
+    position: static;
+    opacity: 1;
+  }
+  .context {
+    padding-top: var(--space-1);
+    max-height: calc(var(--phone-hit, 44px) * 2.5);
+    overflow-y: auto;
+  }
 }

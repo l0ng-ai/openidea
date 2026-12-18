@@ -18,6 +18,7 @@
  * - `fileTemplates`: entries of the New menu;
  * - `commitChecks`: before-commit checks listed in Commit Options, run by the plugin's code.
  */
+import { useProject } from "@/platform/project";
 import type { PluginInfo } from "@/bindings";
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
@@ -40,6 +41,9 @@ import {
   registerExternalOpenSuppression,
   firstFileEditorCandidate,
   registerFileEditorProvider,
+  documentLabel,
+  useDocumentLabels,
+  registerDocumentLabel,
   registerCommitCheckProvider,
   registerMenuGroup,
   registerMenuSlotItem,
@@ -88,7 +92,7 @@ import {
   pluginContentEditorIcon,
   pluginContentEditorTitle,
 } from "./views/contentEditor";
-import { PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
+import { type DocumentSessionDecl, PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
 import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,
@@ -799,6 +803,15 @@ export function defineViewUiPoints(): () => void {
       title: "Menus",
       project: ({ pluginId, decl }, { plugin }) => projectMenu(pluginId, decl, plugin),
     }),
+    defineUiPoint<{ command: string; commands: string[] }>("toolsSubmenus", {
+      project: ({ pluginId, decl }) => {
+        const slot = `pluginTools/${pluginActionId(pluginId, decl.command)}`;
+        const dispose = decl.commands.map((id) =>
+          registerMenuSlotItem(slot, { action: pluginActionId(pluginId, id), label: id, verbatim: true }),
+        );
+        return () => dispose.forEach((off) => off());
+      },
+    }),
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
@@ -823,6 +836,13 @@ export function defineViewUiPoints(): () => void {
       project: ({ pluginId, decl }, { index }) => projectView(pluginId, decl, index),
     }),
     defineCloneSourceUiPoint(),
+    defineUiPoint<DocumentSessionDecl>("documentSessions", {
+      project: ({ pluginId, decl }) => {
+        if (!decl.label) return () => {};
+        const { editor, setting, suffix } = decl.label;
+        return registerDocumentLabel("plugin." + pluginId + "." + editor, { pluginId, setting, suffix });
+      },
+    }),
     defineUiPoint<CustomEditorDecl>("customEditors", {
       title: "Editors",
       project: ({ pluginId, decl }) => {
@@ -961,7 +981,13 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
     registerEditorKind({
       kind: CUSTOM_EDITOR_KIND,
       component: CustomEditor,
-      title: (input) => basename(input.path ?? input.key),
+      title: (input) =>
+        documentLabel(
+          input.path ?? input.key,
+          basename(input.path ?? input.key),
+          useDocumentLabels.getState().providers,
+          useProject.getState().settings?.plugins,
+        ),
       icon: () => "db-table",
       restorable: true,
       document: customEditorDocument,

@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
+import { iconAreaSource } from "@/editor/api";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { onEndpointsChanged, searchEndpoints } from "@/workbench/contributions";
+import { notifyBuildSynced, onEndpointsChanged, searchEndpoints } from "@/workbench/contributions";
+import { installEndpointsStore, refreshEndpoints, useEndpoints } from "../endpointsWindow/store";
+import { registerJaxrsEndpointProvider } from "../jaxrs/routeIndex";
+import { springEditorExtension } from "./editor";
 import {
   clearRouteIndex,
   isRouteSource,
@@ -177,6 +182,12 @@ class ${name} {
 const readTexts = vi.spyOn(commands, "fsReadTexts");
 const filesNamed = vi.spyOn(commands, "findFilesNamed");
 const readText = vi.spyOn(commands, "fsReadText");
+const libraryConstants = vi.spyOn(commands, "javaLibraryConstants");
+const jar = (base: string) => ({
+  status: "ok" as const,
+  data: `package com.lib; public final class ApiPaths { public static final String BASE = "${base}"; }`,
+});
+const imported = controller("AController", 'ApiPaths.BASE + "/a"', "import com.lib.ApiPaths;");
 let disk: Record<string, string | null> = {};
 /** What the changed files hold on disk now; anything else reads as missing. */
 function onDisk(files: Record<string, string | null>) {
@@ -197,6 +208,7 @@ afterEach(() => {
   readTexts.mockReset();
   filesNamed.mockReset();
   readText.mockReset();
+  libraryConstants.mockReset();
 });
 const changed = (...modified: string[]) =>
   emitLocalIdeEvent({ type: "fsChanged", created: [], modified: modified.map((p) => ipcPath(p)), removed: [] });
@@ -251,6 +263,124 @@ describe("the Spring index after a change", () => {
     changed(paths);
     expect(await urls()).toEqual(["/v2/a/list /p/src/AController.java"]);
     expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["maven", "gradle"] as const)("refreshes a dependency jar's path after a %s sync", async (tool) => {
+    scanSources.mockResolvedValue({ status: "ok", data: [imported] });
+    onDisk({});
+    libraryConstants.mockResolvedValue(jar("/v1"));
+    dispose = registerSpringEndpointProvider();
+    expect(await urls()).toEqual(["/v1/a/list /p/src/AController.java"]);
+    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths");
+
+    libraryConstants.mockResolvedValue(jar("/v2"));
+    notifyBuildSynced(tool, false);
+    emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "codeLens" });
+    expect(await urls()).toEqual(["/v1/a/list /p/src/AController.java"]);
+    notifyBuildSynced(tool, true);
+    expect(await urls()).toEqual(["/v2/a/list /p/src/AController.java"]);
+    expect(libraryConstants).toHaveBeenCalledTimes(2);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a missing library constant after a Java classpath refresh", async () => {
+    scanSources.mockResolvedValue({ status: "ok", data: [imported] });
+    onDisk({});
+    libraryConstants.mockResolvedValueOnce({ status: "ok", data: null });
+    dispose = registerSpringEndpointProvider();
+    expect(await urls()).toEqual(["/list /p/src/AController.java"]);
+    libraryConstants.mockResolvedValue(jar("/v2"));
+    emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
+    expect(await urls()).toEqual(["/v2/a/list /p/src/AController.java"]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the mapping in an open editor without scanning the project", async () => {
+    onDisk({});
+    libraryConstants.mockResolvedValue(jar("/v1"));
+    dispose = registerSpringEndpointProvider();
+    const view = new EditorView({
+      doc: imported.text,
+      extensions: springEditorExtension({
+        doc: 1,
+        path: imported.path,
+        language: "java",
+        uiMode: null,
+        readOnly: false,
+      }),
+    });
+    const titles = () => {
+      const result: string[] = [];
+      view.state
+        .facet(iconAreaSource)[0]!
+        .markers(view)
+        .between(0, view.state.doc.length, (_from, _to, marker) => {
+          const icon = marker.toDOM?.(view);
+          if (icon instanceof HTMLElement) result.push(icon.title);
+        });
+      return result;
+    };
+    try {
+      await vi.waitFor(() => expect(titles()).toContain("GET /v1/a/list"));
+      libraryConstants.mockResolvedValue(jar("/v2"));
+      notifyBuildSynced("gradle", true);
+      await vi.waitFor(() => expect(titles()).toContain("GET /v2/a/list"));
+      expect(scanSources).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("refreshes the open window once per import and only scans again when project roots change", async () => {
+    vi.useFakeTimers();
+    workspace(["/p"]);
+    const resource = {
+      path: "/p/src/Orders.java",
+      text: `import jakarta.ws.rs.*;
+import com.lib.ApiPaths;
+@Path(ApiPaths.BASE) class Orders { @GET @Path("/orders") String list() { return ""; } }`,
+    };
+    scanSources.mockResolvedValue({ status: "ok", data: [imported, resource] });
+    onDisk({});
+    libraryConstants.mockResolvedValue(jar("/v1"));
+    const spring = registerSpringEndpointProvider();
+    const jaxrs = registerJaxrsEndpointProvider();
+    const store = installEndpointsStore();
+    const listener = vi.fn();
+    const off = onEndpointsChanged(listener);
+    const paths = () => useEndpoints.getState().endpoints.map((e) => e.path);
+    try {
+      notifyBuildSynced("gradle", true);
+      await vi.runOnlyPendingTimersAsync();
+      expect(scanSources).not.toHaveBeenCalled();
+      await refreshEndpoints();
+      expect(paths()).toEqual(["/v1/a/list", "/v1/orders"]);
+
+      listener.mockClear();
+      libraryConstants.mockResolvedValue(jar("/v2"));
+      emitLocalIdeEvent({ type: "projectRootsChanged", root: ipcPath("/other") });
+      notifyBuildSynced("maven", true);
+      emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
+      await vi.runOnlyPendingTimersAsync();
+      expect(paths()).toEqual(["/v2/a/list", "/v2/orders"]);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(scanSources).toHaveBeenCalledTimes(1);
+      expect(libraryConstants).toHaveBeenCalledTimes(2);
+
+      libraryConstants.mockResolvedValue(jar("/v3"));
+      scanSources.mockResolvedValue({ status: "ok", data: [imported] });
+      emitLocalIdeEvent({ type: "projectRootsChanged", root: ipcPath("/workspace") });
+      await vi.runOnlyPendingTimersAsync();
+      expect(paths()).toEqual(["/v3/a/list"]);
+      expect(scanSources).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+      useProject.setState({ project: null });
+      store();
+      jaxrs();
+      spring();
+      vi.useRealTimers();
+    }
   });
 
   it("follows a missing constant class that appears", async () => {

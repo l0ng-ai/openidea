@@ -43,7 +43,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 - OpenIDEA keeps your comments and formatting when it writes a file.
 - If a file can't be parsed, or a value has the wrong type, that whole file is ignored and a warning is written to the [log](/en/reference/data-directories#logs). The other layers still apply.
-- OpenIDEA reads the files when a window loads its settings. After editing a file by hand, restart OpenIDEA (or reopen the project) to be sure the change is picked up.
+- A change to a project's `.openidea/settings.toml` made outside the Settings dialog (by hand, by `git pull`, by a tool) applies while the project is open, the same way as from Settings. If the edited file can't be parsed, the settings it held before stay in effect until it is fixed. After editing the user file by hand, restart OpenIDEA (or reopen the project) to be sure the change is picked up.
 
 ## Settings pages
 

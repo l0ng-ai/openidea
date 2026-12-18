@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cyclicExpandWord, expandCandidates, prefixStart } from "./wordCompletion";
 import type { OutlineItem } from "@/platform/ipc";
@@ -7,6 +7,7 @@ import {
   copyReferenceToClipboard,
   declaredName,
   propertiesKey,
+  propertiesKeyAt,
   pythonModulePath,
   qualifiedReference,
   referenceOffset,
@@ -174,6 +175,48 @@ describe("copy reference", () => {
     expect(propertiesKey("spring.application.name demo")).toBe("spring.application.name");
     expect(propertiesKey("key\\ with\\:colon=1")).toBe("key with:colon");
     for (const line of ["", "   ", "# server.port=1", "! note"]) expect(propertiesKey(line)).toBeNull();
+  });
+
+  it("copies the .properties key from any line of its entry, unicode escapes resolved", () => {
+    const doc = Text.of([
+      "greeting.text=Hello, \\",
+      "    world and \\",
+      "  everyone",
+      "after=1",
+      "# note \\",
+      "not.continued=2",
+      "path=C:\\\\",
+      "next.key=3",
+      "long.\\",
+      "   key = 4",
+      "caf\\u00e9\\u0020bar\\r\\f=5",
+      "bad\\u12=6",
+      "value=a \\",
+      "# still the value",
+      "\\",
+      "#hash.key=7",
+      "",
+    ]);
+    const keys = Array.from({ length: doc.lines }, (_, i) => propertiesKeyAt(doc, i + 1));
+    expect(keys).toEqual([
+      "greeting.text",
+      "greeting.text",
+      "greeting.text",
+      "after",
+      null,
+      "not.continued",
+      "path",
+      "next.key",
+      "long.key",
+      "long.key",
+      "caf\u00e9 bar\r\f",
+      null,
+      "value",
+      "value",
+      null,
+      null,
+      null,
+    ]);
   });
 
   it("falls back to path:line", () => {

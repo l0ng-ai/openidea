@@ -91,7 +91,15 @@ it("keeps the selection the IDE made when a better configuration of another kind
 it("adds and selects a Unity attach configuration without hiding other configurations", async () => {
   useProject.setState({ project: { root: "/pinned", unity: {} } as never });
   await loadConfigs();
-  expect(useRun.getState().configs.map((c) => c.id)).toEqual(["build", "serve", "App", "unity-editor"]);
+  expect(useRun.getState().configs.map((c) => c.id)).toEqual([
+    "build",
+    "serve",
+    "App",
+    "unity-editor",
+    "unity-console",
+    "unity-test:editMode",
+    "unity-test:playMode",
+  ]);
   expect(useRun.getState().selectedId).toBe("unity-editor");
   await loadConfigs();
   expect(useRun.getState().configs.filter((c) => c.kind === "unity-editor")).toHaveLength(1);
@@ -101,7 +109,13 @@ it("keeps a configuration whose id collides with the Unity default", async () =>
   useProject.setState({ project: { root: "/pinned", unity: {} } as never });
   ipc.runConfigs.mockResolvedValue({ status: "ok", data: [config("unity-editor")] });
   await loadConfigs();
-  expect(useRun.getState().configs.map((c) => c.id)).toEqual(["unity-editor", "unity-editor-attach"]);
+  expect(useRun.getState().configs.map((c) => c.id)).toEqual([
+    "unity-editor",
+    "unity-editor-attach",
+    "unity-console",
+    "unity-test:editMode",
+    "unity-test:playMode",
+  ]);
   expect(useRun.getState().selectedId).toBe("unity-editor-attach");
 });
 

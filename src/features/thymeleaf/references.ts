@@ -10,7 +10,6 @@ export type ThymeleafReference =
   | { kind: "message"; key: string; from: number; to: number };
 
 const ATTRIBUTE = /\b(?:th:|data-th-)([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-const INLINE = /\[\[(.*?)\]\]|\[\((.*?)\)\]/g;
 /** Attributes whose whole value may be a fragment expression without `~{…}`. */
 const FRAGMENT_ATTRIBUTES = new Set(["replace", "insert", "include", "substituteby"]);
 const TEMPLATE_NAME = /^(?:[\w.-]+\/)*[\w.-]+$/;
@@ -20,6 +19,25 @@ interface Region {
   from: number;
   /** The value is a fragment expression even without `~{…}`. */
   fragment: boolean;
+}
+
+function scanInline(text: string, open: string, close: string, out: Region[]): void {
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf(open, i);
+    if (start < 0) break;
+    const end = text.indexOf(close, start + 2);
+    if (end < 0) break;
+    const nl = text.indexOf("\n", start + 2);
+    const cr = text.indexOf("\r", start + 2);
+    const lineEnd = nl < 0 ? (cr < 0 ? text.length : cr) : cr < 0 ? nl : Math.min(nl, cr);
+    if (end >= lineEnd) {
+      i = lineEnd + 1;
+      continue;
+    }
+    out.push({ text: text.slice(start + 2, end), from: start + 2, fragment: false });
+    i = end + 2;
+  }
 }
 
 function regions(text: string): Region[] {
@@ -32,9 +50,8 @@ function regions(text: string): Region[] {
       fragment: FRAGMENT_ATTRIBUTES.has(m[1]!),
     });
   }
-  for (const m of text.matchAll(INLINE)) {
-    out.push({ text: m[1] ?? m[2] ?? "", from: m.index + 2, fragment: false });
-  }
+  scanInline(text, "[[", "]]", out);
+  scanInline(text, "[(", ")]", out);
   return out;
 }
 
@@ -118,7 +135,7 @@ export function templatesRoot(path: string): string | null {
  */
 export function messageBasenames(application: string): string[] {
   const flat = /^[ \t]*spring\.messages\.basename[ \t]*[=:][ \t]*(.+)$/m.exec(application);
-  const nested = /^[ \t]*messages:[ \t]*\n[ \t]+basename:[ \t]*(.+)$/m.exec(application);
+  const nested = /^[ \t]*messages:[ \t]*\r?\n[ \t]+basename:[ \t]*(.+)$/m.exec(application);
   const value = (flat?.[1] ?? nested?.[1])?.trim().replace(/^["']|["']$/g, "");
   if (!value) return ["messages"];
   const bases = value.split(",").map((b) =>
@@ -145,14 +162,27 @@ export function templatePath(root: string, template: string): string {
 }
 
 const SPRING_TEMPLATES = "/src/main/resources/templates/";
-const COMMENT = /<!--[\s\S]*?-->/g;
 export interface ApplicationConfig {
   properties: string;
   yaml: string[];
 }
 
+function commentRanges(text: string): Array<readonly [number, number]> {
+  const out: Array<readonly [number, number]> = [];
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("<!--", i);
+    if (start < 0) break;
+    const end = text.indexOf("-->", start + 4);
+    if (end < 0) break;
+    out.push([start, end + 3]);
+    i = end + 3;
+  }
+  return out;
+}
+
 function customTemplateLocation({ properties, yaml }: ApplicationConfig): boolean {
-  if (/^[ \t]*spring\.thymeleaf\.(?:prefix|suffix)(?:[ \t=:]|$)/m.test(properties)) return true;
+  if (/^[ \t]*spring\.thymeleaf\.(?:prefix|suffix)(?:[ \t=:\r]|$)/m.test(properties)) return true;
   return yaml.some((document) => {
     const parents: { indent: number; key: string }[] = [];
     for (const raw of document.split("\n")) {
@@ -206,7 +236,7 @@ export async function unresolvedThymeleafReferences(
     projectRoot !== null && root === `${projectRoot.replace(/\/$/, "")}${SPRING_TEMPLATES.slice(0, -1)}`;
   const candidates = thymeleafReferences(text, true).filter((ref) => ref.kind !== "message");
   if (!candidates.length || customTemplateLocation(await readApplication())) return [];
-  const comments = [...text.matchAll(COMMENT)].map((m) => [m.index, m.index + m[0].length] as const);
+  const comments = commentRanges(text);
   const refs = candidates.filter(
     (ref) =>
       ref.template !== "_" &&

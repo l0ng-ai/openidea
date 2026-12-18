@@ -6,6 +6,7 @@ import type { DebugSessionId, JvmValue, StreamTraceResult } from "@/platform/ipc
 import { Tabs } from "@/ui";
 import { formatCount } from "../memory/rows";
 import { formatJvmValue } from "../memory/values";
+import { markForObjectId, useObjectMarks } from "../objectMarks";
 import { buildColumns, buildEdges, relatedTo, type Edge } from "./layout";
 import { CELL_LIMIT, ColumnHead, TraceColumns, type TraceSelection } from "./TraceColumns";
 import { TraceValuePane, useTraceFields } from "./TraceValuePane";
@@ -40,6 +41,7 @@ export function TraceResultView({
   const [pair, setPair] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const fields = useTraceFields(session);
+  const sessionMarks = useObjectMarks((s) => s.bySession[session]);
 
   const columns = useMemo(() => buildColumns(result.steps, result.records, tx), [result, tx]);
   const edges = useMemo(() => buildEdges(result.links), [result]);
@@ -107,10 +109,12 @@ export function TraceResultView({
           slots={slots}
           edgesInto={edgesInto}
           selection={selection}
+          marks={sessionMarks}
           trailing={
             view === "flat" && (
               <ResultColumn
                 value={terminalValue(result)}
+                marks={sessionMarks}
                 selected={selected === RESULT}
                 onSelect={() => setSelected((cur) => (cur === RESULT ? null : RESULT))}
               />
@@ -124,6 +128,7 @@ export function TraceResultView({
             generation={result.generation}
             outdated={outdated}
             fields={fields}
+            marks={sessionMarks}
           />
         )}
       </div>
@@ -133,15 +138,18 @@ export function TraceResultView({
 
 function ResultColumn({
   value,
+  marks,
   selected,
   onSelect,
 }: {
   value: JvmValue | null;
+  marks?: Readonly<Record<string, string>>;
   selected: boolean;
   onSelect: () => void;
 }) {
   const tx = useTx();
   const title = tx("Result");
+  const mark = value && value.kind !== "null" && value.kind !== "primitive" ? markForObjectId(marks, value.id) : null;
   return (
     <section className={clsx(styles.column, styles.resultColumn)} data-testid="stream-trace-result">
       <ColumnHead title={title} />
@@ -150,6 +158,11 @@ function ResultColumn({
           {value ? (
             <button type="button" className={styles.cell} aria-pressed={selected} onClick={onSelect}>
               {formatJvmValue(value)}
+              {mark && (
+                <span className={styles.mark} title={mark}>
+                  [{mark}]
+                </span>
+              )}
             </button>
           ) : (
             <span className={styles.cellText}>{tx("No result")}</span>

@@ -1,6 +1,7 @@
 export * from "./icons";
 export * from "./Button";
 export * from "./FloatingToolbar";
+export * from "./FontZoomIndicator";
 export * from "./Kbd";
 export * from "./Mnemonic";
 export * from "./Tooltip";

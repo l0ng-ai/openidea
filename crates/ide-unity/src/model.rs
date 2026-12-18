@@ -4,7 +4,7 @@
 //! Only `Assets` and `Packages` are walked. Generated folders such as `Library/PackageCache`
 //! are deliberately skipped, as are symlinks.
 
-use super::assets::meta_path;
+use crate::meta_path;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vfs::ExcludeMatcher;
 use serde::{Deserialize, Serialize};
@@ -93,7 +93,7 @@ pub enum UnityDiagnostic {
     DuplicateAssemblyName { name: String, paths: Vec<String> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnityProjectModel {
     pub editor_version: Option<String>,
@@ -144,6 +144,30 @@ struct AsmrefFile {
 
 fn json_text(text: &str) -> String {
     ide_core::jsonc::strip(text.trim_start_matches('\u{feff}'))
+}
+
+impl UnityProjectModel {
+    /// The first assembly defined with `name`, matching Unity's case-insensitive lookup.
+    pub fn assembly_by_name(&self, name: &str) -> Option<&UnityAssembly> {
+        let name = name.trim();
+        self.assemblies.iter().find(|assembly| assembly.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Every assembly whose name matches `name` case-insensitively.
+    pub fn assemblies_named(&self, name: &str) -> Vec<&UnityAssembly> {
+        let name = name.trim();
+        self.assemblies.iter().filter(|assembly| assembly.name.eq_ignore_ascii_case(name)).collect()
+    }
+
+    pub fn assembly_by_guid(&self, guid: &str) -> Option<&UnityAssembly> {
+        let guid = guid.trim();
+        self.assemblies.iter().find(|assembly| assembly.guid.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(guid)))
+    }
+
+    pub fn asmref_by_guid(&self, guid: &str) -> Option<&UnityAssemblyRef> {
+        let guid = guid.trim();
+        self.asmrefs.iter().find(|asmref| asmref.guid.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(guid)))
+    }
 }
 
 /// Parses a `.asmdef` file. Comments and trailing commas, which Unity accepts, are tolerated.
@@ -441,13 +465,13 @@ fn resolve_reference(
 /// Reads the assembly graph on a blocking worker, applying the project's file exclusions.
 pub fn load(root: &Path, excludes: &[String], cancel: &CancellationToken) -> IdeResult<UnityProjectModel> {
     check_cancel(cancel)?;
-    if !super::is_project(root) {
+    if !crate::is_project(root) {
         return Err(IdeError::invalid("This is not a Unity project"));
     }
-    let editor_version = if root.join("ProjectSettings").is_symlink() || root.join(super::VERSION_FILE).is_symlink() {
+    let editor_version = if root.join("ProjectSettings").is_symlink() || root.join(crate::VERSION_FILE).is_symlink() {
         None
     } else {
-        super::read_editor_version(root)
+        crate::read_editor_version(root)
     };
     let (package_source, packages) = packages(root);
 

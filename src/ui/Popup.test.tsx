@@ -9,6 +9,7 @@ import { ContextMenuHost, Menu, MenuList, hideContextMenu, showContextMenu, useC
 import menuStyles from "./Menu.module.css";
 import popupStyles from "./Popup.module.css";
 import { Dialog } from "./Dialog";
+import { Icon } from "./icons";
 
 function Harness({ onClose }: { onClose?: (r: string) => void }) {
   const [open, setOpen] = useState(true);
@@ -67,6 +68,26 @@ describe("Popup", () => {
     expect(getContext().popupOpen).toBe(false);
     expect(document.activeElement).toBe(anchorFocus);
     anchorFocus.remove();
+  });
+
+  it("consumes just the dismissing phone tap, even when the popup unmounts before click", () => {
+    const root = document.documentElement;
+    root.dataset.formFactor = "phone";
+    try {
+      render(<Harness />);
+      const outside = screen.getByText("outside");
+      const click = vi.fn();
+      outside.addEventListener("click", click);
+      fireEvent.pointerDown(outside, { pointerType: "touch" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(outside, { detail: 1 });
+      expect(click).not.toHaveBeenCalled();
+      fireEvent.pointerDown(outside, { pointerType: "touch" });
+      fireEvent.click(outside, { detail: 1 });
+      expect(click).toHaveBeenCalledOnce();
+    } finally {
+      delete root.dataset.formFactor;
+    }
   });
 
   it("closes on outside pointer down but not inside or on the anchor", () => {
@@ -498,6 +519,92 @@ describe("Menu action enablement", () => {
     } finally {
       usePlatform.setState({ os });
     }
+  });
+
+  it("marks a row with a submenu by a chevron, or by ⋯ for the row's own actions", () => {
+    const { container } = render(
+      <MenuList
+        items={[
+          { label: "Plain", submenu: [{ label: "Child", run: () => undefined }] },
+          { label: "Actions", submenuIcon: "more", submenu: [{ label: "Child", run: () => undefined }] },
+        ]}
+        onDone={() => {}}
+      />,
+    );
+    const shape = (name: string) => render(<Icon name={name} size={14} />).container.querySelector("svg")!.innerHTML;
+    const marks = Array.from(container.querySelectorAll("[data-menu-submenu-arrow] svg")).map((m) => m.innerHTML);
+    expect(shape("more")).not.toBe(shape("chevron-right"));
+    expect(marks).toEqual([shape("chevron-right"), shape("more")]);
+  });
+
+  it("opens the submenu of a ⋯ row from the dots only, not by hovering or clicking the row", () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn();
+      const { container } = render(
+        <MenuList
+          items={[
+            {
+              label: "Device",
+              performOnSelect: true,
+              run,
+              submenuIcon: "more",
+              submenu: [{ label: "Pin", run: () => undefined }],
+            },
+            { label: "Plain", performOnSelect: true, run, submenu: [{ label: "Other", run: () => undefined }] },
+          ]}
+          onDone={() => {}}
+        />,
+      );
+      const [device, plain] = screen.getAllByRole("menuitem");
+      act(() => {
+        fireEvent.pointerEnter(device!, { clientX: 5, clientY: 5 });
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.queryByRole("menuitem", { name: "Pin" })).toBeNull();
+
+      act(() => {
+        fireEvent.pointerEnter(plain!, { clientX: 5, clientY: 20 });
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole("menuitem", { name: "Other" })).toBeTruthy();
+
+      expect(container.querySelector("[data-menu-submenu-more]")).toHaveAttribute("data-tooltip", "More Actions");
+      fireEvent.click(container.querySelector("[data-menu-submenu-more]")!);
+      expect(run).not.toHaveBeenCalled();
+      expect(screen.getByRole("menuitem", { name: "Pin" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the hint of a ⋯ row as a tooltip, so no native title appears beside the dots' tooltip", () => {
+    render(
+      <MenuList
+        items={[
+          { label: "Device", hint: "UDID-1", submenuIcon: "more", submenu: [{ label: "Pin" }] },
+          { label: "Plain", hint: "UDID-2", submenu: [{ label: "Other" }] },
+        ]}
+        onDone={() => {}}
+      />,
+    );
+    const [device, plain] = screen.getAllByRole("menuitem");
+    expect(device).toHaveAttribute("data-tooltip", "UDID-1");
+    expect(device).not.toHaveAttribute("title");
+    expect(plain).toHaveAttribute("title", "UDID-2");
+  });
+
+  it("runs a ⋯ row when its label is clicked", () => {
+    const run = vi.fn();
+    render(
+      <MenuList
+        items={[{ label: "Device", performOnSelect: true, run, submenuIcon: "more", submenu: [{ label: "Pin" }] }]}
+        onDone={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /Device/ }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menuitem", { name: "Pin" })).toBeNull();
   });
 
   it("highlights the row under the pointer without moving focus", () => {

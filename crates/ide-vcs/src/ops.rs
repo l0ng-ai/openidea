@@ -659,13 +659,22 @@ pub(crate) fn delete_tag_on_remotes(
 }
 
 /// Tag names, sorted.
-pub(crate) fn tags(r: &Repo) -> IdeResult<Vec<String>> {
-    let repo = r.gix()?;
+pub(crate) fn tags_in(repo: &gix::Repository) -> IdeResult<Vec<String>> {
+    #[cfg(test)]
+    TAG_SCANS.set(TAG_SCANS.get() + 1);
     let refs = repo.references().map_err(gx)?;
     let mut out: Vec<String> =
         refs.tags().map_err(gx)?.filter_map(Result::ok).map(|t| crate::repo::to_string(t.name().shorten())).collect();
     out.sort();
     Ok(out)
+}
+
+#[cfg(test)]
+thread_local!(static TAG_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+pub(crate) fn tag_scans() -> usize {
+    TAG_SCANS.get()
 }
 
 /// Tracked files that differ between `rev` and the working tree (Compare with Local).

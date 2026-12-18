@@ -99,6 +99,18 @@ fn a_ticket_round_trips_through_its_text() {
 }
 
 #[test]
+fn older_pairing_codes_keep_the_iroh_endpoint_but_not_the_desktop_socket() {
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let old = serde_json::json!({
+        "v": 1, "desktop": "Workstation", "addr": addr, "code": "abc", "ssh_socket": "/old/mobile.sock",
+    });
+    let code = format!("{TICKET_PREFIX}{}", URL_SAFE_NO_PAD.encode(old.to_string()));
+    let ticket = Ticket::decode(&code).unwrap();
+    assert_eq!(ticket.addr, addr);
+    assert!(serde_json::to_value(ticket).unwrap().get("ssh_socket").is_none());
+}
+
+#[test]
 fn the_endpoint_key_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("mobile").join("endpoint.key");

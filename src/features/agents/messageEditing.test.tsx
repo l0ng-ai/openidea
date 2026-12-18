@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AgentEntry, AgentTask } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 
 const ipc = vi.hoisted(() => ({
@@ -235,6 +236,29 @@ describe("rolling back to a message", () => {
     expect(ipc.rollback).not.toHaveBeenCalled();
     expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
   });
+});
+
+it("opens the original message for editing and still confirms rollback from the phone menu", async () => {
+  const initial = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  try {
+    useAgents.setState({ entries: new Map([[task.id, entries]]) });
+    ipc.confirm.mockResolvedValue(false);
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const user = userEvent.setup();
+    const more = await screen.findByRole("button", { name: "Message Actions" });
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "Roll Back to Here" }));
+    await waitFor(() => expect(ipc.confirm).toHaveBeenCalledOnce());
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "Edit" }));
+    expect(textOf(screen.getAllByRole("textbox", { name: "Message" })[0]!)).toBe("Original message");
+    expect(screen.queryByRole("button", { name: "Message Actions" })).toBeNull();
+    expect(ipc.prompt).not.toHaveBeenCalled();
+  } finally {
+    act(() => useFormFactor.setState(initial));
+  }
 });
 
 async function edit() {

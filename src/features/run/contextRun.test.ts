@@ -3,10 +3,18 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { menuGroupItems, registerMenuGroup } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
-import { canDebugProduced, choiceItems, compiledDebugPlan, contextMenuItems, projectContext } from "./contextRun";
+import {
+  canDebugProduced,
+  choiceItems,
+  compiledDebugPlan,
+  contextMenuItems,
+  projectContext,
+  runContextAction,
+} from "./contextRun";
 import { OPTIMISTIC, produceContext, produceContextChoices, type ToolEnv } from "./producers";
 import { gutterTestState, markerIcon, targetMenuItems } from "./runGutter";
 import { useRun } from "./store";
+import * as store from "./store";
 import type { RunTarget } from "./targets";
 import { TestResults } from "./testing";
 import { clearTestStates, recordTestStates } from "./testing/states";
@@ -283,6 +291,55 @@ describe("run gutter popup", () => {
       kind: "header",
       label: "Choose configuration to run",
     });
+  });
+
+  const detected: RunConfig = {
+    ...npmTest,
+    kind: "pytest",
+    id: "pytest",
+    name: "pytest",
+    command: "python",
+    args: ["-m", "pytest"],
+    debugAdapter: "debugpy",
+  };
+  const path = `${ROOT}/tests/test_example.py`;
+  const content = "class TestExample:\n    def test_selected(self): pass\n    def test_other(self): pass";
+  const method: RunTarget = { line: 1, kind: "test", name: "test_selected", path: ["TestExample", "test_selected"] };
+
+  it("runs a pytest method directly from the gutter and Run Context with multiple pytest configurations", async () => {
+    const saved = { ...detected, id: "suite", name: "Suite", detected: false, args: ["-m", "pytest", "tests", "-v"] };
+    const node = "tests/test_example.py::TestExample::test_selected";
+    const start = vi.spyOn(store, "startRun").mockResolvedValue(null);
+    const adopt = vi.spyOn(store, "adoptTemporary").mockImplementation((c) => c);
+    try {
+      useRun.setState({ configs: [detected, saved], selectedId: saved.id });
+      const [run, debug] = targetMenuItems(method, path, content);
+      expect(run).not.toHaveProperty("submenu");
+      expect(debug).toHaveProperty("submenu");
+      if (!run || !("run" in run) || !run.run) throw new Error("Missing Run action");
+      run.run();
+      const expected = expect.objectContaining({ args: ["-m", "pytest", "-v", node] });
+      expect(start).toHaveBeenNthCalledWith(1, expected);
+      useRun.setState({ selectedId: adopt.mock.calls[0]![0].id });
+      await runContextAction(false, { path, content, line: 1 });
+      expect(start).toHaveBeenNthCalledWith(2, expected);
+      useRun.setState({ selectedId: "unrelated" });
+      await runContextAction(false, { path, content, line: 1 });
+      expect(start).toHaveBeenNthCalledWith(3, expect.objectContaining({ args: ["-m", "pytest", node] }));
+      expect(saved.args).toEqual(["-m", "pytest", "tests", "-v"]);
+    } finally {
+      start.mockRestore();
+      adopt.mockRestore();
+      useRun.setState({ selectedId: null });
+    }
+  });
+
+  it("keeps the Run submenu for pytest and Django on the same method", () => {
+    const django = { ...detected, id: "django:test", name: "Django", kind: "django-test", args: ["manage.py", "test"] };
+    useRun.setState({ configs: [detected, django] });
+    const testCase =
+      "from django.test import TestCase\nclass TestExample(TestCase):\n    def test_selected(self): pass";
+    expect(targetMenuItems({ ...method, line: 2 }, path, testCase)[0]).toHaveProperty("submenu");
   });
 
   it("icons follow the last test result", () => {

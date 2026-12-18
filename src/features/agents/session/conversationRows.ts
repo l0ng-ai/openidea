@@ -1,5 +1,6 @@
 import type { AgentEntry, AgentToolDiff } from "@/bindings";
 import { basename } from "@/platform/project";
+import { isHiddenPermission } from "../permission";
 
 export type ToolEntryData = Extract<AgentEntry, { type: "tool" }>;
 
@@ -77,6 +78,7 @@ export function conversationRows(entries: readonly AgentEntry[], from: number, g
     run = [];
   };
   entries.slice(from).forEach((entry, i) => {
+    if (isHiddenPermission(entry)) return;
     if (group && isProcessEntry(entry)) run.push({ index: from + i, entry });
     else {
       flush();

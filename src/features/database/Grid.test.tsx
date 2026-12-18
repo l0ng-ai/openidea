@@ -178,6 +178,21 @@ describe("database grid", () => {
     });
     expect(onMoveColumn).not.toHaveBeenCalled();
   });
+  it("selects every cell when the corner header above the row numbers is clicked (#11362)", () => {
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+        ]}
+        rowCount={2}
+        value={(r, c) => `${c}${r}`}
+      />,
+    );
+    // The header row's first child is the corner cell above the row numbers column.
+    fireEvent.mouseDown(screen.getAllByRole("row")[0]!.firstElementChild!, { button: 0 });
+    expect(screen.getAllByRole("gridcell").filter((c) => c.getAttribute("aria-selected") === "true")).toHaveLength(4);
+  });
   it("adds and removes separate rows with ⌘-click on their numbers, and drags across numbers for a range", () => {
     const writeText = vi.fn();
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

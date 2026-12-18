@@ -44,11 +44,11 @@ The snapshot shows what was allocated **at the moment memory use was highest**, 
 
 Each profiled run becomes a snapshot. The last five snapshots stay available as tabs in the Profiler tool window header. Each snapshot has three views:
 
-| View            | What it shows                                                                                                                                                                   |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Flame Graph** | Call stacks stacked from the root down; wider frames took more time. Click a frame to zoom into it, use **Reset Zoom** to go back. Hover a frame for its total and self weight. |
-| **Call Tree**   | The same stacks as an expandable tree, heaviest calls first.                                                                                                                    |
-| **Method List** | One row per function with its self and total weight. Click the **Self**, **Total** or **Method** column header to sort.                                                         |
+| View            | What it shows                                                                                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Flame Graph** | Call stacks stacked from the root down; wider frames took more time. Click a frame to zoom into it, use **Reset Zoom** to go back. Hover a frame for its total and self weight.        |
+| **Call Tree**   | The same stacks as an expandable tree, heaviest calls first. Right-click a row and choose **Focus on Subtree** to show only that call and its callees, use **Reset Focus** to go back. |
+| **Method List** | One row per function with its self and total weight. Click the **Self**, **Total** or **Method** column header to sort.                                                                |
 
 Double-click a frame or a row to open its source location. Type in **Search frames** in the header to highlight matching frames in the flame graph and filter the method list.
 

@@ -498,7 +498,7 @@ describe("Services shortcuts", () => {
     expect(trigger).toHaveBeenLastCalledWith(["run", "run-all", "start"], undefined);
 
     await executeAction("run.debug");
-    expect(trigger).toHaveBeenLastCalledWith(["debug"], undefined);
+    expect(trigger).toHaveBeenLastCalledWith(["debug", "debug-all"], undefined);
 
     await executeAction("run.stop");
     expect(trigger).toHaveBeenLastCalledWith(["stop", "stop-all"], { onlyEnabled: true });

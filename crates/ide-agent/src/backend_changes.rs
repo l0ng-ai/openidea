@@ -6,8 +6,8 @@
 //! What the Git path does in [`crate::worktree`] is mirrored here.
 
 use crate::model::AgentChange;
-use crate::worktree::{self, CheckoutSnapshot, Entry, PutBack, Stamp, TurnStart};
-use ide_core::{IdeError, IdeResult, IpcPath};
+use crate::worktree::{self, CheckoutSnapshot, Entry, PutBack, Stamp, TurnSnapshot, TurnStart};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use ide_vcs::{Backend, ChangeKind, FileStatus, Repo};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -273,7 +273,7 @@ pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<CheckoutSnapshot> {
     let untracked = untracked(&files);
     let mut before = stamped(files);
     before.extend(missing.into_iter().map(|rel| (format!("{MISSING}{rel}"), None)));
-    Ok(CheckoutSnapshot { before, untracked })
+    Ok(CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked })
 }
 
 /// The content of `path` as committed; `None` when it isn't (new, or unversioned).
@@ -519,15 +519,47 @@ pub(crate) fn keep_task_start(
     Ok(out)
 }
 
-/// Records the working copy as a turn starts, with copies of its changed files in `dir`.
-pub(crate) fn start_turn(wc: &dyn Backend, dir: &Path) -> IdeResult<TurnStart> {
+/// Captures one working-copy status pass for both task baseline and turn start.
+pub(crate) fn capture_turn_snapshot(wc: &dyn Backend, cancel: Option<&CancellationToken>) -> IdeResult<TurnSnapshot> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let (files, missing) = read_status(wc)?;
     let untracked = untracked(&files);
     let linked = linked(wc.root(), &files);
     let before = stamped(files);
-    let (saved, links) =
-        worktree::save_checkpoint_copies(wc.root(), &before, &untracked, dir, worktree::turn_copy_name)?;
-    Ok(TurnStart { before, saved, links, missing, linked, stamped: true, ..Default::default() })
+    let mut baseline_before = before.clone();
+    baseline_before.extend(missing.iter().map(|rel| (format!("{MISSING}{rel}"), None)));
+    Ok(TurnSnapshot {
+        head: None,
+        heads: BTreeMap::new(),
+        snapshot: CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked },
+        missing,
+        linked,
+        baseline_before,
+    })
+}
+
+/// Records the working copy as a turn starts, with copies of its changed files in `dir`.
+pub(crate) fn start_turn(wc: &dyn Backend, dir: &Path, cancel: Option<&CancellationToken>) -> IdeResult<TurnStart> {
+    let snap = capture_turn_snapshot(wc, cancel)?;
+    let (saved, links) = worktree::save_checkpoint_copies_cancellable(
+        wc.root(),
+        &snap.snapshot.before,
+        &snap.snapshot.untracked,
+        dir,
+        worktree::turn_copy_name,
+        cancel,
+    )?;
+    Ok(TurnStart {
+        before: snap.snapshot.before,
+        saved,
+        links,
+        missing: snap.missing,
+        linked: snap.linked,
+        stamped: true,
+        ..Default::default()
+    })
 }
 
 /// The files that changed since the turn `start` began.

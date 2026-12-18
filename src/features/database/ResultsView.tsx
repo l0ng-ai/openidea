@@ -54,6 +54,7 @@ import { nameMatcher } from "./sql/dialect";
 import {
   OUTPUT_TAB,
   activeResultFor,
+  cancelConsole,
   resultsFor,
   selectResult,
   clearOutput,
@@ -838,6 +839,7 @@ function useLatestExecution(path?: string): [string, ConsoleExecution] | undefin
 
 function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExecution }) {
   const startedAt = execution.active?.startedAt ?? execution.startedAt;
+  const canStop = useDatabase((s) => path in s.running);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 100);
@@ -859,6 +861,7 @@ function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExe
         {label}
       </span>
       <span className={styles.executingTime}>{formatElapsed(Math.max(0, now - startedAt))}</span>
+      {canStop && <IconButton icon="stop" title="Stop" tone="danger" onClick={() => cancelConsole(path)} />}
     </div>
   );
 }

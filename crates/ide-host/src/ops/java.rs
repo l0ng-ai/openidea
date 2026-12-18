@@ -18,18 +18,45 @@ use ide_lsp::jdtls::{JavaBuildStatus, JavaLaunchInfo};
 use ide_run::BuildPolicy;
 use std::path::{Path, PathBuf};
 
+/// Converts a WHATWG encoding label to the Java charset name `javac -encoding` expects.
+pub(super) fn javac_charset(label: &str) -> String {
+    match encoding_rs::Encoding::for_label(label.as_bytes()).map_or("UTF-8", |encoding| encoding.name()) {
+        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
+        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 /// The editor’s encoding for a single Java source, expressed as a Java charset name.
 pub(super) fn source_encoding(documents: &ide_workspace::Documents, file: &Path) -> String {
     let label = match documents.by_path(file) {
         Some(id) => documents.snapshot(id).map(|doc| doc.encoding),
         None => documents.load_file(file).map(|loaded| loaded.encoding),
     };
-    let encoding = label.ok().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
-    match encoding.map_or("UTF-8", |encoding| encoding.name()) {
-        // `UTF-16` reads the byte order mark; the LE/BE charsets reject it.
-        "UTF-16LE" | "UTF-16BE" => "UTF-16".to_owned(),
-        name => name.to_owned(),
-    }
+    label.map_or_else(|_| "UTF-8".to_owned(), |label| javac_charset(&label))
+}
+
+/// Fallback `javac` encoding for `path` inside `canonical_root` from Settings › File Encodings:
+/// path mapping first, else the project's encoding (never the outside-project global fallback).
+fn javac_encoding_from_defaults(
+    defaults: &ide_workspace::file_defaults::FileDefaults,
+    canonical_root: &Path,
+    path: &Path,
+) -> String {
+    let target = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let configured = defaults.configured_encoding_for(&target);
+    let label = match configured.source {
+        ide_workspace::file_defaults::EncodingSource::Global => defaults.project_encoding_for(canonical_root).label,
+        _ => configured.label,
+    };
+    javac_charset(label)
+}
+
+#[cfg(test)]
+pub(super) fn javac_encoding_for(root: &Path, settings: &Settings, path: &Path) -> String {
+    let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(&canonical_root));
+    javac_encoding_from_defaults(&defaults, &canonical_root, path)
 }
 
 /// Cancellable with `cancel_request(request)`.
@@ -385,6 +412,9 @@ impl ServiceBuild<'_> {
                 .or_else(|| ide_sdk::java::pick_jdk(&ide_sdk::java::installed_jdks(), release).cloned())
                 .map(|jdk| jdk.home)
         };
+        let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let file_defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(&canonical_root));
+        let fallback_encoding = |path: &Path| Some(javac_encoding_from_defaults(&file_defaults, &canonical_root, path));
         let version = ide_sdk::java::java_build_version();
         let build = JavaBuild {
             root,
@@ -394,8 +424,10 @@ impl ServiceBuild<'_> {
             jar_version: &version,
             local_repo: ide_sdk::apply::maven_local_repository(root, settings),
             ignored_maven_compile_goals: &settings.languages.java.maven.ignored_compile_goals,
+            javac_heap_mb: settings.build.javac_heap_mb,
             service: self.service,
             jdk: &jdk,
+            fallback_encoding: Some(&fallback_encoding),
         };
         Some(f(&build))
     }

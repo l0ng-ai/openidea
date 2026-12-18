@@ -446,6 +446,22 @@ describe("remote web URLs", () => {
     expect(commitWebUrl("git@github.com:o/r.git", "abc")).toBe("https://github.com/o/r/commit/abc");
     expect(commitWebUrl("git@bitbucket.org:o/r.git", "abc")).toBe("https://bitbucket.org/o/r/commits/abc");
   });
+
+  it("keeps the scheme and port of an http(s) remote, which address the web server", () => {
+    expect(remoteWebUrl("https://gitlab.example.com:8443/group/app.git")).toBe(
+      "https://gitlab.example.com:8443/group/app",
+    );
+    expect(remoteWebUrl("http://user:token@git.internal:3000/o/r.git")).toBe("http://git.internal:3000/o/r");
+    expect(remoteWebUrl("http://git.internal/o/r")).toBe("http://git.internal/o/r");
+    expect(commitWebUrl("https://gitlab.example.com:8443/g/r.git", "abc")).toBe(
+      "https://gitlab.example.com:8443/g/r/commit/abc",
+    );
+  });
+
+  it("drops the port of an ssh or git remote, which is not the web server's", () => {
+    expect(remoteWebUrl("git://git.example.com:9418/o/r.git")).toBe("https://git.example.com/o/r");
+    expect(remoteWebUrl("ssh://git@ssh.github.com:443/o/r.git")).toBe("https://github.com/o/r");
+  });
 });
 
 describe("scopedExpansion", () => {

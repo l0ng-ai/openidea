@@ -1,10 +1,13 @@
 import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
+import { useActiveWorkspace, type Workspace } from "@/platform/phoneWorkspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
 import { useRemote } from "@/platform/remote";
 import { DRAFT_KEY, savedDraft } from "./storePersistence";
 import { useProject } from "@/platform/project";
+import { reviewRequest, type ReviewTarget } from "./phoneReply";
+import type { Decision } from "./phoneTasks";
 import { loadOrganize, saveOrganize } from "./organize";
 import { pinTasks } from "./storeOrganize";
 import { HOME_KEY, SESSION_KIND, TOOL_WINDOW, sessionKey } from "./model";
@@ -14,6 +17,7 @@ import {
   connect,
   disconnect,
   forkTask,
+  loadSavedComposerDrafts,
   retrySubmittedDraft,
   sendMessage,
   startTask,
@@ -31,6 +35,8 @@ const backend = vi.hoisted(() => ({
   subscribe: vi.fn(),
   providers: vi.fn(),
   mobileSubscribe: vi.fn(),
+  entries: vi.fn(),
+  respond: vi.fn(),
   organize: vi.fn(),
   markUnread: vi.fn(),
   open: vi.fn(),
@@ -56,6 +62,8 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentPrompt: backend.prompt,
     agentSubscribe: backend.subscribe,
     agentSubscribeMobile: backend.mobileSubscribe,
+    agentEntries: backend.entries,
+    agentRespond: backend.respond,
     agentProviders: backend.providers,
   },
 }));
@@ -133,6 +141,107 @@ beforeEach(() => {
   updateComposer(HOME, { text: "submitted in A" });
 });
 afterEach(() => disconnect());
+
+it("separates phone drafts and restores the reader when two hosts share the same folder and task ids", async () => {
+  const visit = async (key: string) => {
+    disconnect();
+    useActiveWorkspace.setState({ current: { key, path: "/project-a" } as Workspace });
+    await connect();
+  };
+  try {
+    await visit("studio");
+    const file = { path: "/project-a/cart.ts", rel: "cart.ts", attached: true };
+    const image = { mimeType: "image/png", data: "AAA", name: "cart.png" };
+    const config = { model: "opus", mode: "plan" };
+    updateDraft({ provider: "claude", config, isolation: "worktree", isolationChosen: true, worktreePath: "/cart" });
+    updateComposer(HOME, { text: "Studio task" });
+    updateComposer("source", { text: "Studio draft", files: [file], images: [image] });
+    useAgents.setState({ docked: "source", scrollPositions: new Map([["source", { top: 83, stick: false }]]) });
+    await visit("orbit");
+    expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "claude", config: { model: "opus" } }));
+    expect(composerDraft(HOME).text).toBe("");
+    expect(composerDraft("source").files).toEqual([]);
+    expect(composerDraft("source").images).toEqual([]);
+    expect(useAgents.getState().docked).toBeNull();
+    updateDraft({ provider: "codex", config: { model: "gpt" } });
+    updateComposer("source", { text: "Orbit draft" });
+    await visit("studio");
+    expect(useAgents.getState().draft).toMatchObject({ provider: "claude", config, worktreePath: "/cart" });
+    expect(composerDraft(HOME).text).toBe("Studio task");
+    expect(composerDraft("source")).toMatchObject({ text: "Studio draft", files: [file], images: [image] });
+    expect(loadSavedComposerDrafts().get("source")).toMatchObject({ text: "Studio draft", files: [file], images: [] });
+    expect(useAgents.getState().docked).toBe("source");
+    expect(useAgents.getState().scrollPositions.get("source")?.top).toBe(83);
+    await visit("orbit");
+    expect(loadSavedComposerDrafts().get("source")?.text).toBe("Orbit draft");
+    expect(composerDraft("source").text).toBe("Orbit draft");
+    expect(backend.prompt).not.toHaveBeenCalled();
+  } finally {
+    disconnect();
+    useActiveWorkspace.setState({ current: null });
+  }
+});
+
+describe("phone approval revalidation", () => {
+  const active = () => true;
+  const target: ReviewTarget = {
+    workspace: "studio",
+    task: "source",
+    request: { type: "permission", id: 7 },
+    index: 0,
+  };
+  const entry: Decision = {
+    type: "permission",
+    id: 7,
+    title: "Run tests",
+    command: "pnpm test",
+    options: [{ id: "once", name: "Allow once", kind: "allow_once" }],
+    chosen: null,
+  };
+  const submission = { entry, value: "once" };
+  beforeEach(() => {
+    useActiveWorkspace.setState({ current: { key: "studio" } as Workspace, viewingTask: "source" });
+    useAgents.setState({ docked: "source", tasks: new Map([["source", { ...task("source"), status: "needsInput" }]]) });
+  });
+  afterEach(() => useActiveWorkspace.setState({ current: null, viewingTask: null }));
+
+  it("refuses a reused request id for a different command", async () => {
+    backend.entries.mockResolvedValue(ok([{ ...entry, command: "pnpm run build" }]));
+    expect((await reviewRequest(target, active, submission)).state).toBe("changed");
+    expect(backend.respond).not.toHaveBeenCalled();
+  });
+
+  it.each(["switch", "answered"])("doesn't answer an old snapshot overtaken by a %s event", async (kind) => {
+    const pending = deferred();
+    backend.entries.mockReturnValue(pending.promise);
+    const response = reviewRequest(target, active, submission);
+    if (kind === "switch") useActiveWorkspace.setState({ current: { key: "orbit" } as Workspace });
+    else useAgents.setState({ entries: new Map([["source", [{ ...entry, chosen: "Decline" }]]]) });
+    pending.resolve(ok([entry]));
+    await response;
+    expect(backend.respond).not.toHaveBeenCalled();
+  });
+
+  it("requires host confirmation rather than treating a command acknowledgement as the decision", async () => {
+    backend.entries.mockResolvedValue(ok([entry]));
+    backend.respond.mockResolvedValue(ok(null));
+    expect((await reviewRequest(target, active, submission)).state).toBe("waiting");
+    expect((await reviewRequest(target, active, submission)).state).toBe("waiting");
+    backend.entries.mockResolvedValue(ok([{ ...entry, chosen: "Allow once" }]));
+    expect((await reviewRequest(target, active)).state).toBe("confirmed");
+    expect(backend.respond).toHaveBeenCalledExactlyOnceWith("source", 7, "once");
+  });
+
+  it("does not block a later turn reusing a permission number after a lost acknowledgement", async () => {
+    backend.entries.mockResolvedValue(ok([entry]));
+    backend.respond.mockResolvedValue(ok(null));
+    expect((await reviewRequest(target, active, submission)).state).toBe("waiting");
+    backend.entries.mockResolvedValue(ok([{ ...entry, chosen: "Cancelled" }, entry]));
+    expect(await reviewRequest({ ...target, index: 1 }, active)).toMatchObject({ state: "ready", index: 1 });
+    expect((await reviewRequest(target, active)).state).toBe("confirmed");
+    expect(backend.respond).toHaveBeenCalledOnce();
+  });
+});
 
 it("restores every task field from the phone subscription without a second subscription", async () => {
   const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name === "agent_subscribe_mobile");
@@ -231,6 +340,29 @@ it("isolates approval choices between members of a workspace", async () => {
   expect(useAgents.getState().draft).toMatchObject({ projectRoot: "/b", provider: "codex", config: { model: "gpt" } });
   updateDraft({ projectRoot: "/a" });
   expect(useAgents.getState().draft.config).toEqual({ model: "opus", mode: "bypassPermissions" });
+});
+
+it("restores the remaining member's settings when a parked phone workspace loses its selected member", async () => {
+  const open = async (projects: string[]) => {
+    useProject.setState({ project: { root: "/ws", trusted: true, workspace: { projects } } as ProjectInfo });
+    await connect();
+  };
+  useActiveWorkspace.setState({ current: { key: "phone-ws", path: "/ws" } as Workspace });
+  try {
+    await open(["/a", "/b"]);
+    updateDraft({ provider: "codex", config: { model: "gpt" } });
+    updateDraft({ projectRoot: "/b", provider: "claude", config: { model: "opus", mode: "plan" } });
+    disconnect();
+    await open(["/a"]);
+    expect(useAgents.getState().draft).toMatchObject({
+      projectRoot: "/a",
+      provider: "codex",
+      config: { model: "gpt" },
+    });
+  } finally {
+    disconnect();
+    useActiveWorkspace.setState({ current: null });
+  }
 });
 
 it("separates local and remote projects at the same path", async () => {

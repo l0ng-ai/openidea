@@ -2,8 +2,10 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
+import { readDesktopText } from "@/platform/desktopFiles";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { isRemoteWindow } from "@/platform/remote";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { Channel } from "@tauri-apps/api/core";
@@ -216,7 +218,7 @@ export interface ConsoleExecution {
   active: { index: number; startedAt: number } | null;
 }
 
-export type StatementProgress = Exclude<ExecutionEvent, { type: "done" }>;
+export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
 
 interface DatabaseState {
   sources: DataSource[];
@@ -1899,6 +1901,89 @@ function withConsoleConnection<T>(
   });
 }
 
+async function streamExecution<T>(opts: {
+  request: RequestId;
+  commandName: string;
+  current: () => boolean;
+  onEvent: (event: Exclude<ExecutionEvent, { type: "done" }>) => void;
+  onStatementCancelled?: () => void;
+  onIncompleteDelivery: () => T;
+  invoke: (channel: Channel<ExecutionEvent>) => Promise<unknown>;
+  onFallback: () => Promise<T>;
+  finish: () => T;
+}): Promise<T> {
+  const {
+    request,
+    commandName,
+    current,
+    onEvent,
+    onStatementCancelled,
+    onIncompleteDelivery,
+    invoke,
+    onFallback,
+    finish,
+  } = opts;
+  const session = commandSession();
+  let received = false;
+  let runningStatement = false;
+  let acknowledged = false;
+  let stopRequested = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let resolveDone!: (result: Error | typeof incompleteResultDelivery | null) => void;
+  const done = new Promise<Error | typeof incompleteResultDelivery | null>((resolve) => {
+    resolveDone = resolve;
+  });
+  const waitForDelivery = () => {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => resolveDone(incompleteResultDelivery), RESULT_DELIVERY_TIMEOUT_MS);
+  };
+  const channel = new Channel<ExecutionEvent>();
+  channel.onmessage = (event) => {
+    received = true;
+    if (event.type === "done") {
+      if (event.error?.kind === "cancelled" && runningStatement) onStatementCancelled?.();
+      resolveDone(event.error ? new IpcError(event.error) : null);
+      return;
+    }
+    runningStatement = event.type === "started";
+    onEvent(event);
+    if (acknowledged) waitForDelivery();
+  };
+  stopResultDelivery.set(request, () => {
+    stopRequested = true;
+    if (acknowledged) resolveDone(incompleteResultDelivery);
+  });
+  try {
+    // Large channel frames can arrive after the reply. Bound only this delivery wait.
+    await invoke(channel);
+    acknowledged = true;
+    waitForDelivery();
+    const result = await done;
+    if (result === incompleteResultDelivery) return onIncompleteDelivery();
+    if (result) throw result;
+    return finish();
+  } catch (error) {
+    // An older remote dispatcher rejects the missing command before it executes any SQL.
+    if (
+      !received &&
+      current() &&
+      session &&
+      commandSession() === session &&
+      error instanceof IpcError &&
+      error.kind === "protocol" &&
+      error.message === `command ${commandName} is not available remotely`
+    ) {
+      if (stopRequested) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
+      return onFallback();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    stopResultDelivery.delete(request);
+    channel.onmessage = () => {};
+  }
+}
+
 async function run(
   id: string,
   statements: SqlStatement[],
@@ -1931,68 +2016,40 @@ async function run(
       outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
       return outcomes;
     };
-    const session = commandSession();
     if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
     const outcomes: DbStatementOutcome[] = [];
-    let received = false;
-    let runningStatement = false;
-    let acknowledged = false;
-    let stopRequested = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let finish!: (result: Error | typeof incompleteResultDelivery | null) => void;
-    const done = new Promise<Error | typeof incompleteResultDelivery | null>((resolve) => (finish = resolve));
-    const waitForDelivery = () => {
-      clearTimeout(timeout);
-      timeout = setTimeout(() => finish(incompleteResultDelivery), RESULT_DELIVERY_TIMEOUT_MS);
-    };
-    const channel = new Channel<ExecutionEvent>();
-    channel.onmessage = (event) => {
-      received = true;
-      if (event.type === "done") {
-        if (event.error?.kind === "cancelled" && runningStatement) progress.onStatementCancelled();
-        finish(event.error ? new IpcError(event.error) : null);
-        return;
-      }
-      runningStatement = event.type === "started";
-      if (event.type === "completed") outcomes.push(event.outcome);
-      progress.emit(event);
-      if (acknowledged) waitForDelivery();
-    };
-    stopResultDelivery.set(request, () => {
-      stopRequested = true;
-      if (acknowledged) finish(incompleteResultDelivery);
+    return streamExecution({
+      request,
+      commandName: "db_execute_stream",
+      current: progress.current,
+      onEvent: (event) => {
+        if (event.type === "started" || event.type === "completed") {
+          if (event.type === "completed") outcomes.push(event.outcome);
+          progress.emit(event);
+        }
+      },
+      onStatementCancelled: progress.onStatementCancelled,
+      onIncompleteDelivery: () => {
+        progress.onIncompleteDelivery();
+        return outcomes;
+      },
+      invoke: (channel) =>
+        call(
+          commands.dbExecuteStream(
+            request,
+            id,
+            statements,
+            maxRows,
+            schema || null,
+            cellLimit,
+            channel,
+            console,
+            manual,
+          ),
+        ),
+      onFallback: execute,
+      finish: () => outcomes,
     });
-    try {
-      // Large channel frames can arrive after the reply. Bound only this delivery wait.
-      await call(
-        commands.dbExecuteStream(request, id, statements, maxRows, schema || null, cellLimit, channel, console, manual),
-      );
-      acknowledged = true;
-      waitForDelivery();
-      const result = await done;
-      if (result === incompleteResultDelivery) progress.onIncompleteDelivery();
-      else if (result) throw result;
-      return outcomes;
-    } catch (error) {
-      // An older remote dispatcher rejects the missing command before it executes any SQL.
-      if (
-        !received &&
-        progress.current() &&
-        session &&
-        commandSession() === session &&
-        error instanceof IpcError &&
-        error.kind === "protocol" &&
-        error.message === "command db_execute_stream is not available remotely"
-      ) {
-        if (stopRequested) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
-        return execute();
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-      stopResultDelivery.delete(request);
-      channel.onmessage = () => {};
-    }
   });
   if (!current()) return outcomes;
   // A failed statement can have found the session dead; the backend then dropped it.
@@ -2034,18 +2091,173 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
 }
 
 /**
- * Runs `texts` on target `id` and counts them: how many statements ran and how
- * many failed. Like `runSql`, every statement and its outcome reaches the Output console.
+ * Runs SQL script `filePath` on `id` directly in the backend without loading its text into JS,
+ * streaming progress and capped previews to Output. Falls back to the legacy path on older remote hosts.
  */
-export async function runStatements(id: string, texts: string[]): Promise<{ ran: number; failed: number }> {
-  const statements = texts.map((t) => {
-    const text = t.trim().replace(/;$/, "");
-    return { from: 0, to: text.length, text };
-  });
-  const outcomes = await run(id, statements, nextRequestId());
-  const failed = outcomes.filter((o) => o.error).length;
-  // Count what actually ran: a truncated outcome list must not overstate `ran`.
-  return { ran: outcomes.length - failed, failed };
+export async function runScriptFileOn(
+  id: string,
+  filePath: string,
+  schema?: string,
+  options?: { localDesktopFile?: boolean },
+): Promise<{
+  ran: number;
+  failed: number;
+  prepared: boolean;
+  incomplete?: boolean;
+  cancelled?: boolean;
+  error?: string;
+}> {
+  const request = nextRequestId();
+  const current = databaseRequest(id);
+  const wasConnected = useDatabase.getState().connected.has(id);
+  let logConnected = !wasConnected;
+  let totalStatements = 0;
+  let ran = 0;
+  let failed = 0;
+  let prepared = false;
+  let schemaChanged = false;
+  let hadError = false;
+  let incomplete = false;
+  let incompleteMessage: string | undefined;
+  let runningStatement = false;
+  let legacyCancelled = false;
+
+  const ownsRun = () => current() && useDatabase.getState().running[filePath] === request;
+  const execution: ConsoleExecution = { startedAt: Date.now(), statements: 1, active: null };
+  const prev = useDatabase.getState().running[filePath];
+  if (prev) cancelExecution(prev);
+  useDatabase.setState((s) => ({
+    running: { ...s.running, [filePath]: request },
+    executions: { ...s.executions, [filePath]: execution },
+  }));
+
+  const ensureNotCancelled = () => {
+    if (legacyCancelled || !ownsRun()) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
+  };
+
+  const runLegacyScript = async () => {
+    ensureNotCancelled();
+    const text = options?.localDesktopFile
+      ? await readDesktopText(filePath)
+      : await call(commands.fsReadText(filePath));
+    ensureNotCancelled();
+    const parsed = await call(commands.dbStatements(id, text, 0, text.length));
+    ensureNotCancelled();
+    prepared = true;
+    totalStatements = parsed.length;
+    if (!parsed.length) return;
+    const outcomes = await call(
+      commands.dbExecute(request, id, parsed, 0, useDatabase.getState().maxRows, schema || null, null, null, null),
+    );
+    const batchFailed = outcomes.filter((o) => o.error).length;
+    ran += outcomes.length - batchFailed;
+    failed += batchFailed;
+    if (batchFailed) hadError = true;
+    if (outcomes.some((o) => changesSchema(id, o))) schemaChanged = true;
+    useDatabase.setState((s) => outcomeUpdates(s, id, schema, outcomes, logConnected, filePath));
+    logConnected = false;
+  };
+
+  try {
+    await withConnection(id, async () => {
+      if ((options?.localDesktopFile && isRemoteWindow()) || !hostSupports("db_execute_file_stream")) {
+        stopResultDelivery.set(request, () => {
+          legacyCancelled = true;
+        });
+        try {
+          await runLegacyScript();
+        } finally {
+          stopResultDelivery.delete(request);
+        }
+        return;
+      }
+      await streamExecution({
+        request,
+        commandName: "db_execute_file_stream",
+        current,
+        onEvent: (event) => {
+          if (!ownsRun()) return;
+          if (event.type === "prepared") {
+            prepared = true;
+            totalStatements = event.total;
+            execution.statements = Math.max(event.total, 1);
+            useDatabase.setState((s) =>
+              s.running[filePath] === request ? { executions: { ...s.executions, [filePath]: { ...execution } } } : s,
+            );
+          } else if (event.type === "started") {
+            runningStatement = true;
+            execution.active = { index: event.index, startedAt: Date.now() };
+            useDatabase.setState((s) =>
+              s.running[filePath] === request ? { executions: { ...s.executions, [filePath]: { ...execution } } } : s,
+            );
+          } else {
+            runningStatement = false;
+            if (event.outcome.error) {
+              failed++;
+              hadError = true;
+            } else {
+              ran++;
+              if (changesSchema(id, event.outcome)) schemaChanged = true;
+            }
+            const shouldLogConnected = logConnected;
+            logConnected = false;
+            useDatabase.setState((s) => outcomeUpdates(s, id, schema, [event.outcome], shouldLogConnected, filePath));
+          }
+        },
+        onStatementCancelled: () => {
+          runningStatement = true;
+        },
+        onIncompleteDelivery: () => {
+          incomplete = true;
+          incompleteMessage = tx("SQL result delivery was incomplete. The final execution status is unknown.");
+          log("info", incompleteMessage, undefined, filePath);
+          hadError = true;
+        },
+        invoke: (channel) =>
+          call(
+            commands.dbExecuteFileStream(
+              request,
+              id,
+              filePath,
+              useDatabase.getState().maxRows,
+              schema || null,
+              null,
+              channel,
+            ),
+          ),
+        onFallback: runLegacyScript,
+        finish: () => undefined,
+      });
+    });
+    if (current()) {
+      if (hadError) void syncDropped(id);
+      if (schemaChanged) void refresh(id);
+    }
+    return { ran, failed, prepared, ...(incomplete ? { incomplete: true, error: incompleteMessage } : {}) };
+  } catch (error) {
+    if (isCancelled(error) || legacyCancelled) {
+      if (current()) log("info", "Cancelled", undefined, filePath);
+      if (runningStatement && current()) void syncDropped(id);
+      return { ran, failed, prepared, cancelled: true };
+    }
+    const msg = message(error);
+    if (current()) log("error", `[${targetLabel(id)}] ${msg}`, undefined, filePath);
+    return {
+      ran,
+      failed: prepared ? failed + Math.max(0, totalStatements - ran - failed) : failed,
+      prepared,
+      error: msg,
+    };
+  } finally {
+    useDatabase.setState((s) => {
+      if (s.running[filePath] !== request) return s;
+      const running = { ...s.running };
+      delete running[filePath];
+      const executions = { ...s.executions };
+      delete executions[filePath];
+      return { running, executions };
+    });
+  }
 }
 
 /**

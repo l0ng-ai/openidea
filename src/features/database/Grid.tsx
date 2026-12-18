@@ -1013,7 +1013,17 @@ export function Grid(props: GridProps) {
           style={{ gridTemplateColumns: template, height: rowH }}
           role="row"
         >
-          <div className={styles.rowNumber} />
+          <div
+            className={styles.rowNumber}
+            title={tx("Select All")}
+            onMouseDown={(e) => {
+              // The corner selects the whole grid, like ⌘/Ctrl+A (#11362).
+              if (e.button !== 0) return;
+              e.preventDefault();
+              scrollRef.current?.focus();
+              if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+            }}
+          />
           {columns.map((c, ci) => {
             const s = sort?.find((k) => k.column === c.name);
             return (

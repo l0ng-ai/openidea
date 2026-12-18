@@ -4940,6 +4940,7 @@ dependencies = [
  "ide-core",
  "ide-extension",
  "ide-text",
+ "ide-unity",
  "memchr",
  "parking_lot 0.12.5",
  "regex-lite",
@@ -5005,8 +5006,10 @@ dependencies = [
  "ide-jsonrpc",
  "ide-jvm-inspect",
  "ide-language",
+ "ide-notebook",
  "ide-sdk",
  "ide-text",
+ "ide-unity",
  "ide-vfs",
  "ide-workspace",
  "ignore",
@@ -5389,6 +5392,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-unity"
+version = "0.1.61"
+dependencies = [
+ "ide-core",
+ "ide-vfs",
+ "ignore",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+]
+
+[[package]]
 name = "ide-vcs"
 version = "0.1.61"
 dependencies = [
@@ -5458,12 +5474,14 @@ dependencies = [
 name = "ide-workspace"
 version = "0.1.61"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "dunce",
  "encoding_rs",
  "globset",
  "ide-core",
  "ide-text",
+ "ide-unity",
  "ide-vfs",
  "ignore",
  "parking_lot 0.12.5",
@@ -7762,12 +7780,17 @@ dependencies = [
 name = "openidea-mobile"
 version = "0.1.61"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "ide-jsonrpc",
  "ide-pair",
  "iroh",
+ "p256",
  "parking_lot 0.12.5",
+ "russh",
  "rustls",
+ "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "tauri",
@@ -7775,6 +7798,8 @@ dependencies = [
  "tauri-plugin-barcode-scanner",
  "tempfile",
  "tokio",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

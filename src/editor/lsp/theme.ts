@@ -729,6 +729,7 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-php-named-argument": inheritedStyle("php-named-argument", "param"),
   ".cm-sem-php-this": inheritedStyle("php-this", "param"),
   ".cm-sem-php-promoted-property": inheritedStyle("php-promoted-property", "param"),
+  ".cm-sem-php-class-reference": inheritedStyle("php-class-reference", "type"),
   ".cm-sem-php-attribute-bracket": inheritedStyle("php-attribute-bracket", "decorator"),
   ".cm-sem-php-cast": fallbackStyle("php-cast", ["builtin-type", "builtin"]),
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),

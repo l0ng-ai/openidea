@@ -1,5 +1,5 @@
 use super::{Source, account::Api, parse};
-use crate::{AgentLimit, provider::builtin_spec};
+use crate::{AgentLimit, AgentSource, provider::builtin_spec};
 use serde_json::{Value, json};
 
 fn limits(report: Option<Value>) -> Vec<AgentLimit> {
@@ -130,4 +130,95 @@ fn cli_reports_require_the_selected_provider_and_valid_buckets() {
     assert!(parse::cli("omp", &omp, Some("other/test")).is_none());
     assert_eq!(limits(parse::cli("omp", &omp, Some("zai/test")))[0].used_percent, 12.5);
     assert!(parse::cli("hermes", &json!({"windows":[{"used_percent":"NaN"}]}), None).is_none());
+}
+
+#[test]
+fn registry_installs_read_quota_except_legacy_antigravity_server() {
+    for id in ["gemini", "cursor", "opencode", "kimi", "codex-acp", "claude-acp"] {
+        let mut spec = builtin_spec(id).unwrap();
+        spec.source = AgentSource::Registry { version: "1.0.0".into(), update: None };
+        assert!(matches!(Source::for_session(spec, false), Some(Source::Agent(_))), "{id}");
+    }
+
+    let mut legacy = builtin_spec("antigravity-acp").unwrap();
+    legacy.source = AgentSource::Registry { version: "1.5.2".into(), update: None };
+    legacy.command = "/tools/antigravity-acp/1.5.2/agy_acp_server.par".into();
+    legacy.args.clear();
+    assert!(Source::for_session(legacy, false).is_none());
+
+    let mut current = builtin_spec("antigravity-acp").unwrap();
+    current.source = AgentSource::Registry { version: "1.5.32".into(), update: None };
+    current.command = "/tools/antigravity-acp/1.5.32/antigravity".into();
+    current.args = vec!["acp".into(), "--process-per-session".into()];
+    assert!(matches!(Source::for_session(current, false), Some(Source::Agent(_))));
+
+    let mut custom = builtin_spec("antigravity-acp").unwrap();
+    custom.source = AgentSource::Custom;
+    assert!(Source::for_session(custom, false).is_none());
+}
+
+#[test]
+fn antigravity_parser_trims_models_suffix_and_skips_disabled_buckets() {
+    let agy = json!({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.67, "reset_time": "2026-12-20T02:08:46Z"},
+                            {"id": "gemini-disabled", "window": "5h", "remaining_fraction": 0.0, "disabled": true}
+                        ]
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"}
+                        ]
+                    }
+                ]
+            }
+        }
+    });
+    let rows = limits(parse::cli("antigravity-acp", &agy, None));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].window, "Gemini · seven_day");
+    assert!((rows[0].used_percent - 33.0).abs() < 1e-6);
+    assert!(rows[0].resets_ms.is_some());
+    assert_eq!(rows[1].window, "Claude and GPT · five_hour");
+    assert_eq!(rows[1].used_percent, 0.0);
+    assert_eq!(rows[1].resets_ms, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_usage_falls_back_to_slash_command_for_older_clis() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("agy");
+    std::fs::write(
+        &script,
+        concat!(
+            "#!/bin/sh\n",
+            "if [ \"$1\" = \"usage\" ]; then exit 2; fi\n",
+            "if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ] && [ \"$3\" = \"--output-format\" ] && [ \"$4\" = \"json\" ]; then\n",
+            "  printf '%s' '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.75}]}]}}}'\n",
+            "  exit 0\n",
+            "fi\n",
+            "exit 1\n",
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut spec = builtin_spec("antigravity-acp").unwrap();
+    spec.command = script.to_string_lossy().into_owned();
+    spec.env = vec![("HOME".into(), dir.path().to_string_lossy().into_owned())];
+    let source = Source::for_session(spec, false).unwrap();
+    let rows = limits(source.read(None).await);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].window, "Gemini · five_hour");
+    assert_eq!(rows[0].used_percent, 25.0);
 }

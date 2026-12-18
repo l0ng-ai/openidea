@@ -17,6 +17,7 @@ import { pythonGenerateEntries } from "./generate";
 import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
+import { pythonQuoteIntentions } from "./quotes";
 import { pythonDocstringIntentions } from "./docstring";
 import { pythonLibraryImports } from "./libraryImports";
 
@@ -64,6 +65,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonCreateFixes(view, from, to),
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
+      ...pythonQuoteIntentions(view),
       ...pythonDocstringIntentions(view),
     ];
   },
