@@ -491,8 +491,9 @@ pub struct LspManager {
     shutting_down: AtomicBool,
     execution_allowed: AtomicBool,
     java_usages_warned: AtomicBool,
-    /// java-debug DAP port → the module path whose jdtls serves it.
-    debug_servers: Mutex<HashMap<u16, PathBuf>>,
+    /// java-debug DAP port → the module path whose jdtls serves it, and the session token
+    /// java-debug 0.60.1+ requires on each connection.
+    debug_servers: Mutex<HashMap<u16, (PathBuf, Option<String>)>>,
     configuration_cache: Arc<Mutex<jdtls::configuration::ConfigurationCache>>,
     /// Generated Java sources last reported per Maven root; see
     /// [`LspManager::notify_generated_sources`].
