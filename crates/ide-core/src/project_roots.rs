@@ -390,11 +390,7 @@ mod linked_worktree_tests {
         let name = main.join(".git").join("worktrees").join(worktree.file_name().unwrap());
         std::fs::create_dir_all(&name).unwrap();
         std::fs::write(name.join("commondir"), "../../../.git").unwrap();
-        std::fs::write(
-            worktree.join(".git"),
-            format!("gitdir: {}\n", name.canonicalize().unwrap().display()),
-        )
-        .unwrap();
+        std::fs::write(worktree.join(".git"), format!("gitdir: {}\n", name.canonicalize().unwrap().display())).unwrap();
         std::fs::create_dir_all(worktree.join("src")).unwrap();
         std::fs::write(worktree.join("pom.xml"), "<project/>").unwrap();
     }
