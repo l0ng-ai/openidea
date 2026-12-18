@@ -94,7 +94,7 @@ async fn loopback(allowed: &PublicKey, version: u32) -> (Sshd, Profile) {
 async fn probe_and_changed_pin_never_offer_a_key_and_daemon_start_is_explicit() {
     let phone = iroh::SecretKey::generate();
     let signer = || key::ed25519(phone.clone());
-    let (server, mut profile) = loopback(&signer().public, RPC_VERSION).await;
+    let (server, mut profile) = loopback(&signer().public, wire::RPC_VERSION).await;
     let received = probe(&profile.address).await.unwrap();
     assert_eq!(profile.fingerprint, received);
     profile.fingerprint = Fingerprint::Sha256([0; 32]).to_string();
@@ -123,7 +123,7 @@ async fn probe_and_changed_pin_never_offer_a_key_and_daemon_start_is_explicit() 
 #[tokio::test]
 async fn p256_signer_authenticates_but_incompatible_server_cannot_be_started() {
     let key = key::test_p256();
-    let (server, profile) = loopback(&key.public, RPC_VERSION + 1).await;
+    let (server, profile) = loopback(&key.public, wire::RPC_VERSION + 1).await;
     let link = authenticate(&profile, key).await.unwrap();
     assert_eq!(server_stream(link, true).await.err().unwrap().kind, "sshBackend");
     assert!(server.requests.lock().is_empty());

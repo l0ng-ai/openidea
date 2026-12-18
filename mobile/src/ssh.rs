@@ -16,8 +16,6 @@ mod key;
 #[cfg(test)]
 mod tests;
 
-// The mobile crate deliberately does not link ide-host.
-const RPC_VERSION: u32 = 5;
 const SERVER_COMMAND: &str = "openidea-server --mobile-stdio";
 const HANDSHAKE: Duration = Duration::from_secs(12);
 
@@ -288,7 +286,7 @@ async fn server_stream(link: Link, start: bool) -> Reply<Opened> {
     let channel = link.session.channel_open_session().await.map_err(|_| backend())?;
     channel.exec(true, SERVER_COMMAND).await.map_err(|_| backend())?;
     let mut stream = channel.into_stream();
-    let banner = wire::server_banner(RPC_VERSION);
+    let banner = wire::server_banner(wire::RPC_VERSION);
     let mut received = vec![0; banner.len()];
     tokio::time::timeout(HANDSHAKE, stream.read_exact(&mut received))
         .await

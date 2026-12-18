@@ -2,6 +2,10 @@
 
 use super::WINDOW_PREFIX;
 
+/// The `ide-host` RPC protocol this phone build speaks; `ide-host` asserts it matches
+/// `rpc::PROTOCOL_VERSION`, so a protocol bump also updates the phone.
+pub const RPC_VERSION: u32 = 5;
+
 /// The CLI must advertise compatibility before the phone can request startup.
 pub fn server_banner(rpc_version: u32) -> String {
     format!("openidea/mobile-stdio/1 rpc/{rpc_version}\n")
