@@ -354,7 +354,9 @@ export async function compareChangesWithLocal(changes: readonly LogChange[], sid
       },
     ];
   });
-  if (diffs.length) await openVcsDiff(withChain(diffs, 0));
+  // A preview tab: Next File steps through the chain there (#11358), as the log's
+  // selection preview does.
+  if (diffs.length) await openVcsDiff(withChain(diffs, 0), { preview: true });
 }
 
 /** Jump to Source: the working file. */
