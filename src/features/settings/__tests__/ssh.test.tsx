@@ -380,7 +380,8 @@ describe("SSH configuration start directory", () => {
     mount("password", save, "/srv");
     fireEvent.click(browse());
     const chooser = await screen.findByRole("dialog", { name: "Choose Remote Folder" });
-    fireEvent.change(within(chooser).getByLabelText("Password or passphrase"), { target: { value: typed } });
+    // The field appears once the first listing asks for a password.
+    fireEvent.change(await within(chooser).findByLabelText("Password or passphrase"), { target: { value: typed } });
     fireEvent.click(within(chooser).getByRole("button", { name: "Connect" }));
     await within(chooser).findByRole("option", { name: "app" });
     expectStored(save);
