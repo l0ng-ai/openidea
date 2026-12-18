@@ -476,7 +476,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  padding: var(--safe-area-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
 }
 .sheetHeader {
   flex: none;
@@ -547,7 +547,7 @@
 .bottomBackdrop .dialog.sheet {
   animation: presentSheet var(--dur) var(--ease);
   height: auto !important;
-  max-height: calc(100% - env(safe-area-inset-top) - var(--space-4)) !important;
+  max-height: calc(100% - var(--safe-area-top) - var(--space-4)) !important;
   padding-top: 0;
   border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
 }

@@ -20,7 +20,7 @@
   height: var(--visible-height, 100%);
   display: flex;
   flex-direction: column;
-  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  padding: var(--safe-area-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
   background: var(--bg-frame);
   color: var(--fg);
 }
