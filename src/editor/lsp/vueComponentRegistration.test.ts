@@ -45,7 +45,6 @@ describe("Vue Options API component registration (#9037)", () => {
   });
 });
 
-
 const GLOBAL = [
   "import Vue from 'vue'",
   "import CellGroup from './cell/zhjm-cell-group.vue'",

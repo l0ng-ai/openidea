@@ -761,16 +761,21 @@ function componentRegistrationTarget(view: EditorView, doc: EditorDocContext, of
  * `components: { … }` and the server both miss. The registration's second argument is the
  * binding the component is imported as.
  */
-async function globalComponentTargets(view: EditorView, doc: EditorDocContext, offset: number): Promise<DeclarationTarget[]> {
+async function globalComponentTargets(
+  view: EditorView,
+  doc: EditorDocContext,
+  offset: number,
+): Promise<DeclarationTarget[]> {
   const text = view.state.doc.toString();
   const tag = tagNameAt(text, offset);
   if (!tag) return [];
   // Registered in this file (`main.js` itself): its own import names the component.
   const own = globalComponentRegistration(text, tag.name);
-  const ownTarget = own && (await importedComponentTarget(doc, doc.path, text, own.binding));
+  const ownTarget = own && (await importedComponentTarget(doc.path, text, own.binding));
   if (ownTarget) return [ownTarget];
   for (const found of await projectGlobalRegistrations(doc.path, tag.name)) {
-    const target = await importedComponentTarget(doc, found.path, found.text, found.binding);
+    // oxlint-disable-next-line no-await-in-loop -- in order: the first registration that resolves wins
+    const target = await importedComponentTarget(found.path, found.text, found.binding);
     if (target) return [target];
   }
   return [];
@@ -815,12 +820,7 @@ async function projectGlobalRegistrations(
 }
 
 /** The component file the import binding `binding` of `text` (at `path`) names. */
-async function importedComponentTarget(
-  doc: EditorDocContext,
-  path: string,
-  text: string,
-  binding: string,
-): Promise<DeclarationTarget | null> {
+async function importedComponentTarget(path: string, text: string, binding: string): Promise<DeclarationTarget | null> {
   const specifier = importSpecifier(text, binding);
   const file = specifier && (await resolveComponentFile(path, specifier));
   const start = { line: 0, col: 0 };
@@ -836,8 +836,7 @@ function importSpecifier(text: string, binding: string): string | null {
 async function resolveComponentFile(path: string, specifier: string): Promise<string | null> {
   const dir = path.slice(0, path.lastIndexOf("/"));
   const root = useProject.getState().project?.root ?? "";
-  const base =
-    specifier.startsWith("@/") && root ? `${root}/src/${specifier.slice(2)}` : `${dir}/${specifier}`;
+  const base = specifier.startsWith("@/") && root ? `${root}/src/${specifier.slice(2)}` : `${dir}/${specifier}`;
   const stem = base.replace(/\.(vue|jsx?|tsx?)$/, "");
   for (const candidate of [
     base,
@@ -850,6 +849,7 @@ async function resolveComponentFile(path: string, specifier: string): Promise<st
     `${stem}/index.ts`,
     `${stem}/index.js`,
   ]) {
+    // oxlint-disable-next-line no-await-in-loop -- the first candidate that exists wins
     const probe = await call(commands.fsProbe(candidate)).catch(() => null);
     if (probe && !probe.tooLarge) return candidate;
   }
