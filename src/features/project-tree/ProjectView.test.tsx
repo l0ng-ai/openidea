@@ -1718,7 +1718,7 @@ describe("ProjectView", () => {
     });
   });
 
-  it.each(["README.md", "src"])("focuses Cancel before deleting %s from the keyboard", async (name) => {
+  it.each(["README.md", "src"])("focuses Cancel on macOS before deleting %s from the keyboard", async (name) => {
     dispatchViaKeymap();
     const { tree, row, rows } = setup();
     const user = userEvent.setup();
@@ -1744,6 +1744,20 @@ describe("ProjectView", () => {
     await user.keyboard("{ArrowRight}{Enter}");
     await waitFor(() => expect(rows()).not.toContain(name));
     expect(fs.nodes.has(path)).toBe(false);
+  });
+
+  it("focuses Delete in the delete confirmation outside macOS", async () => {
+    dispatchViaKeymap();
+    usePlatform.setState({ os: "windows" });
+    const { tree, row, rows } = setup();
+    const user = userEvent.setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("README.md"));
+    tree.focus();
+    await user.keyboard("{Delete}");
+    const dialog = await screen.findByRole("dialog", { name: "Delete" });
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toHaveFocus();
+    await user.keyboard("{Escape}");
   });
 
   it("refreshes from fsChanged events keeping expansion", async () => {
