@@ -140,6 +140,12 @@ export interface CloseInput {
   saveConfirmed?: boolean;
   /** Switching projects in place carries untitled buffers into the next project. */
   keepUntitled?: boolean;
+  /**
+   * Another window keeps the project open: only documents this window's editor holds are its to
+   * settle (Save All saves just those). The others are asked about by the windows that hold them,
+   * and by the project's last window.
+   */
+  ownDocumentsOnly?: boolean;
   dirty: number;
   project: string | null;
 }
@@ -271,7 +277,8 @@ async function confirmClose(input: CloseInput, deps: CloseDeps): Promise<boolean
     if (save) {
       await deps.saveAll(input.keepUntitled ? { skipUntitled: true } : undefined);
       // A read-only file, a cancelled Save As or a newer edit can survive a successful Save All.
-      if (dirtyDocumentIds(input.keepUntitled).size)
+      const left = input.ownDocumentsOnly ? ownDirtyDocumentIds : dirtyDocumentIds;
+      if (left(input.keepUntitled).size)
         throw new IpcError({ kind: "cancelled", message: t("app.unsaved.saveFailed") });
     }
     // IDEA asks, then shows "Terminating 'X'" while the graceful shutdown runs; a Kill button
@@ -493,7 +500,9 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
       }
     }
     // Another window keeps a shared project running; quitting or stopping the backend ends it anyway.
-    const stopsProject = quitting || stop || !(await isShared(deps));
+    // While it is open, it asks about its own documents (a quit closes it next).
+    const shared = !stop && (await isShared(deps)) === true;
+    const stopsProject = quitting || !shared;
     const confirmTerminate = !remote.session && stopsProject && workflowSettings().run.confirmTerminate;
     const confirmTerminateAgents =
       (!remote.session || stop) && stopsProject && confirmTerminateAgentsEnabled(s.settings);
@@ -506,7 +515,8 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
         processes: confirmTerminate ? await processNames(deps) : [],
         confirmTerminateAgents,
         agentTasks: confirmTerminateAgents ? await agentTasksForClose(deps) : [],
-        dirty: dirtyCount(),
+        ownDocumentsOnly: shared,
+        dirty: (shared ? ownDirtyDocumentIds() : dirtyDocumentIds()).size,
         project: s.project?.displayName || s.project?.name || null,
       },
       {
@@ -605,12 +615,12 @@ export async function confirmLeave(
   const processes = local && workflowSettings().run.confirmTerminate ? await processNames(deps) : [];
   const agentTasks =
     local && confirmTerminateAgentsEnabled(useProject.getState().settings) ? await agentTasksForClose(deps) : [];
-  const ownDirty = ownDirtyDocumentIds();
-  // Sharing affects draft transfer, whether leaving stops running work, and whether Don't Save
-  // must release this window's dirty buffers from the surviving project registry.
+  // Sharing affects draft transfer, whether leaving stops running work, which dirty documents are
+  // this window's to settle, and whether Don't Save must release this window's dirty buffers from
+  // the surviving project registry.
   const shared =
     local &&
-    (keepUntitled || processes.length > 0 || agentTasks.length > 0 || ownDirty.size > 0) &&
+    (keepUntitled || processes.length > 0 || agentTasks.length > 0 || dirtyDocumentIds().size > 0) &&
     (await isShared(deps));
   // Only the last local viewer can transfer drafts into another desktop project.
   const keep = keepUntitled && local && shared === false;
@@ -625,7 +635,8 @@ export async function confirmLeave(
       agentTasks,
       saveConfirmed,
       keepUntitled: keep,
-      dirty: dirtyDocumentIds(keep).size,
+      ownDocumentsOnly: shared === true,
+      dirty: (shared === true ? ownDirtyDocumentIds(keep) : dirtyDocumentIds(keep)).size,
       project,
     },
     {
