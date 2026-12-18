@@ -37,6 +37,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ByteCodeViewer: "view.showBytecode",
   ToggleBookmark: "navigate.toggleBookmark",
   ShowBookmarks: "navigate.showBookmarks",
+  BookmarkOpenTabs: "bookmarks.bookmarkOpenTabs",
   SelectIn: "navigate.selectIn",
   Find: "find.inFile",
   Replace: "find.replaceInFile",
