@@ -14,7 +14,14 @@ import type { DocId } from "@/platform/ipc";
 import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { heavyExtension } from "../cm/setup";
-import { DocModel, DocumentManager, HIGHLIGHTS_RETRY_DELAY, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
+import {
+  DocModel,
+  DocumentManager,
+  HIGHLIGHTS_RETRY_DELAY,
+  ModifiedRanges,
+  saveCleanupChanges,
+  useDocMeta,
+} from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
 import { formatOptionsOf } from "@/editor/lsp/format";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
