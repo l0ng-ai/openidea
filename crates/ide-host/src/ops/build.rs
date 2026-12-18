@@ -2243,6 +2243,7 @@ pub async fn build_run(
                             roots: &roots,
                             jdk,
                             language_level: &settings.languages.java.language_level,
+                            javac_heap_mb: settings.build.javac_heap_mb,
                             cache: &cache,
                             jar: &jar,
                             service: &service,

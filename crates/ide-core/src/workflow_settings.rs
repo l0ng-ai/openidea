@@ -522,7 +522,7 @@ pub struct SqlResolutionScope {
     pub schema: String,
 }
 
-/// Build, Execution, Deployment › Compiler (Build tool window behaviour).
+/// Build, Execution, Deployment › Compiler.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BuildSettings {
@@ -530,6 +530,9 @@ pub struct BuildSettings {
     pub open_tool_window: String,
     /// When to focus the Build tool window: `always` | `onError` | `never`.
     pub focus_tool_window: String,
+    /// Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options.
+    #[specta(optional)]
+    pub javac_heap_mb: Option<u32>,
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
@@ -543,6 +546,7 @@ impl Default for BuildSettings {
         Self {
             open_tool_window: "onError".into(),
             focus_tool_window: "never".into(),
+            javac_heap_mb: None,
             xcode_index_build: true,
             javac_options: String::new(),
         }
@@ -864,6 +868,18 @@ impl Default for AgentSecuritySettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn javac_heap_is_opt_in_and_can_be_cleared() {
+        let old: BuildSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.javac_heap_mb, None);
+        assert_eq!(serde_json::to_value(old).unwrap()["javacHeapMb"], serde_json::Value::Null);
+        let saved: BuildSettings = serde_json::from_str(r#"{"javacHeapMb":4096}"#).unwrap();
+        assert_eq!(saved.javac_heap_mb, Some(4096));
+        let cleared: BuildSettings = serde_json::from_str(r#"{"javacHeapMb":null}"#).unwrap();
+        assert_eq!(cleared.javac_heap_mb, None);
+        assert!(serde_json::from_str::<BuildSettings>(r#"{"javacHeapMb":-1}"#).is_err());
+    }
 
     #[test]
     fn build_window_defaults_to_errors_and_keeps_saved_preferences() {
