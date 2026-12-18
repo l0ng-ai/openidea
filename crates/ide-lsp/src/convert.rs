@@ -1356,20 +1356,18 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
         _ => Severity::Error,
     };
     let tags = d.tags.unwrap_or_default();
-    let source = d.source.unwrap_or_else(|| server_name.to_owned());
-    let code = d.code.map(|c| match c {
-        lsp::NumberOrString::Number(n) => n.to_string(),
-        lsp::NumberOrString::String(s) => s,
-    });
     // svelte-language-server reports an unused selector without the tag; IDEA greys it as unused code.
-    let unused_selector =
-        source == "svelte" && matches!(code.as_deref(), Some("css_unused_selector" | "css-unused-selector"));
+    let unused_selector = d.source.as_deref() == Some("svelte")
+        && matches!(&d.code, Some(lsp::NumberOrString::String(c)) if c == "css_unused_selector" || c == "css-unused-selector");
     Diagnostic {
         range: conv.range(path, d.range),
         severity,
         message: d.message,
-        source: Some(source),
-        code,
+        source: Some(d.source.unwrap_or_else(|| server_name.to_owned())),
+        code: d.code.map(|c| match c {
+            lsp::NumberOrString::Number(n) => n.to_string(),
+            lsp::NumberOrString::String(s) => s,
+        }),
         unnecessary: unused_selector || tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
         deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
         server: Some(server_name.to_owned()),
@@ -2003,10 +2001,12 @@ mod tests {
                 "severity": 2, "code": code, "source": "svelte", "message": "Unused CSS selector \".unused-class\""
             }))
             .unwrap();
-            diagnostic(&conv, Path::new("/a.svelte"), d, "svelte-language-server")
+            diagnostic(&conv, Path::new("/a.svelte"), d, crate::svelte::SERVER)
         };
         // Svelte 5 and Svelte 4 codes; the server sends no `Unnecessary` tag for them.
-        assert!(svelte("css_unused_selector").unnecessary);
+        let unused = svelte("css_unused_selector");
+        assert!(unused.unnecessary);
+        assert_eq!((unused.severity, unused.code.as_deref()), (Severity::Warning, Some("css_unused_selector")));
         assert!(svelte("css-unused-selector").unnecessary);
         assert!(!svelte("a11y_missing_attribute").unnecessary);
     }
