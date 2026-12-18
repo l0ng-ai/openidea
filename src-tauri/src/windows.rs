@@ -3326,6 +3326,8 @@ fn webview_profile<'a>(
 }
 
 /// Configure macOS `WKWebViewConfiguration` before `WKWebView` creation:
+/// - Name the WebKit processes that render the windows after the app, so Activity Monitor lists
+///   them as `OpenIDEA Web Content` instead of by the page origin (`tauri://localhost`).
 /// - Disable WebKit's `PreferPageRenderingUpdatesNear60FPSEnabled` cap so ProMotion and other
 ///   high-refresh displays (120Hz+) drive scrolling, `requestAnimationFrame`, and viewport updates
 ///   at native refresh rate instead of throttling page rendering updates to 60fps.
@@ -3351,11 +3353,21 @@ fn macos_webview_configuration<'a>(
 fn build_macos_webview_configuration(
     app: &AppHandle,
 ) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
-    build_macos_webview_configuration_with(|f| app.run_on_main_thread(f))
+    let process_name = macos_web_process_name(&app.package_info().name);
+    build_macos_webview_configuration_with(&process_name, |f| app.run_on_main_thread(f))
+}
+
+/// The name of the WebKit processes that render the app's windows. It is the name WebKit gives
+/// them by default, next to its `OpenIDEA Networking`, but Activity Monitor shows it only when the
+/// configuration sets it.
+#[cfg(target_os = "macos")]
+fn macos_web_process_name(product_name: &str) -> String {
+    format!("{product_name} Web Content")
 }
 
 #[cfg(target_os = "macos")]
 fn build_macos_webview_configuration_with(
+    process_name: &str,
     run_on_main_thread: impl FnOnce(Box<dyn FnOnce() + Send>) -> tauri::Result<()>,
 ) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
     const ON_MAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -3366,9 +3378,10 @@ fn build_macos_webview_configuration_with(
     // thread when Wry constructs the WKWebView.
     unsafe impl Send for SendConfig {}
 
-    let make = |mtm: objc2::MainThreadMarker| {
+    let process_name = process_name.to_owned();
+    let make = move |mtm: objc2::MainThreadMarker| {
         let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        configure_macos_webview_configuration(&config).then_some(SendConfig(config))
+        configure_macos_webview_configuration(&config, &process_name).then_some(SendConfig(config))
     };
 
     if let Some(mtm) = objc2::MainThreadMarker::new() {
@@ -3397,12 +3410,15 @@ fn build_macos_webview_configuration_with(
 }
 
 #[cfg(target_os = "macos")]
-fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfiguration) -> bool {
+fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfiguration, process_name: &str) -> bool {
     use objc2::{msg_send, sel};
     use objc2_app_kit::NSWritingToolsBehavior;
     use objc2_foundation::NSObjectProtocol;
 
     let mut configured = false;
+    if name_macos_web_processes(config, process_name) {
+        configured = true;
+    }
     let preferences = unsafe { config.preferences() };
     if disable_macos_60fps_rendering_cap(&preferences) {
         configured = true;
@@ -3431,6 +3447,25 @@ fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfig
         }
     }
     configured
+}
+
+/// Name the WebKit processes that render this configuration's web views. Activity Monitor lists
+/// such a process by the origin of its page (`tauri://localhost`) unless the configuration names
+/// it, and the origin does not say which app is using the CPU or the memory.
+/// `_setProcessDisplayName:` is private WebKit API, so it is used only when present.
+#[cfg(target_os = "macos")]
+fn name_macos_web_processes(config: &objc2_web_kit::WKWebViewConfiguration, name: &str) -> bool {
+    use objc2::{msg_send, sel};
+    use objc2_foundation::{NSObjectProtocol, NSString};
+
+    if !config.respondsToSelector(sel!(_setProcessDisplayName:)) {
+        return false;
+    }
+    let name = NSString::from_str(name);
+    unsafe {
+        let _: () = msg_send![config, _setProcessDisplayName: &*name];
+    }
+    true
 }
 
 /// Toggle a private WebKit preference feature by key. Checks `_features` / `_setEnabled:forFeature:`
@@ -3726,6 +3761,10 @@ mod tests {
         }
     }
 
+    /// The name the tests give the web processes.
+    #[cfg(target_os = "macos")]
+    const PROCESS_NAME: &str = "Some IDE";
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_webview_configuration_disables_writing_tools() {
@@ -3738,7 +3777,7 @@ mod tests {
             return;
         };
         let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        let configured = configure_macos_webview_configuration(&config);
+        let configured = configure_macos_webview_configuration(&config, PROCESS_NAME);
         if config.respondsToSelector(sel!(writingToolsBehavior)) {
             assert!(configured);
             let behavior: NSWritingToolsBehavior = unsafe { msg_send![&config, writingToolsBehavior] };
@@ -3815,7 +3854,7 @@ mod tests {
             return;
         };
         let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        let configured = configure_macos_webview_configuration(&config);
+        let configured = configure_macos_webview_configuration(&config, PROCESS_NAME);
         let preferences = unsafe { config.preferences() };
         let cls = WKPreferences::class();
         let target = ns_string!("PreferPageRenderingUpdatesNear60FPSEnabled");
@@ -3869,7 +3908,8 @@ mod tests {
         // Off-thread scheduling failure falls back to None instead of panicking.
         let result = std::thread::spawn(|| {
             assert!(MainThreadMarker::new().is_none());
-            build_macos_webview_configuration_with(|_| Err(tauri::Error::FailedToReceiveMessage)).is_none()
+            build_macos_webview_configuration_with(PROCESS_NAME, |_| Err(tauri::Error::FailedToReceiveMessage))
+                .is_none()
         })
         .join()
         .expect("worker thread must not panic");
@@ -3878,7 +3918,7 @@ mod tests {
         // Off-thread callback without a main-thread marker falls back to None instead of panicking.
         let result = std::thread::spawn(|| {
             assert!(MainThreadMarker::new().is_none());
-            build_macos_webview_configuration_with(|f| {
+            build_macos_webview_configuration_with(PROCESS_NAME, |f| {
                 f();
                 Ok(())
             })
@@ -3892,12 +3932,12 @@ mod tests {
         // worker thread constructs and configures WKWebViewConfiguration on the main thread.
         if let Some(mtm) = MainThreadMarker::new() {
             let probe = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-            let expects_config = configure_macos_webview_configuration(&probe);
+            let expects_config = configure_macos_webview_configuration(&probe, PROCESS_NAME);
 
             let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
             let worker = std::thread::spawn(move || {
                 assert!(MainThreadMarker::new().is_none());
-                build_macos_webview_configuration_with(move |f| {
+                build_macos_webview_configuration_with(PROCESS_NAME, move |f| {
                     work_tx.send(f).map_err(|_| tauri::Error::FailedToReceiveMessage)
                 })
                 .is_some()
