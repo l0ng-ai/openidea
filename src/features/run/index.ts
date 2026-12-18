@@ -171,6 +171,7 @@ import {
   startSampleOutput,
   stopSession,
   subscribeOutput,
+  subscribeRows,
   trackRecentConfigurations,
   useRun,
   isLive,
@@ -1579,7 +1580,7 @@ export function activate(): () => void {
   disposers.push(() => setBeforeLaunchRunner(null));
   provideRunConfigurationChecks(configurationChecks);
   disposers.push(() => provideRunConfigurationChecks(undefined));
-  provideRunOutput({ subscribe: subscribeOutput });
+  provideRunOutput({ subscribe: subscribeOutput, subscribeRows });
   disposers.push(() => provideRunOutput(undefined));
   provideRunConfigurationLookup((kind, directory) => {
     const { project } = useProject.getState();

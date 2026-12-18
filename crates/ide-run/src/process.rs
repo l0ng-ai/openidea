@@ -601,6 +601,7 @@ impl ProcessManager {
         let notice =
             if extras.emulate_terminal { None } else { match_console_encoding(&mut inv, &mut env, config, options) };
         let temp = shorten_java(&mut inv, config, &cwd)?;
+        let java_plan = gradle_launch_file(&mut inv, config);
         sh_for_unexecutable(&mut inv);
         #[cfg(windows)]
         if !env.clear && !inv.shell && !options.plugin_authorized && approved.is_none() {
@@ -757,6 +758,16 @@ impl ProcessManager {
                     && let Some((run, cwd)) = followup
                 {
                     status = run_followup(&run_root, &run, &cwd, &waiter_entry, &waiter_tx);
+                }
+                if let Some(plan) = java_plan {
+                    // No retry on failure: a customized JavaExec may already have run the application.
+                    if status.as_ref().is_ok_and(ExitStatus::success) {
+                        let completed = status;
+                        status = read_java_launch(plan).and_then(|launch| match launch {
+                            Some(launch) => run_java_launch(launch, &waiter_entry, &waiter_tx),
+                            None => completed,
+                        });
+                    }
                 }
                 drop(temp);
                 let _ = waiter_tx.send(Msg::Exited(Exit::Pipes(status)));
@@ -1179,8 +1190,67 @@ impl Drop for ProcessManager {
     }
 }
 
-/// The environment a configuration's process gets on top of the inherited one: `.env`
-/// files, then the configured variables (later wins).
+/// Only delegated local Application runs opt in. A private file keeps the resolved
+/// launch out of the console and is dropped before the JVM starts, even on errors.
+fn gradle_launch_file(inv: &mut Invocation, config: &RunConfig) -> Option<tempfile::NamedTempFile> {
+    if !cfg!(target_os = "macos")
+        || config.kind != "gradle"
+        || config.is_test
+        || config.extras.target.is_some()
+        || config.extras.stdin_file.is_some()
+        || config.extras.emulate_terminal
+        || !inv.program.ends_with("gradlew")
+        || !inv.args.iter().any(|a| a == "-Dopenidea.run.releaseGradle=true")
+        || !inv.args.iter().any(|a| a.ends_with(":openideaRun"))
+        || inv.args.iter().any(|a| matches!(a.as_str(), "--daemon" | "--configuration-cache" | "--continuous"))
+    {
+        return None;
+    }
+    let plan = tempfile::Builder::new().prefix("openidea-jvm-").tempfile().ok()?;
+    inv.args.extend([
+        "--no-daemon".into(),
+        "--no-configuration-cache".into(),
+        format!("-Dopenidea.run.launchFile={}", plan.path().to_str()?),
+    ]);
+    Some(plan)
+}
+
+#[derive(serde::Deserialize)]
+struct JavaLaunch {
+    java: PathBuf,
+    cwd: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+fn read_java_launch(mut file: tempfile::NamedTempFile) -> std::io::Result<Option<JavaLaunch>> {
+    let mut data = Vec::new();
+    file.as_file_mut().take(16 * 1024 * 1024).read_to_end(&mut data)?;
+    // A custom JavaExec already completed in Gradle.
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let plan: JavaLaunch = serde_json::from_slice(&data)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid Gradle JVM launch"))?;
+    if !plan.java.is_absolute()
+        || !crate::java_cmdline::is_java_launcher(&plan.java)
+        || !plan.cwd.is_absolute()
+        || plan.args.is_empty()
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "incomplete Gradle JVM launch"));
+    }
+    Ok(Some(plan))
+}
+
+fn run_java_launch(launch: JavaLaunch, entry: &Entry, tx: &SyncSender<Msg>) -> std::io::Result<ExitStatus> {
+    let mut inv =
+        Invocation { program: launch.java, args: launch.args, shell: false, raw_args: false, display: String::new() };
+    let _temp = shorten_java(&mut inv, &entry.config, &launch.cwd).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut cmd = Command::new(&inv.program);
+    cmd.args(inv.args).current_dir(launch.cwd).env_clear().envs(launch.env).stdin(Stdio::piped());
+    spawn_followup(cmd, entry, tx)
+}
+
 fn run_followup(
     root: &Path,
     config: &RunConfig,
@@ -1188,13 +1258,9 @@ fn run_followup(
     entry: &Entry,
     tx: &SyncSender<Msg>,
 ) -> std::io::Result<ExitStatus> {
-    let mut pid = entry.pid.lock();
-    if entry.stopping.load(Ordering::Acquire) {
-        return Err(std::io::Error::other("run stopped after build"));
-    }
     let inv = invocation(config, cwd);
     let mut cmd = Command::new(&inv.program);
-    cmd.args(&inv.args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&inv.args).current_dir(cwd);
     match config.extras.stdin_file.as_deref() {
         Some(file) => {
             cmd.stdin(std::fs::File::open(resolve_cwd(root, Some(Path::new(file))))?);
@@ -1205,6 +1271,17 @@ fn run_followup(
     }
     let env = launch_env(root, config).map_err(|e| std::io::Error::other(e.to_string()))?;
     apply_env(&mut cmd, &env);
+    entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
+    spawn_followup(cmd, entry, tx)
+}
+
+/// Change the process under the same Run id and serialize the transition with Stop.
+fn spawn_followup(mut cmd: Command, entry: &Entry, tx: &SyncSender<Msg>) -> std::io::Result<ExitStatus> {
+    let mut pid = entry.pid.lock();
+    if entry.stopping.load(Ordering::Acquire) {
+        return Err(std::io::Error::other("run stopped after build"));
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1215,7 +1292,6 @@ fn run_followup(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(ide_core::process::CREATE_NO_WINDOW);
     }
-    entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
     let mut child = cmd.spawn()?;
     // The follow-up run continues the same launch: it joins the run's job, so a Stop
     // reaches its tree too.

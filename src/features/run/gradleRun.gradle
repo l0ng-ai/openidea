@@ -67,6 +67,27 @@ eachProject { p ->
             def dir = System.getProperty('openidea.run.workingDir')
             if (dir) t.workingDir = dir
             t.standardInput = System.in
+            // Let Gradle resolve the actual JavaExec after all build dependencies have succeeded.
+            def plan = System.getProperty('openidea.run.launchFile')
+            if (plan && GradleVersion.current().baseVersion == GradleVersion.version('7.2')) {
+                t.doFirst {
+                    // Preserve custom task actions, modular launches and nonstandard I/O as JavaExec.
+                    def entryPoint = t.hasProperty('mainClass') ? t.mainClass.orNull : null
+                    if (t.actions.size() != 2 || !t.argumentProviders.empty || !t.jvmArgumentProviders.empty ||
+                            t.mainModule.present || !entryPoint || !t.finalizedBy.getDependencies(t).empty ||
+                            t.ignoreExitValue || t.standardInput != System.in ||
+                            t.standardOutput != null || t.errorOutput != null) return
+                    def launcher = t.javaLauncher.orNull
+                    def executable = t.executable ?: launcher?.executablePath?.asFile?.path ?:
+                        new File(System.getProperty('java.home'), 'bin/java').path
+                    if (new File(executable).name != 'java' || !new File(executable).absolute || !new File(executable).canExecute() ||
+                            (launcher && new File(executable).canonicalFile != launcher.executablePath.asFile.canonicalFile)) return
+                    def args = t.allJvmArgs + ['-cp', t.classpath.asPath, entryPoint] + t.args
+                    def launch = [java: executable, args: args, cwd: t.workingDir.absolutePath, env: t.environment]
+                    new File(plan).setText(groovy.json.JsonOutput.toJson(launch), 'UTF-8')
+                    throw new org.gradle.api.tasks.StopExecutionException()
+                }
+            }
         }
         if (lazyTasks) p.tasks.register('openideaRun', JavaExec, configure)
         else p.tasks.create('openideaRun', JavaExec, configure)

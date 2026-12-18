@@ -1068,3 +1068,49 @@ fn generic_conda_launchers_use_the_selected_interpreter() {
         assert_eq!(out, expected, "{command}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn delegated_gradle_replaces_the_build_only_after_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness();
+    let root = h.root.path();
+    let wrapper = root.join("gradlew");
+    let java = root.join("java");
+    std::fs::write(&java, "#!/bin/sh\necho ready\nread input\necho \"$input:$MARK\"\nexit 6\n").unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in -Dopenidea.run.launchFile=*) file="${arg#*=}";; esac
+done
+test -f "$file" || exit 9
+printf '%s' "$file" > launch-path
+if [ "$MODE" = custom ]; then echo customized; exit 0; fi
+printf '{"java":"%s/java","cwd":"%s","args":["main"],"env":{"MARK":"private-value"}}' "$PWD" "$PWD" > "$file"
+if [ "$MODE" = failed ]; then exit 17; fi
+exit 0
+"#,
+    )
+    .unwrap();
+    for path in [&wrapper, &java] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut config = cfg("app", wrapper.to_str().unwrap(), &["-Dopenidea.run.releaseGradle=true", ":app:openideaRun"]);
+    config.kind = "gradle".into();
+    for (mode, code, expected) in
+        [("run", 6, "ready\ninput:private-value\n"), ("failed", 17, ""), ("custom", 0, "customized\n")]
+    {
+        config.env.insert("MODE".into(), mode.into());
+        let (id, chunks) = start(&h, &config);
+        if mode == "run" {
+            wait_for(&chunks, "ready");
+            h.pm.write_stdin(id, "input\n").unwrap();
+        }
+        assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(code));
+        assert_eq!(text(&chunks, stdout), expected);
+        assert!(!text(&chunks, system).contains("private-value"));
+        let plan = std::fs::read_to_string(root.join("launch-path")).unwrap();
+        assert!(!Path::new(&plan).exists());
+    }
+}

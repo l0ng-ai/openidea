@@ -1,3 +1,4 @@
+import type { Span } from "@/ui/ansi";
 import type { ReactNode } from "react";
 import type {
   CommitSelection,
@@ -89,12 +90,25 @@ export type EmbeddedTerminalFactory = (
   options: EmbeddedTerminalOptions,
 ) => Promise<EmbeddedTerminal>;
 
+/** Completed rows are immutable. Only the open tail can change between flushes. */
+export interface ProcessRow {
+  id: number;
+  kind: "stdout" | "stderr" | "system";
+  text: string;
+  spans: Span[];
+  continues?: boolean;
+}
+
+export type ProcessRowsListener = (rows: readonly ProcessRow[], openId: number | undefined) => void;
+
 /**
  * The output of Run sessions, by process: lets the Debug console of a debugger
  * attached to a process the Run feature started (Maven, Gradle, Spring Boot…)
  * show that process's output. Provided by the run feature.
  */
 export interface RunOutputService {
+  /** Replay and follow parsed output in batches. Terminals use the raw subscription. */
+  subscribeRows?(process: RunId, listener: ProcessRowsListener): (() => void) | undefined;
   /**
    * Calls `listener` with the output so far, then with each new chunk, until the
    * returned function is called. A process no Run session owns gets nothing.
