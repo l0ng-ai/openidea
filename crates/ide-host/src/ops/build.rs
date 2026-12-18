@@ -471,8 +471,8 @@ fn apply_source_encodings(project: &Project, model: &BuildModel) {
 }
 
 /// Settings › Build Tools › Maven: the local repository the field's placeholder shows —
-/// the `<localRepository>` of the user settings file (the configured one, else
-/// `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+/// the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
+/// `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 /// `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
 #[command(trust = always)]
 pub async fn maven_local_repository(

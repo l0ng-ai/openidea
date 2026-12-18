@@ -517,6 +517,83 @@ fn jdtls_m2e_gets_effective_settings_with_local_repository() {
 }
 
 #[test]
+fn maven_config_settings_name_the_local_repository_and_jdtls_user_settings() {
+    fn user_settings(cfg: &LanguageServerConfig) -> Option<std::path::PathBuf> {
+        let opts = serde_json::to_value(cfg.initialization_options.clone()?).ok()?;
+        opts.pointer("/settings/java/configuration/maven/userSettings")?.as_str().map(std::path::PathBuf::from)
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let module = root.join("app");
+    std::fs::create_dir_all(root.join(".mvn")).unwrap();
+    std::fs::create_dir_all(&module).unwrap();
+    let shared = root.join(".mvn/settings.xml");
+    let repo = root.join("shared-repo");
+    std::fs::write(
+        &shared,
+        format!(
+            "<settings><localRepository>{}</localRepository><mirrors><mirror><id>corp</id></mirror></mirrors></settings>",
+            repo.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let with_config = |text: &str| std::fs::write(root.join(".mvn/maven.config"), text).unwrap();
+    let s = Settings::default();
+
+    // Nothing in Settings › Maven: the build's `-s` settings decide, as for `mvn`.
+    with_config("-B\n--settings=.mvn/settings.xml\n");
+    assert_eq!(crate::apply::maven_local_repository(root, &s), Some(repo.clone()));
+    // A module folder opened on its own reads the `.mvn` of its build.
+    assert_eq!(crate::apply::maven_local_repository(&module, &s), Some(repo.clone()));
+    let mut cfg = server("jdtls");
+    configure_server(&mut cfg, root, root, &s);
+    assert_eq!(user_settings(&cfg), Some(shared.clone()));
+    assert_eq!(cfg.args, [format!("--jvm-arg=-Dmaven.repo.local={}", repo.to_string_lossy())]);
+    let mut cfg = server("java-analyzer");
+    configure_server(&mut cfg, root, root, &s);
+    server_protocol_overrides(&mut cfg, &s);
+    let options = serde_json::to_value(cfg.initialization_options).unwrap();
+    assert_eq!(options["maven"]["localRepository"], repo.to_string_lossy().as_ref());
+
+    // A configured local repository wins; m2e's derived copy keeps the build's mirrors.
+    let mut own_repo = Settings::default();
+    let other = root.join("other-repo");
+    own_repo.languages.java.maven.local_repository = other.to_string_lossy().into_owned();
+    assert_eq!(crate::apply::maven_local_repository(root, &own_repo), Some(other.clone()));
+    let file = crate::apply::maven_user_settings_for_m2e_in(root, &own_repo, &root.join("home")).unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("<mirror><id>corp</id></mirror>"), "{text}");
+    assert!(text.contains(&format!("<localRepository>{}</localRepository>", other.to_string_lossy())), "{text}");
+
+    // Configured user settings win over the build's. Without their own `<localRepository>`, Maven
+    // reads no other user settings: `~/.m2/repository`, not `~/.m2/settings.xml`'s.
+    let default_repo = crate::home_dir().unwrap().join(".m2").join("repository");
+    let mine = root.join("mine.xml");
+    std::fs::write(&mine, "<settings/>").unwrap();
+    let mut own_settings = Settings::default();
+    own_settings.languages.java.maven.user_settings = mine.to_string_lossy().into_owned();
+    assert_eq!(crate::apply::maven_local_repository(root, &own_settings), Some(default_repo.clone()));
+    let mut cfg = server("jdtls");
+    configure_server(&mut cfg, root, root, &own_settings);
+    assert_eq!(user_settings(&cfg), Some(mine));
+
+    // The same for the build's `-s` settings.
+    std::fs::write(root.join(".mvn/mirrors.xml"), "<settings><mirrors/></settings>").unwrap();
+    with_config("-s .mvn/mirrors.xml\n");
+    assert_eq!(crate::apply::maven_local_repository(root, &s), Some(default_repo));
+
+    // A missing file and global settings leave Maven's default.
+    for config in ["-s missing.xml\n", "-gs .mvn/settings.xml\n--global-settings=.mvn/settings.xml\n"] {
+        with_config(config);
+        assert_eq!(crate::apply::maven_local_repository(root, &s), None, "{config}");
+        let mut cfg = server("jdtls");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(user_settings(&cfg), None, "{config}");
+        assert!(cfg.args.is_empty(), "{config}");
+    }
+}
+
+#[test]
 fn local_repository_goes_into_every_shape_of_settings_xml() {
     use crate::apply::with_local_repository;
     let element = "<localRepository>/r&amp;d</localRepository>";

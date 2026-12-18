@@ -718,9 +718,7 @@ pub fn default_local_repo() -> Option<PathBuf> {
 pub fn user_settings_file(root: &Path, settings: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
     let configured = settings.user_settings.trim();
     if configured.is_empty() {
-        let config = MavenConfig::file(root);
-        return MavenConfig::read(&config)
-            .user_settings(&config)
+        return MavenConfig::user_settings_in(root)
             .or_else(|| Some(dirs::home_dir()?.join(".m2").join("settings.xml")));
     }
     let path = match configured.strip_prefix("~/") {
