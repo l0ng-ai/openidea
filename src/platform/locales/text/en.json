@@ -2082,7 +2082,6 @@
   "Edit mode": "Edit mode",
   "ERROR, WARN, INFO, DEBUG and TRACE lines take the colour of their level; colours the program prints itself are kept.": "ERROR, WARN, INFO, DEBUG and TRACE lines take the colour of their level; colours the program prints itself are kept.",
   "EF Core": "EF Core",
-
   "ESLint": "ESLint",
   "Each JOIN must compare the new table with an earlier table.": "Each JOIN must compare the new table with an earlier table.",
   "Each action you run shows its name and shortcut in a popup, for screencasts and demos.": "Each action you run shows its name and shortcut in a popup, for screencasts and demos.",
@@ -7730,6 +7729,7 @@
   "1 run": "1 run",
   "{runCountDisplay} runs": "{runCountDisplay} runs",
   "Resize inspector": "Resize inspector",
+  "— none in {scopeLabel}": "— none in {scopeLabel}",
   "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.": "Found node_modules in an ancestor directory outside this project ({path}). TypeScript's language server indexes ancestor node_modules, which can cause high memory usage and unrelated auto-imports. Move or remove it if it is not needed, then restart the language server.",
   "Use small font for labels": "Use small font for labels",
   "Compares the selected duplicate with the first one of its group, or the group's first two": "Compares the selected duplicate with the first one of its group, or the group's first two",
