@@ -280,6 +280,8 @@ export const commands = {
 	targetProvider?: string | null,
 	/**  Settings to apply to the recipient before dispatching this message. */
 	targetConfig?: AgentConfigChoice[],
+	/**  Promote this task to a swarm coordinator before dispatching this message. */
+	swarm?: boolean,
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
@@ -5457,6 +5459,8 @@ export type AgentPrompt_Deserialize = {
 	targetProvider?: string | null,
 	/**  Settings to apply to the recipient before dispatching this message. */
 	targetConfig?: AgentConfigChoice[],
+	/**  Promote this task to a swarm coordinator before dispatching this message. */
+	swarm?: boolean,
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
@@ -5468,6 +5472,8 @@ export type AgentPrompt_Serialize = {
 	targetProvider?: string | null,
 	/**  Settings to apply to the recipient before dispatching this message. */
 	targetConfig?: AgentConfigChoice[],
+	/**  Promote this task to a swarm coordinator before dispatching this message. */
+	swarm?: boolean,
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],

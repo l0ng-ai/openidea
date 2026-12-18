@@ -2663,6 +2663,7 @@ impl AgentManager {
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         prompt.target_config.clear();
         prompt.target_provider = None; // The new task's provider is selected by the create request.
+        prompt.swarm = false;
         let custom_title = explicit_title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let title_renamed = custom_title.is_some();
         let title = custom_title.unwrap_or_else(|| title_of(&prompt));
@@ -2952,6 +2953,7 @@ impl AgentManager {
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         prompt.target_config.clear();
         prompt.target_provider = None;
+        prompt.swarm = false;
 
         // Validate every target provider (and optional Judge provider) up front before touching Git.
         let mut resolved_specs = Vec::with_capacity(req.targets.len());
@@ -3258,10 +3260,16 @@ impl AgentManager {
     /// Sends or queues a scheduled turn (`SameTask`, `Send Later`, or `/loop`), carrying its
     /// provenance through `AgentTask::queue` so trust, worktree confinement, and the interactive
     /// approval ceiling are re-verified right before dispatch.
-    pub async fn prompt_scheduled(&self, id: &str, prompt: AgentPrompt, mut meta: ScheduledTurnMeta) -> IdeResult<()> {
+    pub async fn prompt_scheduled(
+        &self,
+        id: &str,
+        mut prompt: AgentPrompt,
+        mut meta: ScheduledTurnMeta,
+    ) -> IdeResult<()> {
         let task = self.task(id)?;
         task.state.lock().require_interactive()?;
         task.verify_worktree_cwd_confined()?;
+        prompt.swarm = false;
         if prompt.target_provider.is_some() {
             meta.extra_choices.extend(prompt.target_config.iter().cloned());
         }
@@ -3285,11 +3293,30 @@ impl AgentManager {
         let task = self.task(id)?;
         task.state.lock().require_interactive()?;
         task.verify_worktree_cwd_confined()?;
-        let prompt = clean(prompt).ok_or_else(|| IdeError::invalid("empty message"))?;
+        let mut prompt = clean(prompt).ok_or_else(|| IdeError::invalid("empty message"))?;
         if let Some(provider) = &prompt.target_provider
             && self.shared.spec(provider).is_none()
         {
             return Err(IdeError::invalid(format!("unknown agent {provider}")));
+        }
+        if prompt.swarm {
+            let s = task.state.lock();
+            if s.task.swarm.as_ref().is_some_and(|seat| seat.is_coordinator()) {
+                prompt.swarm = false;
+            } else {
+                if !self.swarm_available() {
+                    return Err(IdeError::unavailable("Swarm is unavailable for this project"));
+                }
+                if s.ephemeral {
+                    return Err(IdeError::invalid("this task can't start a swarm"));
+                }
+                if s.task.remote.is_some() {
+                    return Err(IdeError::invalid("a remote task can't coordinate a swarm"));
+                }
+                if s.task.swarm.is_some() {
+                    return Err(IdeError::invalid("a swarm member can't start a swarm of its own"));
+                }
+            }
         }
         // An agent that takes messages mid-turn gets it right away (never for scheduled turns,
         // which must run their own dispatch trust and permission checks).
@@ -7364,6 +7391,27 @@ impl Task {
                 self.emit_task();
                 return;
             }
+            if prompt.swarm
+                && let Err(reason) = self.prepare_swarm(&prompt, epoch).await
+            {
+                if self.shared.shut_down_since(epoch) {
+                    return;
+                }
+                {
+                    let mut s = self.state.lock();
+                    s.busy = false;
+                    s.active_scheduled_turn = None;
+                    s.pending_prompt = None;
+                    s.task
+                        .queue
+                        .insert(0, AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled });
+                    s.change_status(AgentStatus::Failed, Some(reason.clone()));
+                }
+                self.push_entry(AgentEntry::Error { message: reason });
+                self.persist_for_epoch(epoch);
+                self.emit_task();
+                return;
+            }
             if recovery.is_none() || recovery == Some(InterruptionReason::CursorCapacity) {
                 if let Err(err) = self.verify_worktree_cwd_confined() {
                     self.state.lock().active_scheduled_turn = None;
@@ -8191,7 +8239,9 @@ impl Task {
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt, now: bool) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
-        if !prompt.target_config.is_empty() || prompt.target_provider.as_ref().is_some_and(|target| target != &provider)
+        if prompt.swarm
+            || !prompt.target_config.is_empty()
+            || prompt.target_provider.as_ref().is_some_and(|target| target != &provider)
         {
             return Err(prompt);
         }
@@ -8338,6 +8388,12 @@ impl Task {
             turn_tokens: None,
             turn_diffs: Vec::new(),
         });
+    }
+
+    async fn prepare_swarm(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> Result<(), String> {
+        let manager =
+            self.shared.swarm_mcp.manager().ok_or_else(|| "Swarm is unavailable for this project".to_owned())?;
+        manager.promote_to_swarm(self, prompt, epoch).await
     }
 
     /// Adds the user's message to the conversation and shows the task starting.
@@ -10860,8 +10916,8 @@ fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)
 /// otherwise a request to continue the interrupted turn.
 fn retry_prompt(prompt: AgentPrompt, quiet: bool, reason: InterruptionReason) -> AgentPrompt {
     if quiet {
-        // A provider switch it asked for has already happened.
-        AgentPrompt { target_provider: None, target_config: Vec::new(), ..prompt }
+        // A provider switch or swarm promotion it asked for has already happened.
+        AgentPrompt { target_provider: None, target_config: Vec::new(), swarm: false, ..prompt }
     } else {
         continuation_prompt_for(reason)
     }
@@ -10881,6 +10937,7 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
     AgentPrompt {
         target_provider: None,
         target_config: Vec::new(),
+        swarm: false,
         text: format!(
             "The previous turn was interrupted because {cause}. Inspect the current workspace and git state before repeating any side-effecting commands, then continue from where you left off."
         ),
@@ -11227,6 +11284,7 @@ fn title_of_text(text: &str) -> String {
     title_of(&AgentPrompt {
         target_provider: None,
         target_config: Vec::new(),
+        swarm: false,
         text: text.to_owned(),
         files: Vec::new(),
         images: Vec::new(),
@@ -11635,6 +11693,7 @@ async fn start_judge_task(
         images: Vec::new(),
         target_provider: None,
         target_config: Vec::new(),
+        swarm: false,
     };
     let file = TaskFile {
         task: task.clone(),

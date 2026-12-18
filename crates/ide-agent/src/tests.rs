@@ -525,20 +525,19 @@ impl Handler for FakeAgent {
                 if let Some(err) = self.prompt_errors.lock().pop_front() {
                     return Err(err);
                 }
-                // `!` commands run since the last message come first; the message follows.
-                let first = match params.pointer("/prompt/0/text").and_then(Value::as_str) {
-                    Some(t)
-                        if t.starts_with("<bash-input>")
-                            || t.starts_with("Previous conversation in this OpenIDEA task")
-                            || t.starts_with("[OpenIDEA swarm]") =>
-                    {
-                        1
-                    }
-                    _ => 0,
-                };
+                // Leading handoff history, `!` shell context, and Swarm prefaces go ahead of the user's message.
                 let text = params
-                    .pointer(&format!("/prompt/{first}/text"))
-                    .and_then(Value::as_str)
+                    .get("prompt")
+                    .and_then(Value::as_array)
+                    .and_then(|blocks| {
+                        blocks.iter().find_map(|block| {
+                            let t = block.get("text").and_then(Value::as_str)?;
+                            (!t.starts_with("<bash-input>")
+                                && !t.starts_with("Previous conversation in this OpenIDEA task")
+                                && !t.starts_with("[OpenIDEA swarm]"))
+                            .then_some(t)
+                        })
+                    })
                     .unwrap_or_default()
                     .to_owned();
                 {
@@ -12270,6 +12269,138 @@ async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
     assert!(
         entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("replayed history"))),
         "{entries:?}"
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_task_promotes_to_a_swarm_coordinator_mid_conversation() {
+    use crate::swarm::{COORDINATOR_GUIDE, SwarmState};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(task.swarm.is_none());
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(agent.swarm_entries.lock().is_empty(), "ordinary task has no Swarm MCP");
+
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let promoted = mgr.task_snapshot(&task.id).unwrap();
+    let seat = promoted.swarm.clone().expect("task was promoted to swarm coordinator");
+    assert!(seat.is_coordinator());
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    assert_eq!(board.swarm.coordinator, task.id);
+    assert_eq!(board.swarm.state, SwarmState::Running);
+    assert!(
+        agent
+            .mcp_calls
+            .lock()
+            .iter()
+            .any(|(m, names)| m == "session/load" && names.iter().any(|n| n == "OpenIDEASwarm")),
+        "resumable session reloads with OpenIDEASwarm MCP: {:?}",
+        *agent.mcp_calls.lock()
+    );
+    assert_eq!(agent.swarm_entries.lock().len(), 1);
+    let second = agent.prompts.lock()[1].clone();
+    assert_eq!(second[0]["text"], COORDINATOR_GUIDE, "coordinator guide goes ahead of the swarm turn");
+    assert_eq!(second[1]["text"], "again");
+    assert!(
+        !mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains("coordinates a swarm"))),
+        "coordinator guide stays hidden from the visible conversation"
+    );
+
+    // The promoted coordinator can add members just like one created from Home.
+    let add = json!({ "action": "add", "title": "Mid Swarm", "members": [{ "name": "api", "brief": "again" }] });
+    let reply = mgr.swarm_tool(&task.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("Added api"), "{reply}");
+    let api_task = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api_task, AgentStatus::Ready).await;
+
+    // A worker member cannot start a swarm of its own.
+    let err = mgr.prompt(&api_task, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap_err();
+    assert!(err.message.contains("swarm member"), "{err:?}");
+
+    // Sending `swarm: true` again on the coordinator is idempotent and keeps one swarm.
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(mgr.swarms().len(), 1);
+
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_conversation_swarm_queues_while_busy_instead_of_steering() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { session_steering: true, ..Default::default() });
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("first request"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+
+    // `now = true` must NOT steer a swarm promotion into the running non-swarm turn.
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    let mid = mgr.task_snapshot(&task.id).unwrap();
+    assert!(mid.swarm.is_none(), "task is not promoted until the queued swarm turn dispatches");
+    assert_eq!(mid.queue.len(), 1);
+    assert!(mid.queue[0].prompt.swarm);
+
+    let handle = mgr.task(&task.id).unwrap();
+    let request = *handle.permissions.lock().keys().next().unwrap();
+    mgr.respond(&task.id, request, Some("yes".into())).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let done = mgr.task_snapshot(&task.id).unwrap();
+    assert!(done.swarm.as_deref().is_some_and(crate::swarm::AgentTaskSwarm::is_coordinator));
+    assert_eq!(agent.swarm_entries.lock().len(), 1);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_resumable_session_hands_over_history_when_promoted_to_swarm() {
+    use crate::swarm::COORDINATOR_GUIDE;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { no_load: true, ..Default::default() });
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    assert!(
+        mgr.task_snapshot(&task.id).unwrap().swarm.as_deref().is_some_and(crate::swarm::AgentTaskSwarm::is_coordinator)
+    );
+    assert_eq!(agent.swarm_entries.lock().len(), 1);
+    let second = agent.prompts.lock()[1].clone();
+    let blocks = second.as_array().unwrap();
+    assert!(
+        blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| t.contains("Previous conversation"))),
+        "non-resumable promotion carries handoff history: {blocks:?}"
+    );
+    assert!(
+        blocks.iter().any(|b| b["text"].as_str() == Some(COORDINATOR_GUIDE)),
+        "coordinator guide is included: {blocks:?}"
     );
     mgr.shutdown();
 }

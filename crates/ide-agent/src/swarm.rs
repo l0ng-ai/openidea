@@ -960,6 +960,133 @@ impl AgentManager {
         Ok(task)
     }
 
+    /// Promotes an existing conversation into a swarm coordinator before dispatching `prompt`.
+    /// Recycles any idle live session so the next turn opens with the private Swarm MCP endpoint
+    /// and the coordinator guide; non-resumable live sessions hand over the conversation history.
+    pub(crate) async fn promote_to_swarm(
+        &self,
+        task: &Arc<crate::Task>,
+        prompt: &AgentPrompt,
+        epoch: u64,
+    ) -> Result<(), String> {
+        if !self.swarm_available() {
+            return Err("Swarm is unavailable for this project".into());
+        }
+        let _guard = task.connecting.lock().await;
+        {
+            let s = task.state.lock();
+            if let Some(seat) = s.task.swarm.as_deref() {
+                if seat.is_coordinator() {
+                    return Ok(());
+                }
+                return Err("a swarm member can't start a swarm of its own".into());
+            }
+            if s.task.status == AgentStatus::Archived {
+                return Err("the task is archived".into());
+            }
+            if s.ephemeral {
+                return Err("this task can't start a swarm".into());
+            }
+            if s.task.remote.is_some() {
+                return Err("a remote task can't coordinate a swarm".into());
+            }
+            if !s.background_tasks.is_empty()
+                || s.history.conversation.main.entries.iter().any(|e| {
+                    matches!(
+                        e,
+                        crate::AgentEntry::Subagent {
+                            status: crate::AgentSubagentStatus::Running | crate::AgentSubagentStatus::NeedsInput,
+                            ..
+                        }
+                    )
+                })
+            {
+                return Err("Finish or stop the agent’s background work before starting a swarm.".into());
+            }
+        }
+        task.mcp_reload_pending.store(false, std::sync::atomic::Ordering::Release);
+        task.skills_reload_pending.store(false, std::sync::atomic::Ordering::Release);
+        task.memory_reload_pending.store(false, std::sync::atomic::Ordering::Release);
+        let recycled_non_resumable = if let Some(live) = task.take_live_for_close() {
+            let resumable = live.resumable;
+            let peer = crate::close_live(live).await;
+            let _ = tokio::time::timeout(crate::EXIT_WAIT, peer.exited()).await;
+            !resumable
+        } else {
+            false
+        };
+        if self.shared.shut_down_since(epoch) {
+            return Err("The agent manager shut down.".into());
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (swarm, dirty) = {
+            let mut s = task.state.lock();
+            if let Some(seat) = s.task.swarm.as_deref() {
+                if seat.is_coordinator() {
+                    return Ok(());
+                }
+                return Err("a swarm member can't start a swarm of its own".into());
+            }
+            let dirty = if recycled_non_resumable {
+                s.session_id = None;
+                s.pending_model = None;
+                s.needs_handoff = !s.history.conversation.main.entries.is_empty();
+                s.task.usage = None;
+                s.history.conversation.archive_session()
+            } else {
+                Vec::new()
+            };
+            let title = if s.task.title.trim().is_empty() { crate::title_of(prompt) } else { s.task.title.clone() };
+            let swarm = AgentSwarm {
+                id: id.clone(),
+                title,
+                coordinator: task.id.clone(),
+                project_root: s.task.project_root.clone(),
+                state: SwarmState::Running,
+                created_ms: crate::now_ms(),
+                head: 0,
+                members: vec![SwarmMember {
+                    name: COORDINATOR.into(),
+                    task: Some(task.id.clone()),
+                    provider: s.task.provider.clone(),
+                    model: s.task.model.clone(),
+                    effort: None,
+                    workspace: SwarmWorkspace::Shared,
+                    owns: String::new(),
+                    brief_seq: None,
+                    read_seq: 0,
+                    woken_seq: 0,
+                    post_seq: 0,
+                    removed: false,
+                    parent: None,
+                    want: None,
+                    machine: None,
+                    machine_label: None,
+                    queued: false,
+                }],
+            };
+            s.task.swarm = Some(Box::new(AgentTaskSwarm { swarm_id: id.clone(), member: COORDINATOR.into() }));
+            s.task.updated_ms = crate::now_ms();
+            if !s.shell_context.iter().any(|c| c == COORDINATOR_GUIDE) {
+                s.shell_context.push(COORDINATOR_GUIDE.into());
+            }
+            (swarm, dirty)
+        };
+        if recycled_non_resumable {
+            task.streamed.lock().clear();
+        }
+        {
+            let mut runs = self.swarms.runs.lock();
+            self.swarms.save_state(&swarm);
+            runs.insert(id, Run { swarm: swarm.clone(), posts: Vec::new(), seen: HashMap::new(), idle_ticks: 0 });
+        }
+        self.emit_swarm(&swarm);
+        task.persist_for_epoch(epoch);
+        task.mark_dirty(dirty);
+        task.emit_task();
+        Ok(())
+    }
+
     /// A swarm and its posts.
     pub fn swarm(&self, id: &str) -> IdeResult<AgentSwarmBoard> {
         let runs = self.swarms.runs.lock();
