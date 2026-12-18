@@ -3,6 +3,8 @@
  * page, projects plugin commands/keymaps/settings/themes/snippets/templates,
  * and follows plugin updates without pulling in CodeMirror editor extensions.
  */
+import type { DialogDecl } from "./views/dialog";
+import { deliverViewMessage } from "./views/viewStore";
 import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { languageListChanged } from "@/platform/languageList";
@@ -54,13 +56,35 @@ const VIEW_ONLY_POINTS: ReadonlyArray<[string, string]> = [
   ["editorPanels", "Editor Panels"],
   ["overlays", "Overlays"],
   ["progressBar", "Progress Bars"],
-  ["dialogs", "Dialogs"],
   ["runConfigTypes", "Run Configuration Types"],
   ["runAnything", "Run Anything"],
   ["markerIcons", "Marker Icons"],
   ["fileIcons", "File Icons"],
   ["commitChecks", "Commit Checks"],
 ];
+
+/** Keep the webview runtime out of Settings until a page action opens a dialog. */
+export function projectSettingsDialog(pluginId: string, decl: DialogDecl): () => void {
+  let disposed = false;
+  let remove: (() => void) | undefined;
+  const off = pluginsBackend().onEvent((e) => {
+    if ((e.type !== "revealView" && e.type !== "viewMessage") || e.pluginId !== pluginId || e.view !== decl.id) return;
+    if (e.type === "viewMessage") {
+      deliverViewMessage(pluginId, decl.id, e.message);
+      return;
+    }
+    void import("./views/dialog").then(({ projectDialog, openPluginDialog }) => {
+      if (disposed) return;
+      remove ??= projectDialog(pluginId, decl);
+      openPluginDialog(pluginId, decl.id);
+    });
+  });
+  return () => {
+    disposed = true;
+    off();
+    remove?.();
+  };
+}
 
 function defineSettingsUiPoints(): () => void {
   const disposers = [
@@ -78,6 +102,10 @@ function defineSettingsUiPoints(): () => void {
     defineUiPoint<SettingsDecl>("settings", {
       title: "Settings",
       project: ({ pluginId, decl }) => projectSettings(pluginId, decl),
+    }),
+    defineUiPoint<DialogDecl>("dialogs", {
+      title: "Dialogs",
+      project: ({ pluginId, decl }) => projectSettingsDialog(pluginId, decl),
     }),
     ...VIEW_ONLY_POINTS.map(([point, title]) => defineUiPoint(point, { title })),
   ];
