@@ -12,7 +12,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 pub const PREFIX_BYTES: u64 = 64 * 1024;
@@ -40,8 +40,19 @@ struct Cached {
 }
 
 fn prefix(path: &Path) -> std::io::Result<String> {
-    let mut bytes = Vec::new();
-    File::open(path)?.take(PREFIX_BYTES).read_to_end(&mut bytes)?;
+    let bytes = match ide_vfs::split_archive_path(path) {
+        // JDK sources live in `src.zip!/java.base/...`: read the entry like a plain file.
+        Some((archive, entry)) => {
+            let (all, _) =
+                ide_vfs::read_archive_entry(&archive, &entry).map_err(|e| std::io::Error::other(e.to_string()))?;
+            all.into_iter().take(PREFIX_BYTES as usize).collect()
+        }
+        None => {
+            let mut bytes = Vec::new();
+            File::open(path)?.take(PREFIX_BYTES).read_to_end(&mut bytes)?;
+            bytes
+        }
+    };
     // A truncated final UTF-8 character must not invalidate the entire prefix.
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -76,12 +87,23 @@ fn declaration(structure: &StructureService, path: &Path) -> Option<Cached> {
         "kt" => LanguageId::new("kotlin"),
         _ => return None,
     };
-    let meta = path.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let modified = meta.modified().ok()?;
-    let size = meta.len();
+    // An archive entry has no fs metadata: its archive's mtime and the entry's size act as the
+    // cache key, so a reopened/rebuilt src.zip invalidates the cached presentation.
+    let (modified, size) = match ide_vfs::split_archive_path(path) {
+        Some((archive, entry)) => {
+            let (_, mtime_ms) = ide_vfs::read_archive_entry(&archive, &entry).ok()?;
+            let modified = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(mtime_ms as u64))?;
+            let size = ide_vfs::probe(path).ok()?.size;
+            (modified, size)
+        }
+        None => {
+            let meta = path.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            (meta.modified().ok()?, meta.len())
+        }
+    };
     if let Some(hit) = cache.lock().unwrap().get(path).filter(|c| c.modified == modified && c.size == size) {
         return Some(hit.clone());
     }
@@ -160,6 +182,60 @@ impl Batch<'_> {
     }
 }
 
+/// The declared type of a `.class` file, read from its `access_flags` (JVMS §4.1).
+/// Unlike [`jvm_file_presentations`] this needs no source, index or language
+/// server, so library class files get their real icon before any document opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ClassKind {
+    Class,
+    Interface,
+    Enum,
+    Annotation,
+    AbstractClass,
+}
+
+const ACC_INTERFACE: u16 = 0x0200;
+const ACC_ABSTRACT: u16 = 0x0400;
+const ACC_ANNOTATION: u16 = 0x2000;
+const ACC_ENUM: u16 = 0x4000;
+
+fn class_kind_of(access: u16) -> ClassKind {
+    if access & ACC_ANNOTATION != 0 {
+        ClassKind::Annotation
+    } else if access & ACC_ENUM != 0 {
+        ClassKind::Enum
+    } else if access & ACC_INTERFACE != 0 {
+        ClassKind::Interface
+    } else if access & ACC_ABSTRACT != 0 {
+        ClassKind::AbstractClass
+    } else {
+        ClassKind::Class
+    }
+}
+
+/// Reads the declared type of each `.class` path (a plain file or an archive entry).
+#[command(trust = always)]
+pub async fn jvm_class_kinds(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<ClassKind>>> {
+    if paths.len() > MAX_BATCH {
+        return Err(IdeError::invalid("at most 64 class files per batch"));
+    }
+    let _ = host.project(window)?;
+    host.blocking(move || {
+        Ok(paths
+            .into_iter()
+            .map(|path| {
+                let bytes = match ide_vfs::split_archive_path(&path) {
+                    Some((archive, entry)) => ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(b, _)| b),
+                    None => std::fs::read(&path).ok(),
+                }?;
+                ide_build::jbuild::class_file_access(&bytes).map(class_kind_of)
+            })
+            .collect())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn jvm_file_presentations(
     host: &Host,
@@ -181,6 +257,15 @@ pub async fn jvm_file_presentations(
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn class_kind_reads_access_flags() {
+        assert_eq!(class_kind_of(0x0021), super::ClassKind::Class);
+        assert_eq!(class_kind_of(0x0401), super::ClassKind::AbstractClass);
+        assert_eq!(class_kind_of(0x0601), super::ClassKind::Interface);
+        assert_eq!(class_kind_of(0x4001), super::ClassKind::Enum);
+        assert_eq!(class_kind_of(0x6001), super::ClassKind::Annotation);
+    }
 
     #[test]
     fn hierarchy_uses_only_unambiguous_indexed_classes_and_stops_at_cycles() {
@@ -277,6 +362,40 @@ mod tests {
         let (presentation, _) = read_presentation(&structure, &path, &java).unwrap();
         assert_eq!(presentation.kind, Some(ide_syntax::JvmTypeKind::Class));
     }
+
+    #[test]
+    fn jdk_sources_in_src_zip_resolve_to_their_declared_kind() {
+        use ide_syntax::JvmTypeKind::{AbstractClass, Class, Interface};
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("src.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+        for (name, text) in [
+            ("java.base/java/lang/String.java", "package java.lang; public final class String {}"),
+            ("java.base/java/lang/CharSequence.java", "package java.lang; public interface CharSequence {}"),
+            ("java.base/java/lang/Enum.java", "package java.lang; public abstract class Enum<T> {}"),
+        ] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+
+        // The prefix is read from the archive entry, not from a file on disk.
+        let path = ide_vfs::archive_entry_path(&zip, "java.base/java/lang/CharSequence.java");
+        assert!(prefix(&path).unwrap().contains("interface CharSequence"));
+
+        let syntax = Arc::new(ide_language::Syntax::new());
+        let structure = StructureService::new(Arc::new(ide_language::SyntaxCache::new(syntax)));
+        for (entry, expected) in [
+            ("java.base/java/lang/String.java", Class),
+            ("java.base/java/lang/CharSequence.java", Interface),
+            ("java.base/java/lang/Enum.java", AbstractClass),
+        ] {
+            let path = ide_vfs::archive_entry_path(&zip, entry);
+            let cached = declaration(&structure, &path).unwrap_or_else(|| panic!("no presentation for {entry}"));
+            assert_eq!(cached.presentation.kind, Some(expected), "{entry}");
+        }
+    }
 }
 
-ide_command::domain!(jvm_icons: jvm_file_presentations);
+ide_command::domain!(jvm_icons: jvm_file_presentations, jvm_class_kinds);

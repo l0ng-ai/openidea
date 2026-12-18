@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
 import type { VirtualDocument } from "@/platform/ipc";
+import { setLibraryRoots } from "@/editor/api";
 
 const JDT = "jdt://contents/lib-1.0.jar/org.example/Lib.class?=demo/%5C/m2%5C/lib-1.0.jar%3Corg.example%28Lib.class";
 const TEXT =
@@ -88,6 +90,27 @@ describe("virtual editor input", () => {
       expect(ctrl.slotFor(activeTab().id)!.model.ctx().readOnly).toBe(kind === "virtual");
     } finally {
       resolve.mockRestore();
+    }
+  });
+
+  it("keeps a library class read-only when it resolves to a real sources file", async () => {
+    const removeRoots = setLibraryRoots("test", ["/m2/lib.jar!"]);
+    const source = "/m2/sources/Lib.java";
+    const resolve = vi.spyOn(commands, "lspResolveClassFile").mockResolvedValue({ status: "ok", data: source });
+    ctrl = new EditorController(createMemoryBackend({ [source]: "package org.example; class Lib {}" }));
+    ctrl.start();
+    try {
+      await ctrl.openFile("/m2/lib.jar!/org/example/Lib.class", { focus: false });
+      const tab = activeTab();
+      expect(tab.input).toMatchObject({ path: source, kind: "file" });
+      // The resolved sources file is still a library source and must not be editable.
+      expect(ctrl.slotFor(tab.id)!.model.ctx().readOnly).toBe(true);
+      // IDEA-style: caret stays visible but the document refuses edits.
+      expect(ctrl.slotFor(tab.id)!.currentState().facet(EditorView.editable)).toBe(true);
+      expect(ctrl.slotFor(tab.id)!.currentState().readOnly).toBe(true);
+    } finally {
+      resolve.mockRestore();
+      removeRoots();
     }
   });
 

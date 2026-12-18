@@ -299,6 +299,14 @@ pub fn class_file_name(data: &[u8]) -> Option<String> {
     Some(pool.class(r.u2()?)?.to_owned())
 }
 
+/// The `access_flags` of a class file (JVMS §4.1), without parsing the rest of
+/// the file. `None` for a malformed or non-class file.
+pub fn class_file_access(data: &[u8]) -> Option<u16> {
+    let mut r = Bytes { data, pos: 0 };
+    let _pool = read_pool(&mut r)?;
+    r.u2()
+}
+
 /// A compile-time constant: the value of a `static final` field's `ConstantValue`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstantValue {

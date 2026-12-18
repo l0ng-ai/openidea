@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useLspPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
@@ -60,6 +60,30 @@ describe("Reveal in Finder from a remote window", () => {
     useRemote.setState({ session: null });
     await executeAction("project.revealInFinder", "/p/src/a.ts");
     expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/p/src/a.ts");
+  });
+});
+
+describe("Reveal in Finder for external libraries", () => {
+  beforeEach(() => {
+    disposers.push(registerProjectActions(), () => setContext("projectOpen", false));
+    setContext("projectOpen", true);
+  });
+
+  it("reveals the archive itself for a library class", async () => {
+    await executeAction("project.revealInFinder", "/m2/lib.jar!/p/C.class");
+    expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/m2/lib.jar");
+  });
+
+  it("splits a mixed selection into real paths and archive containers", async () => {
+    await executeAction("project.revealInFinder", [
+      "/p/src/Main.java",
+      "/m2/lib.jar!/p/A.class",
+      "/m2/lib.jar!/p/B.class",
+      "/other/tools.jar!/q/T.class",
+    ]);
+    expect(revealItemInDir).toHaveBeenCalledTimes(2);
+    expect(revealItemInDir).toHaveBeenNthCalledWith(1, "/p/src/Main.java");
+    expect(revealItemInDir).toHaveBeenNthCalledWith(2, ["/m2/lib.jar", "/other/tools.jar"]);
   });
 });
 

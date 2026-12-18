@@ -139,6 +139,34 @@ describe("External Libraries", () => {
     expect(isLibraryPath("/jdk/lib/src.zip!/java.base/java/lang/String.java")).toBe(true);
   });
 
+  it("lists JDK modules directly under the full-name group, with no home / src.zip container", () => {
+    // The backend emits one root per src.zip module; IDEA shows them straight under `< SDK name >`.
+    const root = librariesRoot([
+      {
+        name: "temurin-21",
+        kind: "jdk",
+        roots: [
+          { name: "java.base", path: "/jdk/lib/src.zip!/java.base" },
+          { name: "java.desktop", path: "/jdk/lib/src.zip!/java.desktop" },
+        ],
+      },
+    ])!;
+    expect(root.children?.[0]).toMatchObject({ label: "< temurin-21 >", icon: "file-java" });
+    expect(root.children?.[0]?.children?.map((c) => c.label)).toEqual(["java.base", "java.desktop"]);
+    expect(root.children?.[0]?.children?.every((c) => c.icon === "folder-library")).toBe(true);
+  });
+
+  it("does not duplicate a JDK archive already listed as module roots", () => {
+    const uri =
+      "jdt://contents/src.zip/java.base/java/lang/String.class?=demo/%5C/jdk%5C/lib%5C/src.zip%3Cjava.base%28String.class";
+    const jdk = {
+      name: "temurin-21",
+      kind: "jdk",
+      roots: [{ name: "java.base", path: "/jdk/lib/src.zip!/java.base" }],
+    };
+    expect(openedLibraryGroup(uri, [jdk])).toBeNull();
+  });
+
   it("adds the classifier jar opened from a library class when the build model omits it", () => {
     const uri =
       "jdt://contents/demo-lib-1.0-jdk21.jar/com.example.lib/Helper.class?=demo/%5C/m2%5C/com%5C/example%5C/demo-lib%5C/1.0%5C/demo-lib-1.0-jdk21.jar=/maven.groupId=/com.example=/=/maven.artifactId=/demo-lib=/=/maven.version=/1.0=/=/maven.classifier=/jdk21=/=%3Ccom.example.lib(Helper.class";

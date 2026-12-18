@@ -1396,6 +1396,8 @@ export const commands = {
 	jupyterServerRemove: (url: string) => typedError<null, IdeError>(__TAURI_INVOKE("jupyter_server_remove", { url })),
 	/**  The saved servers and their kernel specs; a server that cannot be reached has none. */
 	jupyterServers: () => typedError<JupyterServer[], IdeError>(__TAURI_INVOKE("jupyter_servers")),
+	/**  Reads the declared type of each `.class` path (a plain file or an archive entry). */
+	jvmClassKinds: (paths: string[]) => typedError<(ClassKind | null)[], IdeError>(__TAURI_INVOKE("jvm_class_kinds", { paths })),
 	jvmFilePresentations: (paths: string[]) => typedError<JvmFilePresentation_Serialize[], IdeError>(__TAURI_INVOKE("jvm_file_presentations", { paths })),
 	languages: () => __TAURI_INVOKE<LanguageInfo_Serialize[]>("languages"),
 	/**
@@ -7851,6 +7853,13 @@ export type ClassInheritance = {
 	 */
 	bases: string[],
 };
+
+/**
+ *  The declared type of a `.class` file, read from its `access_flags` (JVMS §4.1).
+ *  Unlike [`jvm_file_presentations`] this needs no source, index or language
+ *  server, so library class files get their real icon before any document opens.
+ */
+export type ClassKind = "class" | "interface" | "enum" | "annotation" | "abstractClass";
 
 export type ClassifiedReference = {
 	/**  Optional for older Java extensions; missing means unclassified. */
