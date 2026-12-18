@@ -946,6 +946,10 @@ struct TaskFile {
     /// created after a historical task finished are never falsely labeled `LoadedOnly`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     startup_memory_ids: Option<Vec<String>>,
+    /// Deferred task baseline capture: the first turn captures both `.before` and `.turn` in a
+    /// single VCS pass concurrently with agent startup instead of scanning twice.
+    #[serde(default, skip_serializing_if = "is_false")]
+    baseline_pending: bool,
 }
 
 /// A task file with its history left unread: what is decoded for every task at startup.
@@ -1218,6 +1222,8 @@ struct TaskState {
     ide_mcp_invocations: Vec<McpInvocationRecord>,
     /// See `TaskFile::startup_memory_ids`.
     startup_memory_ids: Option<Vec<String>>,
+    /// See `TaskFile::baseline_pending`.
+    baseline_pending: bool,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
     autonomous: AutonomousTurn,
@@ -1365,6 +1371,59 @@ struct Live {
 
 static NEXT_TASK_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
+enum BatchBaselineState {
+    Pending,
+    Ready(Option<Arc<worktree::TurnSnapshot>>),
+    Unread,
+}
+
+/// Shared initial checkout snapshot for local `create_batch` attempts so parallel attempts run
+/// at most one workspace status scan before Turn 0.
+struct BatchBaseline {
+    slot: tokio::sync::Mutex<BatchBaselineState>,
+}
+
+impl BatchBaseline {
+    fn new() -> Self {
+        Self { slot: tokio::sync::Mutex::new(BatchBaselineState::Pending) }
+    }
+
+    async fn get_or_capture(
+        &self,
+        shared: &Shared,
+        cwd: &Path,
+        cancel: &ide_core::CancellationToken,
+    ) -> IdeResult<InitialCapture> {
+        let mut guard = tokio::select! {
+            guard = self.slot.lock() => guard,
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+        };
+        match &*guard {
+            BatchBaselineState::Ready(snap) => return Ok(InitialCapture::Snapshot(snap.clone())),
+            BatchBaselineState::Unread => return Ok(InitialCapture::Unread),
+            BatchBaselineState::Pending => {}
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let hook = shared.working_copy.read().clone();
+        let enabled = git_enabled(shared);
+        let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+        let cwd = cwd.to_path_buf();
+        let captured = blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd, None)).await?;
+        match captured {
+            InitialCapture::Snapshot(snap) => {
+                *guard = BatchBaselineState::Ready(snap.clone());
+                Ok(InitialCapture::Snapshot(snap))
+            }
+            InitialCapture::Unread => {
+                *guard = BatchBaselineState::Unread;
+                Ok(InitialCapture::Unread)
+            }
+        }
+    }
+}
+
 struct Task {
     id: String,
     instance_id: u64,
@@ -1374,6 +1433,10 @@ struct Task {
     /// Peer currently running `open_session` before it is published to `live`, so `kill()`
     /// can terminate it immediately during shutdown, archive or delete.
     connecting_peer: Mutex<Option<Peer>>,
+    /// Active pre-turn checkout checkpoint token, cancelled immediately on stop or shutdown.
+    checkpoint_cancel: Mutex<Option<ide_core::CancellationToken>>,
+    /// Shared initial snapshot for local `create_batch` attempts (consumed on Turn 0).
+    shared_baseline: Mutex<Option<Arc<BatchBaseline>>>,
     /// Rejects late messages from the previous provider after a handoff.
     provider_generation: AtomicU64,
     /// Serializes starting the agent.
@@ -2369,6 +2432,7 @@ impl AgentManager {
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
+            baseline_pending: false,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2479,6 +2543,7 @@ impl AgentManager {
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
+            baseline_pending: false,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2548,11 +2613,12 @@ impl AgentManager {
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
         let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
-        let (cwd, branch, base, base_commit, snapshot) = match req.isolation {
+        let can_defer_baseline = !req.idle && !req.ephemeral;
+        let (cwd, branch, base, base_commit, snapshot, baseline_pending) = match req.isolation {
             Isolation::Local if scratch => {
                 let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
                 tokio::fs::create_dir_all(&cwd).await?;
-                (cwd, None, None, None, worktree::CheckoutSnapshot::default())
+                (cwd, None, None, None, worktree::CheckoutSnapshot::default(), false)
             }
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
@@ -2577,25 +2643,63 @@ impl AgentManager {
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
                 if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
-                    let (c, before) = vcs(&self.shared, move || {
-                        let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
-                        let before = worktree::snapshot_with_untracked(&c.cwd).unwrap_or_default();
-                        Ok((c, before))
-                    })
-                    .await?;
-                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before)
+                    if can_defer_baseline {
+                        let c = vcs(&self.shared, move || worktree::reuse_for_task(&root, &dir, &wt_path)).await?;
+                        (
+                            c.cwd,
+                            Some(c.branch),
+                            Some(c.base),
+                            Some(c.base_commit),
+                            worktree::CheckoutSnapshot::default(),
+                            true,
+                        )
+                    } else {
+                        let ephemeral = req.ephemeral;
+                        let (c, before) = vcs(&self.shared, move || {
+                            let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
+                            let before = if ephemeral {
+                                worktree::CheckoutSnapshot::default()
+                            } else {
+                                worktree::snapshot_with_untracked(&c.cwd).unwrap_or_default()
+                            };
+                            Ok((c, before))
+                        })
+                        .await?;
+                        (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before, false)
+                    }
                 } else {
                     let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
                     let c =
                         vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
                             .await?;
-                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), worktree::CheckoutSnapshot::default())
+                    (
+                        c.cwd,
+                        Some(c.branch),
+                        Some(c.base),
+                        Some(c.base_commit),
+                        worktree::CheckoutSnapshot::default(),
+                        false,
+                    )
                 }
             }
             Isolation::Local => {
-                let (head, before) = local_baseline(&self.shared, root.clone()).await?;
-                let (base, commit) = head.unzip();
-                (root, None, base, commit, before)
+                if req.ephemeral {
+                    let head = local_head(&self.shared, root.clone()).await;
+                    let (base, commit) = head.unzip();
+                    (root, None, base, commit, worktree::CheckoutSnapshot::default(), false)
+                } else if can_defer_baseline {
+                    // Defer the full VCS scan and `.before` copy into Turn 0 so the task opens
+                    // and launches its agent immediately while capturing `.before` and `.turn`
+                    // together in a single pass.
+                    let head = local_head(&self.shared, root.clone()).await;
+                    let (base, commit) = head.unzip();
+                    let pending = git_enabled(&self.shared) || self.shared.working_copy.read().is_some();
+                    (root, None, base, commit, worktree::CheckoutSnapshot::default(), pending)
+                } else {
+                    let (head, before) = local_baseline(&self.shared, root.clone()).await?;
+                    let (base, commit) = head.unzip();
+                    (root, None, base, commit, before, false)
+                }
             }
         };
         // A member on another machine works in a checkout of its branch there.
@@ -2744,6 +2848,7 @@ impl AgentManager {
             pending_judge: None,
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
+            baseline_pending,
         };
         let handle = Task::restore(file, self.shared.clone());
         {
@@ -2838,10 +2943,20 @@ impl AgentManager {
             Isolation::Local => None,
         };
 
+        let defer_local_baseline = req.isolation == Isolation::Local && !req.idle;
+        let local_baseline_pending =
+            defer_local_baseline && (git_enabled(&self.shared) || self.shared.working_copy.read().is_some());
+        let shared_batch_baseline = local_baseline_pending.then(|| Arc::new(BatchBaseline::new()));
         let local_start = if req.isolation == Isolation::Local {
-            let (head, before) = local_baseline(&self.shared, root.clone()).await?;
-            let (base, commit) = head.unzip();
-            Some((base, commit, before))
+            if defer_local_baseline {
+                let head = local_head(&self.shared, root.clone()).await;
+                let (base, commit) = head.unzip();
+                Some((base, commit, worktree::CheckoutSnapshot::default()))
+            } else {
+                let (head, before) = local_baseline(&self.shared, root.clone()).await?;
+                let (base, commit) = head.unzip();
+                Some((base, commit, before))
+            }
         } else {
             None
         };
@@ -3037,8 +3152,12 @@ impl AgentManager {
                 pending_judge: pending_judge.clone(),
                 ide_mcp_invocations: Vec::new(),
                 startup_memory_ids: None,
+                baseline_pending: local_baseline_pending,
             };
             let handle = Task::restore(file, self.shared.clone());
+            if let Some(batch_baseline) = &shared_batch_baseline {
+                *handle.shared_baseline.lock() = Some(batch_baseline.clone());
+            }
             {
                 let mut s = handle.state.lock();
                 s.busy = !req.idle;
@@ -3576,6 +3695,7 @@ impl AgentManager {
                 pending_judge: None,
                 ide_mcp_invocations: Vec::new(),
                 startup_memory_ids: None,
+                baseline_pending: s.baseline_pending,
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
@@ -5927,6 +6047,7 @@ impl Task {
                 pending_judge: file.pending_judge,
                 ide_mcp_invocations: file.ide_mcp_invocations,
                 startup_memory_ids: file.startup_memory_ids,
+                baseline_pending: file.baseline_pending,
                 busy: false,
                 autonomous: AutonomousTurn::Idle,
                 pending_prompt: None,
@@ -5937,6 +6058,8 @@ impl Task {
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
+            checkpoint_cancel: Mutex::new(None),
+            shared_baseline: Mutex::new(None),
             provider_generation: AtomicU64::new(0),
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
@@ -5998,18 +6121,30 @@ impl Task {
 
     /// Records the checkout as a turn starts (its message shown): what the turn's changes are
     /// compared with, and what rolling back to its message puts back.
-    async fn checkout_before_turn(self: &Arc<Self>, epoch: u64) {
-        let (cwd, dir, index, earlier) = {
+    async fn checkout_before_turn(self: &Arc<Self>, epoch: u64, cancel: ide_core::CancellationToken) {
+        let (ephemeral, baseline_pending, cwd, baseline_dir, dir, index, earlier) = {
             let s = self.state.lock();
+            if s.ephemeral {
+                return;
+            }
             let index = turn_starts(&s.history.conversation.main.entries).len().saturating_sub(1);
             let earlier: Vec<_> = s.history.turns.iter().take(index).cloned().collect();
-            (s.task.cwd.0.clone(), self.turn_dir(), index, earlier)
+            let baseline_dir = self.shared.paths.store_dir.join(format!("{}.before", self.id));
+            (s.ephemeral, s.baseline_pending, s.task.cwd.0.clone(), baseline_dir, self.turn_dir(), index, earlier)
         };
+        if ephemeral || cancel.is_cancelled() || self.shared.shut_down_since(epoch) {
+            return;
+        }
+        if baseline_pending {
+            self.checkout_initial_baseline_and_turn(epoch, cancel, cwd, baseline_dir, dir, index, earlier).await;
+            return;
+        }
         let kept = earlier.clone();
+        let cancel_for_work = cancel.clone();
         let turn = match checkout(&self.shared, cwd.clone(), move |wc| {
             let turn = match wc {
-                Some(wc) => backend_changes::start_turn(wc, &dir)?,
-                None => worktree::start_turn(&cwd, &dir)?,
+                Some(wc) => backend_changes::start_turn(wc, &dir, Some(&cancel_for_work))?,
+                None => worktree::start_turn_cancellable(&cwd, &dir, Some(&cancel_for_work))?,
             };
             worktree::prune_turn_copies(&dir, kept.iter().flatten().map(|t| &**t).chain([&turn]));
             Ok(turn)
@@ -6017,6 +6152,7 @@ impl Task {
         .await
         {
             Ok(turn) => Some(Arc::new(turn)),
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => return,
             Err(e) => {
                 tracing::warn!("recording the checkout as a turn of agent task {} starts: {e}", self.id);
                 None
@@ -6024,13 +6160,137 @@ impl Task {
         };
         {
             let mut s = self.state.lock();
-            if self.shared.shut_down_since(epoch) {
+            if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
                 return;
             }
             s.history.turns = earlier;
             s.history.turns.resize(index, None);
             s.history.turns.push(turn);
         }
+        self.persist_soon_for_epoch(epoch);
+    }
+
+    /// Captures both the task's `.before` baseline and its first turn's `.turn` checkpoint from a
+    /// single VCS pass and a single copy pass (hard-linking `.before` into `.turn`).
+    #[allow(clippy::too_many_arguments)]
+    async fn checkout_initial_baseline_and_turn(
+        self: &Arc<Self>,
+        epoch: u64,
+        cancel: ide_core::CancellationToken,
+        cwd: PathBuf,
+        baseline_dir: PathBuf,
+        turn_dir: PathBuf,
+        index: usize,
+        earlier: Vec<Option<Arc<worktree::TurnStart>>>,
+    ) {
+        let shared_batch = self.shared_baseline.lock().clone();
+        let captured = match shared_batch {
+            Some(batch) => batch.get_or_capture(&self.shared, &cwd, &cancel).await,
+            None => {
+                let hook = self.shared.working_copy.read().clone();
+                let enabled = git_enabled(&self.shared);
+                let git = self.shared.git_executable.read().as_ref().and_then(|hook| hook());
+                let cancel_scan = cancel.clone();
+                let cwd_scan = cwd.clone();
+                blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd_scan, Some(&cancel_scan))).await
+            }
+        };
+        let cleanup_partial = || {
+            let should_remove_baseline = {
+                let s = self.state.lock();
+                s.saved.is_none() && s.baseline_pending
+            };
+            if should_remove_baseline {
+                let _ = std::fs::remove_dir_all(&baseline_dir);
+            }
+            if earlier.is_empty() {
+                let _ = std::fs::remove_dir_all(&turn_dir);
+            }
+        };
+        let captured = match captured {
+            Ok(c) => c,
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                cleanup_partial();
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("recording the baseline of agent task {}: {e}", self.id);
+                InitialCapture::Unread
+            }
+        };
+        let (before, saved_baseline, turn) = match captured {
+            InitialCapture::Unread => {
+                // Keep the task baseline marked unread while still attempting Turn 0's own
+                // checkpoint so a transient working-copy failure on task creation does not
+                // forfeit per-turn rollback if the working copy is readable now.
+                let (cwd_retry, dir_retry, cancel_retry, kept) =
+                    (cwd.clone(), turn_dir.clone(), cancel.clone(), earlier.clone());
+                let turn = match checkout(&self.shared, cwd_retry.clone(), move |wc| {
+                    let turn = match wc {
+                        Some(wc) => backend_changes::start_turn(wc, &dir_retry, Some(&cancel_retry))?,
+                        None => worktree::start_turn_cancellable(&cwd_retry, &dir_retry, Some(&cancel_retry))?,
+                    };
+                    worktree::prune_turn_copies(&dir_retry, kept.iter().flatten().map(|t| &**t).chain([&turn]));
+                    Ok(turn)
+                })
+                .await
+                {
+                    Ok(turn) => Some(Arc::new(turn)),
+                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                        cleanup_partial();
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("recording the checkout as a turn of agent task {} starts: {e}", self.id);
+                        None
+                    }
+                };
+                (backend_changes::unread(), false, turn)
+            }
+            InitialCapture::Snapshot(None) => {
+                (BTreeMap::new(), false, Some(Arc::new(worktree::TurnStart { stamped: true, ..Default::default() })))
+            }
+            InitialCapture::Snapshot(Some(snap)) => {
+                let (snap_for_save, b_dir, t_dir, cancel_copy) =
+                    (snap.clone(), baseline_dir.clone(), turn_dir.clone(), cancel.clone());
+                let kept = earlier.clone();
+                match blocking(move || {
+                    let initial =
+                        worktree::save_initial_checkpoint(&snap_for_save, &b_dir, &t_dir, Some(&cancel_copy))?;
+                    worktree::prune_turn_copies(&t_dir, kept.iter().flatten().map(|t| &**t).chain([&initial.turn]));
+                    Ok(initial)
+                })
+                .await
+                {
+                    Ok(initial) => (initial.before, initial.saved_baseline, Some(Arc::new(initial.turn))),
+                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || cancel.is_cancelled() => {
+                        cleanup_partial();
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("saving the changed files of agent task {}: {e}", self.id);
+                        (snap.baseline_before.clone(), false, None)
+                    }
+                }
+            }
+        };
+        {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
+                drop(s);
+                cleanup_partial();
+                return;
+            }
+            if s.baseline_pending {
+                s.before = Arc::new(before);
+                s.saved = saved_baseline.then(|| format!("{}.before", self.id));
+                s.baseline_pending = false;
+            }
+            s.history.turns = earlier;
+            s.history.turns.resize(index, None);
+            s.history.turns.push(turn);
+        }
+        *self.shared_baseline.lock() = None;
         self.persist_soon_for_epoch(epoch);
     }
 
@@ -6527,6 +6787,7 @@ impl Task {
                 pending_judge: s.pending_judge.clone(),
                 ide_mcp_invocations: s.ide_mcp_invocations.clone(),
                 startup_memory_ids: s.startup_memory_ids.clone(),
+                baseline_pending: s.baseline_pending,
             }
         };
         let bytes = serde_json::to_vec(&copy);
@@ -6960,15 +7221,11 @@ impl Task {
                     return self.fail(Failure::from(reason), epoch);
                 }
             }
-            // The message shows before the checkout is recorded, which can take a while in a large repository.
+            // The message shows before the agent starts and the checkout is recorded, which run concurrently.
             let retry_attempt = (recovery == Some(InterruptionReason::CursorCapacity) && capacity_retries > 0)
                 .then_some(capacity_retries as u32);
             if !self.show_prompt(&prompt, recovery.take(), retry_attempt, epoch) {
                 self.state.lock().active_scheduled_turn = None;
-                return;
-            }
-            self.checkout_before_turn(epoch).await;
-            if self.shared.shut_down_since(epoch) {
                 return;
             }
             let mut result = tokio::select! {
@@ -7875,7 +8132,30 @@ impl Task {
             s.task.resets_ms = None;
             s.idle_since = None;
         }
-        let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
+        // Start the agent session and record the pre-turn checkout checkpoint concurrently. Both
+        // finish before `session/prompt` runs so the agent cannot modify files before they are
+        // captured, without stalling agent launch behind a large repository scan.
+        let checkpoint_cancel = ide_core::CancellationToken::new();
+        *self.checkpoint_cancel.lock() = Some(checkpoint_cancel.clone());
+        struct ClearCheckpointCancel<'a>(&'a Task);
+        impl Drop for ClearCheckpointCancel<'_> {
+            fn drop(&mut self) {
+                *self.0.checkpoint_cancel.lock() = None;
+            }
+        }
+        let _clear_checkpoint_cancel = ClearCheckpointCancel(self);
+
+        let ensure = async {
+            let result = self.ensure_session(epoch).await;
+            if result.is_err() || self.shared.shut_down_since(epoch) || self.cancel_pending.load(Ordering::Acquire) {
+                checkpoint_cancel.cancel();
+            }
+            result
+        };
+        let checkpoint = self.checkout_before_turn(epoch, checkpoint_cancel.clone());
+        let (live, ()) = tokio::join!(ensure, checkpoint);
+        drop(_clear_checkpoint_cancel);
+        let mut live = live.map_err(Failure::from)?;
         if self.shared.shut_down_since(epoch) {
             return Ok("cancelled".into());
         }
@@ -9724,6 +10004,9 @@ impl Task {
         if self.state.lock().busy {
             self.cancel_pending.store(true, Ordering::Release);
         }
+        if let Some(cancel) = self.checkpoint_cancel.lock().as_ref() {
+            cancel.cancel();
+        }
         self.network_poke.notify_waiters();
         // A subagent that works on keeps its requests until it stops.
         self.cancel_requests_of(&None);
@@ -9735,6 +10018,9 @@ impl Task {
     /// Stops the agent; returns its connection, to wait for its process to exit.
     fn kill(&self) -> Option<acp::Conn> {
         self.cancel_permissions();
+        if let Some(cancel) = self.checkpoint_cancel.lock().as_ref() {
+            cancel.cancel();
+        }
         if let Some(peer) = self.connecting_peer.lock().take() {
             peer.kill();
         }
@@ -10919,6 +11205,7 @@ async fn start_judge_task(
         pending_judge: None,
         ide_mcp_invocations: Vec::new(),
         startup_memory_ids: None,
+        baseline_pending: false,
     };
     let handle = Task::restore(file, shared.clone());
     {
@@ -10994,6 +11281,60 @@ async fn checkout<T: Send + 'static>(
         ide_vcs::with_git_executable(git.as_deref(), || f(wc.as_deref()))
     })
     .await
+}
+
+enum InitialCapture {
+    Snapshot(Option<Arc<worktree::TurnSnapshot>>),
+    Unread,
+}
+
+fn capture_initial_snapshot(
+    hook: Option<backend_changes::WorkingCopyHook>,
+    enabled: bool,
+    git: Option<PathBuf>,
+    cwd: &Path,
+    cancel: Option<&ide_core::CancellationToken>,
+) -> IdeResult<InitialCapture> {
+    if cancel.is_some_and(ide_core::CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
+    match hook.map(|hook| backend_changes::find(&hook, enabled, cwd)) {
+        Some(Err(e)) => {
+            tracing::warn!("reading the working copy as an agent task starts: {e}");
+            Ok(InitialCapture::Unread)
+        }
+        Some(Ok(Some(wc))) => match backend_changes::capture_turn_snapshot(&*wc, cancel) {
+            Ok(snap) => Ok(InitialCapture::Snapshot(Some(Arc::new(snap)))),
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => Err(e),
+            Err(e) => {
+                tracing::warn!("reading the changes there as an agent task starts: {e}");
+                Ok(InitialCapture::Unread)
+            }
+        },
+        _ if enabled => {
+            ide_vcs::with_git_executable(git.as_deref(), || match worktree::capture_turn_snapshot(cwd, cancel) {
+                Ok(snap) => Ok(InitialCapture::Snapshot(snap.map(Arc::new))),
+                Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => Err(e),
+                Err(e) => {
+                    tracing::warn!("reading the checkout as an agent task starts: {e}");
+                    Ok(InitialCapture::Snapshot(None))
+                }
+            })
+        }
+        _ => Ok(InitialCapture::Snapshot(None)),
+    }
+}
+
+/// A local task's initial branch/commit without running a full working-tree status scan.
+async fn local_head(shared: &Shared, root: PathBuf) -> Option<(String, String)> {
+    if !git_enabled(shared) {
+        return None;
+    }
+    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    blocking(move || Ok(ide_vcs::with_git_executable(git.as_deref(), || worktree::head_of(&root).ok())))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// A local task's start: the commit (in Git) and the files already changed.
