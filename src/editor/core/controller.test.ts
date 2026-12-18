@@ -491,6 +491,23 @@ describe("EditorController", () => {
     expect(useProjectViewLead.getState().lead).toBeNull();
   });
 
+  it.skipIf(process.platform !== "win32")(
+    "opens one tab for a Windows file seen in native and IPC path spellings",
+    async () => {
+      const ipcPath = "C:/Users/u/AppData/Local/java-analyzer/sources/stubs/abc/module-info.java";
+      const nativePath = "C:\\Users\\u\\AppData\\Local\\java-analyzer\\sources\\stubs\\abc\\module-info.java";
+      expect(fileKey(nativePath)).toBe(fileKey(ipcPath));
+
+      ctrl = new EditorController(createMemoryBackend({ [ipcPath]: "module demo {}" }));
+      ctrl.start();
+      await ctrl.openFile(ipcPath, { focus: false });
+      await ctrl.openFile(nativePath, { focus: false });
+      const tabs = Object.values(useTabs.getState().panes).flatMap((pane) => pane.tabs);
+      expect(tabs).toHaveLength(1);
+      expect(findTab(useTabs.getState(), fileKey(nativePath))).not.toBeNull();
+    },
+  );
+
   it("only reports reopening the active tab to listeners that ask for it", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
     ctrl.start();

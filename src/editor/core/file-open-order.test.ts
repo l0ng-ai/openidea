@@ -151,6 +151,27 @@ describe("file open order", () => {
     expect(activePath()).toBe("/p/b.ts");
   });
 
+  it("keeps a busy preview when another input would replace it", async () => {
+    dispose = registerEditorKind({
+      kind: "test-review",
+      reusesPreviewTab: true,
+      component: () => null,
+      title: (input) => input.key,
+      isBusy: (input) => input.key === "draft",
+    });
+    const controller = setup();
+    const preview = (key: string) =>
+      controller.openInput({ kind: "test-review", key }, { preview: true, focus: false });
+    await preview("draft");
+    await preview("clean");
+    await preview("next");
+    const state = useTabs.getState();
+    expect(state.panes[state.activePane]!.tabs.map((t) => [t.input.key, t.preview])).toEqual([
+      ["draft", false],
+      ["next", true],
+    ]);
+  });
+
   it("reuses one tab for kinds that ask for it while the preview tab is off", async () => {
     useProject.setState({ settings: { editor: { tabs: { previewTab: false } } } });
     dispose = registerEditorKind({

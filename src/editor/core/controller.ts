@@ -7,7 +7,8 @@ import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { isSameOrInside } from "@/platform/paths";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { movedPath, onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -139,7 +140,9 @@ import {
 } from "./splitSizes";
 import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
-export const fileKey = (path: string) => `file:${path}`;
+// A native Windows spelling of the same file must not mint a second tab: the UI's canonical
+// paths are `/`-separated, so use that form for tab identity as well.
+export const fileKey = (path: string) => `file:${ipcPath(path)}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
 
 /** `data` of a `virtual` editor input: what the tab and its notice show. */
@@ -562,6 +565,15 @@ export class EditorController implements SlotHost {
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+    // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
+    this.disposers.push(
+      onFilesMoved((moves) => {
+        const moved = (path: string) => movedPath(path, moves);
+        this.nav.movePaths(moved);
+        this.vimNav.movePaths(moved);
+        this.edits.movePaths(moved);
+      }),
+    );
     if (this.manager.backend.onDiskConflict)
       this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.doc, e.path, e.deleted)));
     // A save (from any window), a reload or closing the document ends the conflict.
@@ -1527,6 +1539,16 @@ export class EditorController implements SlotHost {
     this.checkOpening(generation);
     await this.closingDocuments.get(input.key);
     this.checkOpening(generation);
+    // Replacing a preview bypasses close confirmation. Preserve busy inputs
+    // (e.g. an unsent review comment) before reusing the slot.
+    const previous = o.preview && useTabs.getState().panes[generation.pane]?.tabs.find((tab) => tab.preview);
+    let keepPreviewId: string | undefined;
+    if (previous && previous.input.key !== input.key) {
+      const kinds = useContributions.getState().editorKinds;
+      if (kinds.get(previous.input.kind)?.isBusy && (await inputBusy(previous.input, kinds)))
+        keepPreviewId = previous.id;
+      this.checkOpening(generation);
+    }
     this.navSuppress++;
     try {
       const before = useTabs.getState();
@@ -1670,6 +1692,7 @@ export class EditorController implements SlotHost {
               activate,
             }).state;
         } else {
+          if (preview && keepPreviewId) s = promoteTab(s, paneId, keepPreviewId);
           const tabs = editorPrefs().tabs;
           const r = openTab(s, paneId, input, {
             preview,
@@ -2531,6 +2554,7 @@ export class EditorController implements SlotHost {
         if (path && removed.some((root) => path === root || path.startsWith(`${root}/`)))
           inputs.set(tab.input.key, tab.input);
       }
+    const gone: string[] = [];
     for (const input of inputs.values()) {
       if (inputDirty(input, kinds) === true || (input.path && this.manager.get(input.path)?.getMeta().dirty)) continue;
       // A pending output/edit can make the document dirty before this queued
@@ -2539,12 +2563,20 @@ export class EditorController implements SlotHost {
         protect: (tab) =>
           inputDirty(tab.input, kinds) === true || !!(tab.input.path && useDocMeta.getState()[tab.input.path]?.dirty),
       });
-      if (input.path) {
-        this.nav.removePath(input.path);
-        this.vimNav.removePath(input.path);
-        this.edits.removePath(input.path);
-      }
+      if (input.path) gone.push(input.path);
     }
+    if (!gone.length) return;
+    const forget = () => {
+      for (const path of gone) {
+        this.nav.removePath(path);
+        this.vimNav.removePath(path);
+        this.edits.removePath(path);
+      }
+    };
+    // The watcher can report a move's old path before the move is published: the history follows it first.
+    const pending = pendingFileMoves(useProject.getState().project?.root ?? null);
+    if (pending) void pending.then(forget);
+    else forget();
   }
 
   // --- service helpers ------------------------------------------------------------------
@@ -2613,6 +2645,15 @@ export class EditorController implements SlotHost {
   /** Input of the tab `tabId` in pane `paneId` (dragging a tab between views), null if there is none. */
   tabInput(paneId: string, tabId: string): EditorInput | null {
     return useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId)?.input ?? null;
+  }
+
+  async withoutNavigationHistory<T>(run: () => Promise<T>): Promise<T> {
+    this.navSuppress++;
+    try {
+      return await run();
+    } finally {
+      this.navSuppress--;
+    }
   }
 
   closePath(path: string): Promise<boolean> {

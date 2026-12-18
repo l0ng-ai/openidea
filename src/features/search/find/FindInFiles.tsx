@@ -304,12 +304,17 @@ function FindInFilesDialog() {
     hideFindPopup();
   };
   // ⌘/Ctrl-click in the preview opens the declaration in an editor tab, which takes focus: the
-  // popup closes as when opening a result, unless it is pinned.
-  useEffect(() => {
+  // popup closes as when opening a result, unless it is pinned. Only focus leaving the popup counts:
+  // a menu that opened it gives focus back to the editor as it closes.
+  // Remove this listener before Dialog restores editor focus when switching to modeless.
+  useLayoutEffect(() => {
     if (pinned) return;
     const onFocus = (e: FocusEvent) => {
       const target = e.target instanceof HTMLElement ? e.target : null;
-      if (target?.closest(".cm-editor") && !target.closest('[role="dialog"]')) close();
+      const from = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+      if (target?.closest(".cm-editor") && !target.closest('[role="dialog"]') && from?.closest('[role="dialog"]')) {
+        close();
+      }
     };
     document.addEventListener("focusin", onFocus);
     return () => document.removeEventListener("focusin", onFocus);
@@ -671,7 +676,7 @@ function FindInFilesDialog() {
       onResized={saveFindPopupSize}
       position="top"
       transparentBackdrop
-      // IDEA's Find in Files is a modeless dialog: it survives switching to another app.
+      modeless={pinned}
       closeOnDeactivate={false}
       dismissOnBackdrop={!pinned}
       aria-label={s.replace ? "Replace in Files" : "Find in Files"}

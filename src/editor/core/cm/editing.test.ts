@@ -158,12 +158,15 @@ describe("join lines", () => {
 
 describe("join lines after an end-of-line comment", async () => {
   const load = async (name: string) => (await loadSupport(languages.find((l) => l.name === name)!))!;
-  const [ts, python, sql, lua, ruby] = await Promise.all([
+  const [ts, python, sql, lua, ruby, markdown, cpp, php] = await Promise.all([
     load("TypeScript"),
     load("Python"),
     load("SQL"),
     load("Lua"),
     load("Ruby"),
+    load("Markdown"),
+    load("C++"),
+    load("PHP"),
   ]);
   // Ruby's block comment comes from its language definition, as in the editor.
   const rubyDefinition = commentTokens({
@@ -209,6 +212,10 @@ describe("join lines after an end-of-line comment", async () => {
 
   it("still merges a line comment into the comment above it", () => {
     expect(joined("|a(); // one\n// two", ts)).toBe("a(); // one| two");
+    expect(joined("|x = 1  # one\n# two", python)).toBe("x = 1  # one| two");
+    expect(joined("|-- one\n-- two", sql)).toBe("-- one| two");
+    // `#` is PHP's second line comment token.
+    expect(joined("<?php\n|$a = 1; # one\n# two", php)).toBe("<?php\n$a = 1; # one| two");
   });
 
   it("handles every comment of a selection", () => {
@@ -217,6 +224,17 @@ describe("join lines after an end-of-line comment", async () => {
     expect(joined("[x = 1  # one\ny = 2  # two\nz = 3]", python)).toBe("[x = 1 y = 2 z = 3  # one  # two]");
     // The last line's own comment stays where it is; the moved ones follow it.
     expect(joined("[x = 1  # one\ny = 2  # two]", python)).toBe("[x = 1 y = 2  # two  # one]");
+  });
+
+  it.each([
+    ["a Markdown issue reference", markdown, "|Fixed in #123 and\n#456 too", "Fixed in #123 and| #456 too"],
+    ["a C preprocessor directive", cpp, "|#define A 1\n#define B 2", "#define A 1| #define B 2"],
+    ["a string with a hash", python, '|label = "Item #"\n# note', 'label = "Item #"| # note'],
+    ["a string with dashes", sql, "|select 'a -- b';\n-- note", "select 'a -- b';| -- note"],
+    ["a string with slashes", ts, '|const sep = " // ";\n// note', 'const sep = " // ";| // note'],
+    ["a block comment", ts, "|a(); /* one */\n// two", "a(); /* one */| // two"],
+  ])("keeps the next line's marker when only %s precedes it", (_name, ext, text, expected) => {
+    expect(joined(text, ext)).toBe(expected);
   });
 });
 

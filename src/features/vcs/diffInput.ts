@@ -202,6 +202,23 @@ export function diffInput(data: DiffData): EditorInput {
   };
 }
 
+const diffWindowListeners = new Set<(input: EditorInput) => void>();
+
+/**
+ * Calls `fn` with each diff this project window's diff windows show (on opening, and as F7 moves
+ * along the chain), so a changes tree follows a diff there as it follows the active editor tab.
+ */
+export function onDiffWindowInput(fn: (input: EditorInput) => void): () => void {
+  diffWindowListeners.add(fn);
+  return () => void diffWindowListeners.delete(fn);
+}
+
+/** A diff window of this project window now shows `data`. */
+export function diffWindowShows(data: DiffData) {
+  const input = diffInput(data);
+  for (const fn of diffWindowListeners) fn(input);
+}
+
 /** `items` as a chain: each entry knows its siblings. */
 export function withChain(items: readonly DiffData[], index: number): DiffData {
   const chain = items.length > 1 ? items.map(({ chain: _c, reveal: _r, ...d }) => d) : undefined;

@@ -14,6 +14,17 @@ describe("findColors", () => {
     expect(formatColor([0, 0, 255, 1], colors[1]!)).toBe("HsL(240 100% 50%)");
   });
 
+  it("accepts hue angles in turns, radians and gradians", () => {
+    const hsl = ["hsl(.5turn 100% 50%)", "hsla(3.14rad, 100%, 50%, .5)", "hsl(200grad 100% 50%)"];
+    expect(texts(hsl.join("; "), "css")).toEqual(hsl);
+    expect(texts("color: hsl(1foo 20% 30%); background: rgb(1turn 2 3)", "css")).toEqual([]);
+  });
+
+  it("accepts angle units in modern hue positions", () => {
+    const colors = ["hwb(.5turn 0% 0%)", "lch(50% 30 2rad)", "oklch(60% .1 100grad)"];
+    expect(texts(colors.join("; "), "css")).toEqual(colors);
+  });
+
   it("finds every format in style sheets", () => {
     expect(texts("  background-color: #1b766c;", "css")).toEqual(["#1b766c"]);
     expect(texts("  border: 1px solid #FFF8;", "scss")).toEqual(["#FFF8"]);

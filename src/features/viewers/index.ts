@@ -39,7 +39,7 @@ import {
   isSvgPath,
   wantsHexView,
 } from "./fileKinds";
-import { ImageViewer, toggleChessboard, useImageViewers } from "./ImageViewer";
+import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./ImageViewer";
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
@@ -103,6 +103,11 @@ function imageActions(): Action[] {
       icon: "chessboard",
       keywords: ["transparency", "background"],
       toggled: () => useImageViewers.getState().chessboard,
+    }),
+    image("image.toggleGrid", "Show Grid", toggleGrid, {
+      icon: "grid",
+      keywords: ["pixel", "pixels", "lines"],
+      toggled: () => useImageViewers.getState().grid,
     }),
   ];
 }

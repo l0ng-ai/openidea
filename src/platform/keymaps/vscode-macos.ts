@@ -203,6 +203,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.fillParagraph": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
+  "code.escapeEntities": [],
   "code.unwrap": [],
   "code.foldSelection": [],
   "editor.toggleColumnSelection": [],
@@ -424,6 +425,10 @@ export const vscodeMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": [],
   "debug.attachToProcess": [],
   "debug.setValue": ["F2"],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
+  "debug.jumpToTypeSource": [],
+  "debug.markObject": [],
   "debug.jumpToSource": [],
   "debug.evaluate": [],
   "debug.rerun": [],
@@ -453,6 +458,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.annotate": [],
   "vcs.localHistory": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "runAnything.show": [],
   "view.quickSwitchScheme": [],
   // Commit tool window (change lists) and Git log; keyWhen limits them to those tool windows.
@@ -503,6 +509,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "image.actualSize": [],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.toggleGrid": [],
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
@@ -522,6 +529,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Compare Directories has no VS Code counterpart.
   "diff.dirs.synchronizeAll": [],
   "diff.dirs.showDiff": [],
+  "analysis.duplicates.showDiff": [],
   // HTTP Client / Database console: run the request or statement at the caret.
   "http.runRequest": ["Meta+Enter"],
   "graphql.runQuery": ["Meta+Enter"],

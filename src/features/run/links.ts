@@ -54,7 +54,7 @@ const num = (s: string | undefined) => (s ? Number(s) : undefined);
 // stays strictly linear even on multi-kilobyte lines with no matches.
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/g;
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
-const JVM_FRAME_RE = /\(([\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/g;
+const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
 const GENERIC_SUFFIX_RE = /(\.[A-Za-z]\w{0,9})(?::\[?(\d+)(?::(\d+)|,(\d+)\])?|\((\d+)(?:,(\d+))?\))/g;
 
@@ -70,12 +70,25 @@ function isSlash(c: number): boolean {
   return c === 47 || c === 92;
 }
 
-function isJvmClassChar(c: number): boolean {
-  return isWord(c) || c === 36;
+const LETTER = /^[\p{L}\p{M}]$/u;
+
+/** A letter or combining mark of any script other than ASCII at `i`, either half of a surrogate pair included. */
+function isNonAsciiLetterAt(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  if (c < 128) return false;
+  if (c < 0xd800 || c > 0xdfff) return LETTER.test(text[i]!);
+  const cp = text.codePointAt(c >= 0xdc00 ? i - 1 : i) ?? 0;
+  return cp > 0xffff && LETTER.test(String.fromCodePoint(cp));
 }
 
-function isJvmMethodChar(c: number): boolean {
-  return isWord(c) || c === 36 || c === 60 || c === 62 || c === 45;
+function isJvmClassCharAt(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  return isWord(c) || c === 36 || isNonAsciiLetterAt(text, i);
+}
+
+function isJvmMethodCharAt(text: string, i: number): boolean {
+  const c = text.charCodeAt(i);
+  return isJvmClassCharAt(text, i) || c === 60 || c === 62 || c === 45;
 }
 
 function isPathSegChar(c: number): boolean {
@@ -89,20 +102,41 @@ function isGenericBoundaryBlock(c: number): boolean {
 /** Extracts `com.acme.Foo` from `…com.acme.Foo.bar(` immediately before `parenIdx`. */
 function jvmClassBefore(text: string, parenIdx: number): string | undefined {
   let methodStart = parenIdx;
-  while (methodStart > 0 && isJvmMethodChar(text.charCodeAt(methodStart - 1))) methodStart--;
+  while (methodStart > 0 && isJvmMethodCharAt(text, methodStart - 1)) methodStart--;
   if (methodStart === parenIdx || methodStart === 0 || text.charCodeAt(methodStart - 1) !== 46) return undefined;
   const dotIdx = methodStart - 1;
   let pos = dotIdx;
   let classStart = dotIdx;
   for (;;) {
     let i = pos;
-    while (i > 0 && isJvmClassChar(text.charCodeAt(i - 1))) i--;
+    while (i > 0 && isJvmClassCharAt(text, i - 1)) i--;
+    // The outermost name stays ASCII: CJK text runs into a frame without a space.
+    if (i === 0 || text.charCodeAt(i - 1) !== 46) {
+      i = pos;
+      while (i > 0 && (isWord(text.charCodeAt(i - 1)) || text.charCodeAt(i - 1) === 36)) i--;
+    }
     if (i === pos) break;
     classStart = i;
     if (i > 0 && text.charCodeAt(i - 1) === 46) pos = i - 1;
     else break;
   }
   return classStart < dotIdx ? text.slice(classStart, dotIdx) : undefined;
+}
+
+/**
+ * Start of the path name that ends at `end`. A name after a separator may hold any letters
+ * (`src/组件/App.tsx`, `C:\Users\José\a.js`); other names stay ASCII, as CJK text runs into a
+ * path without a space (`在src/a.ts:3行`).
+ */
+function nameStart(text: string, end: number, minStart: number): number {
+  // File names are at most 255 bytes long; the cap keeps a long line of CJK text cheap to scan.
+  const min = Math.max(minStart, end - 255);
+  let i = end;
+  while (i > min && (isPathSegChar(text.charCodeAt(i - 1)) || isNonAsciiLetterAt(text, i - 1))) i--;
+  if (i < end && i > minStart && isSlash(text.charCodeAt(i - 1))) return i;
+  i = end;
+  while (i > minStart && isPathSegChar(text.charCodeAt(i - 1))) i--;
+  return i;
 }
 
 /**
@@ -116,8 +150,7 @@ function findPathStart(
   minStart: number,
   free: (s: number, e: number) => boolean,
 ): { start: number; fallbackPath?: string } | null {
-  let segStart = dotIdx;
-  while (segStart > minStart && isPathSegChar(text.charCodeAt(segStart - 1))) segStart--;
+  const segStart = nameStart(text, dotIdx, minStart);
   if (segStart === dotIdx) return null;
   if (text.charCodeAt(segStart) === 46) {
     let stemStart = segStart + 1;
@@ -127,8 +160,7 @@ function findPathStart(
   let pos = segStart;
   while (pos > minStart && isSlash(text.charCodeAt(pos - 1))) {
     const slashIdx = pos - 1;
-    let seg = slashIdx;
-    while (seg > minStart && isPathSegChar(text.charCodeAt(seg - 1))) seg--;
+    const seg = nameStart(text, slashIdx, minStart);
     if (seg < slashIdx) {
       pos = seg;
       continue;

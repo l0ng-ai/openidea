@@ -2,7 +2,7 @@
   "name": "openidea",
   "private": true,
   "description": "An open-source IDE inspired by IntelliJ IDEA",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -36,6 +36,7 @@
     "e2e": "playwright test",
     "perf": "node perf/run.ts",
     "perf:rust": "node perf/rust.ts",
+    "perf:csharp": "node perf/csharp/run.ts",
     "eval": "node evals/run.ts",
     "release:prepare": "node scripts/release-prepare.ts",
     "dogfood:local": "node scripts/dogfood.ts local",

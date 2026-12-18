@@ -34,6 +34,7 @@ tokio.workspace = true
 reqwest.workspace = true
 parking_lot.workspace = true
 blake3.workspace = true
+flate2.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 dirs.workspace = true
@@ -119,6 +120,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_Ime",
     "Win32_UI_Shell",

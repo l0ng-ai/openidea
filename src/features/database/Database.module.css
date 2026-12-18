@@ -77,7 +77,6 @@
 }
 .headerSort {
   flex: none;
-  cursor: pointer;
   margin-left: auto;
   color: var(--fg-muted);
 }
@@ -1219,7 +1218,6 @@
   min-height: 0;
 }
 .headerFilter {
-  cursor: pointer;
   flex: none;
   display: inline-flex;
   align-items: center;

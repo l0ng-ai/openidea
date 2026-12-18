@@ -18,6 +18,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod terminal;
+pub use terminal::apply_terminal_sdks;
+
 fn non_empty(s: &str) -> Option<&str> {
     let s = s.trim();
     (!s.is_empty()).then_some(s)
@@ -340,18 +343,23 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
             None => tracing::warn!("Maven daemon is enabled but mvnd was not found; building with mvn"),
         }
     }
-    let name = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
     let Some(p) = setting_path(root, &s.languages.java.maven.home) else {
         if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() {
             return None;
         }
         let (dir, _) = pinned::pinned_install(root, Tool::Maven)?;
         let homes = std::iter::once(dir.clone()).chain(std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()));
-        return homes.map(|h| h.join("bin").join(name)).find(|c| c.is_file());
+        return homes.map(|h| h.join("bin").join(MVN)).find(|c| c.is_file());
     };
-    let found = [p.clone(), p.join("bin").join(name), p.join(name)].into_iter().find(|c| c.is_file());
+    configured_maven(p)
+}
+
+const MVN: &str = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
+
+fn configured_maven(p: PathBuf) -> Option<PathBuf> {
+    let found = [p.clone(), p.join("bin").join(MVN), p.join(MVN)].into_iter().find(|c| c.is_file());
     if found.is_none() {
-        tracing::warn!("Maven home {} has no {name}", p.display());
+        tracing::warn!("Maven home {} has no {MVN}", p.display());
     }
     found
 }
@@ -785,13 +793,21 @@ pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
     config.detected = original;
 }
 
-/// The Maven local repository from settings: the configured one, else
-/// `<localRepository>` of the configured user `settings.xml`; `None` = Maven's default.
+/// The user `settings.xml` from settings, else the existing one `-s` in `.mvn/maven.config`
+/// names, as `mvn` reads it; `None` = Maven's default (`~/.m2/settings.xml`).
+fn maven_user_settings(root: &Path, m: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
+    setting_path(root, &m.user_settings).or_else(|| ide_core::maven_config::MavenConfig::user_settings_in(root))
+}
+
+/// The Maven local repository from settings: the configured one, else `<localRepository>` of
+/// the user `settings.xml` ([`maven_user_settings`]), else `~/.m2/repository` (Maven reads no
+/// other user settings then); `None` = Maven's default.
 pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
     setting_path(root, &m.local_repository).or_else(|| {
-        let home = crate::home_dir().unwrap_or_default();
-        settings_local_repository(&setting_path(root, &m.user_settings)?, &home)
+        let file = maven_user_settings(root, m)?;
+        let home = crate::home_dir()?;
+        Some(settings_local_repository(&file, &home).unwrap_or_else(|| home.join(".m2").join("repository")))
     })
 }
 
@@ -849,15 +865,15 @@ pub(crate) fn with_local_repository(settings_xml: &str, repo: &str) -> Option<St
     Some(format!("{}{element}{}", &settings_xml[..=end], &settings_xml[end + 1..]))
 }
 
-/// The user settings m2e (the JDTLS Maven import) reads, as a file and its text: the
-/// configured `settings.xml`, else `~/.m2/settings.xml`, with the configured local
+/// The user settings m2e (the JDTLS Maven import) reads, as a file and its text: the user
+/// `settings.xml` ([`maven_user_settings`]), else `~/.m2/settings.xml`, with the configured local
 /// repository as its `<localRepository>`. m2e reads mirrors, servers and the local
 /// repository from this file only, never from `-Dmaven.repo.local`, which is how the IDE's
 /// own `mvn` runs get the configured repository (#1739). The file is `None` when there is none.
 pub(crate) fn m2e_user_settings(root: &Path, s: &Settings, home: &Path) -> (Option<PathBuf>, String) {
     let m = &s.languages.java.maven;
-    let file = setting_path(root, &m.user_settings)
-        .or_else(|| Some(home.join(".m2").join("settings.xml")).filter(|f| f.is_file()));
+    let file =
+        maven_user_settings(root, m).or_else(|| Some(home.join(".m2").join("settings.xml")).filter(|f| f.is_file()));
     let text = file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
@@ -883,7 +899,7 @@ fn write_m2e_settings(root: &Path, text: &str) -> Option<PathBuf> {
     Some(file)
 }
 
-/// The user settings file m2e should read (see [`m2e_user_settings`]): the configured
+/// The user settings file m2e should read (see [`m2e_user_settings`]): the user
 /// `settings.xml` as it is when no local repository is configured or it already names that
 /// one, else a derived copy under `<root>/.openidea/`. `None` = m2e's default applies.
 pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf> {
@@ -892,8 +908,8 @@ pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf>
 
 pub(crate) fn maven_user_settings_for_m2e_in(root: &Path, s: &Settings, home: &Path) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
-    let configured = setting_path(root, &m.user_settings);
     setting_path(root, &m.local_repository)?;
+    let configured = maven_user_settings(root, m);
     let (file, text) = m2e_user_settings(root, s, home);
     if file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|original| original == text) {
         return file;
@@ -1511,7 +1527,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         // derived file carries the configured local repository so the import
         // downloads where the IDE's own `mvn` runs do (#1739).
         if let Some(file) =
-            maven_user_settings_for_m2e(root, s).or_else(|| setting_path(root, &s.languages.java.maven.user_settings))
+            maven_user_settings_for_m2e(root, s).or_else(|| maven_user_settings(root, &s.languages.java.maven))
         {
             let file = file.to_string_lossy();
             merge_init_options(

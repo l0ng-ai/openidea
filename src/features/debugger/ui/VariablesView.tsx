@@ -27,6 +27,7 @@ import {
   activeSession,
   addWatch,
   evaluate,
+  moveWatch,
   removeAllWatches,
   removeWatch,
   revealFrame,
@@ -37,8 +38,10 @@ import {
 } from "../state";
 import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
-import { openTableView } from "./popoverStore";
+import { openEvaluateDialog, openMarkObjectDialog, openTableView, useOverlays } from "./popoverStore";
+import { isJvmDebugAdapter, markableObject, markForValue, unmarkObject, useObjectMarks } from "../objectMarks";
 import { isTableType } from "../tableView";
+import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
 import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
 import { stringText, valueText } from "../valueText";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -248,6 +251,11 @@ export function VariablesView({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(defaultExpanded));
   const loading = useRef(new Set<string>());
   const tree = useRef<TreeHandle>(null);
+  const sessionMarks = useObjectMarks((s) => (session != null ? s.bySession[session] : undefined));
+  const sessionAdapter = useDebug((s) =>
+    session != null && s.sessions[session] ? rootOf(s.sessions[session]!).adapter : null,
+  );
+  const jvmSession = isJvmDebugAdapter(sessionAdapter);
 
   const nodes = useMemo(
     () =>
@@ -364,10 +372,17 @@ export function VariablesView({
     }
   };
 
+  // The view's commands are taken when it gets focus: read the rows and the editor as they are now.
+  const latest = useRef({ byKey, editing, session, sessionAdapter });
+  useLayoutEffect(() => {
+    latest.current = { byKey, editing, session, sessionAdapter };
+  });
   const leadNode = () => {
     const lead = tree.current?.leadKey();
-    return lead ? byKey.get(lead) : undefined;
+    return lead ? latest.current.byKey.get(lead) : undefined;
   };
+  const markTarget = (node: VarNode, s: DebugSessionId | null, adapter: string | null) =>
+    s != null && pausedIn(s) ? markableObject(node, adapter) : null;
   const viewCommands = () => ({
     view: "variables" as const,
     setValue: () => {
@@ -378,7 +393,32 @@ export function VariablesView({
       const node = leadNode();
       if (node) void jumpToDeclaration(node);
     },
+    jumpToTypeSource: () => {
+      const typeName = typeSourceOf(leadNode());
+      if (typeName) void jumpToTypeSource(typeName);
+    },
+    moveWatch: (delta: -1 | 1) => {
+      const node = leadNode();
+      if (node?.kind === "watch" && !latest.current.editing) moveWatchRow(node, delta);
+    },
+    markObject: () => {
+      if (latest.current.editing) return;
+      const node = leadNode();
+      const s = latest.current.session;
+      if (!node || s == null) return;
+      const target = markTarget(node, s, latest.current.sessionAdapter);
+      if (!target) return;
+      const marks = useObjectMarks.getState().bySession[s];
+      if (marks && Object.hasOwn(marks, target.id)) unmarkObject(s, target.id);
+      else openMarkObjectDialog({ session: s, objectId: target.id, display: target.display });
+    },
+    evaluateSeed: () => leadNode()?.evaluateName ?? undefined,
   });
+  /** Keeps the moved row (same key) selected and in view. */
+  const moveWatchRow = (node: VarNode, delta: -1 | 1) => {
+    moveWatch(node.name, delta);
+    requestAnimationFrame(() => tree.current?.scrollIntoView(node.key));
+  };
   const canWatch = (n: VarNode) =>
     session != null && n.kind === "var" && n.container > 0 && sessionSupports("dataBreakpoints");
 
@@ -444,12 +484,29 @@ export function VariablesView({
     if (!node || node.kind === "message" || node.kind === "scope") return;
     e.preventDefault();
     const items: MenuItem[] = [];
-    if (node.kind === "watch")
+    if (node.kind === "watch") {
+      const watches = useDebug.getState().watches;
+      const index = watches.indexOf(node.name);
       items.push(
         { label: "Remove Watch", icon: "minus", run: () => removeWatch(node.name) },
         { label: "Remove All Watches", run: removeAllWatches },
+        {
+          label: "Move Watch Up",
+          icon: "arrow-up",
+          shortcut: shortcutLabel("debug.moveWatchUp"),
+          disabled: index <= 0,
+          run: () => moveWatchRow(node, -1),
+        },
+        {
+          label: "Move Watch Down",
+          icon: "arrow-down",
+          shortcut: shortcutLabel("debug.moveWatchDown"),
+          disabled: index < 0 || index >= watches.length - 1,
+          run: () => moveWatchRow(node, 1),
+        },
         { kind: "separator" },
       );
+    }
     if (editable(node)) items.push({ label: "Set Value…", icon: "edit", shortcut: "F2", run: () => startEdit(node) });
     const tableExpression = node.evaluateName;
     if (tableExpression && session != null && isTableType(node.typeName) && pausedIn(session)?.adapter === "debugpy")
@@ -460,17 +517,43 @@ export function VariablesView({
       { label: "Copy Name", run: () => void writeClipboardText(node.name) },
     );
 
-    const watchActions: MenuItem[] = [];
+    const expressionActions: MenuItem[] = [];
     const expression = node.evaluateName;
+    // Not in the Evaluate dialog's own result tree: the dialog is already open.
+    if (expression && pausedIn(session) && !useOverlays.getState().evaluate)
+      expressionActions.push({
+        label: "Evaluate Expression…",
+        shortcut: shortcutLabel("debug.evaluate"),
+        run: () => openEvaluateDialog(expression),
+      });
     if (node.kind === "var" && expression)
-      watchActions.push({ label: "Add to Watches", icon: "eye", run: () => addWatch(expression) });
+      expressionActions.push({ label: "Add to Watches", icon: "eye", run: () => addWatch(expression) });
     if (canWatch(node))
-      watchActions.push({
+      expressionActions.push({
         label: "Add Field Watchpoint",
         icon: "breakpoint-field",
         run: () => void addWatchpointFor(session!, node),
       });
-    if (watchActions.length) items.push({ kind: "separator" }, ...watchActions);
+    const markable = markTarget(node, session, sessionAdapter);
+    if (markable) {
+      const marked = !!sessionMarks && Object.hasOwn(sessionMarks, markable.id);
+      expressionActions.push(
+        marked
+          ? {
+              label: "Unmark Object",
+              icon: "tag",
+              shortcut: shortcutLabel("debug.markObject"),
+              run: () => unmarkObject(session!, markable.id),
+            }
+          : {
+              label: "Mark Object…",
+              icon: "tag",
+              shortcut: shortcutLabel("debug.markObject"),
+              run: () => openMarkObjectDialog({ session: session!, objectId: markable.id, display: markable.display }),
+            },
+      );
+    }
+    if (expressionActions.length) items.push({ kind: "separator" }, ...expressionActions);
     const memoryReference = node.memoryReference;
     if (memoryReference && sessionSupports("readMemory"))
       items.push({
@@ -487,6 +570,13 @@ export function VariablesView({
         run: () => void jumpToDeclaration(node),
       },
     );
+    const typeName = typeSourceOf(node);
+    if (typeName)
+      items.push({
+        label: "Jump to Type Source",
+        shortcut: shortcutLabel("debug.jumpToTypeSource"),
+        run: () => void jumpToTypeSource(typeName),
+      });
     showContextMenu(e, items);
   };
 
@@ -539,7 +629,13 @@ export function VariablesView({
               }}
             />
           ) : (
-            <VarRow node={n} changed={isChanged(n)} onShowValue={setValuePopup} onResolve={(n) => void resolve(n)} />
+            <VarRow
+              node={n}
+              changed={isChanged(n)}
+              mark={!n.error ? markForValue(sessionMarks, n.value, n.typeName, jvmSession) : null}
+              onShowValue={setValuePopup}
+              onResolve={(n) => void resolve(n)}
+            />
           )
         }
       />
@@ -729,11 +825,13 @@ function VarPrefix({ node, changed, showName = true }: { node: VarNode; changed:
 function VarRow({
   node,
   changed,
+  mark,
   onShowValue,
   onResolve,
 }: {
   node: VarNode;
   changed: boolean;
+  mark: string | null;
   onShowValue: (node: VarNode) => void;
   onResolve: (node: VarNode) => void;
 }) {
@@ -754,7 +852,7 @@ function VarRow({
     observer.observe(group);
     observer.observe(text);
     return () => observer.disconnect();
-  }, [node.value, node.typeName, node.error]);
+  }, [node.value, node.typeName, node.error, mark]);
   if (node.kind === "message") return <span className={styles.message}>{node.name}</span>;
   if (node.kind === "scope")
     return (
@@ -775,6 +873,11 @@ function VarRow({
           {shown.label && (
             <span className={styles.type} title={shown.label}>
               {shown.label}
+            </span>
+          )}
+          {mark && (
+            <span className={styles.mark} title={mark}>
+              [{mark}]
             </span>
           )}
           <span className={styles.valueGroup}>
@@ -841,6 +944,11 @@ async function addWatchpointFor(session: DebugSessionId, node: VarNode) {
       body: e instanceof Error ? e.message : String(e),
     });
   }
+}
+
+/** The type name of an object value (one with children; not null or a primitive) that names a declaration. */
+function typeSourceOf(node: VarNode | undefined): string | null {
+  return node?.typeName && node.reference > 0 && typeSourceName(node.typeName) ? node.typeName : null;
 }
 
 /**

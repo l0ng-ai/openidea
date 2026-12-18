@@ -352,6 +352,7 @@ impl PluginHost {
             cols: command.cols,
             rows: command.rows,
             shell_integration: false,
+            use_project_sdks: false,
         })
     }
 

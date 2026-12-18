@@ -162,16 +162,46 @@ export function useVisibleEndpoints(): EndpointRow[] {
   );
 }
 
+const moduleKey = (module: string) => `module:${module}`;
+const fileKey = (module: string, file: string) => `file:${module}:${file}`;
+
+/** Collapses every module and file node of the endpoints read so far; nodes that appear later start expanded. */
+function collapseAllEndpoints(): void {
+  const keys = new Set<string>();
+  for (const e of useEndpoints.getState().endpoints) {
+    keys.add(moduleKey(e.module));
+    keys.add(fileKey(e.module, e.file));
+  }
+  useEndpointsView.setState({ collapsed: keys });
+}
+
 export function EndpointsHeaderActions() {
   const loading = useEndpoints((s) => s.loading);
+  const empty = useVisibleEndpoints().length === 0;
   return (
-    <IconButton
-      icon="refresh"
-      size="small"
-      title="Refresh"
-      disabled={loading}
-      onClick={() => void refreshEndpoints()}
-    />
+    <>
+      <IconButton
+        icon="refresh"
+        size="small"
+        title="Refresh"
+        disabled={loading}
+        onClick={() => void refreshEndpoints()}
+      />
+      <IconButton
+        icon="expand-all"
+        size="small"
+        title="Expand All"
+        disabled={empty}
+        onClick={() => useEndpointsView.setState({ collapsed: new Set() })}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        title="Collapse All"
+        disabled={empty}
+        onClick={collapseAllEndpoints}
+      />
+    </>
   );
 }
 
@@ -477,7 +507,7 @@ export function EndpointsView() {
     () =>
       groupBy(endpoints, (e) => e.module).map((g) => ({
         kind: "module",
-        key: `module:${g.key}`,
+        key: moduleKey(g.key),
         name: g.key,
         endpoints: g.endpoints,
       })),
@@ -488,7 +518,7 @@ export function EndpointsView() {
       const leaf = (e: EndpointRow): Node => ({ kind: "endpoint", key: e.id, endpoint: e });
       if (n.kind === "module")
         return grouped
-          ? groupBy(n.endpoints, (e) => e.file).map((g) => ({ kind: "file", key: `file:${n.name}:${g.key}`, group: g }))
+          ? groupBy(n.endpoints, (e) => e.file).map((g) => ({ kind: "file", key: fileKey(n.name, g.key), group: g }))
           : n.endpoints.map(leaf);
       if (n.kind === "file") return n.group.endpoints.map(leaf);
       return undefined;
@@ -502,7 +532,7 @@ export function EndpointsView() {
       keys.add(m.key);
       if (grouped)
         for (const g of groupBy(m.endpoints, (e) => e.file)) {
-          const key = `file:${m.name}:${g.key}`;
+          const key = fileKey(m.name, g.key);
           if (!collapsed.has(key)) keys.add(key);
         }
     }

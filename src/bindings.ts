@@ -1715,8 +1715,8 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
 	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
-	 *  the `<localRepository>` of the user settings file (the configured one, else
-	 *  `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
+	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
 	 */
 	mavenLocalRepository: (home: string | null, userSettings: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_local_repository", { home, userSettings })),
@@ -1728,6 +1728,12 @@ export const commands = {
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
+	/**
+	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
+	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
+	 *  The file may not exist yet.
+	 */
+	mavenUserSettingsFile: () => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_user_settings_file")),
 	/**  The user closed the Run tool window tab of an agent command (`run_command`). */
 	mcpAgentRunClosed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_agent_run_closed", { name })),
 	/**
@@ -2390,6 +2396,7 @@ export const commands = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 } | null>("remote_current"),
 	remoteDelete: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_delete", { connection, path })),
 	/**
@@ -2473,6 +2480,19 @@ export const commands = {
 	remoteTrustSet: (trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted, folder })),
 	/**  This machine's trust decision for the window's remote project (see [`Connection::authorize`]). */
 	remoteTrustStatus: () => typedError<TrustStatus, IdeError>(__TAURI_INVOKE("remote_trust_status")),
+	/**
+	 *  Updates `openidea-server` on the active P2P (`iroh://`) remote host, restarts the daemon, and
+	 *  waits until the upgraded server is ready to accept a P2P reconnect.
+	 * 
+	 *  Order of strategies:
+	 *  1. Release builds without a local/dogfood override ask the host to download and verify the
+	 *     signed release binary directly (`host_upgrade_release`), falling back to QUIC upload if the
+	 *     host cannot reach GitHub/CNB.
+	 *  2. Dogfood/local builds stream the desktop's staged binary over a dedicated QUIC bi-stream
+	 *     (`host_upgrade_begin`/`chunk`/`apply`).
+	 *  3. Older servers that predate P2P self-upgrade fall back to the host's linked SSH config.
+	 */
+	remoteUpgradeServer: (onProgress: Channel<RemoteProgress>) => typedError<RemoteUpgradeResult, IdeError>(__TAURI_INVOKE("remote_upgrade_server", { onProgress })),
 	remoteUploadInto: (connection: FsConnection, paths: IpcPath[], target: string, replace: boolean, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_upload_into", { connection, paths, target, replace, request })),
 	removeRecent: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remove_recent", { path })),
 	removeRecentProject: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remove_recent_project", { path })),
@@ -2714,6 +2734,26 @@ export const commands = {
 	channel?: string | null,
 	dartSdkVersion?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_flutter_at", { path })),
+	/**  Inspect a path chosen in the SDK dialog before applying settings. */
+	sdkInspect: (kind: SdkKind, path: string) => typedError<{
+	/**
+	 *  Executable (`python`, `node`, `pnpm`) or directory (Rust toolchain bin
+	 *  dir, GOROOT, TypeScript `lib` dir) that the setting stores.
+	 */
+	path: IpcPath,
+	/**  Display name, e.g. `Python 3.12 (.venv)` or `stable-aarch64-apple-darwin`. */
+	name: string,
+	version: string | null,
+	/**
+	 *  Where it was found: `venv` | `system` | `pyenv` | `conda` | `uv` | `nvm` |
+	 *  `rustup` | `bundled` | `workspace` | `path` …
+	 */
+	source: string,
+	/**  Environment / toolchain root (virtualenv dir, rustup toolchain dir, GOROOT). */
+	home: IpcPath | null,
+	/**  Rust standard library sources, Go default GOPATH. */
+	extra: IpcPath | null,
+} | null, IdeError>(__TAURI_INVOKE("sdk_inspect", { kind, path })),
 	/**
 	 *  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
 	 *  are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
@@ -4369,7 +4409,9 @@ command?: string | null;
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
-attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[] } | 
+attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[]; 
+/**  What the plan works toward, when the agent states it (Codex's plan explanation). */
+explanation?: string | null } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */
@@ -5587,6 +5629,8 @@ export type AgentSettings_Deserialize = {
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth?: boolean,
+	/**  The prompt shows the Optimize Prompt button left of Send. */
+	optimizePromptButton?: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton?: boolean,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
@@ -5690,6 +5734,8 @@ export type AgentSettings_Serialize = {
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth: boolean,
+	/**  The prompt shows the Optimize Prompt button left of Send. */
+	optimizePromptButton: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton: boolean,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
@@ -6160,6 +6206,8 @@ export type AgentTask_Deserialize = {
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
 	queue: AgentQueued_Deserialize[],
+	/**  Messages sent into the running turn that the agent has not taken yet, oldest first. */
+	steering?: AgentQueued_Deserialize[],
 	capabilities?: AgentCapabilities_Deserialize,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs?: number | null,
@@ -6242,6 +6290,8 @@ export type AgentTask_Serialize = {
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
 	queue: AgentQueued_Serialize[],
+	/**  Messages sent into the running turn that the agent has not taken yet, oldest first. */
+	steering?: AgentQueued_Serialize[],
 	capabilities: AgentCapabilities_Serialize,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs: number | null,
@@ -6583,6 +6633,8 @@ export type AppearanceSettings_Deserialize = {
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
 	projectColorsInToolbar?: boolean,
+	/**  Spread the project colour across the toolbar instead of centring it on the project icon. */
+	projectColorFullWidth?: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength?: number,
 	dndWithAltOnly?: boolean,
@@ -6682,6 +6734,8 @@ export type AppearanceSettings_Serialize = {
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,
 	projectColorsInToolbar: boolean,
+	/**  Spread the project colour across the toolbar instead of centring it on the project icon. */
+	projectColorFullWidth: boolean,
 	/**  Strength of the project colour tint in the window header, in percent (10–70). */
 	projectColorStrength: number,
 	dndWithAltOnly: boolean,
@@ -7396,12 +7450,14 @@ export type BuildResult = {
 	messages: BuildMessage[],
 };
 
-/**  Build, Execution, Deployment › Compiler (Build tool window behaviour). */
+/**  Build, Execution, Deployment › Compiler. */
 export type BuildSettings = {
 	/**  When to open the Build tool window: `always` | `onError` | `never`. */
 	openToolWindow?: string,
 	/**  When to focus the Build tool window: `always` | `onError` | `never`. */
 	focusToolWindow?: string,
+	/**  Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options. */
+	javacHeapMb?: number | null,
 	/**
 	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
 	 *  yet, so cross-file code insight works before the first Run.
@@ -8195,6 +8251,12 @@ export type Commit_Deserialize = {
 	graphBoundaryParents?: string[],
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
+	/**
+	 *  Local and remote branches whose tip reaches this commit, computed without the visible
+	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+	 *  branches share takes the colour of the branch that outranks the other.
+	 */
+	containingBranches?: string[],
 	author: string,
 	email: string,
 	committer?: string,
@@ -8226,6 +8288,12 @@ export type Commit_Serialize = {
 	graphBoundaryParents?: string[],
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
+	/**
+	 *  Local and remote branches whose tip reaches this commit, computed without the visible
+	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+	 *  branches share takes the colour of the branch that outranks the other.
+	 */
+	containingBranches?: string[],
 	author: string,
 	email: string,
 	committer: string,
@@ -10806,6 +10874,8 @@ export type EditorAppearanceSettings = {
 	/**  Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere). */
 	lineNumberMode?: string,
 	methodSeparators?: boolean,
+	/**  Paint color values in style sheets with their own color behind the text. */
+	colorPreviewBackground?: boolean,
 	/**  Sub-options of `editor.showWhitespace`. */
 	whitespaceLeading?: boolean,
 	whitespaceInner?: boolean,
@@ -11065,6 +11135,8 @@ export type EditorTabsSettings = {
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
 	pinnedSeparateRow?: boolean,
+	/**  Tab titles in the small UI font. */
+	smallLabels?: boolean,
 	showFileIcon?: boolean,
 	showExtension?: boolean,
 	showDirectoryForNonUnique?: boolean,
@@ -12359,6 +12431,8 @@ export type GradleModel = {
 	syncedAt: number | null,
 	stale: boolean,
 	syncError: string | null,
+	/**  Linked in IntelliJ IDEA (`.idea/gradle.xml`) and not found by discovery. */
+	linkedInIdea?: boolean,
 };
 
 export type GradleProject = {
@@ -14497,6 +14571,8 @@ export type LanguageServerSettings_Serialize = {
 export type LanguagesSettings = LanguagesSettings_Serialize | LanguagesSettings_Deserialize;
 
 export type LanguagesSettings_Deserialize = {
+	/**  User-registered installations by SDK kind. JDK and Python keep their existing lists. */
+	sdks?: { [key in string]: string[] },
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters?: { [key in string]: string },
 	python?: PythonSettings,
@@ -14526,6 +14602,8 @@ export type LanguagesSettings_Deserialize = {
 };
 
 export type LanguagesSettings_Serialize = {
+	/**  User-registered installations by SDK kind. JDK and Python keep their existing lists. */
+	sdks: { [key in string]: string[] },
 	/**  Explicit plugin formatter, by language id. Empty entries use the normal formatter policy. */
 	pluginFormatters: { [key in string]: string },
 	python: PythonSettings,
@@ -18558,6 +18636,7 @@ export type RemoteProject_Deserialize = {
 	serverVersion: string,
 	os: string,
 	idlePolicy?: RemoteIdlePolicy | null,
+	serverMismatch?: RemoteServerMismatch_Deserialize | null,
 	/**  Commands routed to the server (the rest run locally). */
 	commands: string[],
 	project: ProjectInfo_Deserialize,
@@ -18571,6 +18650,7 @@ export type RemoteProject_Serialize = {
 	serverVersion: string,
 	os: string,
 	idlePolicy?: RemoteIdlePolicy | null,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 	/**  Commands routed to the server (the rest run locally). */
 	commands: string[],
 	project: ProjectInfo_Serialize,
@@ -18589,6 +18669,22 @@ export type RemoteRecent = {
 	openedAtMs: number | null,
 };
 
+export type RemoteServerMismatch = RemoteServerMismatch_Serialize | RemoteServerMismatch_Deserialize;
+
+export type RemoteServerMismatch_Deserialize = {
+	serverVersion: string,
+	appVersion: string,
+	serverBuild?: string | null,
+	expectedBuild?: string | null,
+};
+
+export type RemoteServerMismatch_Serialize = {
+	serverVersion: string,
+	appVersion: string,
+	serverBuild?: string | null,
+	expectedBuild?: string | null,
+};
+
 export type RemoteSession = RemoteSession_Serialize | RemoteSession_Deserialize;
 
 export type RemoteSession_Deserialize = {
@@ -18600,6 +18696,7 @@ export type RemoteSession_Deserialize = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Deserialize | null,
 };
 
 export type RemoteSession_Serialize = {
@@ -18611,6 +18708,7 @@ export type RemoteSession_Serialize = {
 	commands: string[],
 	idlePolicy?: RemoteIdlePolicy | null,
 	takenOver?: boolean,
+	serverMismatch?: RemoteServerMismatch_Serialize | null,
 };
 
 export type RemoteSkillBrowseResult = {
@@ -18672,6 +18770,21 @@ export type RemoteTarget =
 { kind: "devContainer"; folder: string; config: string } | 
 /**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
 { kind: "iroh"; host: string };
+
+/**  How an active P2P host's `openidea-server` was updated. */
+export type RemoteUpgradeMethod = 
+/**  Downloaded and verified directly from GitHub/CNB releases on the remote host. */
+"release" | 
+/**  Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream. */
+"upload" | 
+/**  Installed and restarted in the background through the host's linked SSH configuration. */
+"ssh";
+
+export type RemoteUpgradeResult = {
+	version: string,
+	build: string,
+	method: RemoteUpgradeMethod,
+};
 
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */
@@ -21414,6 +21527,8 @@ export type TerminalOptions = {
 	rows: number,
 	/**  Make zsh / bash / fish report their working directory (OSC 7) at every prompt. */
 	shellIntegration?: boolean,
+	/**  Only interactive project shells opt into the selected local SDKs. */
+	useProjectSdks?: boolean,
 };
 
 /**  Live terminal session state for reattaching across window reconnects. */
@@ -21456,6 +21571,7 @@ export type TerminalSettings = {
 	rightClickPaste?: boolean,
 	overrideIdeShortcuts?: boolean,
 	shellIntegration?: boolean,
+	useProjectSdks?: boolean,
 	highlightHyperlinks?: boolean,
 	/**  Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it. */
 	runCommandsUsingIde?: boolean,

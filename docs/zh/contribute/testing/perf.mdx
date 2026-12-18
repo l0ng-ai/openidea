@@ -1,15 +1,16 @@
 ---
 title: "性能测试"
-description: "用 pnpm perf 测量 UI 交互延迟、帧和内存泄漏，用 pnpm perf:rust 跑后端基准，perf/budgets.json 中的预算，以及 perf/compare 中的外部 IDE 对比。"
+description: "用 pnpm perf 测量 UI 交互延迟、帧和内存泄漏，用 pnpm perf:rust 跑后端基准，用 pnpm perf:csharp 测 C# 与 Unity 耗时，perf/budgets.json 中的预算，以及 perf/compare 中的外部 IDE 对比。"
 ---
 
-共有三个性能工具，都在本地运行（CI 不跑）：
+共有四个性能工具，都在本地运行（CI 不跑）：
 
-| 工具                    | 测量内容                                                       | 对照                                       |
-| ----------------------- | -------------------------------------------------------------- | ------------------------------------------ |
-| `pnpm perf`             | UI 交互延迟、掉帧、主线程耗时、堆和 DOM 规模、内存泄漏、包体积 | `perf/budgets.json` › `ui`，以及本地基线   |
-| `pnpm perf:rust`        | 交互路径上各 crate 的 Criterion 基准                           | `perf/budgets.json` › `rust`，以及本地基线 |
-| `perf/compare/bench.py` | 从外部测量整个 IDE 的启动、就绪、内存和 CPU                    | 不做判定：输出各应用的对比报告             |
+| 工具                    | 测量内容                                                       | 对照                                        |
+| ----------------------- | -------------------------------------------------------------- | ------------------------------------------- |
+| `pnpm perf`             | UI 交互延迟、掉帧、主线程耗时、堆和 DOM 规模、内存泄漏、包体积 | `perf/budgets.json` › `ui`，以及本地基线    |
+| `pnpm perf:rust`        | 交互路径上各 crate 的 Criterion 基准                           | `perf/budgets.json` › `rust`，以及本地基线  |
+| `pnpm perf:csharp`      | C# 与 Unity 补全、解决方案就绪、Roslyn 内存和 GUID 导航        | 不做判定：输出至少 5 次测量的中位数和离散度 |
+| `perf/compare/bench.py` | 从外部测量整个 IDE 的启动、就绪、内存和 CPU                    | 不做判定：输出各应用的对比报告              |
 
 改动交互路径（输入、补全、滚动、打开文件、索引、搜索）时，在改动前后各跑一次，并把数字写进 PR 的验证说明。
 
@@ -83,6 +84,29 @@ pnpm perf:rust -- --package ide-text --save-baseline
 正常执行将产物隔离到 `<Criterion 根目录>/runs/run-*/criterion`，并保留 `run.json` 清单和 Cargo 日志。`CRITERION_HOME`、`CARGO_TARGET_DIR` 与 Cargo 保持一致。两个产物文件都必须处于记录的运行时间窗口内，未来时间戳会失败。`--no-run` 检查覆盖所选包的最新记录，保留原始产物时间及已有失败；清单引入前的产物明确标为旧产物检查，而非本次执行。
 
 Cargo 包括冷编译在内默认限时 60 分钟（`PERF_RUST_TIMEOUT_MS` 可按毫秒覆盖），随后有界终止所属进程树。Cargo、产物和清单失败都会输出新的 `report-rust.json` 和 Markdown，并保留部分证据。
+
+## C# 与 Unity：`pnpm perf:csharp`
+
+`perf/csharp/run.ts` 在 `unity-app` 夹具和生成的多个项目大解决方案上测量真实的 `roslyn-language-server`。每次尝试都会使用新的项目副本、新的 Roslyn 进程和新的 `openidea-server`，并在报告计时前检查补全和转到定义是否解析到预期的符号与 GUID 资源。
+
+```sh
+pnpm perf:csharp                          # 两个目标，5 次测量 + 1 次预热
+pnpm perf:csharp -- --target unity        # 只测 Unity 夹具
+pnpm perf:csharp -- --target large --large-projects 30 --large-files 40
+pnpm perf:csharp -- --runs 8 --warmup 0 --settle-ms 3000
+```
+
+默认 `--runs` 为 5 且不得小于 5；`--warmup` 默认 1，`--settle-ms` 默认 2000，`--out` 默认 `target/perf-csharp`。`--large-projects` 与 `--large-files` 决定生成解决方案的规模（默认各 20）。传入 `--roslyn <path>` 或设置 `ROSLYN_LANGUAGE_SERVER` 可使用已有 Roslyn；否则首次运行会安装到 `target/perf-csharp/tools/roslyn-language-server`（需要 .NET 10 SDK 和网络）。传入 `--openidea-server <path>` 或设置 `OPENIDEA_SERVER` 可使用已有服务端二进制；否则首次运行会构建 release 版 `target/release/openidea-server`。`--no-build` 禁用自动安装和构建。`--keep-work` 保留临时项目副本以便调试。
+
+每次报告记录测量运行的中位数和离散度：
+
+- `firstCompletionMs`：从启动进程到包含预期条目的第一次补全；
+- `solutionReadyMs`：从启动进程到 Roslyn 的 `workspace/projectInitializationComplete`；
+- `completionTypingMs` 与 `completionTypingP95Ms`：项目就绪后每次按键的文档变更加补全请求延迟；
+- `roslynPeakRssMb` 与 `roslynSettledRssMb`：每 100 ms 采样一次 Roslyn 进程树 RSS 的峰值，以及空闲 `--settle-ms` 后的稳定值；
+- `guidDefinitionFirstMs` 与 `guidDefinitionWarmMs`：通过 `openidea-server` 对 Unity `guid:` 引用执行第一次和后续中位数 `lsp_goto` 的耗时。
+
+`report.json` 和 `report.md` 会记录机器信息（`os`、CPU、核心数、内存）和工具版本（.NET SDK、Roslyn、Node、`openidea-server`）。`report.json` 保留每次尝试的指标、原始按键/GUID 延迟、正确性检查和错误；预热或测量尝试失败都会使命令以非零状态退出。请在同一台机器、相同目标规模下比较改动前后结果。报告格式见 [`perf/csharp/README.md`](https://github.com/l0ng-ai/openidea/blob/main/perf/csharp/README.md)。
 
 ## 代码智能：`pnpm eval`
 

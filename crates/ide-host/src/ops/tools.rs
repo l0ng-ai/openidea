@@ -62,6 +62,11 @@ fn languages(host: &Host, window: &str) -> Vec<ide_language::LanguageConfig> {
     };
     let mut langs = host.languages.all();
     ide_sdk::apply::with_custom_servers(&mut langs, &settings);
+    for server in langs.iter_mut().flat_map(|l| &mut l.language_servers) {
+        if let Some(ls) = settings.language_servers.get(&server.name) {
+            server.env.extend(ls.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+    }
     langs
 }
 

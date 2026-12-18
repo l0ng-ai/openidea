@@ -22,6 +22,7 @@ import {
   handleDebugEvent,
   type DebugSession,
 } from "../state";
+import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
 import { getContext } from "@/platform/context";
 import styles from "../editor/editor.module.css";
 
@@ -568,6 +569,117 @@ describe("execution point", () => {
     useExecutionPoint.setState({ path: null, values: {} });
     await flush();
     expect(view.dom.querySelector(`.${styles.execLine}`)).toBeNull();
+  });
+
+  it("shows and clears marked object labels on inline values reactively per session", async () => {
+    const parser = await languages.find((l) => l.name === "Java")!.load();
+    const view = makeView(
+      "class App {\n  void run(Order order, Map map) {\n    System.out.println(order);\n    System.out.println(map);\n  }\n}",
+      parser,
+    );
+    const inline = () =>
+      [...view.dom.querySelectorAll(".cm-line")].flatMap((e, i) => {
+        const widget = e.querySelector(`.${styles.inlineValue}`);
+        return widget ? [[i, widget.textContent]] : [];
+      });
+    try {
+      useDebug.setState({
+        sessions: { 51: { id: 51, adapter: "java-debug", parent: null, status: "paused" } as DebugSession },
+        active: 51,
+      });
+      useExecutionPoint.setState({
+        sessionId: 51,
+        path: ctx.path,
+        line: 3,
+        top: true,
+        values: { order: "Order@1234", map: "HashMap@10 size=1" },
+        variables: {
+          order: {
+            name: "order",
+            value: "Order@1234",
+            typeName: "Order",
+            variablesReference: 2,
+            evaluateName: "order",
+          },
+          map: {
+            name: "map",
+            value: "HashMap@10 size=1",
+            typeName: "java.util.HashMap",
+            variablesReference: 3,
+            evaluateName: "map",
+          },
+        },
+      });
+      await flush();
+      expect(inline()).toEqual([
+        [1, "order: {Order@1234}, map: size = 1"],
+        [2, "order: {Order@1234}"],
+        [3, "map: size = 1"],
+      ]);
+
+      // Marks from another session must not bleed into session 51.
+      markObject(99, "1234", "other");
+      await flush();
+      expect(inline()[0]![1]).toBe("order: {Order@1234}, map: size = 1");
+
+      markObject(51, "1234", "primary");
+      markObject(51, "10", "cache");
+      await flush();
+      expect(inline()).toEqual([
+        [1, "order: {Order@1234} [primary], map: {HashMap@10} [cache] size = 1"],
+        [2, "order: {Order@1234} [primary]"],
+        [3, "map: {HashMap@10} [cache] size = 1"],
+      ]);
+
+      unmarkObject(51, "1234");
+      await flush();
+      expect(inline()[2]![1]).toBe("map: {HashMap@10} [cache] size = 1");
+      expect(inline()[1]![1]).toBe("order: {Order@1234}");
+
+      // Even if an unmarked value's plain text matches the marked display text, toggling the mark
+      // updates the widget so the styled mark badge appears/disappears.
+      useExecutionPoint.setState({
+        sessionId: 51,
+        path: ctx.path,
+        line: 2,
+        top: true,
+        values: { order: "Order@1234 [primary]" },
+        variables: {
+          order: {
+            name: "order",
+            value: "{Order@1234} [primary]",
+            typeName: null,
+            variablesReference: 0,
+            evaluateName: "order",
+          },
+        },
+      });
+      await flush();
+      expect(view.dom.querySelector(`.${styles.inlineMark}`)).toBeNull();
+      useExecutionPoint.setState({
+        sessionId: 51,
+        path: ctx.path,
+        line: 2,
+        top: true,
+        values: { order: "Order@1234" },
+        variables: {
+          order: {
+            name: "order",
+            value: "Order@1234",
+            typeName: "Order",
+            variablesReference: 2,
+            evaluateName: "order",
+          },
+        },
+      });
+      markObject(51, "1234", "primary");
+      await flush();
+      expect(view.dom.querySelector(`.${styles.inlineMark}`)?.textContent).toBe("[primary]");
+    } finally {
+      clearObjectMarks();
+      useExecutionPoint.setState({ sessionId: null, path: null, values: {}, variables: {} });
+      useDebug.setState({ sessions: {}, active: null });
+    }
   });
 });
 

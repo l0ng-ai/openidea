@@ -15,7 +15,7 @@ import { AgentBranchPicker } from "../AgentBranchPicker";
 import { attemptDisplayLabel, collectBatchTasks } from "../compareModel";
 import { summarizeEntriesUsage } from "../observabilityModel";
 import styles from "../Session.module.css";
-import { SessionAssets } from "../SessionAssets";
+import { LiveSessionAssets } from "../SessionAssets";
 import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
 import { agentIcon, openComparison, openTask, useAgents } from "../store";
@@ -31,15 +31,11 @@ export function SessionHeader({
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
   /** Bumped when `entries` was grown in place. */
-  entriesRevision: number;
+  entriesRevision?: number;
   head: string | null;
   onFocusComposer: () => void;
 }) {
-  const usageSummary = useMemo(
-    () => summarizeEntriesUsage(entries),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `entriesRevision` marks in-place appends
-    [entries, entriesRevision],
-  );
+  const usageSummary = useMemo(() => summarizeEntriesUsage(entries), [entries]);
   const tx = useTx();
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
@@ -195,7 +191,7 @@ export function SessionHeader({
             ))}
           </>
         )}
-        <SessionAssets
+        <LiveSessionAssets
           task={task}
           entries={entries}
           entriesRevision={entriesRevision}

@@ -9,7 +9,8 @@
 //! * server → client notification `event` `{ window, event }` (an `IdeEvent`
 //!   for that window, or every window when `window` is null);
 //! * server → client notification `channel` `{ id, data }`: one value of a
-//!   streaming argument;
+//!   streaming argument, and `channelEnd` `{ id }` once the command has dropped it
+//!   (or never took it), so the client can release its receiver;
 //! * server → client notification `plugin` `{ window, event }` and request
 //!   `plugin_secret` `{ plugin, name }` → `string | null`: code plugins of the
 //!   remote project (`plugins::remote_host`).
@@ -20,10 +21,11 @@ use crate::clients::{ClientKind, Clients};
 use crate::ops::{self, Emit};
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_jsonrpc::{Handler, Peer, codes};
+use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -56,6 +58,9 @@ pub struct ServerInfo {
     pub os: String,
     pub arch: String,
     pub home: String,
+    /// Content hash prefix (16 hex chars) of the running `openidea-server` binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_policy: Option<RemoteIdlePolicy>,
 }
@@ -154,8 +159,7 @@ impl Call {
         let id = self
             .args
             .get(name)
-            .and_then(|v| v.get("$channel"))
-            .and_then(Value::as_u64)
+            .and_then(channel_id)
             .ok_or_else(|| IdeError::invalid(format!("argument {name}: expected a channel")))?;
         let sink = self.channel_sink.clone();
         sink(ChannelSignal::Opened(id));
@@ -167,14 +171,92 @@ impl Call {
     }
 }
 
-fn peer_channel_sink(peer: Arc<dyn PeerHandle>) -> ChannelSink {
-    Arc::new(move |signal: ChannelSignal| {
-        if let ChannelSignal::Data(msg) = signal
-            && let Some(peer) = peer.current()
-        {
-            let _ = peer.notify("channel", msg);
+/// Server → client notification `{ id }`: no more values follow on streaming argument `id`.
+pub const CHANNEL_END: &str = "channelEnd";
+
+/// The streaming arguments (`{ "$channel": id }`) of one `invoke`, and which of them its command took.
+pub(crate) struct ArgChannels {
+    ids: Vec<u64>,
+    opened: Arc<Mutex<HashSet<u64>>>,
+}
+
+impl ArgChannels {
+    /// Channels anywhere in `args`, as the web client encodes them.
+    pub(crate) fn nested(args: &Value) -> Self {
+        let mut ids = Vec::new();
+        collect_arg_channels(args, &mut ids);
+        Self { ids, opened: Arc::default() }
+    }
+
+    /// Channels that are arguments themselves, as the desktop and the phone encode them and
+    /// [`Call::channel`] takes them: nested data that only looks like one stays data.
+    pub(crate) fn direct(args: &Value) -> Self {
+        let ids = args.as_object().map(|args| args.values().filter_map(channel_id).collect()).unwrap_or_default();
+        Self { ids, opened: Arc::default() }
+    }
+
+    /// `send` as the command's channel sink, recording the channels the command takes.
+    pub(crate) fn sink(&self, send: impl Fn(ChannelSignal) + Send + Sync + 'static) -> ChannelSink {
+        let opened = self.opened.clone();
+        Arc::new(move |signal: ChannelSignal| {
+            if let ChannelSignal::Opened(id) = signal {
+                opened.lock().insert(id);
+            }
+            send(signal);
+        })
+    }
+
+    /// The channels the command never took (it failed or was refused first): end these before its reply.
+    pub(crate) fn unclaimed(self) -> Vec<u64> {
+        let opened = self.opened.lock();
+        self.ids.into_iter().filter(|id| !opened.contains(id)).collect()
+    }
+}
+
+/// The id of a streaming argument (`{ "$channel": id }`).
+fn channel_id(arg: &Value) -> Option<u64> {
+    arg.get("$channel").and_then(Value::as_u64)
+}
+
+fn collect_arg_channels(val: &Value, out: &mut Vec<u64>) {
+    match val {
+        Value::Object(map) => {
+            if map.len() == 1
+                && let Some(id) = map.get("$channel").and_then(Value::as_u64)
+            {
+                out.push(id);
+                return;
+            }
+            for v in map.values() {
+                collect_arg_channels(v, out);
+            }
         }
-    })
+        Value::Array(items) => {
+            for v in items {
+                collect_arg_channels(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Forwards a command's streaming values to the client, and ends each channel the command drops.
+fn peer_channel_sink(peer: Arc<dyn PeerHandle>) -> impl Fn(ChannelSignal) + Send + Sync + 'static {
+    move |signal: ChannelSignal| match signal {
+        ChannelSignal::Opened(_) => {}
+        ChannelSignal::Data(msg) => {
+            if let Some(peer) = peer.current() {
+                let _ = peer.notify("channel", msg);
+            }
+        }
+        ChannelSignal::End(id) => end_channel(&*peer, id),
+    }
+}
+
+fn end_channel(peer: &dyn PeerHandle, id: u64) {
+    if let Some(peer) = peer.current() {
+        let _ = peer.notify(CHANNEL_END, serde_json::json!({ "id": id }));
+    }
 }
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -572,6 +654,18 @@ impl DaemonClient {
     }
 }
 
+fn current_build_hex() -> Option<String> {
+    static BUILD: OnceLock<Option<String>> = OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(std::fs::File::open(&exe).ok()?).ok()?;
+            Some(hasher.finalize().to_hex()[..16].to_owned())
+        })
+        .clone()
+}
+
 pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
     ServerInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -579,6 +673,7 @@ pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
         os: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+        build: current_build_hex(),
         idle_policy,
     }
 }
@@ -622,37 +717,47 @@ impl Handler for ServerHandler {
             "invoke" => {
                 let call: Invoke =
                     serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
-                if self.scope.as_deref().is_some_and(|s| !call.window.starts_with(s)) {
-                    return Err(error_reply(IdeError::new(
-                        ide_core::error::ErrorKind::PermissionDenied,
-                        format!("window {} belongs to another client", call.window),
-                    )));
-                }
-                let window = match daemon {
-                    Some((daemon, generation)) => {
-                        // A client that calls before `initialize` (an earlier version) gives no name.
-                        if daemon.kind(generation) == ClientKind::Pending {
-                            daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
-                        }
-                        daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
+                let channels = ArgChannels::direct(&call.args);
+                let reply = (|| {
+                    if self.scope.as_deref().is_some_and(|s| !call.window.starts_with(s)) {
+                        return Err(error_reply(IdeError::new(
+                            ide_core::error::ErrorKind::PermissionDenied,
+                            format!("window {} belongs to another client", call.window),
+                        )));
                     }
-                    None => call.window,
-                };
-                let c = Call {
-                    host: self.host.clone(),
-                    window,
-                    args: call.args,
-                    channel_sink: peer_channel_sink(self.peer.clone()),
-                };
-                // Requests run on blocking-capable threads: wait for the command here.
-                if let Some(answer) = self.dispatcher.interceptor.as_ref().and_then(|i| i(&c, &call.cmd)) {
-                    return self.host.runtime.block_on(answer).map_err(error_reply);
+                    let window = match daemon {
+                        Some((daemon, generation)) => {
+                            // A client that calls before `initialize` (an earlier version) gives no name.
+                            if daemon.kind(generation) == ClientKind::Pending {
+                                daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
+                            }
+                            daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
+                        }
+                        None => call.window,
+                    };
+                    let c = Call {
+                        host: self.host.clone(),
+                        window,
+                        args: call.args,
+                        channel_sink: channels.sink(peer_channel_sink(self.peer.clone())),
+                    };
+                    // Requests run on blocking-capable threads: wait for the command here.
+                    if let Some(answer) = self.dispatcher.interceptor.as_ref().and_then(|i| i(&c, &call.cmd)) {
+                        return self.host.runtime.block_on(answer).map_err(error_reply);
+                    }
+                    let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
+                        return Err((
+                            codes::METHOD_NOT_FOUND,
+                            format!("command {} is not available remotely", call.cmd),
+                        ));
+                    };
+                    self.host.authorize(&c.window, trust).map_err(error_reply)?;
+                    self.host.runtime.block_on(handler(c)).map_err(error_reply)
+                })();
+                for id in channels.unclaimed() {
+                    end_channel(&*self.peer, id);
                 }
-                let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
-                    return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
-                };
-                self.host.authorize(&c.window, trust).map_err(error_reply)?;
-                self.host.runtime.block_on(handler(c)).map_err(error_reply)
+                reply
             }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unknown method {method}"))),
         }
@@ -686,6 +791,18 @@ pub fn error_from_reply(e: ide_jsonrpc::RpcError) -> IdeError {
 mod tests {
     use super::*;
     use ide_core::event::{AskpassKind, McpUiRequest, NotifyLevel};
+
+    #[test]
+    fn server_info_includes_binary_build_id_and_tolerates_legacy_json() {
+        let info = server_info(None);
+        let build = info.build.as_deref().expect("server_info should report a binary build id");
+        assert_eq!(build.len(), 16);
+        assert!(build.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let legacy = r#"{"version":"0.1.59","protocol":5,"os":"linux","arch":"aarch64","home":"/home/me"}"#;
+        let parsed: ServerInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.build, None);
+    }
 
     #[tokio::test]
     async fn an_early_request_waits_for_its_daemon_client_registration() {

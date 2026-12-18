@@ -236,3 +236,24 @@
 .message {
   color: var(--fg-subtle);
 }
+
+.mark {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-start: var(--space-1);
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-small);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-family: var(--font-ui);
+  font-weight: 500;
+}
+
+:global(:root[data-theme^="dark"]) .cell[aria-pressed="true"] .mark,
+:global(:root[data-theme^="dark"]) :global([aria-selected="true"]) .mark {
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+  color: var(--fg-strong);
+}

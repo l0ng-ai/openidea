@@ -12,7 +12,7 @@ import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
 import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
-import { useRemote } from "@/platform/remote";
+import { isRemoteWindow, useRemote } from "@/platform/remote";
 import {
   registerEditorKind,
   registerMenuGroup,
@@ -33,6 +33,7 @@ import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerBuildReloadBanner } from "./reloadBanner";
 import { registerUnlinkedPom } from "./unlinkedPom";
+import { openMavenSettingsXml } from "./settingsXml";
 import {
   expandableKeys,
   gradleChildren,
@@ -68,6 +69,7 @@ import {
   setCurrentProject,
   generateSources,
   syncTool,
+  toggleBasicPhasesOnly,
   toggleGradleOffline,
   toggleGradleSkipTests,
   toggleMavenOffline,
@@ -170,6 +172,8 @@ function apply(model: BuildModel | null, registered: Registered) {
               anchor: "right",
               order: 10,
               component: MavenView,
+              plainTitle: true,
+              headerMenu: [{ kind: "action", action: "maven.toggleBasicPhasesOnly" }],
             })
           : registerToolWindow({
               id: "gradle",
@@ -224,7 +228,8 @@ function apply(model: BuildModel | null, registered: Registered) {
     const key = JSON.stringify([root, build.dir]);
     if (build.syncedAt == null && !syncedGradle.has(key)) {
       syncedGradle.add(key);
-      const linked = gradle.linkedProjects?.includes(build.dir) || linkedByUser.has(`gradle:${build.dir}`);
+      const linked =
+        build.linkedInIdea || gradle.linkedProjects?.includes(build.dir) || linkedByUser.has(`gradle:${build.dir}`);
       if (build.dir === "" || members.has(build.dir) || linked) requestSync("gradle", build.dir);
       else offered.gradle.push(build.dir);
     }
@@ -315,7 +320,8 @@ export function activate(): () => void {
         ];
       },
     }),
-    // pom.xml in the editor, its tab and the project view: Analyze Dependencies of that module.
+    // pom.xml in the editor, its tab and the project view: Analyze Dependencies of that module, and
+    // the user settings.xml (IDEA's Maven submenu there).
     registerMenuGroup({
       id: "maven.analyzeDependencies",
       menus: ["editor", "editorTab", "projectView"],
@@ -326,7 +332,10 @@ export function activate(): () => void {
         const { model, root } = useBuild.getState();
         const pom = mavenPomAtPath(model?.maven?.projects ?? [], root, path);
         if (!pom) return [];
-        return [{ kind: "action", action: "maven.analyzeDependencies", arg: { pom }, label: "Analyze Dependencies…" }];
+        return [
+          { kind: "action", action: "maven.analyzeDependencies", arg: { pom }, label: "Analyze Dependencies…" },
+          ...(isRemoteWindow() ? [] : [{ kind: "action" as const, action: "maven.openSettingsXml" }]),
+        ];
       },
     }),
     registerMenuGroup({
@@ -351,7 +360,10 @@ export function activate(): () => void {
       if (s.project) void loadModel();
     }),
     onEditorEvent((e) => {
-      if (e.type === "docSaved" && isBuildFile(e.path)) noteIdeSave(e.path);
+      if (e.type !== "docSaved" || !isBuildFile(e.path)) return;
+      noteIdeSave(e.path);
+      // A build file's save may have no watcher event. Share its debounce when both arrive.
+      scheduleLoad();
     }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed].filter(isBuildFile);
@@ -562,6 +574,16 @@ export function activate(): () => void {
         run: () => toggleSkipTests(),
       },
       {
+        id: "maven.toggleBasicPhasesOnly",
+        title: "Show Basic Phases Only",
+        description: "Lifecycle lists clean, validate, compile, test, package, verify, install, site and deploy only",
+        category: "Maven",
+        when: MAVEN_WHEN,
+        keywords: ["maven", "lifecycle", "phases", "all phases"],
+        toggled: () => useBuild.getState().settings.basicPhasesOnly,
+        run: () => toggleBasicPhasesOnly(),
+      },
+      {
         id: "maven.expandAll",
         title: "Expand All",
         category: "Maven",
@@ -588,6 +610,17 @@ export function activate(): () => void {
         when: MAVEN_WHEN,
         keywords: ["maven home", "mvn", "settings", "preferences"],
         run: () => void executeAction("file.settings", "build.maven"),
+      },
+      {
+        id: "maven.openSettingsXml",
+        title: "Open settings.xml",
+        description: "Opens the Maven user settings file, creating it when it doesn't exist",
+        category: "Maven",
+        icon: "file-maven",
+        // `~/` and the default `~/.m2` are this machine's, not a remote host's.
+        when: `${MAVEN_WHEN} && !projectRemote`,
+        keywords: ["maven", "settings.xml", "user settings", "mirrors", "servers"],
+        run: () => openMavenSettingsXml(),
       },
       {
         id: "gradle.reload",

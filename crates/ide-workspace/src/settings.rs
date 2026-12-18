@@ -61,6 +61,8 @@ pub struct SettingsStore {
     /// The Project Structure plugins contribute (`project-structure.set`), by plugin id: kept in
     /// memory only and merged under the files' own ([`with_contributions`]).
     contributions: RwLock<BTreeMap<String, ProjectStructureSettings>>,
+    /// The project file's text `own` was computed from (`None`: no file).
+    project_text: RwLock<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -93,6 +95,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["webServer"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
+    &["languages", "sdks"],
+    &["languages", "java", "addedJdks"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -441,10 +445,11 @@ fn user_layer(file: &Path, text: Option<&str>, warnings: &mut Vec<SettingsWarnin
 fn project_settings(
     user: std::borrow::Cow<'_, UserLayer>,
     project_file: Option<&Path>,
+    text: Option<&str>,
     warnings: &mut Vec<SettingsWarning>,
 ) -> Settings {
     let below = &user.0;
-    let layer = project_file.and_then(|file| Some((file, read_layer(file)?)));
+    let layer = project_file.zip(text).and_then(|(file, text)| Some((file, parse_layer_text(file, text)?)));
     let merged = layer.and_then(|(file, layer)| load_layer(file, SettingsScope::Project, below, layer, warnings));
     let mut settings = match (merged, user) {
         (Some((_, settings)), _) => settings,
@@ -536,9 +541,12 @@ impl ProjectSettingsReader {
                 user_layer(&self.global_file, text.as_deref(), &mut Vec::new())
             }
         };
+        let project_file = project_dir::path(root, PROJECT_FILE);
+        let project_text = read_layer_text(&project_file);
         let settings = project_settings(
             std::borrow::Cow::Borrowed(&user),
-            Some(&project_dir::path(root, PROJECT_FILE)),
+            Some(&project_file),
+            project_text.as_deref(),
             &mut Vec::new(),
         );
         self.user = Some((text, user));
@@ -626,6 +634,7 @@ impl SettingsStore {
             warnings: RwLock::default(),
             own: RwLock::new(Settings::default()),
             contributions: RwLock::default(),
+            project_text: RwLock::default(),
         };
         store.reload();
         store
@@ -657,11 +666,25 @@ impl SettingsStore {
         self.layers().into_iter().rev().find_map(|(_, file)| removed_theme_in(&file))
     }
 
-    fn compute(&self) -> Settings {
+    /// The settings of the user file and the project file's `text`, without the contributions,
+    /// and the values they ignore.
+    fn compute(&self, text: Option<&str>) -> (Settings, Vec<SettingsWarning>) {
         let mut warnings = Vec::new();
         let user = user_layer(&self.global_file, read_layer_text(&self.global_file).as_deref(), &mut warnings);
-        let settings = project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref(), &mut warnings);
+        let settings =
+            project_settings(std::borrow::Cow::Owned(user), self.project_file.as_deref(), text, &mut warnings);
+        (settings, warnings)
+    }
+
+    /// Makes `own`, computed from the project file's `text`, and the contributions merged under
+    /// it the settings in effect: the effective ones.
+    fn install(&self, text: Option<String>, own: Settings, warnings: Vec<SettingsWarning>) -> Settings {
+        let contributions = self.contributions.read();
+        let settings = with_contributions(own.clone(), &contributions);
         *self.warnings.write() = warnings;
+        *self.own.write() = own;
+        *self.effective.write() = settings.clone();
+        *self.project_text.write() = text;
         settings
     }
 
@@ -846,12 +869,32 @@ impl SettingsStore {
 
     /// Re-reads all layers from disk.
     pub fn reload(&self) -> Settings {
-        let own = self.compute();
-        let contributions = self.contributions.read();
-        let settings = with_contributions(own.clone(), &contributions);
-        *self.own.write() = own;
-        *self.effective.write() = settings.clone();
-        settings
+        let text = self.project_file.as_deref().and_then(read_layer_text);
+        let (own, warnings) = self.compute(text.as_deref());
+        self.install(text, own, warnings)
+    }
+
+    /// Re-reads the project file after it changed on disk, outside [`set`](Self::set): the
+    /// effective settings before and after, the plugins' contributions still merged under the
+    /// file's own. `None` when its text is the one they already hold (this store's own write, or
+    /// a touch). A value of the wrong type is ignored as on [`load`](Self::load); a file that isn't
+    /// valid TOML, or is ignored as a whole, keeps the previous settings in effect and is the error.
+    pub fn reload_project_file(&self) -> Result<Option<(Settings, Settings)>, String> {
+        let Some(file) = self.project_file.as_deref() else { return Ok(None) };
+        let text = read_layer_text(file);
+        if *self.project_text.read() == text {
+            return Ok(None);
+        }
+        if let Some(text) = &text {
+            parse_layer(text).map_err(|e| format!("{} is not valid TOML, ignoring it: {e}", file.display()))?;
+        }
+        let (own, warnings) = self.compute(text.as_deref());
+        let ignored = warnings.iter().filter(|w| w.scope == SettingsScope::Project).flat_map(|w| &w.invalid);
+        if let Some(whole) = ignored.into_iter().find(|i| i.path.is_empty()) {
+            return Err(format!("{} has invalid settings, ignoring it: {}", file.display(), whole.message));
+        }
+        let before = self.effective();
+        Ok(Some((before, self.install(text, own, warnings))))
     }
 
     /// The effective settings without what plugins contribute: what the Settings dialog shows,
@@ -1524,6 +1567,45 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_shared_sdk_keeps_the_other_projects_selected_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        let registry = "languages.sdks.rust";
+        let toolchain = "languages.rust.toolchain";
+        let stable = "/rust/stable/bin";
+        let nightly = "/rust/nightly/bin";
+        for root in [&first, &second] {
+            std::fs::create_dir_all(root.join(".openidea")).unwrap();
+            std::fs::write(root.join(".openidea/settings.toml"), "[projectStructure]\ncompilerOutput = 'classes'\n")
+                .unwrap();
+        }
+        let load = |root: &Path| SettingsStore::load(&config, Some(root));
+        let a = load(&first);
+        a.set(SettingsScope::Global, registry, json!([stable])).unwrap();
+        assert_eq!(a.global_layer().unwrap()["languages"]["sdks"]["rust"], json!([stable]));
+        a.set(SettingsScope::Project, toolchain, json!(stable)).unwrap();
+        let b = load(&second);
+        assert_eq!(b.effective().languages.sdks["rust"], [stable]);
+        b.set(SettingsScope::Project, toolchain, json!(stable)).unwrap();
+        assert!(b.set(SettingsScope::Project, registry, json!([nightly])).is_err());
+        let other_file = second.join(".openidea/settings.toml");
+        let before = std::fs::read(&other_file).unwrap();
+
+        a.set(SettingsScope::Global, registry, json!([nightly])).unwrap();
+        a.set(SettingsScope::Project, toolchain, json!(nightly)).unwrap();
+
+        let a = load(&first).effective();
+        let b = load(&second).effective();
+        assert_eq!(a.languages.rust.toolchain, nightly);
+        assert_eq!(b.languages.sdks["rust"], [nightly]);
+        assert_eq!(b.languages.rust.toolchain, stable);
+        assert_eq!(std::fs::read(other_file).unwrap(), before);
+        assert_eq!(a.project_structure.compiler_output, "classes");
+    }
+
+    #[test]
     fn the_interpreter_list_and_its_view_options_are_user_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -1606,6 +1688,75 @@ mod tests {
         assert!(store.set_contribution("bazel", ProjectStructureSettings::default()));
         assert!(store.effective().project_structure.excluded.is_empty());
         assert!(store.contributors().is_empty());
+    }
+
+    #[test]
+    fn an_external_edit_of_the_project_file_applies_unless_unparseable_or_already_in_effect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = SettingsStore::load(&config, Some(&root));
+        // The store's own write is already in effect: nothing to apply again.
+        store.set(SettingsScope::Project, "editor.tabSize", json!(8)).unwrap();
+        assert!(store.reload_project_file().unwrap().is_none());
+        let file = project_dir::path(&root, PROJECT_FILE);
+        std::fs::write(&file, "[editor]\ntabSize = 2\n").unwrap();
+        let (before, after) = store.reload_project_file().unwrap().unwrap();
+        assert_eq!((before.editor.tab_size, after.editor.tab_size), (8, 2));
+        assert_eq!(store.effective().editor.tab_size, 2);
+        assert!(store.reload_project_file().unwrap().is_none());
+        // Not TOML: the last good settings stay in effect.
+        std::fs::write(&file, "[editor\ntabSize = 3\n").unwrap();
+        assert!(store.reload_project_file().unwrap_err().contains("not valid TOML"));
+        assert_eq!(store.effective().editor.tab_size, 2);
+        // A value of the wrong type is ignored as on load, and warned about.
+        std::fs::write(&file, "[editor]\ntabSize = \"wide\"\nfontSize = 15\n").unwrap();
+        let after = store.reload_project_file().unwrap().unwrap().1;
+        assert_eq!((after.editor.tab_size, after.editor.font_size), (Settings::default().editor.tab_size, 15.0));
+        assert!(store.warnings().iter().any(|w| w.invalid.iter().any(|i| i.path == ["editor", "tabSize"])));
+        std::fs::write(&file, "[editor]\ntabSize = 3\n").unwrap();
+        assert_eq!(store.reload_project_file().unwrap().unwrap().1.editor.tab_size, 3);
+        assert!(store.warnings().is_empty());
+        std::fs::remove_file(&file).unwrap();
+        let removed = store.reload_project_file().unwrap().unwrap().1;
+        assert_eq!(removed.editor.tab_size, Settings::default().editor.tab_size);
+    }
+
+    #[test]
+    fn an_external_edit_of_the_project_file_keeps_the_contributed_project_structure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = SettingsStore::load(&config, Some(&root));
+        let bazel = ProjectStructureSettings {
+            source_roots: vec!["java/app".into(), "java/lib".into()],
+            excluded: vec!["out".into()],
+            ..Default::default()
+        };
+        assert!(store.set_contribution("bazel", bazel));
+        let file = project_dir::path(&root, PROJECT_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let edited = "[editor]\ntabSize = 5\n\n[projectStructure]\ntestRoots = [\"java/app\"]\n";
+        std::fs::write(&file, edited).unwrap();
+        let (before, after) = store.reload_project_file().unwrap().unwrap();
+        // Both sides hold the contribution, so only what the file changed differs.
+        assert_eq!(before.project_structure.excluded, ["out"]);
+        assert_eq!(after.editor.tab_size, 5);
+        // The file's Test mark wins over the contributed Source root; the rest is still added.
+        let ps = &after.project_structure;
+        assert_eq!(
+            (&ps.source_roots, &ps.test_roots, &ps.excluded),
+            (&vec!["java/lib".to_owned()], &vec!["java/app".to_owned()], &vec!["out".to_owned()])
+        );
+        assert_eq!(store.effective(), after);
+        // What the Settings dialog writes from stays without it, and the file is untouched.
+        let own = store.own().project_structure;
+        assert!(own.source_roots.is_empty() && own.excluded.is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        // The contribution still comes off cleanly after the reload.
+        assert!(store.set_contribution("bazel", ProjectStructureSettings::default()));
+        assert_eq!(store.effective().project_structure.source_roots, Vec::<String>::new());
+        assert_eq!(store.effective().editor.tab_size, 5);
     }
 
     #[test]

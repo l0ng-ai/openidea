@@ -52,7 +52,6 @@
   color: var(--fg-secondary);
   font: inherit;
   white-space: nowrap;
-  cursor: pointer;
 }
 .filterButton:hover:not(:disabled) {
   background: var(--bg-hover);

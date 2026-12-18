@@ -1,10 +1,13 @@
 /** Context menu and "New" popup of the project view. */
 import { openCopyPathChooser } from "@/editor/api";
-import { executeAction, getAction } from "@/platform/actions";
+import { argKeys, executeAction, getAction } from "@/platform/actions";
 import type { PathKind } from "@/platform/copyPath";
+import { useBuildModel } from "@/platform/buildModel";
 import { getContext } from "@/platform/context";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
+import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
+import { isAbsolutePath } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
@@ -20,6 +23,7 @@ import {
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
 import { directoryRole, markDirectoryMenu, markFileMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
+import { mavenExternalRoots } from "./mavenRoots";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
 import {
@@ -207,6 +211,18 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
   ];
 }
 
+/** Folders of Project Structure content roots and of Maven / Gradle modules outside the project folder. */
+function externalModuleFolders(root: string): string[] {
+  const { root: buildRoot, model } = useBuildModel.getState();
+  const build = buildRoot === root ? model : null;
+  return [
+    ...effectiveContentRoots(validateProjectStructure(useProject.getState().settings?.projectStructure)),
+    ...mavenExternalRoots(build?.maven?.projects ?? [], root).map((r) => r.path),
+    // The build model keeps the folders of modules outside the project absolute.
+    ...(build?.gradle ?? []).flatMap((g) => g.projects.map((p) => p.dir)).filter(isAbsolutePath),
+  ];
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 /** `outsideTree`: shown away from the tree (the navigation bar), so New asks as ⌘N in the editor does. */
 export function contextMenuItems(
@@ -255,9 +271,14 @@ export function contextMenuItems(
   const project = useProject.getState().project;
   // Scratches and other contributed roots live outside the project: no VCS, roots or LSP usages.
   const inProject = !!project && nodes.every((n) => isSameOrInside(n.path, project.root));
-  // Workspace members may live outside the workspace folder; they have VCS and usages too.
+  // Workspace members and imported modules may live outside the project folder; they have VCS and usages too.
   const memberRoots = project ? [project.root, ...(project.workspace?.projects ?? [])] : [];
-  const inWorkspace = nodes.every((n) => memberRoots.some((root) => isSameOrInside(n.path, root)));
+  const inside = (roots: string[]) => nodes.every((n) => roots.some((root) => isSameOrInside(n.path, root)));
+  const inMembers = inside(memberRoots);
+  const inWorkspace = inMembers || (!!project && inside([...memberRoots, ...externalModuleFolders(project.root)]));
+  // A module outside them needs a repository of its own: repository-wide rows (Cleanup, Push…)
+  // would otherwise act on the project's.
+  const versioned = inMembers || (inWorkspace && argKeys(nodes.map((n) => n.path)).vcsKind !== undefined);
   const items: MenuItem[] = [];
   const push = (...list: Entry[]) => list.forEach((i) => i && items.push(i));
 
@@ -425,7 +446,7 @@ export function contextMenuItems(
   );
 
   // Git › (`vcsAvailable` also covers repositories nested below a non-Git project root)
-  if (inWorkspace && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
+  if (versioned && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
     const dirs = nodes.map((n) => n.dir);
     push(
       submenu(

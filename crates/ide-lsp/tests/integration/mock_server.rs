@@ -3120,6 +3120,55 @@ async fn withdrawn_editor_decoration_requests_are_asked_again() {
     }
 }
 
+/// A server that supports semantic token deltas is asked for one after its first answer, and
+/// the edits are applied to the tokens it sent; a delta it can't give falls back to everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_are_updated_with_deltas() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["full"] = json!({ "delta": true });
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1\nlet y = 2");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const DELTA: &str = "textDocument/semanticTokens/full/delta";
+
+    s.respond(FULL, json!({ "resultId": "1", "data": [0, 4, 1, 1, 1, 1, 4, 1, 1, 1] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 4, 1, 1, 1, 1, 4, 1, 1, 1]);
+    assert!(s.requested(DELTA).is_empty());
+
+    // `y` loses its declaration modifier and becomes a function.
+    s.respond(DELTA, json!({ "resultId": "2", "edits": [{ "start": 8, "deleteCount": 2, "data": [0, 0] }] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 4, 1, 1, 1, 1, 4, 1, 0, 0]);
+    assert_eq!(s.requested(DELTA)[0]["previousResultId"], "1");
+    assert_eq!(s.requested(FULL).len(), 1);
+
+    // The next delta builds on the one before.
+    s.respond(DELTA, json!({ "resultId": "3", "edits": [{ "start": 5, "deleteCount": 5 }] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 4, 1, 1, 1]);
+    assert_eq!(s.requested(DELTA)[1]["previousResultId"], "2");
+
+    // An edit outside the tokens it was computed from: everything is asked for again.
+    s.respond(DELTA, json!({ "resultId": "4", "edits": [{ "start": 50, "deleteCount": 1 }] }));
+    s.respond(FULL, json!({ "resultId": "5", "data": [1, 4, 1, 0, 0] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [1, 4, 1, 0, 0]);
+    assert_eq!(s.requested(FULL).len(), 2);
+
+    // So is a delta the server refuses.
+    s.errors.lock().insert(DELTA.into(), (-32603, "unknown result id".into()));
+    s.respond(FULL, json!({ "data": [0, 0, 3, 0, 0] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 0, 3, 0, 0]);
+    assert_eq!(s.requested(DELTA).last().unwrap()["previousResultId"], "5");
+    assert_eq!(s.requested(FULL).len(), 3);
+
+    // Without a `resultId` there is nothing to build on.
+    s.errors.lock().remove(DELTA);
+    let deltas = s.requested(DELTA).len();
+    h.mgr.semantic_tokens(doc).await.unwrap();
+    assert_eq!(s.requested(DELTA).len(), deltas);
+    assert_eq!(s.requested(FULL).len(), 4);
+}
+
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the
 /// pending restart must not bring it back as a process nothing lists or stops.
 #[tokio::test(flavor = "multi_thread")]
@@ -13914,5 +13963,141 @@ async fn java_analyzer_receives_project_structure_libraries() {
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     eventually(|| server.requested(REPLACE).len() == 5).await;
     assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_completion_and_diagnostics_use_the_cached_project_model() {
+    let h = harness_for("jsonc", "asmdef", &[], &[]);
+    let write = |relative: &str, text: &str| {
+        let path = h.root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.0.1f1\n");
+    write("Assets/Scripts/Self.asmdef", r#"{"name":"Self"}"#);
+    write("Assets/Scripts/Self.asmdef.meta", "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
+    let game = write("Assets/Scripts/Game.asmdef", r#"{"name":"Game","references":["Self",""]}"#);
+    let text = std::fs::read_to_string(&game).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &game, &h.lang, 1, &text);
+
+    let offset = text.find(r#"""]}"#).unwrap() + 1;
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    assert!(list.items.is_empty(), "no other project assembly exists yet");
+
+    let kit = write("Assets/Scripts/Kit.asmdef", r#"{"name":"Kit"}"#);
+    write("Assets/Scripts/Kit.asmdef.meta", "fileFormatVersion: 2\nguid: 22222222222222222222222222222222\n");
+    h.mgr.watched_files_changed(std::slice::from_ref(&kit), &[], &[], &[]);
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["GUID:22222222222222222222222222222222", "Kit"],
+        "self and already referenced assemblies are excluded; names and GUIDs are offered"
+    );
+    let item = list.items.iter().find(|item| item.label == "Kit").unwrap();
+    assert_eq!(item.kind, Some(CompletionKind::Module));
+    assert_eq!(item.replace_range, Some(rng(0, offset as u32, 0, offset as u32)));
+    assert_eq!(item.server, ServerId(0));
+
+    // Assemblies referenced by GUID are not suggested again by name.
+    let guid_text = r#"{"name":"Game","references":["GUID:22222222222222222222222222222222",""]}"#;
+    let guid_doc = DocId::next();
+    h.mgr.did_open(guid_doc, &game, &h.lang, 1, guid_text);
+    let guid_offset = guid_text.find(r#"""]"#).unwrap() + 1;
+    let list = h.mgr.completion(guid_doc, Pos::new(0, guid_offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert!(labels.contains(&"Self"), "{labels:?}");
+    assert!(labels.contains(&"GUID:33333333333333333333333333333333"), "{labels:?}");
+    assert!(!labels.contains(&"Kit"), "{labels:?}");
+    assert!(!labels.contains(&"GUID:22222222222222222222222222222222"), "{labels:?}");
+
+    let platform_text = r#"{"name":"Game","includePlatforms":[""]}"#;
+    std::fs::write(&game, platform_text).unwrap();
+    let platform_doc = DocId::next();
+    h.mgr.did_open(platform_doc, &game, &h.lang, 1, platform_text);
+    let offset = platform_text.find(r#"[""]"#).unwrap() + 2;
+    let list = h.mgr.completion(platform_doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert!(labels.contains(&"Editor"), "{labels:?}");
+    assert!(labels.contains(&"Android"), "{labels:?}");
+    assert!(labels.contains(&"WebGL"), "{labels:?}");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_completion_deduplicates_items_from_the_json_server() {
+    let h = harness_for("jsonc", "asmdef", &[("json", incremental_caps())], &[]);
+    let dir = h.root.join("Assets/Scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(h.root.join("ProjectSettings")).unwrap();
+    std::fs::write(h.root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.1f1\n").unwrap();
+    let path = dir.join("Game.asmdef");
+    let text = r#"{"name":"Game","includePlatforms":[""]}"#;
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &path, &h.lang, 1, text);
+    h.wait_status("json", ServerStatus::Ready).await;
+    h.launcher.state("json").respond(
+        "textDocument/completion",
+        json!({
+            "isIncomplete": false,
+            "items": [
+                { "label": "Android" },
+                { "label": "JSON Server Only" },
+            ]
+        }),
+    );
+    let offset = text.find(r#"[""]"#).unwrap() + 2;
+    let list = h.mgr.completion(doc, Pos::new(0, offset as u32), None, Default::default()).await.unwrap();
+    let labels: Vec<&str> = list.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels.iter().filter(|label| **label == "Android").count(), 1, "{labels:?}");
+    assert!(labels.contains(&"JSON Server Only"), "{labels:?}");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asmdef_diagnostics_are_published_on_open_change_and_resend() {
+    let h = harness_for("jsonc", "asmdef", &[], &[]);
+    let dir = h.root.join("Assets/Scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(h.root.join("ProjectSettings")).unwrap();
+    std::fs::write(h.root.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.1f1\n").unwrap();
+    std::fs::write(dir.join("Core.asmdef"), r#"{"name":"Core"}"#).unwrap();
+    let path = dir.join("Broken.asmdef");
+    let text = r#"{"rootNamespace": 1, "bogus": true, "references": ["Missing", "Core"]}"#;
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &path, &h.lang, 1, text);
+    let items = || {
+        h.events.lock().iter().rev().find_map(|event| match event {
+            IdeEvent::Diagnostics { path: p, source, items } if p.0 == path && source == "unity-asmdef" => {
+                Some(items.clone())
+            }
+            _ => None,
+        })
+    };
+    let published = items().expect("asmdef diagnostics were published");
+    let messages: Vec<&str> = published.iter().map(|item| item.message.as_str()).collect();
+    assert!(messages.iter().any(|m| m.contains("Missing required field \"name\"")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("Unknown field \"bogus\"")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("Unknown assembly reference \"Missing\"")), "{messages:?}");
+    assert!(!messages.iter().any(|m| m.contains("Unknown assembly reference \"Core\"")), "{messages:?}");
+
+    let fixed = r#"{"name":"Broken","references":["Core"]}"#;
+    h.mgr.did_change(doc, 2, &[AppliedChange { range: rng(0, 0, 0, text.len() as u32), text: fixed.into() }], &|| {
+        fixed.into()
+    });
+    let published = items().expect("change re-published asmdef diagnostics");
+    assert!(published.is_empty(), "{published:?}");
+
+    h.events.lock().clear();
+    h.mgr.resend_diagnostics();
+    assert!(h.events.lock().iter().any(|event| matches!(
+        event,
+        IdeEvent::Diagnostics { path: p, source, items } if p.0 == path && source == "unity-asmdef" && items.is_empty()
+    )));
     h.mgr.shutdown_all().await;
 }

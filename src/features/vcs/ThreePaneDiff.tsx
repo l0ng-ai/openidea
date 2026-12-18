@@ -2,7 +2,13 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { Compartment, RangeSet, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, gutter } from "@codemirror/view";
 import { Chunk } from "@codemirror/merge";
-import { diffSideExtensions, embeddedEditorExtensions, remoteChange, type DocumentAttachment } from "@/editor/api";
+import {
+  diffEditSideExtensions,
+  diffSideExtensions,
+  embeddedEditorExtensions,
+  remoteChange,
+  type DocumentAttachment,
+} from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { Icon, fileIconName } from "@/ui";
 import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
@@ -204,6 +210,7 @@ export function ThreePaneDiff({
               ? [
                   attached.extension,
                   diffSideExtensions(attached.context()),
+                  attached.readOnly ? [] : diffEditSideExtensions(attached.context()),
                   documentTooltips,
                   embeddedEditorExtensions(path),
                   EditorView.updateListener.of((update) => {

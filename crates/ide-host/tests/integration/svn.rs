@@ -743,6 +743,34 @@ async fn a_working_copy_inside_a_git_project() {
     assert_eq!(project.backends()[0].root(), root.join("parts"));
 }
 
+/// Importing a module checked out elsewhere: its working copy is known at once, without a build
+/// sync or reopening the project, and forgotten when the module is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_imported_module_is_a_root_of_its_own_at_once() {
+    use ide_workspace::settings::SettingsScope;
+    let Some(fx) = fixture() else { return };
+    let (wc, module) = (fx.checkout("wc"), fx.checkout("module"));
+    let (host, project) = open(&fx.base, &wc).await;
+    for p in [&wc, &module] {
+        std::fs::write(p.join("pom.xml"), "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>").unwrap();
+    }
+    let known = || project.backends().iter().any(|b| b.root() == module);
+    assert!(!known());
+    for (key, value) in [
+        ("projectStructure.contentRoots", module.clone()),
+        ("languages.java.maven.linkedProjects", module.join("pom.xml")),
+    ] {
+        let set = |list: &[PathBuf]| {
+            let value = serde_json::to_string(list).unwrap();
+            ide_host::ops::project::set_settings(&host, "main", SettingsScope::Project, key, &value).unwrap();
+        };
+        set(&[value]);
+        until(&format!("{key}: the module's working copy"), known).await;
+        set(&[]);
+        until(&format!("{key}: no working copy of the removed module"), || !known()).await;
+    }
+}
+
 /// Review #3 Medium-10: a Git project in an unversioned folder of a checkout is the Git
 /// repository's alone; the whole checkout was a root of it too, its files the project's changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

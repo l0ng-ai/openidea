@@ -45,7 +45,7 @@ function thoughtPreview(text: string): string {
 }
 
 /** The agent's reasoning: open while it streams, folded after, as Settings › Agents › Chat says. */
-export function ThoughtEntry({
+export const ThoughtEntry = memo(function ThoughtEntry({
   task,
   sessionKey,
   entryIndex,
@@ -106,7 +106,7 @@ export function ThoughtEntry({
       </Fold>
     </div>
   );
-}
+});
 
 /**
  * Where the title names `path`: the whitespace-delimited word that ends with its file name
@@ -761,9 +761,10 @@ export function SubagentCard({
 }
 
 /** Steps of an agent plan, shared between the inline fold and the composer activity drawer. */
-export function PlanList({ items }: { items: readonly AgentPlanItem[] }) {
+export function PlanList({ items, explanation }: { items: readonly AgentPlanItem[]; explanation?: string | null }) {
   return (
     <div className={styles.planList}>
+      {explanation && <div className={styles.planGoal}>{explanation}</div>}
       {items.map((item, i) => (
         <div
           // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
@@ -795,9 +796,11 @@ export function PlanList({ items }: { items: readonly AgentPlanItem[] }) {
 /** A quiet collapsible row for an agent's plan update, expandable to inspect every step. */
 export const PlanEntry = memo(function PlanEntry({
   items,
+  explanation,
   foldId,
 }: {
   items: readonly AgentPlanItem[];
+  explanation?: string | null;
   foldId?: string;
 }) {
   const tx = useTx();
@@ -806,7 +809,8 @@ export const PlanEntry = memo(function PlanEntry({
   const current =
     items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status !== "completed") ?? null;
   const label = tx`Plan ${done}/${items.length}`;
-  const fullSummary = current ? `${label} · ${current.content}` : label;
+  const headline = explanation ?? current?.content ?? null;
+  const fullSummary = headline ? `${label} · ${headline}` : label;
   return (
     <div className={styles.toolEntry}>
       <Fold
@@ -817,13 +821,13 @@ export const PlanEntry = memo(function PlanEntry({
             <Icon name="chevron-right" size={12} className={styles.toolChevron} />
             <Icon name="todo" size={13} className={styles.toolKindIcon} />
             <span className={styles.planSummaryLabel}>{label}</span>
-            {current && (
+            {headline && (
               <>
                 <span className={styles.planSummarySep} aria-hidden="true">
                   ·
                 </span>
                 <span className={styles.planSummaryCurrent} title={fullSummary}>
-                  {current.content}
+                  {headline}
                 </span>
               </>
             )}
@@ -831,7 +835,7 @@ export const PlanEntry = memo(function PlanEntry({
         }
       >
         <div className={styles.planBody}>
-          <PlanList items={items} />
+          <PlanList items={items} explanation={explanation} />
         </div>
       </Fold>
     </div>

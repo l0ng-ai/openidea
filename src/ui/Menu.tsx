@@ -22,6 +22,7 @@ import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
 import { focusedPopupDocument, PopupDocument } from "./popupDocument";
 import { PickerPopup } from "./PickerPopup";
+import { tooltipAttrs } from "./Tooltip";
 import { Popup, type PopupAnchor } from "./Popup";
 import type { Placement } from "@floating-ui/react-dom";
 import styles from "./Menu.module.css";
@@ -77,6 +78,12 @@ export type MenuItem =
       /** The pointer or the keyboard made it the active item (not on opening the menu). */
       onActive?: () => void;
       submenu?: MenuItem[];
+      /**
+       * The mark of a row with a submenu: the chevron, or `more` (⋯) for a row's own actions, as in the
+       * run configuration chooser: shown on the row under the pointer or with focus, and the submenu
+       * opens from it (or Right Arrow), not by hovering the row.
+       */
+      submenuIcon?: "chevron" | "more";
       /** Run the item when activated. Hover, Right Arrow and the chevron open its submenu. */
       performOnSelect?: boolean;
       /** The text the item copies, for choosers that show it (Copy Path/Reference…). */
@@ -100,6 +107,7 @@ interface Resolved {
   hint?: string;
   onActive?: () => void;
   submenu?: MenuItem[];
+  submenuIcon?: "chevron" | "more";
   performOnSelect?: boolean;
 }
 
@@ -289,7 +297,8 @@ export function MenuList({
       pointerHover.current = true;
       focusItem(i);
     }
-    const next = resolved[i]?.submenu ? i : null;
+    // A row marked ⋯ opens its submenu from the dots or the keyboard, not by hovering.
+    const next = resolved[i]?.submenu && resolved[i]?.submenuIcon !== "more" ? i : null;
     if (immediate) setOpenSub(next);
     else hoverTimer.current = setTimeout(() => setOpenSub(next), next === null ? 200 : 120);
   };
@@ -435,6 +444,7 @@ export function MenuList({
             </div>
           );
         const hasSub = !!r.submenu;
+        const more = hasSub && r.submenuIcon === "more";
         const characters = r.preserveLabelEnd ? Array.from(r.label) : [];
         const split = characters.length > 24 ? characters.length - 12 : 0;
         return (
@@ -466,7 +476,9 @@ export function MenuList({
                 const openChild = e.target instanceof Element && e.target.closest("[data-menu-submenu-arrow]") !== null;
                 activate(i, e, openChild);
               }}
-              title={r.hint}
+              // A native title over the dots would show beside their tooltip.
+              title={more ? undefined : r.hint}
+              {...(more ? tooltipAttrs(r.hint, undefined, true) : {})}
             >
               {numbers && (
                 <span className={styles.mnemonic} data-menu-number={numbersOf[i]} aria-hidden={true}>
@@ -494,8 +506,14 @@ export function MenuList({
                 </span>
               )}
               {(hasSub || (shortcutBesideArrow && r.shortcut)) && (
-                <span className={styles.subArrow} aria-hidden="true" data-menu-submenu-arrow={hasSub || undefined}>
-                  {hasSub && <Icon name="chevron-right" size={14} />}
+                <span
+                  className={styles.subArrow}
+                  aria-hidden="true"
+                  data-menu-submenu-arrow={hasSub || undefined}
+                  data-menu-submenu-more={more || undefined}
+                  {...(more ? tooltipAttrs(tx("More Actions"), undefined, true) : {})}
+                >
+                  {hasSub && <Icon name={r.submenuIcon === "more" ? "more" : "chevron-right"} size={14} />}
                 </span>
               )}
             </button>

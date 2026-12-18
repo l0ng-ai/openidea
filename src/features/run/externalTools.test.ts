@@ -83,6 +83,37 @@ describe("external tool macros", () => {
   });
 });
 
+describe("external tool arguments", () => {
+  beforeEach(() => {
+    useProject.setState({ project: { root: "/p", name: "demo" } as never });
+    openA();
+  });
+  afterEach(() => {
+    editor.current = null;
+    useProject.setState({ project: null });
+  });
+  const argsOf = async (args: string) => (await externalToolConfig({ ...tool, arguments: args }))?.args;
+
+  it("keeps the backslashes a shell keeps inside double quotes", async () => {
+    expect(await argsOf(String.raw`-E "\bTODO\b" "\d+" '\w' "say \"hi\" \$HOME \\" x\ y $FileName$`)).toEqual([
+      "-E",
+      String.raw`\bTODO\b`,
+      String.raw`\d+`,
+      String.raw`\w`,
+      'say "hi" $HOME \\',
+      "x y",
+      "A.java",
+    ]);
+  });
+
+  it("keeps a quoted Windows path as typed", async () => {
+    expect(await argsOf(String.raw`--config "C:\Program Files\Tool\tool.cfg"`)).toEqual([
+      "--config",
+      String.raw`C:\Program Files\Tool\tool.cfg`,
+    ]);
+  });
+});
+
 describe("external tools in context menus", () => {
   it("lists enabled tools in one submenu per group", () => {
     const tool = (id: string, group: string, enabled = true) => ({

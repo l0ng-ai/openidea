@@ -263,6 +263,88 @@ describe("agent unread activity", () => {
     expect(backend.notify).toHaveBeenCalledTimes(1);
   });
 
+  it("passes the task's agent icon on attention notifications", () => {
+    useAgents.setState({
+      providers: [
+        {
+          id: "copilot-work",
+          name: "Copilot Work",
+          base: "copilot",
+          command: "copilot",
+          program: "copilot",
+          args: [],
+          defaultProgram: null,
+          defaultArgs: [],
+          loginHint: null,
+          commandOverridden: false,
+          commandEditable: true,
+          commandReadOnlyReason: null,
+          installed: true,
+          env: {},
+          commands: [],
+          config: [],
+          source: { kind: "custom" },
+        },
+      ],
+    });
+    const cases: Array<{
+      id: string;
+      patch: Partial<AgentTask>;
+      reason: "finished" | "input" | "failed";
+      level: "info" | "error";
+      icon: string;
+    }> = [
+      {
+        id: "n-copilot",
+        patch: { provider: "copilot", status: "ready" },
+        reason: "finished",
+        level: "info",
+        icon: "agent-copilot",
+      },
+      {
+        id: "n-claude",
+        patch: { provider: "claude", status: "needsInput" },
+        reason: "input",
+        level: "info",
+        icon: "agent-claude",
+      },
+      {
+        id: "n-codex",
+        patch: { provider: "codex", status: "failed", error: "Rate limit" },
+        reason: "failed",
+        level: "error",
+        icon: "agent-codex",
+      },
+      {
+        id: "n-copy",
+        patch: { provider: "copilot-work", status: "ready" },
+        reason: "finished",
+        level: "info",
+        icon: "agent-copilot",
+      },
+      {
+        id: "n-swarm",
+        patch: { provider: "claude", status: "ready", swarm: { swarmId: "s1", member: "coordinator" } },
+        reason: "finished",
+        level: "info",
+        icon: "swarm",
+      },
+      {
+        id: "n-custom",
+        patch: { provider: "unknown-agent", status: "failed" },
+        reason: "failed",
+        level: "error",
+        icon: "toolwindow-agents",
+      },
+    ];
+    for (const c of cases) {
+      backend.notify.mockClear();
+      emit({ type: "task", task: { ...task(c.id), ...c.patch } });
+      emit({ type: "attention", task: c.id, eventId: `${c.id}:${c.reason}:1`, reason: c.reason });
+      expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ level: c.level, icon: c.icon }));
+    }
+  });
+
   it("does not notify from status alone once Attention exists", () => {
     emit({ type: "task", task: task("one", "ready") });
     expect(backend.notify).not.toHaveBeenCalled();

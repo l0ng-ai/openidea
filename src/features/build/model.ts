@@ -63,8 +63,14 @@ export function rootNode(title: string, status: BuildStatus, messages: readonly 
   };
 }
 
-/** Children of the root: files with messages (errors first), then messages about the build itself. */
-export function rootChildren(messages: readonly BuildMessage[]): BuildNode[] {
+const shown = (m: BuildMessage, showWarnings: boolean) => showWarnings || m.severity !== "warning";
+
+/**
+ * Children of the root: files with messages (errors first), then messages about the build itself.
+ * Without `showWarnings` (IDEA's Build › Show Warnings off), warnings and files with only warnings
+ * are left out; node keys stay the same either way.
+ */
+export function rootChildren(messages: readonly BuildMessage[], showWarnings = true): BuildNode[] {
   const byFile = new Map<string, BuildMessage[]>();
   const general: BuildNode[] = [];
   messages.forEach((m, i) => {
@@ -72,7 +78,7 @@ export function rootChildren(messages: readonly BuildMessage[]): BuildNode[] {
       let list = byFile.get(m.path);
       if (!list) byFile.set(m.path, (list = []));
       list.push(m);
-    } else general.push({ kind: "message", key: `build:msg:${i}`, message: m });
+    } else if (shown(m, showWarnings)) general.push({ kind: "message", key: `build:msg:${i}`, message: m });
   });
   const files: BuildNode[] = [...byFile].map(([path, list]) => ({
     kind: "file",
@@ -89,11 +95,14 @@ export function rootChildren(messages: readonly BuildMessage[]): BuildNode[] {
   files.sort(
     (a, b) => worst(a) - worst(b) || (a.kind === "file" && b.kind === "file" ? a.path.localeCompare(b.path) : 0),
   );
-  return [...files, ...general];
+  const visible = files.filter((f) => f.kind === "file" && f.messages.some((m) => shown(m, showWarnings)));
+  return [...visible, ...general];
 }
 
-export function fileChildren(node: Extract<BuildNode, { kind: "file" }>): BuildNode[] {
-  return node.messages.map((message, i) => ({ kind: "message", key: `${node.key}\u0000${i}`, message }));
+export function fileChildren(node: Extract<BuildNode, { kind: "file" }>, showWarnings = true): BuildNode[] {
+  return node.messages.flatMap((message, i) =>
+    shown(message, showWarnings) ? [{ kind: "message" as const, key: `${node.key}\u0000${i}`, message }] : [],
+  );
 }
 
 /** `450 ms`, `3 s 120 ms`, `1 m 5 s` (IDEA's `StringUtil.formatDuration`). */
@@ -129,11 +138,11 @@ export function messageFiles(messages: readonly BuildMessage[]): string[] {
 }
 
 /** The node with `key` in the tree of `messages` (root excluded). */
-export function findNode(messages: readonly BuildMessage[], key: string): BuildNode | undefined {
-  for (const c of rootChildren(messages)) {
+export function findNode(messages: readonly BuildMessage[], key: string, showWarnings = true): BuildNode | undefined {
+  for (const c of rootChildren(messages, showWarnings)) {
     if (c.key === key) return c;
     if (c.kind === "file") {
-      const hit = fileChildren(c).find((m) => m.key === key);
+      const hit = fileChildren(c, showWarnings).find((m) => m.key === key);
       if (hit) return hit;
     }
   }

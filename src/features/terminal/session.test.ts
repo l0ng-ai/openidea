@@ -375,6 +375,19 @@ describe("openFileLink", () => {
     expect(workbench.openFile).toHaveBeenCalledWith("D:/lib/index.js", { selection: { line: 2, col: 6 }, focus: true });
   });
 
+  it("opens the file under a non-ASCII folder, not a same-named one elsewhere", async () => {
+    ipc.commands.fsReadDir.mockImplementation(async (dir: string) =>
+      dir === "/p/src/组件" ? [{ name: "App.tsx", kind: "file" }] : [],
+    );
+    ipc.commands.findFiles.mockResolvedValue([{ path: "/p/src/App.tsx", relPath: "src/App.tsx" }]);
+    await openFileLink(fileLink("error at src/组件/App.tsx:12:5"), "/p");
+    expect(workbench.openFile).toHaveBeenCalledWith("/p/src/组件/App.tsx", {
+      selection: { line: 11, col: 4 },
+      focus: true,
+    });
+    expect(ipc.commands.findFiles).not.toHaveBeenCalled();
+  });
+
   it("falls back to the bare name for a basename-only link", async () => {
     ipc.commands.fsReadDir.mockResolvedValue([]);
     ipc.commands.findFiles.mockResolvedValue([{ path: "/p/x/main.php", relPath: "x/main.php" }]);
@@ -487,6 +500,31 @@ describe("terminal start directory fallback", () => {
     session.dispose();
   });
 
+  it.each([
+    { kind: "default shell", command: undefined, enabled: true },
+    { kind: "shell profile", command: { program: "pwsh", args: [], shell: true }, enabled: true },
+    { kind: "command tab", command: { program: "tool", args: [] }, enabled: false },
+  ])(
+    "applies the project SDK preference to a $kind independently of shell integration",
+    async ({ command, enabled }) => {
+      ipc.commands.fsEntryKind.mockResolvedValue("dir");
+      ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "shell" });
+      const settings = useProject.getState().settings;
+      const session = new TerminalSession({ key: "sdk", cwd: "/repo", command, onChange() {}, onFocus() {} });
+      try {
+        useProject.setState({ settings: { terminal: { useProjectSdks: true, shellIntegration: false } } } as never);
+        await session.start();
+        expect(ipc.commands.termSpawn).toHaveBeenLastCalledWith(
+          expect.objectContaining({ useProjectSdks: enabled, shellIntegration: false }),
+          expect.anything(),
+        );
+      } finally {
+        session.dispose();
+        useProject.setState({ settings });
+      }
+    },
+  );
+
   it("spawns a restored session in the project root when its saved directory is gone", async () => {
     ipc.commands.fsEntryKind.mockRejectedValue(new Error("gone"));
     ipc.commands.termSpawn.mockResolvedValue({ id: 7, title: "zsh" });
@@ -517,7 +555,7 @@ describe("terminal start directory fallback", () => {
     });
     await session.start();
     expect(ipc.commands.termSpawn).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: "/repo/logs" }),
+      expect.objectContaining({ cwd: "/repo/logs", useProjectSdks: false }),
       expect.anything(),
     );
     expect(session.state.cwd).toBe("/repo/logs");

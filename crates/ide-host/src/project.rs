@@ -115,6 +115,10 @@ pub struct Project {
     external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
+    /// OpenIDEA's own runtime directories (`data_dir`, `local_data_dir`, and the server's
+    /// `logs`/`run`/`server`), excluded whenever they sit inside a watched root so opening `~`
+    /// or `/` cannot watch, index or snapshot the IDE's own state.
+    internal_dirs: Vec<PathBuf>,
     /// The roots language servers serve besides the project folder (content roots, workspace
     /// projects); a file's framework UI mode looks for markers up to the one holding it.
     framework_roots: FrameworkRoots,
@@ -220,6 +224,35 @@ fn configure_clangd_database(
     if dir.join("compile_commands.json").is_file() {
         cfg.args.push(format!("--compile-commands-dir={}", dir.display()));
     }
+}
+
+/// The libraries java-analyzer gets: Project Structure's, plus the `WEB-INF/lib` of each Web
+/// facet, or of the web folder holding `WEB-INF/web.xml` in a project that configures none. A
+/// build puts those JARs on the classpath and jdtls gets them as referenced libraries.
+fn java_analyzer_libraries(
+    root: &Path,
+    structure: &ide_core::settings::ProjectStructureSettings,
+) -> Vec<ide_core::settings::ProjectLibrary> {
+    let mut libraries = structure.libraries.clone();
+    let mut web: Vec<String> = structure.facets.iter().filter(|f| f.kind == "web").map(|f| f.web_dir()).collect();
+    if web.is_empty()
+        && let Some(dir) = ide_workspace::roots::eclipse::web_root(root)
+    {
+        web.push(dir);
+    }
+    let classes: Vec<String> = web
+        .iter()
+        .map(|dir| format!("{}/WEB-INF/lib", dir.trim_end_matches('/')))
+        .filter(|lib| root.join(lib).is_dir())
+        .collect();
+    if !classes.is_empty() {
+        libraries.push(ide_core::settings::ProjectLibrary {
+            name: "WEB-INF/lib".into(),
+            classes,
+            ..Default::default()
+        });
+    }
+    libraries
 }
 
 /// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
@@ -369,12 +402,14 @@ impl Host {
             &build_cache,
             trusted.load(Ordering::Acquire),
         )));
-        let excludes = exclude_globs(
+        let internal_dirs = host_internal_dirs(&self.config_dir, &self.data_dir, &self.local_data_dir);
+        let mut excludes = exclude_globs(
             &root,
             &settings.effective(),
             &with_external(&detected_roots.read(), &external_roots.read()),
             &member_excludes.read(),
         );
+        excludes.extend(internal_exclude_globs(&root, &internal_dirs));
         let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
         mark("roots");
 
@@ -391,6 +426,7 @@ impl Host {
         {
             let history = history.clone();
             let retention = history_retention(&settings.effective());
+            history.set_retention(retention);
             std::thread::Builder::new().name("openidea-history-prune".into()).spawn(move || {
                 if let Err(e) = history.apply_retention(retention) {
                     tracing::warn!("local history: {e}");
@@ -500,7 +536,10 @@ impl Host {
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
-                ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &effective.project_structure.libraries);
+                if cfg.name == "java-analyzer" {
+                    let libraries = java_analyzer_libraries(root, &effective.project_structure);
+                    ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
+                }
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
@@ -648,7 +687,7 @@ impl Host {
                     );
                     ide_sdk::apply::configure_gradle_import(
                         cfg,
-                        effective.languages.java.gradle.linked_projects.as_deref(),
+                        ide_build::gradle::explicit_links(root, &effective.languages.java.gradle).as_deref(),
                         build_files.as_deref(),
                     );
                     // After the import settings: they extend the workspace folder's name.
@@ -813,6 +852,7 @@ impl Host {
             let detected_roots = detected_roots.clone();
             let external_roots = external_roots.clone();
             let member_excludes = member_excludes.clone();
+            let internal_excludes = internal_exclude_globs(&root, &internal_dirs);
             let history = history.clone();
             let remote = self.remote.clone();
             let runtime = self.runtime.clone();
@@ -821,6 +861,8 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let host = self.this.clone();
+            let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let repos_retried = repos_retried.clone();
@@ -889,6 +931,13 @@ impl Host {
                         documents.redetect_languages();
                     }
                     record_external_changes(&history, &changed, &batch.removed);
+                    // The project's settings file, edited outside the Settings UI (it may be ignored).
+                    if let Some(file) = &settings_file
+                        && changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
                     if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
                         delete_deployed(
                             &runtime,
@@ -978,12 +1027,13 @@ impl Host {
                             // leave the index and watcher too.
                             let effective = settings.effective();
                             let members = member_excludes.read();
-                            let fresh_excludes = exclude_globs(
+                            let mut fresh_excludes = exclude_globs(
                                 &root,
                                 &effective,
                                 &with_external(&fresh, &external_roots.read()),
                                 &members,
                             );
+                            fresh_excludes.extend(internal_excludes.iter().cloned());
                             index.set_scope(
                                 index_roots(
                                     &root,
@@ -1252,6 +1302,7 @@ impl Host {
             detected_roots,
             external_roots,
             member_excludes,
+            internal_dirs,
             framework_roots,
             member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -1702,6 +1753,7 @@ impl Host {
         let documents = documents(&sink, &languages, None, &FrameworkRoots::default());
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, None));
         let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &dir)?);
+        history.set_retention(history_retention(&effective));
         let index = ProjectIndex::unindexed(&dir, languages.clone(), self.syntax(), sink.clone())?;
         let lsp = LspManager::new(dir.clone(), languages.clone(), sink.clone());
         lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
@@ -1770,6 +1822,7 @@ impl Host {
             detected_roots: Arc::default(),
             external_roots: Arc::default(),
             member_excludes: Arc::default(),
+            internal_dirs: host_internal_dirs(&self.config_dir, &self.data_dir, &self.local_data_dir),
             framework_roots: Arc::default(),
             member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -2771,13 +2824,15 @@ impl Project {
 
     /// `files.exclude`, the ignored names and the effective excluded roots (user-marked and detected).
     pub fn exclude_globs(&self) -> Vec<String> {
-        project_exclude_globs(
+        let mut globs = project_exclude_globs(
             &self.root,
             &self.settings.effective(),
             &self.detected_roots.read(),
             &self.external_roots.read(),
             &self.member_excludes.read(),
-        )
+        );
+        globs.extend(internal_exclude_globs(&self.root, &self.internal_dirs));
+        globs
     }
 
     /// [`Self::excluded_dirs`] when nothing they come from has changed.
@@ -2822,7 +2877,8 @@ impl Project {
         let detected = self.detected_roots.read().clone();
         let external = self.external_roots.read().clone();
         let members = self.member_excludes.read().clone();
-        let globs = project_exclude_globs(&self.root, settings, &detected, &external, &members);
+        let mut globs = project_exclude_globs(&self.root, settings, &detected, &external, &members);
+        globs.extend(internal_exclude_globs(&self.root, &self.internal_dirs));
         let (generation, matcher) = match cached.take() {
             Some(c) if c.globs == globs => (c.generation, c.matcher),
             c => (c.map_or(0, |c| c.generation + 1), Arc::new(dir_matcher(&globs))),
@@ -2846,8 +2902,14 @@ impl Project {
     /// The exclude globs below `dir` (the project folder or a content root), relative to it: a
     /// project attached to this one has its own excluded folders, the other roots share these.
     pub fn exclude_globs_in(&self, dir: &Path) -> Vec<String> {
-        let own = root_globs(&self.settings.effective(), &self.member_excludes.read(), dir);
-        own.unwrap_or_else(|| self.exclude_globs())
+        let mut globs = root_globs(&self.settings.effective(), &self.member_excludes.read(), dir)
+            .unwrap_or_else(|| self.exclude_globs());
+        for g in internal_exclude_globs(dir, &self.internal_dirs) {
+            if !globs.contains(&g) {
+                globs.push(g);
+            }
+        }
+        globs
     }
 
     /// The workspace projects outside this one's folder, which have exclusions of their own.
@@ -3541,14 +3603,15 @@ pub(crate) fn jdtls_maven_import(
     let maven = &settings.languages.java.maven;
     let gradle = &settings.languages.java.gradle;
     let hidden_links = !ide_build::maven::linked_poms_below_projects(root, &maven.linked_projects).is_empty();
-    if maven.auto_discover && maven.unlinked_projects.is_empty() && gradle.linked_projects.is_none() && !hidden_links {
+    let linked_gradle = ide_build::gradle::explicit_links(root, gradle).is_some();
+    if maven.auto_discover && maven.unlinked_projects.is_empty() && !linked_gradle && !hidden_links {
         return (Vec::new(), None);
     }
     let skip_dir = crate::ops::build::skip_build_dir(root, settings);
     let model = ide_build::maven::load_linked_skipping(root, maven, &skip_dir);
     let unlinked = ide_build::maven::UnlinkedProjects::from_model(&model, maven);
     let excluded = unlinked.poms().map(PathBuf::from).collect();
-    let explicit = !maven.auto_discover || gradle.linked_projects.is_some() || hidden_links;
+    let explicit = !maven.auto_discover || linked_gradle || hidden_links;
     let poms = unlinked.import_poms(&model).or_else(|| {
         explicit.then(|| {
             model
@@ -3847,6 +3910,84 @@ fn exclude_globs(
     globs.extend(agent_worktree_globs());
     globs.extend(linked_roots(root, settings, detected).excluded_globs());
     globs.extend(nested_member_globs(root, members));
+    globs
+}
+
+fn canonicalize_existing(path: &Path) -> PathBuf {
+    if let Ok(canon) = dunce::canonicalize(path) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = dunce::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+fn escape_glob_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '*' | '?' | '[' | ']' | '{' | '}' => {
+                out.push('[');
+                out.push(ch);
+                out.push(']');
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Host-owned runtime directories that must not be watched or indexed if a user opens an
+/// ancestor directory (such as `~` or `/` over SSH). The config directory stays visible: it
+/// holds the user's settings, which a dotfiles project may track.
+fn host_internal_dirs(config_dir: &Path, data_dir: &Path, local_data_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir.to_path_buf(), local_data_dir.to_path_buf()];
+    // `openidea-server` lays out `<base>/{config,data,logs,run,server}` under `~/.openidea`.
+    // Exclude its runtime siblings too without hiding a project's own `.openidea/settings.toml`.
+    if data_dir.file_name().is_some_and(|n| n == "data")
+        && config_dir.file_name().is_some_and(|n| n == "config")
+        && let (Some(dp), Some(cp)) = (data_dir.parent(), config_dir.parent())
+        && dp == cp
+    {
+        for name in ["logs", "run", "server"] {
+            dirs.push(dp.join(name));
+        }
+    }
+    let mut out = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let canonical = canonicalize_existing(&dir);
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+    }
+    out
+}
+
+/// Anchored exclude globs for any host internal directories nested under `root`.
+fn internal_exclude_globs(root: &Path, internal_dirs: &[PathBuf]) -> Vec<String> {
+    let canonical_root = canonicalize_existing(root);
+    let mut globs = Vec::new();
+    for dir in internal_dirs {
+        let rel = dir.strip_prefix(&canonical_root).or_else(|_| dir.strip_prefix(root));
+        if let Ok(rel) = rel
+            && !rel.as_os_str().is_empty()
+        {
+            let text = rel.to_string_lossy().replace('\\', "/");
+            globs.push(format!("/{}", escape_glob_literal(&text)));
+        }
+    }
     globs
 }
 
@@ -4233,6 +4374,30 @@ mod maven_linkage_tests {
         settings.languages.java.gradle.linked_projects = None;
         settings.languages.java.maven.auto_discover = false;
         assert_eq!(super::jdtls_maven_import(root, &settings).1.unwrap(), [uri("app/settings.gradle")]);
+    }
+
+    #[test]
+    fn jdtls_imports_a_nested_gradle_build_linked_in_idea() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["", "mc/legacy"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("settings.gradle"), "").unwrap();
+        }
+        let settings = ide_core::settings::Settings::default();
+        assert_eq!(super::jdtls_maven_import(root, &settings).1, None);
+        std::fs::create_dir(root.join(".idea")).unwrap();
+        std::fs::write(
+            root.join(".idea/gradle.xml"),
+            r#"<project><option name="externalProjectPath" value="$PROJECT_DIR$/mc/legacy" /></project>"#,
+        )
+        .unwrap();
+        ide_build::gradle::forget_build_dirs(root);
+        let uri = |path: &str| ide_lsp::path_to_uri_string(&root.join(path));
+        assert_eq!(
+            super::jdtls_maven_import(root, &settings).1.unwrap(),
+            [uri("settings.gradle"), uri("mc/legacy/settings.gradle")]
+        );
     }
 
     #[test]
@@ -5451,5 +5616,73 @@ mod framework_root_tests {
         assert_eq!(found, PathBuf::from("/side/app"));
         let loose = framework_root(Path::new("/p"), &roots, Path::new("/elsewhere/a.html"));
         assert_eq!(loose, PathBuf::from("/p"));
+    }
+}
+
+#[cfg(test)]
+mod java_analyzer_library_tests {
+    use ide_core::settings::{FacetConfig, ProjectLibrary, ProjectStructureSettings};
+
+    #[test]
+    fn java_analyzer_gets_the_web_inf_lib_jars_of_a_web_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("WebRoot/WEB-INF/lib")).unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/lib/hutool.jar"), "").unwrap();
+        let configured =
+            ProjectLibrary { name: "own".into(), classes: vec!["libs/a.jar".into()], ..Default::default() };
+        // No facet configured: the folder holding WEB-INF/web.xml.
+        let structure = ProjectStructureSettings { libraries: vec![configured.clone()], ..Default::default() };
+        let libraries = super::java_analyzer_libraries(root, &structure);
+        assert_eq!(libraries[0], configured);
+        assert_eq!(libraries[1].classes, ["WebRoot/WEB-INF/lib"]);
+        // A configured facet names the web folder.
+        std::fs::create_dir_all(root.join("site/WEB-INF/lib")).unwrap();
+        let facet =
+            FacetConfig { kind: "web".into(), module: ".".into(), web_root: "site".into(), ..Default::default() };
+        let structure = ProjectStructureSettings { facets: vec![facet], ..Default::default() };
+        assert_eq!(super::java_analyzer_libraries(root, &structure)[0].classes, ["site/WEB-INF/lib"]);
+        // Nothing to add without a WEB-INF/lib folder.
+        let plain = tempfile::tempdir().unwrap();
+        assert!(super::java_analyzer_libraries(plain.path(), &ProjectStructureSettings::default()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod internal_exclude_tests {
+    use super::{host_internal_dirs, internal_exclude_globs};
+    use ide_vfs::ExcludeMatcher;
+    use std::path::Path;
+
+    #[test]
+    fn opening_home_excludes_server_runtime_dirs_but_keeps_project_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("root");
+        let server_home = home.join(".openidea");
+        let config_dir = server_home.join("config");
+        let data_dir = server_home.join("data");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let internal_dirs = host_internal_dirs(&config_dir, &data_dir, &data_dir);
+        let globs = internal_exclude_globs(&home, &internal_dirs);
+        let matcher = ExcludeMatcher::new(&globs);
+
+        assert!(matcher.is_excluded(Path::new(".openidea/data/history/abc/index.jsonl")));
+        assert!(matcher.is_excluded(Path::new(".openidea/data/index/xyz/segments")));
+        assert!(matcher.is_excluded(Path::new(".openidea/logs/server.log")));
+        assert!(matcher.is_excluded(Path::new(".openidea/run/h-123.sock")));
+        assert!(matcher.is_excluded(Path::new(".openidea/server/0.1.59/openidea-server")));
+
+        // The user's settings, project-level `.openidea/settings.toml` and source files remain visible.
+        assert!(!matcher.is_excluded(Path::new(".openidea/config/settings.toml")));
+        assert!(!matcher.is_excluded(Path::new(".openidea/settings.toml")));
+        assert!(!matcher.is_excluded(Path::new("src/main.rs")));
+
+        // Opening a normal subdirectory adds no internal excludes.
+        let subproject = home.join("repo");
+        std::fs::create_dir_all(&subproject).unwrap();
+        assert!(internal_exclude_globs(&subproject, &internal_dirs).is_empty());
     }
 }

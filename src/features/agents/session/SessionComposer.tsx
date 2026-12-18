@@ -23,6 +23,7 @@ import {
   Select,
   T,
   fileIconName,
+  tooltipAttrs,
   type IconName,
   type MenuItem,
   type SelectOption,
@@ -330,7 +331,8 @@ function ActivityBar({
     workingSubagents ||
     background.length > 0 ||
     schedules.length > 0 ||
-    task.queue.length > 0;
+    task.queue.length > 0 ||
+    !!task.steering?.length;
 
   if (!hasAnything) return null;
 
@@ -411,7 +413,7 @@ function ActivityBar({
       )}
       {openDrawer === "plan" && plan && (
         <div className={styles.activityDrawer}>
-          <PlanList items={plan.items} />
+          <PlanList items={plan.items} explanation={plan.explanation} />
         </div>
       )}
       {openDrawer === "edits" && changes && changes.length > 0 && (
@@ -466,7 +468,7 @@ function ActivityBar({
       <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
       {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
-      {task.queue.length > 0 && <Queue task={task} sendKey={sendQueuedKey} />}
+      {(task.queue.length > 0 || !!task.steering?.length) && <Queue task={task} sendKey={sendQueuedKey} />}
     </div>
   );
 }
@@ -693,10 +695,10 @@ export function SessionComposer({
     if (!last) return;
     void editQueued(task.id, last.id).catch(reportQueueError);
   };
-  // With nothing typed, the send-now key sends the oldest queued message instead, one per press.
-  const sendsQueued = canAlternate && !hasDraft && task.queue.length > 0 && !queuedEdit;
+  // With nothing typed, the send-now key sends the oldest waiting or queued message instead, one per press.
+  const next = task.steering?.[0] ?? task.queue[0];
+  const sendsQueued = canAlternate && !hasDraft && !!next && !queuedEdit;
   const send = (now: boolean) => {
-    const next = task.queue[0];
     if (now && sendsQueued && next && !sending) {
       setSending(true);
       sendQueuedNow(task.id, next.id)
@@ -1125,15 +1127,17 @@ function Queue({ task, sendKey }: { task: AgentTask; sendKey?: string }) {
     projectRoot: task.projectRoot ?? project?.root ?? task.cwd,
     members: project?.workspace?.projects,
   };
+  const waiting = task.steering ?? [];
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
-      {task.queue.map((q, i) => (
+      {[...waiting, ...task.queue].map((q, i) => (
         <QueueRow
           key={q.id}
           task={task.id}
           item={q}
           text={queuedPromptText(q.prompt, roots)}
           sendKey={i === 0 ? sendKey : undefined}
+          waiting={i < waiting.length}
         />
       ))}
     </div>
@@ -1179,11 +1183,24 @@ function reportQueueError(e: unknown) {
     notifications().notify({ level: "error", title: "Couldn't update the queue", body: String(e) });
 }
 
-function QueueRow({ task, item, text, sendKey }: { task: string; item: AgentQueued; text: string; sendKey?: string }) {
+function QueueRow({
+  task,
+  item,
+  text,
+  sendKey,
+  waiting,
+}: {
+  task: string;
+  item: AgentQueued;
+  text: string;
+  sendKey?: string;
+  waiting: boolean;
+}) {
   const [pending, setPending] = useState(false);
   const target = useAgents(
     (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
   );
+  const waitingLabel = tx("Waiting for the agent to pick it up");
   async function run(action: (task: string, queued: string) => Promise<unknown>) {
     if (pending) return;
     setPending(true);
@@ -1197,7 +1214,13 @@ function QueueRow({ task, item, text, sendKey }: { task: string; item: AgentQueu
   }
   return (
     <div className={styles.queued}>
-      <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
+      {waiting ? (
+        <span className={styles.queuedIcon} {...tooltipAttrs(waitingLabel, undefined, true)}>
+          <Icon name="clock" size={12} className={styles.muted} label={waitingLabel} />
+        </span>
+      ) : (
+        <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
+      )}
       <span className={styles.queuedText} title={text || undefined}>
         {target && <strong>{text ? `${target} · ` : target}</strong>}
         {text || (!target && <T>Queued</T>)}
@@ -1210,8 +1233,12 @@ function QueueRow({ task, item, text, sendKey }: { task: string; item: AgentQueu
           disabled={pending}
           onClick={() => void run(sendQueuedNow)}
         />
-        <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
-        <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
+        {!waiting && (
+          <>
+            <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
+            <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
+          </>
+        )}
       </span>
     </div>
   );

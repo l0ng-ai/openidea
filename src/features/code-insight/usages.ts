@@ -154,15 +154,16 @@ const MAX_TABS = 8;
 
 const OPTIONS_KEY = "openidea.usages.view.v1";
 
-export const useUsagesOptions = create<{ preview: boolean; openInNewTab: boolean }>(() => {
+export const useUsagesOptions = create<{ preview: boolean; autoscroll: boolean; openInNewTab: boolean }>(() => {
   try {
     return {
       preview: true,
+      autoscroll: false,
       openInNewTab: false,
       ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}"),
     };
   } catch {
-    return { preview: true, openInNewTab: false };
+    return { preview: true, autoscroll: false, openInNewTab: false };
   }
 });
 
@@ -331,7 +332,7 @@ export async function fetchUsages(
       commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, channel),
     ).finally(() => {
       settled = true;
-      // Partial results that come later are dropped; a remote channel may keep this callback (and the cache).
+      // Partial results that come later are dropped; an older remote server's channel may keep this callback (and the cache).
       channel.onmessage = () => {};
     });
     locs = refs.locations;

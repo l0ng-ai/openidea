@@ -4,7 +4,7 @@
 //!
 //! - **Model.** A prepare run generates sources, processes resources and records each
 //!   project's source roots, classpaths, compiler configuration and annotation processor path:
-//!   `mvn process-resources resources:testResources` with the `java/java-build` extension, or
+//!   Maven's `process-resources` and `testResources` with the `java/java-build` extension, or
 //!   Gradle's `openideaBuildModel` task from `gradle-build.init.gradle`. It runs only when what
 //!   the model is built from changes ([`model::prepare_fingerprint`],
 //!   [`model::gradle_prepare_fingerprint`]): build scripts, settings, the launcher, generator
@@ -23,6 +23,7 @@ mod javac;
 mod model;
 
 pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_name, constant_fields};
+pub(crate) use javac::with_heap_limit;
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -45,6 +46,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 fn subdir(root: &Path, rel: &str) -> PathBuf {
     root.join(rel).components().collect()
 }
+
+// A private mirror may cache the plugin without the group metadata needed for the
+// `resources:` prefix. Let Maven use each project's own plugin version (#10825).
+const MAVEN_RESOURCES: &str = "org.apache.maven.plugins:maven-resources-plugin:resources";
+const MAVEN_TEST_RESOURCES: &str = "org.apache.maven.plugins:maven-resources-plugin:testResources";
 
 /// The `-pl` value selecting `projects` in their Maven reactor, by `groupId:artifactId`. Their
 /// directories are the absolute `basedir`s Maven reported, which need not share a spelling with the
@@ -516,6 +522,7 @@ pub struct JavaBuild<'a> {
     pub local_repo: Option<PathBuf>,
     /// Explicit Maven goals the project's settings allow the IDE to skip in compile phases.
     pub ignored_maven_compile_goals: &'a [String],
+    pub javac_heap_mb: Option<u32>,
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
@@ -1453,7 +1460,7 @@ impl JavaBuild<'_> {
             Reactor::Maven(top) => {
                 let m = self.model.maven.as_ref().expect("a Maven reactor");
                 let reactor = reactor_projects_of(m, top);
-                let mut args = vec!["process-resources".to_owned(), "resources:testResources".to_owned()];
+                let mut args = vec!["process-resources".to_owned(), MAVEN_TEST_RESOURCES.to_owned()];
                 // What the linked projects of other reactors resolve to, read by the extension.
                 let mut linked_inputs = Vec::new();
                 if !workspace.is_empty() {
@@ -1586,9 +1593,9 @@ impl JavaBuild<'_> {
                 // stale while its stamp is recorded as processed.
                 let mut extra =
                     vec!["-q".to_owned(), "-pl".to_owned(), selection, "-Dmaven.resources.overwrite=true".to_owned()];
-                extra.push("resources:resources".into());
+                extra.push(MAVEN_RESOURCES.into());
                 if changed.iter().any(|(_, test, _)| *test) {
-                    extra.push("resources:testResources".into());
+                    extra.push(MAVEN_TEST_RESOURCES.into());
                 }
                 model::maven_step(self.root, top, self.jar, &out, None, &extra)
             }
@@ -1699,7 +1706,7 @@ impl JavaBuild<'_> {
             upstream_states,
             processor_states: processor_states(&config, &classpath, outputs),
             processor_path: config.processor_path.unwrap_or_default(),
-            jvm_args: jvm_config(top, &subdir(self.root, top.rel_dir())),
+            jvm_args: with_heap_limit(jvm_config(top, &subdir(self.root, top.rel_dir())), self.javac_heap_mb),
             java_home,
             encoding: config.encoding.as_deref(),
             state_file: state_path(dir, project, test, "compile"),

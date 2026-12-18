@@ -148,6 +148,7 @@ export interface LogLevelColorsValid {
 export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
+  javacHeapMb?: number;
   /** Build an Xcode project in the background until it has a build log for code insight. */
   xcodeIndexBuild: boolean;
   /** Extra javac arguments for projects built from their Project Structure. */
@@ -234,6 +235,7 @@ export interface TerminalSettingsValid {
   rightClickPaste: boolean;
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
+  useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
@@ -480,6 +482,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     rightClickPaste: false,
     overrideIdeShortcuts: true,
     shellIntegration: true,
+    useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
     optionAsMeta: false,
@@ -640,6 +643,11 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
   };
 }
 
+/** The optional size is stored as a positive u32, never as free-form JVM arguments. */
+export function javacHeapMb(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffff_ffff ? value : null;
+}
+
 export function validateBuild(raw: unknown): BuildSettingsValid {
   const d = DEFAULT_WORKFLOW.build;
   const v = obj(raw);
@@ -647,6 +655,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
   return {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
+    javacHeapMb: javacHeapMb(v.javacHeapMb) ?? undefined,
     xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
     javacOptions: text(v.javacOptions, d.javacOptions),
   };
@@ -757,6 +766,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     rightClickPaste: bool(v.rightClickPaste, d.rightClickPaste),
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
+    useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),

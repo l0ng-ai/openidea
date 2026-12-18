@@ -564,3 +564,44 @@ describe("commit navigation", () => {
     expect(api.choose).not.toHaveBeenCalled();
   });
 });
+
+describe("filter changes keep the selected commit", () => {
+  it("seeks to the selected commit and reveals it when the new history has it", async () => {
+    const dev = c("dev1", ["base"]);
+    api.log.mockResolvedValue(ok([dev, c("base")]));
+    setLogBranches(["feature"]);
+    await vi.waitFor(() => expect(useGitLog.getState().commits).toHaveLength(2));
+    const key = commitKey(useGitLog.getState().commits[0]!);
+    useGitLog.setState({ selected: key, selection: [key] });
+    const tick = useGitLog.getState().revealTick;
+
+    api.log
+      .mockClear()
+      .mockImplementation(async (_repo: string | null, q: LogQuery) =>
+        ok(q.seek === "dev1" ? [c("merge", ["t1", "dev1"]), c("t1"), dev] : [c("t2")]),
+      );
+    setLogFilters({ branches: ["test"] });
+
+    await vi.waitFor(() => expect(useGitLog.getState().revealTick).toBe(tick + 1));
+    expect(api.log.mock.calls[0]?.[1]).toMatchObject({ seek: "dev1", branches: ["test"] });
+    expect(useGitLog.getState().selected).toBe(key);
+    expect(useGitLog.getState().seek).toBeNull();
+  });
+
+  it("starts from the top without a selection, or when the new history lacks it", async () => {
+    api.log.mockResolvedValue(ok([c("a")]));
+    setLogFilters({ branches: ["one"] });
+    await vi.waitFor(() => expect(api.log).toHaveBeenCalled());
+    expect(api.log.mock.calls.at(-1)?.[1].seek).toBeNull();
+
+    await vi.waitFor(() => expect(useGitLog.getState().commits).toHaveLength(1));
+    const key = commitKey(useGitLog.getState().commits[0]!);
+    useGitLog.setState({ selected: key, selection: [key] });
+    const tick = useGitLog.getState().revealTick;
+    api.log.mockClear().mockResolvedValue(ok([c("b")]));
+    setLogFilters({ branches: ["two"] });
+    await vi.waitFor(() => expect(useGitLog.getState().commits.map((x) => x.id)).toEqual(["b"]));
+    expect(api.log.mock.calls[0]?.[1].seek).toBe("a");
+    expect(useGitLog.getState().revealTick).toBe(tick);
+  });
+});

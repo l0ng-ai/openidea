@@ -63,6 +63,8 @@ export function toIdentifierCase(text: string, style: IdentifierCase): string {
   const upper = (c: string) => c.toUpperCase();
   const words = identifierWords(text).map((w) => Array.from(w));
   const every = (c: (ch: string) => string) => words.map((cs) => cs.map(c).join(""));
+  /** The words with their acronyms (`parseHTTP`); a name without a lower-case letter (`MAX_VALUE`) has none. */
+  const spelled = () => (LOWER.test(text) ? words : words.map((cs) => Array.from(cs.join("").toLowerCase())));
   /** The first letter in the case of `c`, the rest as written. */
   const lead = (cs: string[], c: (ch: string) => string) => (cs.length ? c(cs[0]!) + cs.slice(1).join("") : "");
   switch (style) {
@@ -73,9 +75,14 @@ export function toIdentifierCase(text: string, style: IdentifierCase): string {
     case "kebab":
       return every(lower).join("-");
     case "camel":
-      return words.map((cs, i) => lead(cs, i ? upper : lower)).join("");
+      // The first word is all lower case (`xmlHttpRequest`).
+      return spelled()
+        .map((cs, i) => (i ? lead(cs, upper) : cs.join("").toLowerCase()))
+        .join("");
     case "pascal":
-      return words.map((cs) => lead(cs, upper)).join("");
+      return spelled()
+        .map((cs) => lead(cs, upper))
+        .join("");
   }
 }
 

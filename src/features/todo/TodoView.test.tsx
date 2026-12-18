@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { _provideOpenEditorPaths } from "@/editor/api";
-import { TodoView, useTodoView, useTodoViewOptions } from "./TodoView";
+import type { ProjectInfo } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { TodoView, todoContextMenuItems, useTodoHeaderMenu, useTodoView, useTodoViewOptions } from "./TodoView";
 import { setLiveTodos, useTodos } from "./store";
-import { setLocalChanges } from "@/workbench/contributions";
+import { occurrenceNavigator, provideEditorService, setLocalChanges } from "@/workbench/contributions";
+import type { TodoItem } from "@/platform/todo";
 import type { TodoReview } from "@/workbench/todoReview";
 
 vi.mock("./store", async (original) => ({
@@ -176,7 +179,7 @@ describe("TodoView", () => {
   });
 
   it("shows the preview pane and does not autoscroll by default, as IDEA", () => {
-    expect(useTodoViewOptions.getState()).toEqual({ preview: true, autoscroll: false });
+    expect(useTodoViewOptions.getState()).toEqual({ preview: true, autoscroll: false, groupByDirectory: false });
     render(<TodoView />);
     expect(screen.getByText("Select an item to preview")).toBeInTheDocument();
     act(() => useTodoViewOptions.setState({ preview: false }));
@@ -202,5 +205,154 @@ describe("TodoView", () => {
     // No document attacher in tests: the editable pane degrades to its error
     // state ("editor not started") instead of crashing.
     await screen.findByText("editor not started");
+  });
+
+  describe("Group By › Directory", () => {
+    const todo = (path: string, text: string): [string, TodoItem[]] => [
+      path,
+      [{ path, line: 0, col: 3, keyword: "TODO", text }],
+    ];
+    const setup = () => {
+      const initialView = useTodoView.getState();
+      act(() => {
+        useProject.setState({ project: { root: "/p" } as ProjectInfo });
+        useTodos.setState({
+          scannedOnce: true,
+          scanned: new Map([
+            todo("/p/src/ui/b.ts", "TODO beta"),
+            todo("/p/src/a.ts", "TODO alpha"),
+            todo("/p/src/ui/c.ts", "TODO gamma"),
+            todo("/p/README.md", "TODO readme"),
+          ]),
+        });
+        useTodoView.setState({ collapsed: new Set(["/p/src/other.ts"]) });
+      });
+      return () =>
+        act(() => {
+          useTodoView.setState(initialView);
+          useTodoViewOptions.setState({ groupByDirectory: false });
+          useProject.setState({ project: null });
+        });
+    };
+    const rows = () =>
+      screen.getAllByRole("treeitem").map((row) => [Number(row.getAttribute("aria-level")), row.textContent]);
+
+    it("is a ⋮ menu toggle under Group By, off by default as IDEA", () => {
+      const { result } = renderHook(() => useTodoHeaderMenu());
+      expect(result.current.slice(0, 3)).toMatchObject([
+        { kind: "header", label: "Group By" },
+        { id: "groupByDirectory", label: "Directory", checked: false },
+        { kind: "separator" },
+      ]);
+      act(() => (result.current[1] as { run: () => void }).run());
+      expect(useTodoViewOptions.getState().groupByDirectory).toBe(true);
+      expect(result.current[1]).toMatchObject({ id: "groupByDirectory", checked: true });
+      act(() => (result.current[1] as { run: () => void }).run());
+      expect(useTodoViewOptions.getState().groupByDirectory).toBe(false);
+    });
+
+    it("lists files flat with their directory when off", () => {
+      const restore = setup();
+      try {
+        render(<TodoView />);
+        expect(rows().filter(([level]) => level === 1)).toEqual([
+          [1, "README.md1 item"],
+          [1, "a.tssrc1 item"],
+          [1, "b.tssrc/ui1 item"],
+          [1, "c.tssrc/ui1 item"],
+        ]);
+      } finally {
+        restore();
+      }
+    });
+
+    it("puts files under their project-relative directory, sorted, with item counts", () => {
+      const restore = setup();
+      try {
+        act(() => useTodoViewOptions.setState({ groupByDirectory: true }));
+        render(<TodoView />);
+        expect(rows()).toEqual([
+          [1, "p1 item"],
+          [2, "README.md1 item"],
+          [3, "1TODO readme"],
+          [1, "src1 item"],
+          [2, "a.ts1 item"],
+          [3, "1TODO alpha"],
+          [1, "src/ui2 items"],
+          [2, "b.ts1 item"],
+          [3, "1TODO beta"],
+          [2, "c.ts1 item"],
+          [3, "1TODO gamma"],
+        ]);
+        const dir = { kind: "dir", key: "dir\u0000src", label: "src", groups: [] };
+        expect(todoContextMenuItems(dir as unknown as Parameters<typeof todoContextMenuItems>[0], vi.fn())).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
+    it("collapses a directory, and Collapse All / Expand All reach directories and files", () => {
+      const restore = setup();
+      try {
+        act(() => useTodoViewOptions.setState({ groupByDirectory: true }));
+        render(<TodoView />);
+        fireEvent.mouseDown(
+          screen.getByText("src/ui").closest("[role=treeitem]")!.querySelector("[data-tree-toggle]")!,
+        );
+        expect(screen.queryByText("b.ts")).toBeNull();
+        expect(screen.getByText("a.ts")).toBeVisible();
+
+        fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+        expect(rows()).toEqual([
+          [1, "p1 item"],
+          [1, "src1 item"],
+          [1, "src/ui2 items"],
+        ]);
+        expect(useTodoView.getState().collapsed).toEqual(
+          new Set([
+            "/p/src/other.ts",
+            "dir\u0000",
+            "/p/README.md",
+            "dir\u0000src",
+            "/p/src/a.ts",
+            "dir\u0000src/ui",
+            "/p/src/ui/b.ts",
+            "/p/src/ui/c.ts",
+          ]),
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+        expect(rows()).toHaveLength(11);
+        expect(useTodoView.getState().collapsed).toEqual(new Set(["/p/src/other.ts"]));
+      } finally {
+        restore();
+      }
+    });
+
+    it("Next Occurrence reveals an item inside a collapsed directory and file", () => {
+      const restore = setup();
+      try {
+        act(() => useTodoViewOptions.setState({ groupByDirectory: true }));
+        render(<TodoView />);
+        const openFile = vi.fn(async () => {});
+        provideEditorService({ openFile } as never);
+        fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+        act(() => void occurrenceNavigator("todo")!.go(1, false));
+        expect(openFile).toHaveBeenCalledWith("/p/README.md", expect.objectContaining({ focus: false }));
+        expect(screen.getByText("readme")).toBeVisible();
+        expect(useTodoView.getState().collapsed).toEqual(
+          new Set([
+            "/p/src/other.ts",
+            "dir\u0000src",
+            "/p/src/a.ts",
+            "dir\u0000src/ui",
+            "/p/src/ui/b.ts",
+            "/p/src/ui/c.ts",
+          ]),
+        );
+      } finally {
+        restore();
+      }
+    });
   });
 });

@@ -49,11 +49,13 @@ mod spring_events;
 mod switch_source_header;
 mod tcp;
 mod text;
+mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
+mod unity_asmdef;
 mod unity_shaders;
 mod unity_ui;
 mod uri;
@@ -213,6 +215,8 @@ struct DocState {
     symbols: Option<SymbolsRequest>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
+    /// The last semantic tokens a server sent with a `resultId`, to ask it for a delta next.
+    semantic_tokens: Option<SemanticTokensResult>,
 }
 
 /// Builds full-text `didChange` notifications for every server that has `d`
@@ -249,6 +253,19 @@ struct ClosingLabels {
     server: ide_core::ServerId,
     generation: u64,
     hints: Vec<InlayHint>,
+}
+
+struct SemanticTokensResult {
+    server: ide_core::ServerId,
+    generation: u64,
+    result_id: String,
+    /// The server's relative encoding, which its delta edits index into.
+    data: Arc<Vec<i64>>,
+}
+
+/// The `data` of a `SemanticTokens` answer.
+fn semantic_token_array(v: &Value) -> Option<Vec<i64>> {
+    Some(v.get("data")?.as_array()?.iter().map(|n| n.as_i64().unwrap_or(0)).collect())
 }
 
 type SymbolsAnswer = IdeResult<Option<Vec<OutlineItem>>>;
@@ -485,6 +502,12 @@ pub struct LspManager {
     /// go.mod files whose upgrades gopls has been asked to check this session.
     go_mod_checked: Mutex<HashSet<PathBuf>>,
     go_mod_queries: Mutex<go_mod::Queries>,
+    /// Incremented when project files that Unity assembly definitions depend on change.
+    workspace_revision: std::sync::atomic::AtomicU64,
+    /// Cached shared Unity project model, keyed by workspace revision and exclusions.
+    asmdef_cache: Mutex<unity_asmdef::Cache>,
+    /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
+    asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
     virtual_origins: Mutex<HashMap<String, ide_core::ServerId>>,
     /// The provider of the last cached text for each `jdt:` URI.
@@ -837,6 +860,9 @@ impl LspManager {
             shown_messages: Mutex::new(HashSet::new()),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
+            workspace_revision: Default::default(),
+            asmdef_cache: Mutex::new(unity_asmdef::Cache::default()),
+            asmdef_diagnostics: Mutex::new(HashMap::new()),
             virtual_origins: Mutex::new(HashMap::new()),
             jdt_text_servers: Mutex::new(HashMap::new()),
             virtual_docs: Mutex::new(HashMap::new()),
@@ -1763,6 +1789,7 @@ impl LspManager {
         self.reopen_notebooks(&server, &run);
         self.check_clang_tidy(&server).await;
         self.check_vue_navigation(&server).await;
+        self.check_ts_ancestor_modules(&server).await;
         server.refresh_busy_status(&self.sink);
         server.announce_ready(generation);
         self.spawn_supervisor(server, generation, peer, registration);
@@ -1949,6 +1976,10 @@ impl LspManager {
             self.open_razor_document(uri.as_str(), true);
         }
         self.attach(doc, path.to_owned(), uri, language, version, text, servers);
+        if ide_language::unity_asmdef::kind_for_path(path).is_some() {
+            self.bump_workspace_revision();
+            self.refresh_asmdef_diagnostics();
+        }
         self.wake_joined(language, path);
         self.schedule_injections(doc);
     }
@@ -2017,6 +2048,7 @@ impl LspManager {
             flutter_outline: None,
             symbols: None,
             closing_labels: None,
+            semantic_tokens: None,
         };
         // A diff pane may have this file swapped while an editor tab opens it:
         // put the working copy back first, so both documents agree again, then
@@ -2236,6 +2268,15 @@ impl LspManager {
                 }
             }
         }
+        let asmdef_doc = self
+            .docs
+            .lock()
+            .get(&doc)
+            .filter(|d| ide_language::unity_asmdef::kind_for_path(&d.path).is_some())
+            .map(|d| (d.path.clone(), d.text.as_str().to_owned()));
+        if let Some((path, text)) = asmdef_doc {
+            self.publish_asmdef_diagnostics(&path, &text);
+        }
         if compose_changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
@@ -2324,7 +2365,12 @@ impl LspManager {
                 tracing::debug!("{}: didSave: {e}", a.server.name);
             }
         }
+        let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
         drop(docs);
+        if let Some(path) = asmdef_path {
+            self.bump_workspace_revision();
+            self.publish_asmdef_diagnostics(&path, text);
+        }
         self.schedule_pull(doc, None, Duration::ZERO);
         self.pull_dependents(doc);
         self.go_mod_saved(doc);
@@ -2359,6 +2405,7 @@ impl LspManager {
             self.swapped.lock().remove(&d.path);
             self.served.lock().remove(&d.path);
             self.revision_versions.lock().remove(&d.path);
+            self.clear_asmdef_diagnostics(&d.path);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -2532,16 +2579,21 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<CompletionList> {
         let snap = self.snapshot(doc)?;
-        if snap.servers.is_empty() {
-            let text = snap.text.as_str();
-            let offset = snap.text.byte_offset(pos);
-            if let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
+        let text = snap.text.as_str();
+        let offset = snap.text.byte_offset(pos);
+        let asmdef = self.asmdef_completion(&snap.path, text, offset);
+        if snap.servers.is_empty()
+            && let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
                 .or_else(|| unity_ui::completion(&snap.language, text, offset, pos))
-            {
-                return Ok(list);
-            }
+                .or_else(|| asmdef.clone())
+        {
+            return Ok(list);
         }
-        let (snap, targets) = self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await?;
+        let (snap, targets) = match self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await {
+            Ok(found) => found,
+            Err(_error) if asmdef.is_some() => return Ok(asmdef.expect("checked above")),
+            Err(error) => return Err(error),
+        };
         let requests = targets.iter().filter(|t| snap.asks(t, pos)).map(|t| {
             let context = match &trigger {
                 Some(ch) if t.caps().completion_triggers().contains(ch) => {
@@ -2558,6 +2610,13 @@ impl LspManager {
             }
         });
         let mut out = Outcome::new();
+        let asmdef_labels: HashSet<String> = asmdef
+            .as_ref()
+            .map(|list| list.items.iter().map(|item| item.label.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        if let Some(list) = asmdef {
+            out.value = Some(list);
+        }
         for (t, result) in join_all(requests).await {
             match result {
                 Ok(v) => {
@@ -2566,6 +2625,9 @@ impl LspManager {
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;
                     list.items.extend(items.into_iter().filter_map(|i| {
+                        if !asmdef_labels.is_empty() && asmdef_labels.contains(&i.label.to_ascii_lowercase()) {
+                            return None;
+                        }
                         let mut item = convert::completion_item(&conv, &snap.path, i, t.server.id);
                         self.bound_completion(doc, &mut item).then_some(item)
                     }));
@@ -4624,6 +4686,19 @@ impl LspManager {
         [ignored_created, ignored_modified, ignored_removed]: [&[PathBuf]; 3],
     ) {
         use file_watch::Change;
+        let asmdefs_changed = created
+            .iter()
+            .chain(modified)
+            .chain(removed)
+            .chain(excluded_dirs)
+            .chain(ignored_created)
+            .chain(ignored_modified)
+            .chain(ignored_removed)
+            .any(|path| unity_asmdef::is_project_file_change(path));
+        if asmdefs_changed {
+            self.bump_workspace_revision();
+            self.refresh_asmdef_diagnostics();
+        }
         if !created.is_empty()
             || !removed.is_empty()
             || !excluded_dirs.is_empty()
@@ -4983,11 +5058,7 @@ impl LspManager {
             .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some())
             .await;
         let Some(t) = targets.first() else { return Ok(None) };
-        let params = json!({ "textDocument": snap.ident() });
-        let r: Option<Value> =
-            self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
-        let Some(data) = r.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array) else { return Ok(None) };
-        let data: Vec<i64> = data.iter().map(|n| n.as_i64().unwrap_or(0)).collect();
+        let Some(data) = self.semantic_token_data(doc, &snap, t).await? else { return Ok(None) };
         let (enc, legend) = {
             let caps = t.caps();
             (caps.encoding, caps.semantic_legend.clone().unwrap_or_default())
@@ -4998,6 +5069,63 @@ impl LspManager {
             token_types: legend.0,
             token_modifiers: legend.1,
         }))
+    }
+
+    /// The server's raw token data for the document: a delta on its previous answer when it
+    /// supports them, else (or when the delta can't be used) everything.
+    async fn semantic_token_data(&self, doc: DocId, snap: &DocSnap, t: &Target) -> IdeResult<Option<Arc<Vec<i64>>>> {
+        let previous = t
+            .caps()
+            .semantic_tokens_delta()
+            .then(|| {
+                let docs = self.docs.lock();
+                let p = docs.get(&doc)?.semantic_tokens.as_ref()?;
+                (p.server == t.server.id && p.generation == t.run.generation)
+                    .then(|| (p.result_id.clone(), p.data.clone()))
+            })
+            .flatten();
+        let mut answer = None;
+        if let Some((result_id, base)) = previous {
+            let params = json!({ "textDocument": snap.ident(), "previousResultId": result_id });
+            match self
+                .call_retrying::<_, Option<Value>>(t, "textDocument/semanticTokens/full/delta", params, DEFAULT_TIMEOUT)
+                .await
+            {
+                Ok(Some(v)) => {
+                    let data = match v.get("edits").and_then(Value::as_array) {
+                        Some(edits) => convert::apply_semantic_token_edits(&base, edits),
+                        None => semantic_token_array(&v),
+                    };
+                    answer = data.map(|d| (v.get("resultId").and_then(Value::as_str).map(str::to_owned), d));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!("{}: semanticTokens/full/delta: {}", t.server.name, e.message),
+            }
+        }
+        if answer.is_none() {
+            let params = json!({ "textDocument": snap.ident() });
+            let r: Option<Value> =
+                self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
+            answer = r.and_then(|v| {
+                Some((v.get("resultId").and_then(Value::as_str).map(str::to_owned), semantic_token_array(&v)?))
+            });
+        }
+        let Some((result_id, data)) = answer else {
+            if let Some(d) = self.docs.lock().get_mut(&doc) {
+                d.semantic_tokens = None;
+            }
+            return Ok(None);
+        };
+        let data = Arc::new(data);
+        if let Some(d) = self.docs.lock().get_mut(&doc) {
+            d.semantic_tokens = result_id.map(|result_id| SemanticTokensResult {
+                server: t.server.id,
+                generation: t.run.generation,
+                result_id,
+                data: data.clone(),
+            });
+        }
+        Ok(Some(data))
     }
 
     pub async fn code_lens(&self, doc: DocId) -> IdeResult<Vec<CodeLens>> {
@@ -6159,6 +6287,7 @@ impl LspManager {
                 self.emit_diagnostics(&server, path, items, encoding);
             }
         }
+        self.resend_asmdef_diagnostics();
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {

@@ -228,6 +228,25 @@ fn storage_and_secrets_refuse_symlinked_private_directories() {
 
 #[cfg(windows)]
 #[test]
+fn project_writes_recheck_long_native_paths_after_creating_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let api = api(&root, Arc::default());
+    // Cross the verbatim threshold first with the filename, then with the parent itself.
+    let long_file = format!("archive/{}/{}.json", "d".repeat(120), "f".repeat(130));
+    let long_parent = format!("{}record.json", "cached-record/".repeat(21));
+    for relative in [long_file, long_parent] {
+        let first = ide_plugin::resolve_writable_in_root(&root, &relative).unwrap();
+        std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+        api.write_text_file(&first, "first").unwrap();
+        let existing = ide_plugin::resolve_writable_in_root(&root, &relative).unwrap();
+        api.write_text_file(&existing, "updated").unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "updated");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn private_directory_matches_resolved_write_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let api = api(tmp.path(), Arc::default());

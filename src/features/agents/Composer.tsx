@@ -131,6 +131,7 @@ import {
   type StashedPrompt,
 } from "./store";
 import { age, branchLabel } from "./model";
+import { withoutBrokenTail } from "./reveal";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
@@ -232,7 +233,7 @@ function summarizeSessionReference(task: AgentTask, entries: readonly AgentEntry
   lines.push(branch ? `Session: ${task.title} (${branch})` : `Session: ${task.title}`);
   const excerpt = (raw: string, max = 320) => {
     const clean = raw.replace(/\s+/g, " ").trim();
-    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+    return clean.length > max ? `${withoutBrokenTail(clean.slice(0, max - 1))}…` : clean;
   };
   const lastUser = entries.findLast((e): e is Extract<AgentEntry, { type: "user" }> => e.type === "user" && !!e.text);
   const lastAgent = entries.findLast(
@@ -2173,7 +2174,7 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
-          {(target || optimizing) && (
+          {settings.optimizePromptButton && (target || optimizing) && (
             <IconButton
               icon={optimizing ? "stop" : canUndoOptimize ? "undo" : "optimize-prompt"}
               title={

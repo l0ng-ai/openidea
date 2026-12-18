@@ -4,6 +4,7 @@ import { snippet } from "@codemirror/autocomplete";
 import type { DbCompletion } from "@/platform/ipc";
 import { analyze, analyzeInserts, templateContexts, valuesSlot } from "./analyze";
 import { aliasFor, quoteIdent, sqlCandidates, type SqlCandidate } from "./complete";
+import { expandColumnList } from "./expand";
 import { identName, inLiteral, lex } from "./lexer";
 import { DATA_TYPES, statementStarters, type SqlDriver } from "./dialect";
 import { bindParams, findParams, unbindRange } from "./params";
@@ -67,6 +68,82 @@ const model: DbCompletion = {
     },
   ],
 };
+
+describe("Expand column list", () => {
+  function expand(sql: string, catalog = model, driver: SqlDriver = "sqlite") {
+    const text = sql.replace("|", "");
+    const change = expandColumnList(text, sql.indexOf("|"), driver, catalog);
+    return change && text.slice(0, change.from) + change.insert + text.slice(change.to);
+  }
+
+  it("expands the star on either side of the caret, in catalog order", () => {
+    expect(expand("SELECT |* FROM users")).toBe("SELECT id, email, name, created_at FROM users");
+    expect(expand("select distinct *| from main.products;")).toBe("select distinct id, title from main.products;");
+  });
+
+  it("keeps aliases and qualifies each side of a join", () => {
+    const from = ' FROM users AS "User Info" JOIN products p ON p.id = "User Info".id';
+    expect(expand("SELECT *|" + from)).toBe(
+      'SELECT "User Info".id, "User Info".email, "User Info".name, "User Info".created_at, p.id, p.title' + from,
+    );
+    expect(expand("SELECT 1, p.|*, 2" + from)).toBe("SELECT 1, p.id, p.title, 2" + from);
+  });
+
+  it("limits expansion to the current query block and statement", () => {
+    const sql = "SELECT * FROM users; SELECT * FROM orders WHERE EXISTS (SELECT *| FROM products)";
+    expect(expand(sql)).toBe(sql.replace("*|", "id, title"));
+    expect(expand("SELECT id, name FROM users UNION ALL SELECT *| FROM products")).toBe(
+      "SELECT id, name FROM users UNION ALL SELECT id, title FROM products",
+    );
+    expect(expand("INSERT INTO users (id, name) SELECT *| FROM products")).toBe(
+      "INSERT INTO users (id, name) SELECT id, title FROM products",
+    );
+  });
+
+  it("includes tables after a join condition in a mixed FROM list", () => {
+    const from = " FROM products p JOIN big_orders b ON p.id = b.id, products q";
+    expect(expand("SELECT *|" + from)).toBe("SELECT p.id, p.title, b.id, b.user_id, b.total, q.id, q.title" + from);
+  });
+
+  it("uses the active schema and quotes column names for the dialect", () => {
+    const catalog = {
+      ...model,
+      defaultSchema: "other",
+      tables: [...model.tables, { ...model.tables[0]!, schema: "other", columns: [col("order"), col("Full Name")] }],
+    };
+    expect(expand("SELECT u.*| FROM users u", catalog, "postgres")).toBe(
+      'SELECT u."order", u."Full Name" FROM users u',
+    );
+    expect(expand("SELECT *| FROM users", catalog, "mysql")).toBe("SELECT `order`, `Full Name` FROM users");
+    expect(expand("SELECT *| FROM main.users", catalog)).toBe("SELECT id, email, name, created_at FROM main.users");
+    expect(expand("SELECT *| FROM users", { ...catalog, defaultSchema: "" })).toBeNull();
+    expect(expand("SELECT *| FROM users", { ...catalog, defaultSchema: "missing" })).toBeNull();
+    expect(expand("SELECT *| FROM users", { ...model, tables: [{ ...model.tables[0]!, columns: [] }] })).toBeNull();
+  });
+
+  it.each([
+    "SELECT COUNT(*|) FROM users",
+    "SELECT 2 *| 3 FROM users",
+    "SELECT '*|' FROM users",
+    "SELECT /* *| */ id FROM users",
+    "SELECT *| FROM missing",
+    "SELECT *| FROM users JOIN missing ON true",
+    "SELECT *| FROM users JOIN",
+    "SELECT *| FROM users JOIN (SELECT id FROM products) ON true",
+    "SELECT *| FROM users u JOIN products u ON true",
+    "SELECT *| FROM users AS u(a, b, c, d)",
+    "WITH users AS (SELECT id FROM products) SELECT *| FROM users",
+    "SELECT x.*| FROM users u",
+    "SELECT *| FROM users JOIN orders USING (id)",
+    "SELECT *| FROM users NATURAL JOIN orders",
+    "SELECT *| EXCLUDE (name) FROM users",
+    "SELECT *| FROM (SELECT * FROM users) u",
+    "SELECT *| FROM users()",
+    "SELECT *| FROM users() u",
+  ])("leaves %s alone", (sql) => {
+    expect(expand(sql)).toBeNull();
+  });
+});
 
 /** Analysis at the `|` of `sql`. */
 function at(sql: string, driver: SqlDriver = "sqlite") {

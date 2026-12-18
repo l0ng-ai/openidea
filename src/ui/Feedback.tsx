@@ -80,7 +80,7 @@ export type ToastLevel = "info" | "warning" | "error" | "success";
 
 export interface ToastProps {
   level: ToastLevel;
-  /** Optional custom icon from `ui/icons`; defaults to the severity icon for `level`. */
+  /** Optional custom icon from `ui/icons`; defaults to the severity icon for `level`. When set, the level's mini icon is overlaid at its top-right corner. */
   icon?: IconProps["name"];
   title: ReactNode;
   variant?: "balloon" | "history";
@@ -95,6 +95,12 @@ export interface ToastProps {
 }
 
 const LEVEL_ICON: Record<ToastLevel, IconName> = { info: "info", warning: "warning", error: "error", success: "check" };
+const BADGE_ICON: Record<ToastLevel, IconName> = {
+  info: "info",
+  warning: "warning",
+  error: "error",
+  success: "success",
+};
 
 /** Notification balloon or entry in a notification history list. */
 export function Toast({
@@ -119,11 +125,20 @@ export function Toast({
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
     >
-      <Icon
-        name={icon ?? LEVEL_ICON[level]}
-        size={16}
-        className={clsx(styles.toastIcon, !icon && styles[`level-${level}`])}
-      />
+      {icon ? (
+        <span className={styles.toastIconWrap}>
+          <Icon name={icon} size={16} />
+          <span
+            className={clsx(styles.toastIconBadge, level === "warning" && styles.toastIconBadgeTriangle)}
+            data-level-badge={level}
+            aria-hidden="true"
+          >
+            <Icon name={BADGE_ICON[level]} size={10} />
+          </span>
+        </span>
+      ) : (
+        <Icon name={LEVEL_ICON[level]} size={16} className={clsx(styles.toastIcon, styles[`level-${level}`])} />
+      )}
       <div className={styles.toastHead}>
         <span className={clsx(styles.toastTitle, selectableText)}>
           {typeof title === "string" ? <Given>{title}</Given> : title}

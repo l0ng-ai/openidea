@@ -56,7 +56,8 @@
   display: flex;
   flex-direction: column;
 }
-.flameBar {
+.flameBar,
+.treeBar {
   flex: none;
   display: flex;
   align-items: center;
@@ -85,7 +86,6 @@
   overflow: hidden;
   border-radius: 1px;
   color: var(--flame-fg);
-  cursor: pointer;
 }
 .frame:hover {
   outline: 1px solid var(--fg-muted);

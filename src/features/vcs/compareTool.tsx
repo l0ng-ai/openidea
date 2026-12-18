@@ -16,7 +16,13 @@ import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  registerToolWindow,
+  type EditorInput,
+  type OpenEditorTab,
+} from "@/workbench/contributions";
 import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openDiff, openVcsDiff, withChain, type DiffData } from "./diffInput";
@@ -25,8 +31,9 @@ import { getFilesFromRevision } from "./logChanges";
 import {
   ChangesBetweenDialog,
   comparisonDiffData,
-  comparisonRevisionFiles,
+  selectionRevisionFiles,
   type ComparisonFile,
+  type ComparisonResults,
   type Revision,
   type ScopedComparison,
 } from "./operations";
@@ -59,7 +66,12 @@ interface CompareToolState {
   activeId: number | null;
   swapped: boolean;
   current: ComparisonFile | null;
+  /** The files of the tree's selected rows, those under selected directories included (Get). */
+  selection: readonly ComparisonFile[];
   files: readonly ComparisonFile[];
+  /** The last loaded comparison of each tab, shown again at once when switching back. */
+  results: Record<number, ComparisonResults>;
+  setResult: (id: number, result: ComparisonResults) => void;
   /** Bumped by Refresh and Get so the list reloads without leaving the tool window. */
   reloads: number;
   show: (
@@ -74,6 +86,7 @@ interface CompareToolState {
   close: () => void;
   toggleSwapped: () => void;
   select: (file: ComparisonFile | null) => void;
+  choose: (files: readonly ComparisonFile[]) => void;
   refresh: () => void;
 }
 
@@ -82,8 +95,11 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
   activeId: null,
   swapped: false,
   current: null,
+  selection: [],
   files: [],
+  results: {},
   reloads: 0,
+  setResult: (id, result) => set((s) => ({ results: { ...s.results, [id]: result } })),
   show: (from, to, repositories, scope, repo) =>
     set((s) => {
       const id = (s.tabs.at(-1)?.id ?? 0) + 1;
@@ -92,26 +108,32 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
         activeId: id,
         swapped: false,
         current: null,
+        selection: [],
         files: [],
       };
     }),
   // The selection belongs to the shown list, which a tab switch remounts.
-  activate: (activeId) => set((s) => (s.activeId === activeId ? s : { activeId, current: null, files: [] })),
+  activate: (activeId) =>
+    set((s) => (s.activeId === activeId ? s : { activeId, current: null, selection: [], files: [] })),
   closeTab: (id) => {
-    const { tabs, activeId } = useCompareTool.getState();
+    const { tabs, activeId, results } = useCompareTool.getState();
     const next = tabs.filter((tab) => tab.id !== id);
+    const keptResults = { ...results };
+    delete keptResults[id];
     set({
       tabs: next,
       activeId: next.length ? (id === activeId ? next.at(-1)!.id : activeId) : null,
-      ...(id === activeId ? { current: null, files: [] } : {}),
+      results: keptResults,
+      ...(id === activeId ? { current: null, selection: [], files: [] } : {}),
       ...(next.length ? {} : { swapped: false }),
     });
     if (!next.length) disposeCompareWindowNow();
   },
-  close: () => set({ tabs: [], activeId: null, swapped: false, current: null, files: [] }),
+  close: () => set({ tabs: [], activeId: null, swapped: false, current: null, selection: [], files: [], results: {} }),
   toggleSwapped: () => set((s) => ({ swapped: !s.swapped })),
-  select: (current) => set({ current }),
-  refresh: () => set((s) => ({ current: null, files: [], reloads: s.reloads + 1 })),
+  select: (current) => set((s) => (s.current === current ? s : { current })),
+  choose: (selection) => set({ selection }),
+  refresh: () => set((s) => ({ current: null, selection: [], reloads: s.reloads + 1 })),
 }));
 
 export function jumpToComparisonSource() {
@@ -164,7 +186,15 @@ export function showComparisonTab(from: Revision, to: Revision | null, scope?: S
 // The comparisons belong to a project: a switch closes the tabs and the stripe button with them.
 useProject.subscribe((current, previous) => {
   if (current.project !== previous.project) {
-    useCompareTool.setState({ tabs: [], activeId: null, swapped: false, current: null, files: [] });
+    useCompareTool.setState({
+      tabs: [],
+      activeId: null,
+      swapped: false,
+      current: null,
+      selection: [],
+      files: [],
+      results: {},
+    });
     disposeCompareWindowNow();
   }
 });
@@ -278,14 +308,30 @@ export function CompareTabs() {
   );
 }
 
+/** The file of a comparison whose diff is `input`, with the comparison's current side order. */
+export function comparisonFileForInput(
+  files: readonly ComparisonFile[],
+  input: EditorInput | null | undefined,
+  from: Revision,
+  to: Revision | null,
+  swapped: boolean,
+): ComparisonFile | null {
+  if (!input || input.kind !== DIFF_KIND) return null;
+  return files.find((file) => diffInput(comparisonDiffData(file, from, to, swapped)).key === input.key) ?? null;
+}
+
 export function CompareToolWindow() {
   const tabs = useCompareTool((s) => s.tabs);
   const activeId = useCompareTool((s) => s.activeId);
   const swapped = useCompareTool((s) => s.swapped);
   const current = useCompareTool((s) => s.current);
+  const selection = useCompareTool((s) => s.selection);
+  const choose = useCompareTool((s) => s.choose);
   const files = useCompareTool((s) => s.files);
   const select = useCompareTool((s) => s.select);
   const close = useCompareTool((s) => s.close);
+  const results = useCompareTool((s) => s.results);
+  const setResult = useCompareTool((s) => s.setResult);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const diffRoot = useRef<HTMLDivElement>(null);
   const reloads = useCompareTool((s) => s.reloads);
@@ -293,6 +339,16 @@ export function CompareToolWindow() {
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     useCompareTool.setState({ files });
   }, []);
+  // The tree follows the active diff tab as it changes (another diff tab, F7 to the next file).
+  useEffect(() => {
+    const follow = (input: EditorInput | null) => {
+      if (!active) return;
+      const file = comparisonFileForInput(files, input, active.from, active.to, swapped);
+      if (file) select(file);
+    };
+    follow(maybeEditorService()?.activeInput?.() ?? null);
+    return maybeEditorService()?.onActiveInputChange?.(follow);
+  }, [active, files, swapped, select]);
 
   useEffect(() => {
     setContext("vcsCompareOpen", active !== null);
@@ -302,17 +358,23 @@ export function CompareToolWindow() {
     };
   }, [active]);
   if (!active) return null;
-  // Against the working tree only: the selected file takes its content from the compared revision.
-  const getFile = async (file = current) => {
-    if (!file || !(await getFilesFromRevision(comparisonRevisionFiles(file)))) return;
+  // Against the working tree only: the selected files take their content from the compared revision.
+  const getFiles = async (chosen: readonly ComparisonFile[]) => {
+    if (!chosen.length || !(await getFilesFromRevision(selectionRevisionFiles(chosen)))) return;
     refresh();
   };
+  const toGet = selection.length ? selection : current ? [current] : [];
   const showDiff = (data: DiffData, tab = false) => {
     void (tab ? openDiff(data) : openVcsDiff(data)).catch((error) =>
       notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
     );
   };
-  const fileMenu = (file: ComparisonFile, diff: () => DiffData): MenuItem[] => {
+  const getItem = (chosen: readonly ComparisonFile[]): MenuItem => ({
+    label: "Get",
+    icon: "download",
+    run: () => void getFiles(chosen),
+  });
+  const fileMenu = (file: ComparisonFile, diff: () => DiffData, chosen: readonly ComparisonFile[]): MenuItem[] => {
     const path = repositoryPath(file.root, file.path);
     const items: MenuItem[] = [
       { label: "Show Diff", icon: "diff", shortcut: shortcutLabel("vcs.showDiff"), run: () => showDiff(diff()) },
@@ -334,7 +396,7 @@ export function CompareToolWindow() {
         run: () => showCreatePatchForComparison(file, active.to?.rev ?? null, swapped),
       });
     }
-    if (!active.to) items.push({ label: "Get", icon: "download", run: () => void getFile(file) });
+    if (!active.to) items.push(getItem(chosen));
     return items;
   };
   const handleClose = () => {
@@ -369,7 +431,13 @@ export function CompareToolWindow() {
           onClick={jumpToComparisonSource}
         />
         {!active.to && (
-          <IconButton icon="download" title="Get" size="small" disabled={!current} onClick={() => void getFile()} />
+          <IconButton
+            icon="download"
+            title="Get"
+            size="small"
+            disabled={!toGet.length}
+            onClick={() => void getFiles(toGet)}
+          />
         )}
         <IconButton
           icon="swap-panels"
@@ -383,7 +451,7 @@ export function CompareToolWindow() {
       </Toolbar>
       <div className={styles.comparisonWindowBody}>
         <ChangesBetweenDialog
-          key={`${active.id}:${reloads}`}
+          key={active.id}
           from={active.from}
           to={active.to}
           scope={active.scope}
@@ -392,11 +460,17 @@ export function CompareToolWindow() {
           native
           listOnly
           swapped={swapped}
+          cached={results[active.id] ?? null}
+          onResult={(result) => setResult(active.id, result)}
+          refreshToken={reloads}
           onSelect={select}
+          selected={current}
           onFiles={handleFiles}
           diffRoot={diffRoot}
           onShowDiff={showDiff}
           fileMenu={fileMenu}
+          selectionMenu={active.to ? undefined : (chosen) => [getItem(chosen)]}
+          onSelectFiles={choose}
           onClose={handleClose}
         />
       </div>

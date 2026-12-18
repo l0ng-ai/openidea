@@ -68,6 +68,15 @@ describe("response bodies", () => {
     );
   });
 
+  it("keeps textarea values verbatim when formatting HTML", () => {
+    const field = '<TEXTAREA name="code">  007  \n<b>text</b>  </TEXTAREA>';
+    expect(prettyBody("html", `<form>${field}<input></form>`)).toBe(
+      ["<form>", `  ${field}`, "  <input>", "</form>"].join("\n"),
+    );
+    expect(prettyMarkup("<textarea>  007  </textarea>", true)).toBe("<textarea>  007  </textarea>");
+    expect(prettyMarkup("<textarea>  007  </textarea>")).toBe("<textarea>007</textarea>");
+  });
+
   it("re-indents HTML with void elements and raw script contents", () => {
     const html =
       "<html><head><meta charset=utf-8><script>if (a < b) { x(); }</script></head><body><p>Hi</p><br></body></html>";
@@ -84,6 +93,16 @@ describe("response bodies", () => {
         "  </body>",
         "</html>",
       ].join("\n"),
+    );
+  });
+
+  it("ends raw HTML elements at their closing tag after text that lowercases longer", () => {
+    // "İ".toLowerCase() is two UTF-16 units, so a lowercased copy of the body no longer lines up with it.
+    const nav = "<nav>İLETİŞİM · İÇERİK · İNDİRİM · İADE · İŞ İLANLARI</nav>";
+    expect(prettyMarkup(`<body>${nav}<script>x()</script><p>a</p><pre> b </PRE><p>c</p></body>`, true)).toBe(
+      ["<body>", `  ${nav}`, "  <script>x()</script>", "  <p>a</p>", "  <pre> b </PRE>", "  <p>c</p>", "</body>"].join(
+        "\n",
+      ),
     );
   });
 

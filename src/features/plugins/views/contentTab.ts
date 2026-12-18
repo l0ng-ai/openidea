@@ -214,11 +214,12 @@ export function pluginDiffData(diff: ContentTabDiff | FileDiff, name: string, ti
   };
 }
 
+export function reviewDiffPrefix(mount: string, comparison: string) {
+  return "plugin-diff:/review/" + mount + "/" + encodeURIComponent(comparison) + "/";
+}
+
 export function reviewDiffPath(path: string, mount: string, comparison: string) {
-  return path.replace(
-    "plugin-diff:/",
-    () => "plugin-diff:/review/" + mount + "/" + encodeURIComponent(comparison) + "/",
-  );
+  return path.replace("plugin-diff:/", () => reviewDiffPrefix(mount, comparison));
 }
 
 export function openPluginReviewDiff(
@@ -228,7 +229,7 @@ export function openPluginReviewDiff(
     diff,
     path,
   }: Pick<Extract<PluginEvent, { type: "openReviewDiff" }>, "session" | "review" | "diff" | "path">,
-  origin?: { mount: string; comparison: string },
+  origin?: { mount: string; comparison: string; preview: boolean },
 ) {
   const backend = pluginsBackend();
   // DiffEditor shows a deleted file's original text in its only (right) pane.
@@ -247,7 +248,11 @@ export function openPluginReviewDiff(
   );
   const data = pluginDiffData(diff, path, path, session);
   if (origin) data.path = reviewDiffPath(data.path, origin.mount, origin.comparison);
-  void executeActionOrThrow("vcs.openDiff", { ...data, context }).catch((error: unknown) => {
+  const input = { ...data, context };
+  return executeActionOrThrow(
+    "vcs.openDiff",
+    origin?.preview ? { ...input, preview: true, focus: false } : input,
+  ).catch((error: unknown) => {
     closeDiffReview(context);
     console.warn("Could not open review diff", error);
   });

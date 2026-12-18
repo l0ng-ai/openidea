@@ -5,12 +5,13 @@ import { useConsoleFont } from "@/platform/consoleFont";
 import { useTx } from "@/platform/i18n";
 import { Button, EmptyState, IconButton, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
-import { execute, restartConsole, sendInput, startConsole, stopConsole, useConsole } from "./store";
+import { execute, restartConsole, sendInput, startConsole, stopConsole, useConsole, useShowVariables } from "./store";
 import styles from "./PythonConsole.module.css";
 
 export function ConsoleView() {
   const { status, header, output, variables, noInterpreter } = useConsole();
   const font = useConsoleFont();
+  const showVariables = useShowVariables();
   const t = useTx();
   const outputRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -54,9 +55,20 @@ export function ConsoleView() {
           onClick={stopConsole}
         />
         <IconButton icon="trash" title="Clear" action="python.console.clear" size="small" />
+        <IconButton
+          icon="variable"
+          title="Show Variables"
+          action="python.console.showVariables"
+          size="small"
+          pressed={showVariables}
+        />
         <span className={styles.header}>{header ?? (status === "starting" ? <T>Starting…</T> : null)}</span>
       </div>
-      <SplitGroup orientation="horizontal" id="python-console-split" storageKey="openidea.pythonConsole.split">
+      <SplitGroup
+        orientation="horizontal"
+        id="python-console-split"
+        storageKey={showVariables ? "openidea.pythonConsole.split" : undefined}
+      >
         <SplitPanel id="console" minSize={200} className={styles.main}>
           <div
             ref={outputRef}
@@ -79,22 +91,26 @@ export function ConsoleView() {
           </div>
           <ConsoleInput style={fontStyle} busy={status === "busy"} />
         </SplitPanel>
-        <SplitHandle />
-        <SplitPanel id="variables" minSize={140} defaultSize="30%" className={styles.variables}>
-          {variables.length ? (
-            <div role="list" aria-label={t("Console variables")} className={styles.varList}>
-              {variables.map((v) => (
-                <div role="listitem" key={v.name} className={styles.varRow} title={v.value}>
-                  <span className={styles.varName}>{v.name}</span>
-                  <span className={styles.varType}>{v.type}</span>
-                  <span className={styles.varValue}>{v.value}</span>
+        {showVariables && (
+          <>
+            <SplitHandle />
+            <SplitPanel id="variables" minSize={140} defaultSize="30%" className={styles.variables}>
+              {variables.length ? (
+                <div role="list" aria-label={t("Console variables")} className={styles.varList}>
+                  {variables.map((v) => (
+                    <div role="listitem" key={v.name} className={styles.varRow} title={v.value}>
+                      <span className={styles.varName}>{v.name}</span>
+                      <span className={styles.varType}>{v.type}</span>
+                      <span className={styles.varValue}>{v.value}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No variables" />
-          )}
-        </SplitPanel>
+              ) : (
+                <EmptyState title="No variables" />
+              )}
+            </SplitPanel>
+          </>
+        )}
       </SplitGroup>
     </div>
   );

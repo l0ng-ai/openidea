@@ -1,10 +1,12 @@
 .panel {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 
@@ -206,7 +208,6 @@
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .memberMain:disabled {
@@ -412,7 +413,10 @@
   color: var(--fg-secondary);
   font: inherit;
   text-align: left;
-  cursor: pointer;
+}
+/* Over a background image the row lets the panel's image show through. */
+:global(:root[data-background-image-scope]) .graphPost {
+  background: transparent;
 }
 .graphPost:hover,
 .disclosure:hover {
@@ -443,7 +447,6 @@
 }
 
 .panel {
-  background: var(--bg-editor);
   container-type: inline-size;
 }
 .header,
@@ -547,9 +550,6 @@
   padding-bottom: var(--space-1);
   font-weight: 600;
 }
-.workCard summary {
-  cursor: pointer;
-}
 .workCard small {
   font-weight: 400;
   color: var(--fg-muted);
@@ -563,7 +563,6 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  cursor: pointer;
 }
 .workRow {
   display: flex;
