@@ -13,6 +13,7 @@ import {
   scriptPackageManager,
 } from "./npmGutter";
 import * as ui from "@/ui";
+import type { MenuItem } from "@/ui";
 import * as store from "./store";
 
 function cfg(over: Partial<RunConfig>): RunConfig {
