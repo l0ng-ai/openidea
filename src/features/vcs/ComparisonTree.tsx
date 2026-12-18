@@ -57,6 +57,8 @@ export function ComparisonTree<F>({
   diffFor,
   renderFileIcon,
   fileMenu,
+  selectionMenu,
+  onSelectFiles,
   renderDetails,
   ariaLabel,
   autoFocus,
@@ -74,7 +76,12 @@ export function ComparisonTree<F>({
   /** Select and reveal `current` when it changes outside the tree (the Compare tool window follows the active diff tab). */
   followCurrent?: boolean;
   diffFor: (entry: F) => DiffData | null;
-  fileMenu?: (file: F, diff: () => DiffData) => MenuItem[];
+  /** `selection`: the files of the rows the menu acts on, the clicked file included. */
+  fileMenu?: (file: F, diff: () => DiffData, selection: F[]) => MenuItem[];
+  /** The context menu of a directory row, given the files under the rows it acts on. */
+  selectionMenu?: (selection: F[]) => MenuItem[];
+  /** Reports the files of the selected rows, those under selected directories included. */
+  onSelectFiles?: (selection: F[]) => void;
   renderFileIcon?: (file: F) => ReactNode;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
   ariaLabel: string;
@@ -101,14 +108,15 @@ export function ComparisonTree<F>({
   const [reveal, setReveal] = useState<{ key: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const treeRef = useRef<TreeHandle>(null);
-  // The tree already selected this row: revealing it would scroll it to the center.
-  const isOnlySelected = useEffectEvent((key: string) => selected.size === 1 && selected.has(key));
+  // The tree already selected this row: revealing it would scroll it to the center, and
+  // narrow a multi-selection (Get on several files) to it.
+  const isSelected = useEffectEvent((key: string) => selected.has(key));
   useEffect(() => {
     if (!followCurrent || !current) return;
     const follow = (file: F | null) => {
       if (!file) return;
       const found = fileNodeOf(tree, file);
-      if (!found || isOnlySelected(found.key)) return;
+      if (!found || isSelected(found.key)) return;
       setExpanded((prev) => {
         if (prev === null || found.ancestors.every((key) => prev.has(key))) return prev;
         return new Set([...prev, ...found.ancestors]);
@@ -158,17 +166,24 @@ export function ComparisonTree<F>({
         onSelectionChange={(sel, lead) => {
           setSelected(sel);
           onSelect(lead?.file ?? lead?.directory ?? null);
+          onSelectFiles?.(filesUnder(tree, sel));
         }}
         onContextMenu={
-          fileMenu &&
-          ((node, _, event) => {
+          (fileMenu || selectionMenu) &&
+          ((node, sel, event) => {
+            // The empty area acts on the tree's selection, like the toolbar.
+            const files = filesUnder(tree, node ? sel : selected);
+            if (node && !node.file) {
+              if (selectionMenu && files.length) showContextMenu(event, selectionMenu(files));
+              return;
+            }
             const file = node?.file ?? (!node && event.target === event.currentTarget ? current : null);
-            if (!file) return;
+            if (!file || !fileMenu) return;
             const diff = diffFor(file);
             if (!diff) return;
             showContextMenu(
               event,
-              fileMenu(file, () => chainedDiff(tree, file, diffFor) ?? diff),
+              fileMenu(file, () => chainedDiff(tree, file, diffFor) ?? diff, files.length ? files : [file]),
             );
           })
         }

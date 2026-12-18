@@ -1161,6 +1161,16 @@ export function comparisonRevisionFiles(file: ComparisonFile): RevisionFile[] {
   return [{ path }, { path: old, from: { path: old, rev: file.revision } }];
 }
 
+/**
+ * Get on the selected files. With several, untracked ones are left out: Get would move them
+ * to the Trash, and its confirmation names a file only when there is one.
+ */
+export function selectionRevisionFiles(files: readonly ComparisonFile[]): RevisionFile[] {
+  return (files.length > 1 ? files.filter((file) => file.kind !== "untracked") : files).flatMap(
+    comparisonRevisionFiles,
+  );
+}
+
 export function comparisonEmpty(revision: string, repositories: number): string {
   return repositories === 1
     ? tx`No changes against ${revision} in 1 repository`
@@ -1185,6 +1195,8 @@ export function ChangesBetweenDialog({
   diffRoot,
   listOnly = false,
   fileMenu,
+  selectionMenu,
+  onSelectFiles,
   cached,
   onResult,
   refreshToken,
@@ -1211,7 +1223,11 @@ export function ChangesBetweenDialog({
   diffRoot?: RefObject<Element | null>;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
-  fileMenu?: (file: ComparisonFile, diff: () => DiffData) => MenuItem[];
+  fileMenu?: (file: ComparisonFile, diff: () => DiffData, selection: ComparisonFile[]) => MenuItem[];
+  /** The context menu of a directory or repository row, given the files under the selection. */
+  selectionMenu?: (selection: ComparisonFile[]) => MenuItem[];
+  /** Reports the files of the selected rows, those under selected directories included. */
+  onSelectFiles?: (selection: ComparisonFile[]) => void;
   /** A last loaded comparison to show at once (the Compare tool window keeps one per tab). */
   cached?: ComparisonResults | null;
   /** Receives every loaded comparison so its owner can keep it. */
@@ -1224,6 +1240,7 @@ export function ChangesBetweenDialog({
   const [result, setResultState] = useState<ComparisonResults | null>(() => cached ?? null);
   const [error, setError] = useState<string | null>(null);
   const [ownCurrent, setOwnCurrent] = useState<ComparisonFile | null>(null);
+  const [chosen, setChosen] = useState<ComparisonFile[]>([]);
   const [ownerDriven] = useState(() => selected !== undefined);
   const current = ownerDriven ? (selected ?? null) : ownCurrent;
   const [loads, setLoads] = useState(0);
@@ -1350,11 +1367,13 @@ export function ChangesBetweenDialog({
   const showDiff = () => {
     if (current) showFileDiff(current);
   };
-  // Against the working tree only: the selected file takes its content from the compared revision.
+  // Against the working tree only: the selected files take their content from the compared revision.
   const canGet = !to && !listOnly;
+  const toGet = chosen.length ? chosen : current ? [current] : [];
   const getFile = async () => {
-    if (!current || !(await getFilesFromRevision(comparisonRevisionFiles(current)))) return;
+    if (!toGet.length || !(await getFilesFromRevision(selectionRevisionFiles(toGet)))) return;
     setCurrent(null);
+    setChosen([]);
     setLoads((n) => n + 1);
   };
   const contents = (
@@ -1409,6 +1428,15 @@ export function ChangesBetweenDialog({
           openOnActivate={listOnly}
           onShowDiff={showFileDiff}
           fileMenu={fileMenu}
+          selectionMenu={selectionMenu}
+          onSelectFiles={
+            canGet || onSelectFiles
+              ? (files) => {
+                  if (canGet) setChosen(files);
+                  onSelectFiles?.(files);
+                }
+              : undefined
+          }
           renderDetails={(n) =>
             n.file ? (
               <>
@@ -1436,7 +1464,13 @@ export function ChangesBetweenDialog({
           <Toolbar className={styles.comparisonWindowToolbar} aria-label="Comparison actions">
             {diffButton}
             {canGet && (
-              <Button variant="ghost" size="small" icon="download" disabled={!current} onClick={() => void getFile()}>
+              <Button
+                variant="ghost"
+                size="small"
+                icon="download"
+                disabled={!toGet.length}
+                onClick={() => void getFile()}
+              >
                 Get
               </Button>
             )}
@@ -1460,7 +1494,7 @@ export function ChangesBetweenDialog({
       resizable="both"
       className={styles.comparisonDialog}
       buttons={[
-        ...(canGet ? [{ label: "Get", disabled: !current, onClick: () => void getFile() }] : []),
+        ...(canGet ? [{ label: "Get", disabled: !toGet.length, onClick: () => void getFile() }] : []),
         { label: "Show Diff", role: "default" as const, disabled: !current, onClick: showDiff },
         { label: "Close", role: "cancel" as const },
       ]}
