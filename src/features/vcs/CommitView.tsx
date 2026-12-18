@@ -1014,6 +1014,7 @@ interface ChangesTreeProps {
 function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
+  const statusLoaded = useVcs((s) => s.statusLoaded);
   const root = useVcs((s) => s.root) ?? "";
   const groupByDir = useCommit((s) => s.groupByDir);
   // With the staging area the Commit tool window shows the index: Staged / Unstaged, no lists or checkboxes.
@@ -1209,13 +1210,15 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   // (`localChangesMayBeAside`): a status read meanwhile lists none of them, so the overrides
   // wait for a status with no operation running, or the files would come back checked.
   useEffect(() => {
-    if (localChangesMayBeAside()) return;
+    // Until the first refresh, `status` is empty: pruning then would forget the selection
+    // restored from the previous session.
+    if (!statusLoaded || localChangesMayBeAside()) return;
     const live = new Set(status.map((f) => f.path));
     const cur = useCommit.getState().checks;
     if ([...cur.keys()].some((k) => !live.has(k))) {
       useCommit.setState({ checks: new Map([...cur].filter(([k]) => live.has(k))) });
     }
-  }, [status]);
+  }, [status, statusLoaded]);
 
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
