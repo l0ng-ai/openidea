@@ -6612,6 +6612,7 @@
   "Module SDK & Compiler Output": "模块 SDK 与编译器输出",
   "Module directory": "模块目录",
   "Module directory whose sources the debugger shows": "调试器显示其源代码的模块目录",
+  "Module file directory": "模块文件目录",
   "Module language level": "模块语言级别",
   "Module of the Celery app (proj, proj.celery:app), passed as -A; to send a task, empty uses the task's module": "Celery 应用所在的模块（proj、proj.celery:app），作为 -A 传入；发送任务时留空则使用任务所在的模块",
   "Module or directory": "模块或目录",
