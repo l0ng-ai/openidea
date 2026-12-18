@@ -60,9 +60,9 @@ test("a project lists its packages, projects, frameworks and analyzers under Dep
     await tree.getByRole("treeitem", { name: group, exact: true }).click();
     await page.keyboard.press("ArrowRight");
   }
-  // The solution's Core, the standalone Core project outside the solution, and each distinct
-  // reference with that same display name.
-  await expect(tree.getByRole("treeitem", { name: "Core", exact: true })).toHaveCount(4);
+  // The solution's Core and each distinct reference with that same display name (the nested
+  // Shared/Core.csproj outside the solution is not a top-level root).
+  await expect(tree.getByRole("treeitem", { name: "Core", exact: true })).toHaveCount(3);
   await expect(tree.getByRole("treeitem", { name: /Newtonsoft\.Json/ })).toContainText("13.0.3");
   await expect(tree.getByRole("treeitem", { name: "Microsoft.AspNetCore.App", exact: true })).toBeVisible();
   await expect(tree.getByRole("treeitem", { name: "Microsoft.AspNetCore.Analyzers.dll", exact: true })).toBeVisible();
