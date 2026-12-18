@@ -213,17 +213,28 @@ export function lex(text: string, driver: SqlDriver = "sqlite"): Lexed {
   return { tokens, comments };
 }
 
+/** Last item in a sorted `from`-ordered array with `item.from < pos`, or `undefined`. */
+function lastBefore<T extends { from: number }>(items: readonly T[], pos: number): T | undefined {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (items[mid]!.from < pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? items[lo - 1] : undefined;
+}
+
 /**
  * Whether `pos` lies inside a string literal, quoted identifier or comment (not at its edge).
  * Not inside `[name]`: names are completed there.
  */
 export function inLiteral(lexed: Lexed, pos: number): "string" | "quoted" | "comment" | null {
-  for (const c of lexed.comments) if (pos > c.from && (pos < c.to || (c.open && pos === c.to))) return "comment";
-  for (const t of lexed.tokens) {
-    if (t.from >= pos) break;
-    if (t.text[0] === "[") continue;
-    if ((t.kind === "string" || t.kind === "quoted") && pos > t.from && (pos < t.to || !closed(t))) return t.kind;
-  }
+  const c = lastBefore(lexed.comments, pos);
+  if (c && (pos < c.to || (c.open && pos === c.to))) return "comment";
+  const t = lastBefore(lexed.tokens, pos);
+  if (t && t.text[0] !== "[" && (t.kind === "string" || t.kind === "quoted") && (pos < t.to || !closed(t)))
+    return t.kind;
   return null;
 }
 

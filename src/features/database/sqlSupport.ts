@@ -4,7 +4,7 @@
  * inspections, Go to Declaration (aliases and CTEs in the text, tables and
  * columns in the Database tool window), Quick Documentation, Expand column list and Reformat Code.
  */
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
 import {
   CONTRIBUTED_DEFINITION,
@@ -33,6 +33,27 @@ import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceBy
 /** Producer id of the console's diagnostics (Problems view, hover). */
 const INSPECTIONS = "sql-inspections";
 const INSPECT_DELAY = 400;
+
+const utf8Encoder = new TextEncoder();
+
+/** Configured byte threshold from `editor.maxCodeInsightFileSizeMb`. */
+export function sqlCodeInsightLimitBytes(): number {
+  return editorPrefs(useProject.getState().settings).maxCodeInsightFileSizeMb * 1024 * 1024;
+}
+
+/** Returns whether `doc` exceeds `editor.maxCodeInsightFileSizeMb` in UTF-8 bytes. */
+export function exceedsSqlCodeInsightLimit(doc: Text): boolean {
+  const limitBytes = sqlCodeInsightLimitBytes();
+  if (doc.length > limitBytes) return true;
+  if (doc.length * 3 <= limitBytes) return false;
+  let bytes = 0;
+  const iter = doc.iter();
+  while (!iter.next().done) {
+    bytes += utf8Encoder.encode(iter.value).length;
+    if (bytes > limitBytes) return true;
+  }
+  return false;
+}
 
 export function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
   const id = consoleSource(path);
@@ -70,6 +91,10 @@ function inspections(path: string, sql: SqlText): Extension {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
       const doc = view.state.doc;
+      if (exceedsSqlCodeInsightLimit(doc)) {
+        setFileDiagnostics(path, INSPECTIONS, []);
+        return;
+      }
       const problems = sourceOf(path).model ? resolver(path, view.state, sql).problems() : [];
       setFileDiagnostics(
         path,
