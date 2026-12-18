@@ -87,6 +87,7 @@ export const visualStudioMacos: Record<string, string[]> = {
   "find.wordAtCaret": ["Meta+F3"],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "navigate.back": ["Meta+-", "Meta+NumpadSubtract", "Button4", "SwipeRight"],
   "navigate.declaration": ["F12"],
   "navigate.fileStructure": ["Alt+\\"],

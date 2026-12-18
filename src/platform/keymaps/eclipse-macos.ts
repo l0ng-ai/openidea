@@ -124,6 +124,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "code.quickDocumentation": ["F2"],
   "db.quickDoc": ["F2"],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "db.reformatValue": ["Shift+Meta+F"],
   "db.findInValue": [],
   "code.reformat": ["Shift+Meta+F"],

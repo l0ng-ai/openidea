@@ -434,6 +434,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.annotate": [],
   "vcs.localHistory": [],
   "localHistory.recentChanges": ["Alt+Shift+C"],
+  "localHistory.showSelectionHistory": [],
   // Run Anything (⌃⌃) and View › Quick Switch Scheme… (⌃`)
   "runAnything.show": ["Ctrl Ctrl"],
   "view.quickSwitchScheme": ["Ctrl+`"],
