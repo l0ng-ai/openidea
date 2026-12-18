@@ -12414,6 +12414,8 @@ export type GradleModel = {
 	syncedAt: number | null,
 	stale: boolean,
 	syncError: string | null,
+	/**  Linked in IntelliJ IDEA (`.idea/gradle.xml`) and not found by discovery. */
+	linkedInIdea?: boolean,
 };
 
 export type GradleProject = {
