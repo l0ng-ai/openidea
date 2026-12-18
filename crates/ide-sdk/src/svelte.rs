@@ -18,13 +18,16 @@ const SVELTE_PACKAGES: &[&str] = &["svelte", "@sveltejs/kit"];
 const CONFIGS: &[&str] = &["svelte.config.js", "svelte.config.mjs", "svelte.config.cjs", "svelte.config.ts"];
 
 /// The folder holding the `node_modules` with the plugin next to the `svelteserver` command's
-/// package (the IDE's tools dir), else `None`: a server installed without it (globally, or by
-/// an older release) loads no plugin.
+/// package (the IDE's tools dir, a global npm prefix; for pnpm, an enclosing `node_modules`),
+/// else `None`: a server installed without it (by an older release) loads no plugin. Never
+/// looks above the server's outermost `node_modules`, where an unrelated install could be.
 pub(crate) fn plugin_location(command: &str, path: &OsStr) -> Option<PathBuf> {
     let server = package_dir(&find_command(command, path)?, PACKAGE)?;
     server
         .ancestors()
-        .find(|dir| dir.join("node_modules").join(PLUGIN).join("package.json").is_file())
+        .filter(|dir| dir.file_name() == Some(OsStr::new("node_modules")))
+        .find(|modules| modules.join(PLUGIN).join("package.json").is_file())
+        .and_then(Path::parent)
         .map(Path::to_path_buf)
 }
 
@@ -71,11 +74,24 @@ mod tests {
         touch(&bin);
         touch(&t.join("tools/node_modules/svelte-language-server/package.json"));
         let path = std::env::join_paths([t.join("tools/node_modules/.bin")]).unwrap();
-        // Installed by a release that didn't add the plugin: none.
+        // Installed by a release that didn't add the plugin: none, even with an unrelated
+        // install above the tools dir (`npm i` run in the home folder).
+        assert_eq!(plugin_location(COMMAND, &path), None);
+        touch(&t.join("node_modules/typescript-svelte-plugin/package.json"));
         assert_eq!(plugin_location(COMMAND, &path), None);
         touch(&t.join("tools/node_modules/typescript-svelte-plugin/package.json"));
         assert_eq!(plugin_location(COMMAND, &path), Some(t.join("tools")));
         assert_eq!(plugin_location("not-installed", &path), None);
+
+        // A global npm install (`%APPDATA%\npm`), by its path in settings.
+        let global = t.join("npm");
+        let shim = global.join(if cfg!(windows) { "svelteserver.cmd" } else { COMMAND });
+        touch(&shim);
+        touch(&global.join("node_modules/svelte-language-server/package.json"));
+        let shim = shim.to_string_lossy();
+        assert_eq!(plugin_location(&shim, OsStr::new("")), None);
+        touch(&global.join("node_modules/typescript-svelte-plugin/package.json"));
+        assert_eq!(plugin_location(&shim, OsStr::new("")), Some(global));
     }
 
     #[test]
