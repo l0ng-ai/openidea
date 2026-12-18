@@ -12,7 +12,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import { FormCard } from "../FormCard";
+import { FormCard, UrlElicitationCard } from "../FormCard";
 import { Markdown } from "../Markdown";
 import styles from "../Session.module.css";
 import {
@@ -192,10 +192,11 @@ export function QuestionRecord({
         : `${countLabel} · ${fields.map((field) => field.title.trim()).join(", ")}`;
       expandedSummary = countLabel;
     }
-  } else if (fallbackTitle) {
-    items = [{ text: fallbackTitle }];
-    needsFold = fallbackTitle.includes("\n") || fallbackTitle.length > SHORT_QUESTION_CHARS;
-    collapsedSummary = collapseWhitespace(fallbackTitle);
+  } else if (fallbackTitle || (entry.type === "permission" && entry.urlElicitation)) {
+    const text = fallbackTitle || (entry.type === "permission" ? (entry.urlElicitation?.url ?? "") : "");
+    items = [{ text }];
+    needsFold = text.includes("\n") || text.length > SHORT_QUESTION_CHARS;
+    collapsedSummary = collapseWhitespace(text);
     expandedSummary = tx("Question");
   }
 
@@ -402,11 +403,13 @@ export function QuestionCard({
   const entry =
     entries?.find(
       (candidate): candidate is PermissionEntry =>
-        candidate.type === "permission" && !candidate.chosen && !!candidate.form,
+        candidate.type === "permission" && !candidate.chosen && (!!candidate.form || !!candidate.urlElicitation),
     ) ??
     entries?.find((candidate): candidate is AsyncQuestionEntry => candidate.type === "question" && !candidate.chosen);
   if (entry?.type === "permission" && entry.form)
     return <FormCard key={entry.id} task={task} entry={entry} form={entry.form} />;
+  if (entry?.type === "permission" && entry.urlElicitation)
+    return <UrlElicitationCard key={entry.id} task={task} entry={entry} elicitation={entry.urlElicitation} />;
   return entry?.questions ? (
     <QuestionForm
       key={`${entry.type}:${entry.id}`}

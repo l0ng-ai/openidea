@@ -160,15 +160,20 @@ fn the_negotiating_request_carries_both_versions() {
         p["clientCapabilities"]["_meta"]["parameterizedModelPicker"], true,
         "Cursor and similar agents need parameterized model options (e.g. fast on/off)"
     );
-    // Forms only: URL mode would open pages the agent names.
-    assert_eq!(p["clientCapabilities"]["elicitation"], json!({ "form": {} }));
+    assert_eq!(p["capabilities"]["_meta"]["parameterizedModelPicker"], true);
+    assert_eq!(p["capabilities"]["auth"], json!({ "terminal": {} }));
+    let elicitation = json!({ "form": {}, "url": {} });
+    assert_eq!(p["clientCapabilities"]["elicitation"], elicitation);
+    assert_eq!(p["capabilities"]["elicitation"], elicitation);
     // Boolean `type: "boolean"` config options are only sent to a client that says it renders
     // them. The spec nests the flag under `configOptions`; agents whose binding names it flat
-    // read `booleanConfig`, so both go out.
+    // read `booleanConfig`, so both go out, along with notices and compaction.
     let session = json!({
         "promptSuggestions": {},
         "booleanConfig": true,
         "configOptions": { "boolean": {} },
+        "notices": {},
+        "compaction": {},
     });
     assert_eq!(p["clientCapabilities"]["session"], session);
     assert_eq!(p["capabilities"]["session"], session);
@@ -179,6 +184,72 @@ fn the_negotiating_request_carries_both_versions() {
     expected["elicitation"] = p["clientCapabilities"]["elicitation"].clone();
     expected["session"] = p["clientCapabilities"]["session"].clone();
     assert_eq!(expected, p["clientCapabilities"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_uses_session_options_without_creating_a_session_when_supported() {
+    #[derive(Default)]
+    struct OptionsAgent {
+        peer: std::sync::OnceLock<Peer>,
+        calls: parking_lot::Mutex<Vec<(String, Value)>>,
+    }
+    impl Handler for OptionsAgent {
+        fn on_notification(&self, _: &str, _: Value) {}
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            self.calls.lock().push((method.to_owned(), params));
+            match method {
+                "initialize" => Ok(json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "options-agent", "version": "1.0" },
+                    "capabilities": { "session": { "options": {} } }
+                })),
+                "session/options" => Ok(json!({
+                    "configOptions": [
+                        {"id": "model", "category": "model", "type": "select", "currentValue": "m1",
+                         "options": [{"value": "m1", "name": "One"}, {"value": "m2", "name": "Two"}]},
+                        {"id": "effort", "type": "select", "currentValue": "high",
+                         "options": [{"value": "low"}, {"value": "high"}]}
+                    ],
+                    "availableCommands": [
+                        {"name": "review", "description": "Review changes"}
+                    ]
+                })),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+    let agent = Arc::new(OptionsAgent::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let agent_for_connector = agent.clone();
+    let connector: crate::Connector = Arc::new(move |_, _, client, _| {
+        let (ca, cb) = tokio::io::duplex(1 << 20);
+        let (car, caw) = tokio::io::split(ca);
+        let (cbr, cbw) = tokio::io::split(cb);
+        let agent_peer = Peer::connect_framed(cbr, cbw, agent_for_connector.clone(), Framing::Lines);
+        let _ = agent_for_connector.peer.set(agent_peer);
+        Ok(Peer::connect_framed(car, caw, client, Framing::Lines))
+    });
+    let mgr = crate::AgentManager::with_connector(
+        crate::AgentPaths {
+            project_root: tmp.path().to_path_buf(),
+            store_dir: tmp.path().join("store"),
+            worktrees_dir: tmp.path().join("worktrees"),
+            models_file: tmp.path().join("models.json"),
+            cli_dir: tmp.path().join("agent-cli"),
+            custom_agents_dir: None,
+            home_dir: None,
+            env_secrets: None,
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+        connector,
+    );
+    mgr.commands("cursor", None).await.unwrap();
+    let calls = agent.calls.lock();
+    assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["initialize", "session/options"]);
+    let cursor = mgr.providers().into_iter().find(|p| p.id == "cursor").unwrap();
+    assert_eq!(cursor.commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["review"]);
+    assert!(cursor.thought_levels["m1"].iter().any(|o| o.id == "effort" && o.current.as_deref() == Some("high")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

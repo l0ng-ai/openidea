@@ -3,8 +3,9 @@ import { tx } from "@/platform/i18n";
 
 export type PermissionEntry = Extract<AgentEntry, { type: "permission" }>;
 
-/** Questions and forms are answered in a card above the composer, not with the request's options. */
-export const asksInCard = (entry: PermissionEntry) => !!entry.questions?.length || !!entry.form;
+/** Questions, forms, and URL elicitations are answered in a card above the composer, not with the request's options. */
+export const asksInCard = (entry: PermissionEntry) =>
+  !!entry.questions?.length || !!entry.form || !!entry.urlElicitation;
 
 export function permissionDetails(entry: PermissionEntry, provider = "Codex") {
   if (entry.options.some((option) => option.id === "codex-trust-project")) {
@@ -49,6 +50,7 @@ export function permissionResult(entry: PermissionEntry) {
   if (entry.chosen === "Cancelled") return { label: tx("Cancelled"), allowed: false };
   if (entry.chosen === "Skipped") return { label: tx("Skipped"), allowed: false };
   if (asksInCard(entry)) {
+    if (entry.chosen === "Opened link") return { label: tx("Opened link"), allowed: true };
     const declined = entry.options.some((o) => o.name === entry.chosen && o.kind.startsWith("reject"));
     return declined ? { label: tx("Declined"), allowed: false } : { label: entry.chosen, allowed: true };
   }

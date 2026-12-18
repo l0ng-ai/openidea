@@ -92,6 +92,18 @@ struct FakeAgent {
     go: AtomicU32,
     /// Answers `session/list` with these (and advertises it) when not empty.
     listed: Vec<Value>,
+    /// Omits `sessionCapabilities.fork` when true.
+    no_native_fork: bool,
+    /// Omits `_meta.openidea.rollback` when true.
+    no_native_rollback: bool,
+    /// Advertises `sessionCapabilities.close` / `session.close` when true.
+    advertise_close: bool,
+    /// Advertises `sessionCapabilities.options` / `session.options` when true.
+    advertise_options: bool,
+    /// Speaks ACP v2 (`protocolVersion: 2`, `session/resume`, `replay_complete`).
+    v2: bool,
+    /// Recorded `(method, params)` for `session/new`, `session/load`, `session/resume`, and `session/fork`.
+    session_open_params: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeAgent {
@@ -308,7 +320,8 @@ impl Handler for FakeAgent {
             // Let the prompt's permission request reach the task before the mode changes.
             std::thread::sleep(Duration::from_millis(100));
         }
-        if matches!(method, "session/new" | "session/load" | "session/fork") {
+        if matches!(method, "session/new" | "session/load" | "session/resume" | "session/fork") {
+            self.session_open_params.lock().push((method.to_owned(), params.clone()));
             let names = params
                 .get("mcpServers")
                 .and_then(Value::as_array)
@@ -340,17 +353,70 @@ impl Handler for FakeAgent {
                     return Ok(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
                         "_meta": {"steering": {"supported": true}}}));
                 }
-                let mut reply = json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
-                    "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}});
-                if !self.listed.is_empty() {
-                    reply["agentCapabilities"]["sessionCapabilities"]["list"] = json!({});
+                let mut openidea = json!({"steer": true, "backgroundTasks": true});
+                if !self.no_native_rollback {
+                    openidea["rollback"] = json!(true);
                 }
-                Ok(reply)
+                if self.v2 {
+                    let mut session_caps = serde_json::Map::new();
+                    if !self.no_load {
+                        session_caps.insert("resume".into(), json!({}));
+                    }
+                    if !self.no_native_fork {
+                        session_caps.insert("fork".into(), json!({}));
+                    }
+                    if self.advertise_close {
+                        session_caps.insert("close".into(), json!({}));
+                    }
+                    if self.advertise_options {
+                        session_caps.insert("options".into(), json!({}));
+                    }
+                    if !self.listed.is_empty() {
+                        session_caps.insert("list".into(), json!({}));
+                    }
+                    if self.mcp_http {
+                        session_caps.insert("mcp".into(), json!({"http": {}}));
+                    }
+                    return Ok(json!({
+                        "protocolVersion": 2,
+                        "info": { "name": "fake-v2", "version": "1.0" },
+                        "auth": { "methods": self.auth_methods },
+                        "capabilities": {
+                            "session": Value::Object(session_caps),
+                            "_meta": { "openidea": openidea }
+                        }
+                    }));
+                }
+                let mut session_caps = serde_json::Map::new();
+                if !self.no_native_fork {
+                    session_caps.insert("fork".into(), json!({}));
+                }
+                if self.advertise_close {
+                    session_caps.insert("close".into(), json!({}));
+                }
+                if self.advertise_options {
+                    session_caps.insert("options".into(), json!({}));
+                }
+                if !self.listed.is_empty() {
+                    session_caps.insert("list".into(), json!({}));
+                }
+                Ok(json!({
+                    "protocolVersion": 1,
+                    "authMethods": self.auth_methods,
+                    "agentCapabilities": {
+                        "loadSession": !self.no_load,
+                        "mcpCapabilities": { "http": self.mcp_http },
+                        "sessionCapabilities": Value::Object(session_caps),
+                        "_meta": { "openidea": openidea }
+                    }
+                }))
             }
             "session/list" if !self.listed.is_empty() => {
                 self.calls.lock().push(format!("session/list {}", params["cwd"].as_str().unwrap_or_default()));
                 Ok(json!({ "sessions": self.listed }))
             }
+            "session/close" => Ok(json!({})),
+            "session/options" if self.advertise_options => Ok(json!({ "configOptions": self.options_for("big") })),
             "session/new" => {
                 if self.hold_session_new.load(Ordering::Acquire) {
                     let peer = self.latest();
@@ -398,13 +464,16 @@ impl Handler for FakeAgent {
                 let outcome = if text == "too late" { "promptRequired" } else { "injected" };
                 Ok(json!({"outcome": outcome, "queue": "steering"}))
             }
-            "session/load" if self.load_error.is_some() => Err(self.load_error.clone().unwrap()),
-            "session/load" => {
+            "session/load" | "session/resume" if self.load_error.is_some() => Err(self.load_error.clone().unwrap()),
+            "session/load" | "session/resume" => {
                 self.update(
                     &session,
                     json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier question"}}),
                 );
                 self.say(&session, "replayed history");
+                if method == "session/resume" {
+                    self.update(&session, json!({"sessionUpdate": "replay_complete"}));
+                }
                 Ok(json!({}))
             }
             "authenticate" if self.authenticate_method.is_some() => {
@@ -485,7 +554,16 @@ impl Handler for FakeAgent {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "again" || text == "@build-01 again" {
+                    if self.v2 {
+                        self.update(&session, json!({"sessionUpdate": "state_update", "state": "running"}));
+                    }
                     self.say(&session, "second turn");
+                    if self.v2 {
+                        self.update(
+                            &session,
+                            json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}),
+                        );
+                    }
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "wake immediately" {
@@ -627,6 +705,45 @@ impl Handler for FakeAgent {
                         ))
                         .unwrap();
                     self.say(&session, &format!("form {answer}"));
+                    return Ok(json!({ "stopReason": "end_turn" }));
+                }
+                if text == "url elicit" {
+                    let peer = self.latest();
+                    let answer: Value = tokio::runtime::Handle::current()
+                        .block_on(peer.request(
+                            "elicitation/create",
+                            json!({
+                                "sessionId": session,
+                                "mode": "url",
+                                "elicitationId": "e-1",
+                                "url": "https://auth.example.com/oauth",
+                                "message": "Sign in to continue"
+                            }),
+                            None,
+                        ))
+                        .unwrap();
+                    self.say(&session, &format!("url {answer}"));
+                    return Ok(json!({ "stopReason": "end_turn" }));
+                }
+                if text == "url complete" {
+                    let peer = self.latest();
+                    self.ask_aside(
+                        "url",
+                        "elicitation/create",
+                        json!({
+                            "sessionId": session,
+                            "mode": "url",
+                            "elicitationId": "e-complete",
+                            "url": "https://auth.example.com/callback",
+                            "message": "Finish sign-in"
+                        }),
+                    );
+                    self.wait_until(|agent| agent.go.load(Ordering::Acquire) >= 1);
+                    peer.notify("elicitation/complete", json!({"elicitationId": "e-unknown"})).unwrap();
+                    peer.notify("elicitation/complete", json!({"elicitationId": "e-complete"})).unwrap();
+                    self.wait_until(|agent| agent.aside.lock().iter().any(|(k, _)| k == "url"));
+                    let answer = self.aside.lock().iter().find(|(k, _)| k == "url").unwrap().1.clone();
+                    self.say(&session, &format!("url {answer}"));
                     return Ok(json!({ "stopReason": "end_turn" }));
                 }
                 if text == "question form" {
@@ -11383,5 +11500,325 @@ echo '{"plan":"pro","windows":[{"label":"5h","used_percent":25}],"account":"priv
         AgentEvent::Limits{provider,task:None,limits,..} if provider=="hermes" && limits.is_empty()
     )));
     assert!(!agent.calls.lock().iter().any(|c| c == "session/prompt"));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_without_native_fork_or_rollback_falls_back_to_handoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent {
+        no_native_fork: true,
+        no_native_rollback: true,
+        advertise_close: true,
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let caps = mgr.task(&task.id).unwrap().state.lock().task.capabilities;
+    assert!(caps.fork && caps.rollback, "every task advertises fork and rollback");
+
+    // Fork from turn 1 falls back to handoff without native session/fork.
+    let copy = mgr.fork(&task.id, Some(1)).await.unwrap();
+    assert_eq!(turn_starts(&mgr.entries(&copy.id, None).unwrap()).len(), 1);
+    {
+        let copy_handle = mgr.task(&copy.id).unwrap();
+        let s = copy_handle.state.lock();
+        assert!(s.session_id.is_none());
+        assert!(s.needs_handoff);
+        assert_eq!(s.pending_rollback, 0);
+        assert!(s.task.previous_agents.is_empty());
+    }
+    assert!(agent.forks.lock().is_empty());
+
+    // Prompting the forked task injects handoff context from turn 1.
+    mgr.prompt(&copy.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &copy.id, AgentStatus::Ready).await;
+    let prompt_blocks = agent.prompts.lock().last().unwrap().clone();
+    let handoff_text = prompt_blocks[0]["text"].as_str().unwrap_or_default();
+    assert!(handoff_text.starts_with("Previous conversation in this OpenIDEA task"), "{prompt_blocks}");
+
+    // Rolling back turn 2 closes the live session and hands off turn 1 on next prompt.
+    let undone = mgr.rollback(&task.id, 1, false).await.unwrap().unwrap();
+    assert_eq!(undone.text, "again");
+    assert_eq!(turn_starts(&mgr.entries(&task.id, None).unwrap()).len(), 1);
+    {
+        let handle = mgr.task(&task.id).unwrap();
+        let s = handle.state.lock();
+        assert!(s.session_id.is_none());
+        assert!(s.needs_handoff);
+        assert!(handle.live.lock().is_none());
+    }
+    assert!(agent.calls.lock().iter().any(|c| c == "session/close"), "{:?}", *agent.calls.lock());
+    assert!(!agent.calls.lock().iter().any(|c| c.starts_with("_openidea/rollback")));
+
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let rolled_prompt = agent.prompts.lock().last().unwrap().clone();
+    assert!(
+        rolled_prompt[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Previous conversation in this OpenIDEA task"),
+        "{rolled_prompt}"
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_fork_without_rollback_uses_native_at_head_and_handoff_mid_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { no_native_rollback: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    // Head fork uses native session/fork.
+    let head_copy = mgr.fork(&task.id, None).await.unwrap();
+    assert_eq!(agent.forks.lock().len(), 1);
+    {
+        let handle = mgr.task(&head_copy.id).unwrap();
+        let s = handle.state.lock();
+        assert!(s.session_id.is_some());
+        assert!(!s.needs_handoff);
+    }
+
+    // Middle-turn fork falls back to handoff because native rollback is unavailable.
+    let mid_copy = mgr.fork(&task.id, Some(1)).await.unwrap();
+    assert_eq!(agent.forks.lock().len(), 1, "no native fork call for unsupported mid-turn fork");
+    assert_eq!(turn_starts(&mgr.entries(&mid_copy.id, None).unwrap()).len(), 1);
+    {
+        let handle = mgr.task(&mid_copy.id).unwrap();
+        let s = handle.state.lock();
+        assert!(s.session_id.is_none());
+        assert!(s.needs_handoff);
+        assert_eq!(s.pending_rollback, 0);
+    }
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn url_elicitation_accept_decline_cancel_and_complete() {
+    for (reply, said, chosen) in [
+        (Some("accept"), r#"url {"action":"accept"}"#, "Opened link"),
+        (Some("decline"), r#"url {"action":"decline"}"#, "Decline"),
+        (None, r#"url {"action":"cancel"}"#, "Cancelled"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("url elicit"),
+                provider: "cursor".into(),
+                config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+        let (id, url_elicit) = mgr
+            .entries(&task.id, None)
+            .unwrap()
+            .into_iter()
+            .find_map(|entry| match entry {
+                AgentEntry::Permission { id, title, url_elicitation: Some(u), chosen: None, .. }
+                    if title == "Sign in to continue" =>
+                {
+                    Some((id, u))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(url_elicit.elicitation_id, "e-1");
+        assert_eq!(url_elicit.url, "https://auth.example.com/oauth");
+        mgr.respond(&task.id, id, reply.map(str::to_owned)).unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let entries = mgr.entries(&task.id, None).unwrap();
+        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == said)), "{entries:?}");
+        assert!(
+            entries.iter().any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c == chosen)),
+            "{entries:?}"
+        );
+        mgr.shutdown();
+    }
+
+    // `elicitation/complete` settles the matching URL elicitation and ignores unknown IDs.
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("url complete"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    agent.go.store(1, Ordering::Release);
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == r#"url {"action":"accept"}"#)),
+        "{entries:?}"
+    );
+    assert!(
+        entries.iter().any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c == "Opened link")),
+        "{entries:?}"
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_notice_emits_event_without_polluting_history_and_skips_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let before = mgr.entries(&task.id, None).unwrap().len();
+    let handle = mgr.task(&task.id).unwrap();
+
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate": "notice", "severity": "warning", "title": "Rate limit near", "description": "80% used"}),
+    );
+    assert_eq!(mgr.entries(&task.id, None).unwrap().len(), before);
+    assert!(events.lock().iter().any(|e| matches!(
+        e,
+        AgentEvent::Notice { task: id, severity, title, description }
+        if id == &task.id && severity == "warning" && title == "Rate limit near" && description.as_deref() == Some("80% used")
+    )));
+
+    // Notices arriving during history replay are ignored.
+    events.lock().clear();
+    handle.replaying.store(true, Ordering::Release);
+    handle.on_update(None, &json!({"sessionUpdate": "notice", "severity": "info", "title": "Replayed notice"}));
+    handle.replaying.store(false, Ordering::Release);
+    assert!(!events.lock().iter().any(|e| matches!(e, AgentEvent::Notice { .. })));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_close_is_sent_on_archive_and_delete_when_supported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_close: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+
+    let t1 = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &t1.id, AgentStatus::Ready).await;
+    mgr.archive(&t1.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !agent.calls.lock().iter().any(|c| c == "session/close") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("archive should send session/close");
+
+    agent.calls.lock().clear();
+    let t2 = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &t2.id, AgentStatus::Ready).await;
+    mgr.delete(&t2.id, false, false).await.unwrap();
+    assert!(agent.calls.lock().iter().any(|c| c == "session/close"), "delete should send session/close");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent {
+        v2: true,
+        advertise_options: true,
+        listed: vec![json!({"sessionId": "ext-1", "cwd": tmp.path().to_string_lossy(), "title": "External"})],
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+
+    // Initial configOptions are passed on session/new when session.options is advertised.
+    let t = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            config: vec![AgentConfigChoice { id: "model".into(), value: "small".into() }],
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &t.id, AgentStatus::Ready).await;
+    let new_params =
+        agent.session_open_params.lock().iter().find(|(m, _)| m == "session/new").map(|(_, p)| p.clone()).unwrap();
+    assert_eq!(new_params["configOptions"], json!([{"configId": "model", "type": "id", "value": "small"}]));
+
+    // External import via ACP session/list adopts replay on v2 with replayFrom and wakes on replay_complete.
+    mgr.probe("gemini", false).await.unwrap();
+    let listed = mgr.listed_sessions().await;
+    assert!(listed.iter().any(|s| s.provider == "gemini" && s.session_id == "ext-1"), "{listed:?}");
+    let imported = mgr.import_session("gemini", "ext-1").unwrap();
+    let handle = mgr.task(&imported.id).unwrap();
+    let started = std::time::Instant::now();
+    handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    let elapsed = started.elapsed();
+    let resume_params =
+        agent.session_open_params.lock().iter().find(|(m, _)| m == "session/resume").map(|(_, p)| p.clone()).unwrap();
+    assert_eq!(resume_params["replayFrom"], json!({"type": "start"}));
+    assert!(elapsed < Duration::from_millis(500), "replay_complete should wake without sleeping: {elapsed:?}");
+    let entries = mgr.entries(&imported.id, None).unwrap();
+    assert!(
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("replayed history"))),
+        "{entries:?}"
+    );
     mgr.shutdown();
 }

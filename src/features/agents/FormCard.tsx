@@ -1,7 +1,9 @@
 import { useId, useState } from "react";
 import clsx from "clsx";
-import type { AgentForm, AgentFormField } from "@/bindings";
-import { Button, Checkbox, Input, Radio, T } from "@/ui";
+import type { AgentForm, AgentFormField, AgentUrlElicitation } from "@/bindings";
+import { tx } from "@/platform/i18n";
+import { isOpenable, openExternalUrl } from "@/platform/openUrl";
+import { Button, Checkbox, Icon, Input, Radio, T } from "@/ui";
 import type { PermissionEntry } from "./permission";
 import type { RowTask } from "./session/shared";
 import { respond } from "./store";
@@ -83,6 +85,73 @@ export function FormCard({ task, entry, form }: { task: RowTask; entry: Permissi
         </Button>
         <Button type="submit" variant="primary" disabled={busy || !complete}>
           Submit
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function urlHost(url: string) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
+/** An agent's URL elicitation (OAuth, browser sign-in, external consent), pinned above the composer. */
+export function UrlElicitationCard({
+  task,
+  entry,
+  elicitation,
+}: {
+  task: RowTask;
+  entry: PermissionEntry;
+  elicitation: AgentUrlElicitation;
+}) {
+  const [busy, setBusy] = useState(false);
+  const openable = isOpenable(elicitation.url);
+  const host = urlHost(elicitation.url);
+  const send = (reply: string | null) => {
+    setBusy(true);
+    void respond(task.id, entry.id, reply).finally(() => setBusy(false));
+  };
+  const accept = () => {
+    if (!openable || busy) return;
+    setBusy(true);
+    void openExternalUrl(elicitation.url)
+      .then(() => respond(task.id, entry.id, "accept"))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <form
+      className={clsx(styles.questionCard, styles.questionCardPinned)}
+      aria-label={entry.title || tx("Open External Link?")}
+      onSubmit={(event) => {
+        event.preventDefault();
+        accept();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") send(null);
+      }}
+    >
+      {entry.title && <p className={styles.formMessage}>{entry.title}</p>}
+      <div className={styles.urlElicitation}>
+        <div className={styles.urlElicitationHeader}>
+          <Icon name="external-link" size={14} />
+          <span className={styles.urlElicitationHost}>{host || elicitation.url}</span>
+        </div>
+        <span className={styles.urlElicitationHref}>{elicitation.url}</span>
+      </div>
+      <div className={styles.questionActions}>
+        <Button variant="ghost" disabled={busy} onClick={() => send(null)}>
+          Cancel
+        </Button>
+        <Button disabled={busy} onClick={() => send("decline")}>
+          Decline
+        </Button>
+        <Button type="submit" variant="primary" disabled={busy || !openable}>
+          Open Link
         </Button>
       </div>
     </form>
