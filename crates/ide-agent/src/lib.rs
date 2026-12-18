@@ -6177,7 +6177,8 @@ impl Task {
         // `checkout` takes the path by value and the closure runs on another thread, so
         // hand it a private copy and keep `cwd` alive for the bookkeeping below.
         let cwd = cwd.clone();
-        let read = checkout(&self.shared, cwd.clone(), move |wc| {
+        let task_cwd = cwd.clone();
+        let read = checkout(&self.shared, task_cwd, move |wc| {
             let Some(wc) = wc else {
                 let (in_worktree, all) = worktree::changed_in_turn(&cwd, &start)?;
                 return Ok((in_worktree, all, Vec::new()));
