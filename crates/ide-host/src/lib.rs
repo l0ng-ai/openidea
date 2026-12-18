@@ -680,7 +680,6 @@ impl Host {
         if let Some(watch) = &project.tsc_watch {
             watch.stop();
         }
-        project.documents.clear_workspace_edit_history();
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
@@ -786,6 +785,7 @@ impl Host {
                 std::thread::spawn(move || {
                     #[cfg(windows)]
                     project.stop_language_server_watches();
+                    project.documents.clear_workspace_edit_history();
                     drop(project);
                 })
             });
