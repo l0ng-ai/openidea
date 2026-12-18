@@ -815,9 +815,10 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
       row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
       row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
     ],
-    // Only with a selection: a caret-only copy stays a plain `@path`, which ChatGPT / Antigravity
-    // can resolve (a `:line` suffix they cannot, #11195).
-    { paths: [path], ...(slot && !view.state.selection.main.empty ? selectedLineContext(view.state) : {}) },
+    {
+      paths: [path],
+      ...(slot ? { ...selectedLineContext(view.state), editorSelection: !view.state.selection.main.empty } : {}),
+    },
     slot
       ? [
           {
