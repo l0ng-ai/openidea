@@ -115,4 +115,9 @@ describe("URL names", () => {
     forgetUrlNames();
     expect(ipc.invalidate).toHaveBeenCalled();
   });
+
+  it("leaves navigation alone when no URL name was read", () => {
+    forgetUrlNames();
+    expect(ipc.invalidate).not.toHaveBeenCalled();
+  });
 });
