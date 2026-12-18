@@ -352,7 +352,7 @@ export const setPreview = StateEffect.define<readonly { from: number; to: number
  * statement border): the caret's statement, or the selection's — the statements `db_statements`
  * splits that range into, the very call the run itself makes.
  */
-const previewField = StateField.define<readonly { from: number; to: number }[]>({
+export const previewField = StateField.define<readonly { from: number; to: number }[]>({
   create: () => [],
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setPreview)) return e.value;
@@ -433,7 +433,7 @@ const previewLayer = layer({
     u.startState.field(runField, false)?.executing !== u.state.field(runField, false)?.executing,
 });
 
-export const executionMarks = [runField, runGutter, cancelAskOnEdit, previewField, previewLayer];
+export const executionMarks = [runField, runGutter, cancelAskOnEdit, previewLayer];
 
 type StatementSpan = { from: number; to: number };
 type RunOutcome = { index: number; error: string | null; ms: number | null };

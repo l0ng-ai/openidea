@@ -382,6 +382,10 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
             }),
         ),
         // Last: it rewrites nothing of an existing repository, but it does touch it.
+        call!("vcs_refs_version", "project", vcs::vcs_refs_version(host, w, root())),
+        call!("vcs_refs_version", "external", vcs::vcs_refs_version(host, w, log())),
+        call!("vcs_commit_refs", "project", vcs::vcs_commit_refs(host, w, root(), vec![project.head.clone()])),
+        call!("vcs_commit_refs", "external", vcs::vcs_commit_refs(host, w, log(), vec![external.head.clone()])),
         call!("vcs_init", "", vcs::vcs_init(host, w, project.root.clone())),
     ];
 

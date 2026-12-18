@@ -875,3 +875,42 @@ describe("Send to Agent menus", () => {
     }
   });
 });
+
+describe("Agent session notices", () => {
+  it("surfaces live notice events as verbatim notifications without altering entries", async () => {
+    backend.tasks = [task("one", "running")];
+    await connect();
+    backend.notify.mockClear();
+
+    emit({
+      type: "notice",
+      task: "one",
+      severity: "warning",
+      title: "Rate limit near",
+      description: "80% used",
+    });
+    expect(backend.notify).toHaveBeenCalledWith({
+      level: "warning",
+      title: "Rate limit near",
+      body: "80% used",
+      group: "tools",
+      verbatim: true,
+    });
+
+    emit({
+      type: "notice",
+      task: "one",
+      severity: "unknown",
+      title: "Heads up",
+      description: null,
+    });
+    expect(backend.notify).toHaveBeenLastCalledWith({
+      level: "info",
+      title: "Heads up",
+      body: undefined,
+      group: "tools",
+      verbatim: true,
+    });
+    expect(useAgents.getState().entries.get("one")).toBeUndefined();
+  });
+});

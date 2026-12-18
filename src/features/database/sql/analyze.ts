@@ -158,7 +158,13 @@ export function statementTokenRange(tokens: readonly Token[], pos: number) {
   return { start, end: tokens.length };
 }
 
-export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lexed = lex(text, driver)): Analysis {
+export function analyze(
+  text: string,
+  pos: number,
+  driver: SqlDriver,
+  lexed: Lexed = lex(text, driver),
+  opts?: { skipText?: boolean },
+): Analysis {
   const word = WORD_BEFORE.exec(text.slice(Math.max(0, pos - 256), pos))![0];
   const prefix = { from: pos - word.length, text: word };
   const all = lexed.tokens;
@@ -167,7 +173,7 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const st = all.slice(a, b);
   const sFrom = a > 0 ? all[a - 1]!.to : 0;
   const sTo = b < all.length ? all[b]!.from : text.length;
-  const statement = { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) };
+  const statement = { from: sFrom, to: sTo, text: opts?.skipText ? "" : text.slice(sFrom, sTo) };
   const verb = st[0]?.kind === "word" ? st[0].upper : "";
   const firstKeyword = st.find((t) => t.kind === "word" && CLAUSE_WORDS.has(t.upper));
   const lowerKeywords = !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase();
@@ -176,7 +182,6 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   // Tokens before the caret word (a word the caret is inside of is the prefix).
   let nb = 0;
   while (nb < st.length && st[nb]!.to <= prefix.from) nb++;
-  const before = st.slice(0, nb);
 
   // Open parens around the caret, innermost last.
   const open: number[] = [];
@@ -205,16 +210,17 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
 
   const literal = inLiteral(lexed, pos);
   const qualifier: string[] = [];
-  let k = before.length - 1;
+  let k = nb - 1;
   while (
-    isP(before[k], ".") &&
-    (before[k - 1]?.kind === "word" || before[k - 1]?.kind === "quoted") &&
-    before[k]!.to === (k + 1 < before.length ? before[k + 1]!.from : prefix.from)
+    k >= 0 &&
+    isP(st[k], ".") &&
+    (st[k - 1]?.kind === "word" || st[k - 1]?.kind === "quoted") &&
+    st[k]!.to === (k + 1 < nb ? st[k + 1]!.from : prefix.from)
   ) {
-    qualifier.unshift(identName(before[k - 1]!));
+    qualifier.unshift(identName(st[k - 1]!));
     k -= 2;
   }
-  const p = before[k];
+  const p = k >= 0 ? st[k] : undefined;
   const pi = k;
   const innermost = open.at(-1) ?? -1;
   const clause = clauseAt(st, parens, block, innermost, nb, driver);
@@ -222,8 +228,7 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const projectionStar = starAt(pi);
   const excludedStar = isW(p, "EXCLUDE") ? pi - 1 : isW(st[innermost - 1], "EXCLUDE") ? innermost - 2 : -1;
   // Snowflake `col:path`: the keys of a VARIANT are not in the model.
-  const variantPath =
-    driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < before.length ? before[pi + 1]!.from : prefix.from);
+  const variantPath = driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < nb ? st[pi + 1]!.from : prefix.from);
 
   let context: SqlContext;
   if (literal) context = { kind: "none" };
@@ -234,11 +239,11 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   else if (
     p.kind === "word" &&
     TABLE_INTRO.has(p.upper) &&
-    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(before[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
+    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
   )
     context = { kind: "table", join: p.upper === "JOIN" || p.upper === "STRAIGHT_JOIN" };
-  else if (isW(p, "LATERAL", "ONLY") && isW(before[pi - 1], "JOIN", "FROM"))
-    context = { kind: "table", join: isW(before[pi - 1], "JOIN") };
+  else if (isW(p, "LATERAL", "ONLY") && isW(st[pi - 1], "JOIN", "FROM"))
+    context = { kind: "table", join: isW(st[pi - 1], "JOIN") };
   else if (isP(p, ",") && clause === "from" && parens.parent[pi] === block) context = { kind: "table", join: false };
   else if (isW(p, "AS") || isP(p, "::") || variantPath) context = { kind: "none" };
   else if (refEnds.has(pi) && !qualifier.length && (clause === "from" || clause === "other")) {
@@ -268,7 +273,7 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
     ctes,
     statement,
     verb,
-    fromInsert: fromInsertPos(st, parens, block, pos),
+    fromInsert: opts?.skipText ? null : fromInsertPos(st, parens, block, pos),
     lowerKeywords,
     previous: p ? p.upper : null,
     ...(duckdb && {
@@ -834,7 +839,7 @@ export function analyzeInserts(text: string, driver: SqlDriver) {
         if (isW(statement[header.source], "VALUES", "VALUE")) {
           const list = readInsertValues(statement, tokens[i]?.from ?? text.length, header);
           if (list) values.push(list);
-        } else {
+        } else if (isW(statement[header.source], "SELECT", "WITH") || isP(statement[header.source], "(")) {
           const branches = insertSelectBranches(statement.slice(header.source), driver);
           if (branches.length) selects.push({ target: header.target, fields: header.fields, branches });
         }

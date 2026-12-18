@@ -24,6 +24,8 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
   excludeNames?: readonly string[];
+  /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
+  includeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
@@ -44,6 +46,8 @@ export interface ProjectViewRootContribution extends ProjectViewRootEntry {
   order?: number;
   /** Which project view mode lists it besides "Project" ("Scratches and Consoles"). */
   scope?: "scratches";
+  /** Listed only in the logical Solution view of C# / Unity projects, not in the file views. */
+  view?: "solution";
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
   /** Read from generated project files: the Unity pane lists it only with Show Generated Files. */

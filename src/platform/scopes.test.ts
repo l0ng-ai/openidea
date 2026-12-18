@@ -149,6 +149,11 @@ describe("scope expressions", () => {
     expect(inScope("Non-Project Files", "/lib/rt.jar", c)).toBe(true);
     expect(inScope("Non-Project Files", "/scratches/a.sql", c)).toBe(false);
     expect(inScope("Non-Project Files", "/p/a.ts", c)).toBe(false);
+    // An archive in the project is a project file; its entries are not.
+    expect(inScope("Non-Project Files", "/p/charts/app.tgz", c)).toBe(false);
+    expect(inScope("Non-Project Files", "/p/charts/app.tgz!/app/values.yaml", c)).toBe(true);
+    expect(inScope("Project Files", "/p/charts/app.tgz!/app/values.yaml", c)).toBe(false);
+    expect(inScope("Non-Project Files", "/p/odd!/a.ts", c)).toBe(false);
   });
 
   it("counts a linked build's module outside the project folder as project files", () => {

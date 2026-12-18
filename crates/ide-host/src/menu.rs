@@ -1260,17 +1260,25 @@ pub fn recent_items(
         Remote(&'a RemoteRecent),
     }
 
+    // A project is listed by its name, or by its path when another recent project has the same
+    // name, followed by the branch it was on.
+    let mut names = std::collections::HashMap::<&str, usize>::new();
+    for p in recent {
+        *names.entry(p.name.as_str()).or_default() += 1;
+    }
     let local = recent.iter().map(|p| {
-        let shown = match home.and_then(|h| p.path.strip_prefix(h).ok()) {
-            Some(rest) => format!("~/{}", rest.display()),
-            None => p.path.display().to_string(),
+        let mut label = if names.get(p.name.as_str()).copied().unwrap_or(0) > 1 {
+            match home.and_then(|h| p.path.strip_prefix(h).ok()) {
+                Some(rest) => format!("~/{}", rest.display()),
+                None => p.path.display().to_string(),
+            }
+        } else {
+            p.name.clone()
         };
-        (
-            p.opened_at_ms,
-            Candidate::Local {
-                path: p.path.to_string_lossy().into_owned(), label: format!("{}  —  {shown}", p.name)
-            },
-        )
+        if let Some(branch) = p.branch.as_deref().filter(|b| !b.is_empty()) {
+            label = format!("{label} [{branch}]");
+        }
+        (p.opened_at_ms, Candidate::Local { path: p.path.to_string_lossy().into_owned(), label })
     });
     let remote_candidates = remote.iter().map(|r| (r.opened_at_ms, Candidate::Remote(r)));
     let mut items: Vec<(f64, Candidate<'_>)> = local.chain(remote_candidates).collect();

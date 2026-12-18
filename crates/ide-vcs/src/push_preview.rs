@@ -253,13 +253,11 @@ fn branch_push_target(
     })
 }
 
+/// The remote-tracking ref (and its tip) the fetch refspec maps `target` to. Push URLs don't
+/// matter here: a mirror push URL still pushes the branch the tracking ref follows. Whether the
+/// tip also describes the push endpoint is `inspect_push`'s own check.
 fn push_tracking_tip(remote: &gix::Remote<'_>, target: &str) -> Option<(String, gix::ObjectId)> {
-    use gix::remote::Direction::{Fetch, Push};
-    let fetch_url = remote.url(Fetch)?;
-    let mut push_urls = remote.urls(Push);
-    if push_urls.next()? != fetch_url || push_urls.next().is_some() {
-        return None;
-    }
+    use gix::remote::Direction::Fetch;
     let target_ref = format!("refs/heads/{target}");
     let null = remote.repo().object_hash().null();
     let group =
