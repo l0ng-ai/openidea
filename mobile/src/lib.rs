@@ -424,7 +424,7 @@ async fn dial(
             Err(e) => {
                 let fresh = lookup.await;
                 if fresh == *saved { return Err(unavailable(e)); }
-                fresh
+                return Ok((connect(fresh.clone()).await.map_err(unavailable)?, fresh));
             }
         },
         fresh = &mut lookup => {
@@ -432,7 +432,22 @@ async fn dial(
             fresh
         }
     };
-    Ok((connect(fresh.clone()).await.map_err(unavailable)?, fresh))
+    // Keep racing the cached address alongside the discovered one: pkarr can lag behind
+    // a recent relay change, so cancelling the cached attempt would turn a fast direct or
+    // home-relay handshake into a timeout.
+    let discovered = connect(fresh.clone());
+    tokio::pin!(discovered);
+    tokio::select! {
+        biased;
+        result = &mut cached => match result {
+            Ok(link) => Ok((link, saved.clone())),
+            Err(_) => Ok((discovered.await.map_err(unavailable)?, fresh)),
+        },
+        result = &mut discovered => match result {
+            Ok(link) => Ok((link, fresh)),
+            Err(_) => Ok((cached.await.map_err(unavailable)?, saved.clone())),
+        },
+    }
 }
 
 enum Destination<'a> {
@@ -834,6 +849,13 @@ pub fn run() {
                 connections: Mutex::default(),
                 connecting: tokio::sync::Mutex::new(()),
                 cancel_connect: tokio::sync::watch::Sender::new(()),
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let phone = handle.state::<Phone>();
+                if !phone.desktops().is_empty() || !phone.hosts().is_empty() {
+                    let _ = phone.endpoint().await;
+                }
             });
             Ok(())
         })
