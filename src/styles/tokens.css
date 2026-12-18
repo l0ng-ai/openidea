@@ -56,10 +56,10 @@ html[data-os="windows"] {
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  /* Conversation layout (agents): the column width, the gaps between messages and inside
+     them, and the line height of message text. Themes may override them (plugins/themes.md);
+     these are the built-in values. */
   --agent-conversation-width: 900px;
-  /* Conversation layout (agents): the gaps between messages and inside them, and the line
-     height of message text. Themes may override them (plugins/themes.md); these are the
-     built-in values. */
   --agent-chat-line-height: 1.4;
   --agent-chat-line-height-phone: 1.55;
   --agent-chat-stream-padding: var(--space-3);
