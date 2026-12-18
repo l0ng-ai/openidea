@@ -33,6 +33,11 @@
   z-index: 1;
 }
 
+/* Box-drawing runs stretched to the row's height (domRowCache); the transform needs a box. */
+.xterm .xterm-rows .openidea-terminal-box {
+  display: inline-block;
+}
+
 /* Always-on underline for highlighted URLs (linkHighlights) and modifier-hovered paths (pathLinks). */
 .xterm .xterm-decoration.openidea-terminal-link {
   box-sizing: border-box;
