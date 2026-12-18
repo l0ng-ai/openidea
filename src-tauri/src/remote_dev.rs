@@ -2476,7 +2476,7 @@ pub async fn remote_invoke(
         .remote_dev
         .get(&label)
         .ok_or_else(|| IdeError::unavailable("this window is not connected to a remote host"))?;
-    let batch_execution = cmd == "db_execute_stream";
+    let batch_execution = cmd == "db_execute_stream" || cmd == "db_execute_file_stream";
     let mut finite_channel = None;
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
@@ -2529,7 +2529,8 @@ pub async fn remote_invoke(
         if batch_execution
             && !c.peer.is_closed()
             && e.kind == ide_core::error::ErrorKind::Protocol
-            && e.message == "command db_execute_stream is not available remotely"
+            && (e.message == "command db_execute_stream is not available remotely"
+                || e.message == "command db_execute_file_stream is not available remotely")
         {
             // The console can use the old command. This rejection happens before execution.
             e
