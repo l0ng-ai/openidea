@@ -10,6 +10,7 @@ import { create } from "zustand";
 import {
   editorService,
   maybeEditorService,
+  notifyTabTitlesChanged,
   toolWindowService,
   type EditorDropTarget,
   type EditorInput,
@@ -85,6 +86,48 @@ export function cliInput(name: string, command: string, cwd?: string, terminalId
 
 /** Snapshots of the live editor sessions, by editor input key (an empty record: no live tab). */
 export const useClis = create<{ sessions: Record<string, SessionSnapshot> }>(() => ({ sessions: {} }));
+
+export const APP_TITLE_MAX = 30;
+
+/** Shortens `text` to `max` characters by eliding its middle. */
+export function trimMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = Math.ceil((max - 1) / 2);
+  return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`;
+}
+
+/**
+ * The title the program in session `s` set (OSC 0/2) that names its tab, per Settings › Terminal:
+ * by default only while a command runs (at the prompt it is the shell's own), as IDEA does.
+ */
+export function programTitle(s: SessionSnapshot | undefined): string | null {
+  const { appTitleAsTabName: when, keepSshTabName } = workflowSettings().terminal;
+  if (!s?.appTitle || when === "off" || (s.ssh && keepSshTabName)) return null;
+  return when === "always" || s.commandRunning ? s.appTitle : null;
+}
+
+/**
+ * A terminal editor tab's label, as the tool window names its tabs: a name the user gave it,
+ * else the title the running command set, else its default name.
+ */
+export function cliTitle(input: EditorInput): string {
+  const data = cliData(input);
+  if (!data) return "Terminal";
+  if (data.customName) return data.customName;
+  const app = programTitle(useClis.getState().sessions[input.key]);
+  return app ? trimMiddle(app, APP_TITLE_MAX) : (data.baseName ?? data.name);
+}
+
+/** Rename Session… for a terminal editor tab: an empty name restores the automatic title. */
+export function renameCli(input: EditorInput, name: string) {
+  if (!cliData(input)) return;
+  const data = input.data as CliData;
+  if (name) data.customName = name;
+  else delete data.customName;
+  notifyTabTitlesChanged();
+  // The tab state itself is unchanged, so nothing else schedules the save.
+  maybeEditorService()?.flushSession?.();
+}
 
 /** The editor tab's unseen-completion dot (#3712): a finished command, not seen yet. */
 export function CliDoneMark({ inputKey }: { inputKey: string }) {
@@ -162,7 +205,11 @@ function nextCliTabName(rt: Awaited<ReturnType<typeof loadTerminalRuntime>>, bas
   const openNames =
     maybeEditorService()
       ?.openTabs?.()
-      .flatMap((t) => (t.input.kind === CLI_KIND ? [cliData(t.input)?.name ?? t.title] : [])) ?? [];
+      .flatMap((t) => {
+        if (t.input.kind !== CLI_KIND) return [];
+        const data = cliData(t.input);
+        return [data ? (data.baseName ?? data.name) : t.title];
+      }) ?? [];
   return rt.nextTabName(
     [...rt.useTerminals.getState().tabs.map((t) => t.name), ...openNames],
     base ?? defaultTabBase(),
