@@ -2080,3 +2080,49 @@ fn usage_limits_read_percent_and_iso_reset() {
     assert_eq!(limits[0].used_percent, 23.5);
     assert_eq!(limits[0].resets_ms, Some(1767225600000.));
 }
+
+/// Claude Code answers `initialize` only after loading its plugins, hooks and settings, which
+/// can take several seconds; discovery waits for it rather than reporting a timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_waits_for_a_slow_initialize() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        time.sleep(6)
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
+    assert!(found.options.to_string().contains("Default (opus)"), "{}", found.options);
+}
