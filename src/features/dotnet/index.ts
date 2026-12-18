@@ -43,7 +43,8 @@ import {
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
-import { cancelEf, runEf, type EfCommand } from "./ef";
+import { cancelEf, type EfCommand } from "./ef";
+import { openEfDialog } from "./efDialogState";
 import { manageUserSecrets } from "./userSecrets";
 import { T4_RUN, isT4Template, runT4 } from "./t4";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -222,7 +223,7 @@ export function activate() {
         title,
         category: "Build",
         when: "projectOpen && !build.running",
-        run: ({ arg }: { arg?: unknown }) => runEf(command, arg),
+        run: ({ arg }: { arg?: unknown }) => openEfDialog(command, arg),
       })),
       {
         id: T4_RUN,
@@ -389,6 +390,10 @@ export function activate() {
     registerOverlay({
       id: "dotnet.publish",
       component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
+    }),
+    registerOverlay({
+      id: "dotnet.ef",
+      component: lazyComponent(() => import("./EfDialog").then((m) => m.EfDialogHost)),
     }),
     // A `.tt` template in the editor, its tab or the project view runs with `t4`.
     registerMenuGroup({

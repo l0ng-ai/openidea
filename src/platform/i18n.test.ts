@@ -430,6 +430,8 @@ describe("catalogs", () => {
     "Maven",
     "Flutter",
     "Thymeleaf",
+    "DbContext",
+    "EF Core",
     "sbt",
     "Gradle",
     "npm",
