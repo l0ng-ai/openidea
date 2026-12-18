@@ -1201,9 +1201,10 @@ pub fn frame_color(appearance: &AppearanceSettings, os_dark: bool) -> Color {
         .unwrap_or(Color(0xe9, 0xea, 0xee, 0xff))
 }
 
-/// Whether the OS is in dark mode, known before a window exists: Windows shows a project window
-/// as it is built, so with Sync with OS its first frame must already be the dark theme's. Elsewhere
-/// the window is shown after the build has applied the window's own theme.
+/// Whether the OS is in dark mode, known before a window exists: on Windows WebView2's default
+/// background colour is set when the controller is created, so with Sync with OS it must already
+/// match the OS theme. Elsewhere the window is shown after the build has applied the window's own
+/// theme.
 #[cfg(windows)]
 fn os_prefers_dark() -> bool {
     windows_registry::CURRENT_USER
@@ -1222,11 +1223,65 @@ fn hex_color(hex: &str) -> Option<Color> {
     serde_json::from_value(serde_json::Value::String(hex.to_owned())).ok()
 }
 
+/// Fallback delay before showing a Windows project window if WebView2's initial
+/// `PageLoadEvent::Finished` does not arrive (e.g. an unreachable dev server).
+#[cfg(any(windows, test))]
+const WINDOWS_REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One-shot gate for revealing a hidden Windows project window once WebView2 has
+/// finished its initial page load (or after the fallback timeout), avoiding a
+/// white flash before the first frame is drawn.
+#[cfg(any(windows, test))]
+#[derive(Clone)]
+struct DeferredReveal {
+    pending: Arc<AtomicBool>,
+    focused: bool,
+}
+
+#[cfg(any(windows, test))]
+impl DeferredReveal {
+    fn new(focused: bool) -> Self {
+        Self { pending: Arc::new(AtomicBool::new(true)), focused }
+    }
+
+    /// Claims the reveal once on `PageLoadEvent::Finished`.
+    fn on_page_load(&self, event: tauri::webview::PageLoadEvent) -> bool {
+        event == tauri::webview::PageLoadEvent::Finished && self.claim()
+    }
+
+    /// Claims the reveal once (shared by the page-load handler and fallback timer).
+    fn claim(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    fn focused(&self) -> bool {
+        self.focused
+    }
+}
+
+#[cfg(windows)]
+fn reveal_deferred_window(window: &WebviewWindow, focused: bool) {
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.show();
+        if focused {
+            let _ = window.set_focus();
+        }
+    }
+}
+
 /// Builds a project window painted in the saved theme's frame colour, so it
 /// doesn't flash the light default before its page (and splash) loads.
 fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<WebviewWindow> {
     let visible = cfg!(target_os = "macos") && config.visible;
     let focused = config.focus;
+    // On Windows, keep the Win32 window hidden until WebView2 finishes loading the initial page
+    // (with a fallback timer) so it doesn't flash white before the first frame is painted (#9254).
+    #[cfg(windows)]
+    let deferred_reveal = config.visible.then(|| DeferredReveal::new(focused));
+    #[cfg(windows)]
+    if deferred_reveal.is_some() {
+        config.visible = false;
+    }
     if visible {
         config.visible = false;
     }
@@ -1257,12 +1312,24 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     let owner = config.label.clone();
     let handle = app.clone();
     let dev_origin = dev_url_origin(app);
+    #[cfg(windows)]
+    let reveal_on_load = deferred_reveal.clone();
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| {
-            macos_webview_configuration(app, webview_profile(app, b))
+            let b = macos_webview_configuration(app, webview_profile(app, b))
                 .on_navigation(move |next| workbench_navigation(dev_origin.as_deref(), next))
-                .on_new_window(move |url, features| project_popup(&handle, &owner, url, features))
-                .build()
+                .on_new_window(move |url, features| project_popup(&handle, &owner, url, features));
+            #[cfg(windows)]
+            let b = if let Some(reveal) = reveal_on_load {
+                b.on_page_load(move |window, payload| {
+                    if reveal.on_page_load(payload.event()) {
+                        reveal_deferred_window(&window, reveal.focused());
+                    }
+                })
+            } else {
+                b
+            };
+            b.build()
         })
         .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
     #[cfg(target_os = "linux")]
@@ -1293,6 +1360,19 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
             #[cfg(target_os = "macos")]
             crate::macos::focus_webview(&window);
         }
+    }
+    #[cfg(windows)]
+    if let Some(reveal) = deferred_reveal {
+        let fallback_app = app.clone();
+        let fallback_label = window.label().to_owned();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(WINDOWS_REVEAL_FALLBACK).await;
+            if reveal.claim()
+                && let Some(window) = fallback_app.get_webview_window(&fallback_label)
+            {
+                reveal_deferred_window(&window, reveal.focused());
+            }
+        });
     }
     Ok(window)
 }
@@ -1441,6 +1521,7 @@ fn create_window_for(
         // briefly flash as a standalone window before joining the group.
         config.visible = false;
     }
+    let deferred_show = cfg!(windows) && config.visible;
     let window = build_project_window(app, config);
     drop(creating);
     // Plugins hear of the window from the main thread's queue; forget it after them.
@@ -1475,7 +1556,9 @@ fn create_window_for(
             }
         }
     }
-    focus(&window);
+    if !deferred_show {
+        focus(&window);
+    }
     crate::tray::sync(app);
     Ok(window)
 }
@@ -3359,6 +3442,31 @@ mod tests {
         a.sync_with_os = true;
         assert_eq!(frame_color(&a, false), Color(0xe9, 0xea, 0xee, 0xff));
         assert_eq!(frame_color(&a, true), Color(0x26, 0x28, 0x2c, 0xff));
+    }
+
+    #[test]
+    fn deferred_reveal_fires_once_on_page_load_finish() {
+        use tauri::webview::PageLoadEvent;
+
+        let reveal = DeferredReveal::new(true);
+        assert!(reveal.focused());
+        assert!(!reveal.on_page_load(PageLoadEvent::Started));
+        assert!(reveal.on_page_load(PageLoadEvent::Finished));
+        // Subsequent navigations/reloads and the fallback timer must not re-trigger.
+        assert!(!reveal.on_page_load(PageLoadEvent::Finished));
+        assert!(!reveal.claim());
+    }
+
+    #[test]
+    fn deferred_reveal_fallback_prevents_late_page_load_from_retriggering() {
+        use tauri::webview::PageLoadEvent;
+
+        let reveal = DeferredReveal::new(false);
+        assert!(!reveal.focused());
+        assert!(reveal.claim());
+        assert!(!reveal.claim());
+        assert!(!reveal.on_page_load(PageLoadEvent::Finished));
+        assert!(WINDOWS_REVEAL_FALLBACK > std::time::Duration::ZERO);
     }
 
     #[test]
