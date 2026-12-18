@@ -23,6 +23,9 @@ const parser: StreamParser<State> = {
   token(stream, state) {
     if (stream.sol() && !state.nextMultiline) state.separated = false;
     const style = properties.token(stream, state);
+    // A backslash escapes the next character (`\:` in a key, `\\` at the end of a value): the
+    // legacy mode reads one character at a time, so only an unpaired one continues the value.
+    if ((style === "def" || style === "quote") && stream.string[stream.pos - 1] === "\\") stream.next();
     if (style === "def") return "keyword";
     if (style === "quote") return "string";
     // The legacy mode returns null only for `=` and `:`.

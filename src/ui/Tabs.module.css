@@ -306,6 +306,10 @@
 .editor:not(.vertical, .squeeze) .tabButton {
   min-inline-size: 0;
 }
+/* Editor Tabs › Use small font for labels: the strip sets --tab-label-font-size (EditorArea). */
+.editor .tabButton {
+  font-size: var(--tab-label-font-size, inherit);
+}
 /* Every closable tab keeps a close slot at one edge (IDEA), cut to what the close glyph needs: 18px, a 2px
    inset and the 16px button. The label side keeps the 8px inset, so the side doesn't change a tab's width. */
 .editor:not(.vertical) .closeSlot {

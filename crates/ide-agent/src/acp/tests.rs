@@ -98,6 +98,8 @@ fn session_gone_matches_missing_session_ids_in_message_and_data_details() {
         (codes::INTERNAL_ERROR, "Internal error", Some(json!("ACP session not found: s1")), true),
         (-32002, "Resource not found", Some(json!({ "sessionId": "s1" })), true),
         (-32002, "Resource not found", None, true),
+        // Qwen reports the missing resource as part of the message.
+        (-32002, "Resource not found: session:f1e40400-ad9f-4048-ad08-84adcdbe389d", None, true),
         (-32002, "MCP resource not found", None, false),
         (codes::INTERNAL_ERROR, "Resource not found", None, false),
         (codes::INTERNAL_ERROR, "Internal error", Some(json!({ "errorName": "SessionNotFoundError" })), false),

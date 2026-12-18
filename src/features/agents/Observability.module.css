@@ -2,6 +2,8 @@
  * Strictly uses design tokens from src/styles/tokens.css — no colour literals. */
 
 .usageEditor {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   --usage-inset: calc(var(--space-4) + var(--space-2));
   display: flex;
   flex-direction: column;
@@ -11,7 +13,7 @@
   height: 100%;
   container-type: inline-size;
   overflow: auto;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }

@@ -646,6 +646,7 @@
   "Date format": "Formato de fecha",
   "Deactivate": "Desactivar",
   "Debug": "Depurar",
+  "Debug All": "Depurar todo",
   "Debug Configuration": "Configuración de depuración",
   "Debug Context Configuration": "Depurar configuración de contexto",
   "Debug adapter": "Adaptador de depuración",
@@ -1012,6 +1013,7 @@
   "Hide All Tool Windows": "Ocultar todas las ventanas de herramientas",
   "Hide Side Tool Windows": "Ocultar ventanas de herramientas laterales",
   "Hide Coverage": "Ocultar cobertura",
+  "Hide Fully Covered Files": "Ocultar archivos totalmente cubiertos",
   "Hide Library Frames": "Ocultar marcos de bibliotecas",
   "Hide Replace": "Ocultar reemplazar",
   "Hide debug window on process termination": "Ocultar ventana de depuración al terminar el proceso",
@@ -2288,6 +2290,7 @@
   "The project is not a Git repository.": "El proyecto no es un repositorio de Git.",
   "The project path is always shown in the status bar navigation bar.": "La ruta del proyecto se muestra siempre en la barra de navegación de la barra de estado.",
   "The report covers no files": "El informe no abarca ningún archivo",
+  "All files are fully covered": "Todos los archivos están totalmente cubiertos",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "El atajo ya está asignado a otras acciones. ¿Deseas quitar las demás asignaciones?",
   "The tab on the left": "La pestaña de la izquierda",
   "The tab on the right": "La pestaña de la derecha",
@@ -6280,5 +6283,9 @@
   "Show Bytecode": "Mostrar bytecode",
   "Shows the javap output of the compiled class at the caret": "Muestra la salida de javap de la clase compilada en el cursor",
   "{name} is not compiled yet": "{name} aún no está compilada",
-  "{name} changed since it was compiled": "{name} cambió desde que se compiló"
+  "{name} changed since it was compiled": "{name} cambió desde que se compiló",
+  "Use small font for labels": "Usar fuente pequeña para las etiquetas",
+  "Focus on Subtree": "Enfocar en el subárbol",
+  "Reset Focus": "Restablecer enfoque",
+  "Focused on {name}": "Enfocado en {name}"
 }

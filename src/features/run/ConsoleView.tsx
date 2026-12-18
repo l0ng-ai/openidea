@@ -1,4 +1,4 @@
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import {
   memo,
@@ -26,7 +26,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
-import { useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
+import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
@@ -357,6 +357,9 @@ export interface ConsoleInput {
   onEof(): void;
 }
 
+/** Each Compare with Clipboard opens a diff tab of its own. */
+let clipboardDiffs = 0;
+
 export interface ConsoleViewProps {
   model: ConsoleModel;
   version: number;
@@ -583,10 +586,13 @@ export function ConsoleView({
     mount,
   });
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
   const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? appendedFind.find(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
+    () =>
+      findOpen
+        ? appendedFind.find(lines, query, findOptions, findAnchor.current)
+        : { matches: [], overflow: false, invalid: false },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
     [appendedFind, findOpen, lines, version, query, findOptions],
   );
@@ -791,6 +797,24 @@ export function ConsoleView({
     return line && line.kind !== "system" ? line.text : null;
   };
 
+  /** IDEA's Compare with Clipboard: the selected output, or all of it without a selection. */
+  const compareWithClipboard = async (selection: string) => {
+    let clipboard: string;
+    try {
+      clipboard = await readClipboardPlainText();
+    } catch {
+      notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
+      return;
+    }
+    const file = tx("Console");
+    await executeAction("diff.compareTexts", {
+      path: `console-clipboard:${++clipboardDiffs}`,
+      title: selection ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
+      left: { text: clipboard, label: tx("From Clipboard") },
+      right: { text: selection || model.text(), label: selection ? tx`Selection from ${file}` : file },
+    });
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
@@ -805,6 +829,7 @@ export function ConsoleView({
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
+      { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
       {
         label: "Find…",
         icon: "search",

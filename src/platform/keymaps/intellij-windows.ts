@@ -228,6 +228,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.fillParagraph": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
+  "code.escapeEntities": [],
   "code.unwrap": ["Ctrl+Shift+Delete"],
   "code.foldSelection": ["Ctrl+."],
   "editor.toggleColumnSelection": ["Alt+Shift+Insert"],
@@ -399,6 +400,8 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Ctrl+Alt+Shift+F8"],
   "debug.attachToProcess": ["Ctrl+Alt+F5"],
   "debug.setValue": ["F2"],
+  "debug.moveWatchUp": ["Alt+Shift+Up"],
+  "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToSource": jumpToSource,
   "debug.evaluate": ["Alt+F8"],
   "debug.quickEvaluate": ["Ctrl+Alt+F8", "Alt+Button1"],
@@ -473,6 +476,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
   "diff.dirs.synchronizeAll": ["Ctrl+Enter"],
   "diff.dirs.showDiff": ["Ctrl+D"],
+  "analysis.duplicates.showDiff": ["Ctrl+D"],
   // After Show Diff: Ctrl+D is Compare With… in the project view.
   "project.compareWith": ["Ctrl+D"],
   "diff.compareFileWithEditor": [],

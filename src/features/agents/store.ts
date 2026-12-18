@@ -81,6 +81,7 @@ import {
   isWaitingForNetwork,
   providerIcon,
   sessionKey,
+  updateEntryInPlace,
   upsertEntry,
 } from "./model";
 import { collectBatchTasks, type CompareAttemptTarget, type CompareJudgeTarget } from "./compareModel";
@@ -882,6 +883,22 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
       else if (changed) bumpEntryRevision(key);
       return;
     }
+  } else {
+    const index = e.index - firstEntry(current);
+    if (index < 0) return;
+    const have = current[index];
+    if (
+      have &&
+      (have.type === "agent" || have.type === "thought") &&
+      e.entry.type === have.type &&
+      have.text.length > e.entry.text.length &&
+      have.text.startsWith(e.entry.text)
+    )
+      return;
+    if (have && updateEntryInPlace(current, index, e.entry)) {
+      if (have !== e.entry) bumpEntryRevision(key);
+      return;
+    }
   }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);
@@ -1202,8 +1219,11 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow()) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
-  const task = useAgents.getState().tasks.get(taskId);
+  const { tasks, providers } = useAgents.getState();
+  const task = tasks.get(taskId);
   const title = task?.title ?? "Agent";
+  const icon =
+    task?.swarm?.member === "coordinator" ? "swarm" : task ? agentIcon(task.provider, providers) : "toolwindow-agents";
   const body =
     reason === "input"
       ? "Waiting for your answer"
@@ -1212,6 +1232,7 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
         : "Finished";
   notifications().notify({
     level: reason === "failed" ? "error" : "info",
+    icon,
     title,
     body,
     key: `agent:${taskId}`,

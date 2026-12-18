@@ -598,6 +598,7 @@ const TABS = editorPage({
           component: TabRows,
         },
         { t: "check", key: `${P}.tabs.pinnedSeparateRow`, label: "Show pinned tabs in a separate row" },
+        { t: "check", key: `${P}.tabs.smallLabels`, label: "Use small font for labels" },
         { t: "check", key: `${P}.tabs.showFileIcon`, label: "Show file icon" },
         { t: "check", key: `${P}.tabs.showExtension`, label: "Show file extension" },
         {

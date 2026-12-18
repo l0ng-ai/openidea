@@ -594,6 +594,7 @@
   "Date format": "Format de date",
   "Deactivate": "Désactiver",
   "Debug": "Déboguer",
+  "Debug All": "Tout déboguer",
   "Debug Configuration": "Configuration de débogage",
   "Debug Context Configuration": "Déboguer la configuration du contexte",
   "Debug adapter": "Adaptateur de débogage",
@@ -951,6 +952,7 @@
   "Hide All Tool Windows": "Masquer toutes les fenêtres d'outils",
   "Hide Side Tool Windows": "Masquer les fenêtres d'outils latérales",
   "Hide Coverage": "Masquer la couverture",
+  "Hide Fully Covered Files": "Masquer les fichiers entièrement couverts",
   "Hide Library Frames": "Masquer les cadres de bibliothèque",
   "Hide Replace": "Masquer le remplacement",
   "Hide debug window on process termination": "Masquer la fenêtre de débogage à la fin du processus",
@@ -2217,6 +2219,7 @@
   "The project is not a Git repository.": "Le projet n'est pas un dépôt Git.",
   "The project path is always shown in the status bar navigation bar.": "Le chemin du projet est toujours affiché dans la barre de navigation de la barre d'état.",
   "The report covers no files": "Le rapport ne couvre aucun fichier",
+  "All files are fully covered": "Tous les fichiers sont entièrement couverts",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "Le raccourci est déjà attribué à d'autres actions. Voulez-vous retirer les autres attributions ?",
   "The tab on the left": "L'onglet de gauche",
   "The tab on the right": "L'onglet de droite",
@@ -6016,5 +6019,9 @@
   "Language servers updated": "Serveurs de langage mis à jour",
   "{updates}. They are installed the next time OpenIDEA starts.": "{updates}. Elles seront installées au prochain démarrage d'OpenIDEA.",
   "Download Release Updates": "Télécharger les mises à jour des archives",
-  "No updates to download": "Aucune mise à jour à télécharger"
+  "No updates to download": "Aucune mise à jour à télécharger",
+  "Use small font for labels": "Utiliser une petite police pour les libellés",
+  "Focus on Subtree": "Se concentrer sur le sous-arbre",
+  "Reset Focus": "Réinitialiser le focus",
+  "Focused on {name}": "Focus sur {name}"
 }

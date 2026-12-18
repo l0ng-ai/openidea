@@ -1277,6 +1277,23 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.setValue?.(),
     },
     {
+      // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
+      id: "debug.moveWatchUp",
+      title: "Move Watch Up",
+      category: "Debug",
+      icon: "arrow-up",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(-1),
+    },
+    {
+      id: "debug.moveWatchDown",
+      title: "Move Watch Down",
+      category: "Debug",
+      icon: "arrow-down",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(1),
+    },
+    {
       id: "debug.jumpToSource",
       title: "Jump to Source",
       category: "Debug",
@@ -1511,7 +1528,7 @@ export function registerDebugActions(): () => void {
       title: "Evaluate Expression…",
       category: "Debug",
       when: "debugSessionActive",
-      run: () => openEvaluateDialog(evaluateSeed()),
+      run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
     },
     {
       id: "debug.traceStreamChain",

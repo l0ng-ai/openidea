@@ -1632,6 +1632,18 @@ export function removeWatch(expression: string) {
   persistWatches();
 }
 
+/** IDEA's Move Watch Up (-1) / Down (1): swaps the watch with its neighbour; no-op at either end. */
+export function moveWatch(expression: string, delta: -1 | 1) {
+  const watches = useDebug.getState().watches;
+  const from = watches.indexOf(expression);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= watches.length) return;
+  const next = [...watches];
+  next.splice(to, 0, ...next.splice(from, 1));
+  useDebug.setState({ watches: next });
+  persistWatches();
+}
+
 export function removeAllWatches() {
   useDebug.setState({ watches: [] });
   persistWatches();

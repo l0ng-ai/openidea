@@ -27,7 +27,7 @@ export interface ToolWindowService {
 export interface NotificationService {
   notify(n: {
     level: "info" | "warning" | "error";
-    /** Optional icon name from `ui/icons` overriding the default level icon (e.g. a plugin's icon). */
+    /** Optional icon name from `ui/icons` overriding the default level icon (e.g. a plugin's or agent's icon). */
     icon?: string;
     title: string;
     body?: ReactNode;

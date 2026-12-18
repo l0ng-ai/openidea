@@ -72,6 +72,7 @@ export function activate(): void | (() => void) {
     onActiveInputChange: (fn, options) => ctrl.onActiveInputChange(fn, options),
     closePath: (path) => ctrl.closePath(path),
     closeInput: (key) => ctrl.closeInput(key),
+    withoutNavigationHistory: (run) => ctrl.withoutNavigationHistory(run),
     reloadFromDisk: (paths) => ctrl.reloadFromDisk(paths),
     suspendAutoSave: () => ctrl.suspendAutoSave(),
     prepareClose: () => ctrl.prepareClose(),

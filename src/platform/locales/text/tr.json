@@ -1031,6 +1031,7 @@
   "Startup error details": "Başlatma hatası ayrıntıları",
   "Startup did not finish within 60 seconds.": "Başlatma 60 saniye içinde tamamlanmadı.",
   "Run All": "Tümünü Çalıştır",
+  "Debug All": "Tümünde Hata Ayıkla",
   "Restart All": "Tümünü Yeniden Başlat",
   "Stop All": "Tümünü Durdur",
   "Open in Browser": "Tarayıcıda Aç",
@@ -3712,6 +3713,7 @@
   "Hide All Tool Windows": "Tüm Araç Pencerelerini Gizle",
   "Hide Side Tool Windows": "Yan Araç Pencerelerini Gizle",
   "Hide Coverage": "Kapsamayı Gizle",
+  "Hide Fully Covered Files": "Tamamen Kapsanan Dosyaları Gizle",
   "Hide Library Frames": "Kütüphane Çerçevelerini Gizle",
   "Hide Replace": "Değiştirmeyi Gizle",
   "Hide debug window on process termination": "İşlem sonlandığında hata ayıklama penceresini gizle",
@@ -4923,6 +4925,7 @@
   "The project is not a Git repository.": "Proje bir Git deposu değil.",
   "The project path is always shown in the status bar navigation bar.": "Proje yolu her zaman durum çubuğunun gezinti çubuğunda görünür.",
   "The report covers no files": "Rapor hiçbir dosyayı kapsamıyor",
+  "All files are fully covered": "Tüm dosyalar tamamen kapsanıyor",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "Bu kısayol başka eylemlere atanmış. Diğer atamalar kaldırılsın mı?",
   "The tab on the left": "Soldaki sekme",
   "The tab on the right": "Sağdaki sekme",
@@ -8877,5 +8880,9 @@
   "Show Bytecode": "Bytecode Göster",
   "Shows the javap output of the compiled class at the caret": "İmleçteki derlenmiş sınıfın javap çıktısını gösterir",
   "{name} is not compiled yet": "{name} henüz derlenmedi",
-  "{name} changed since it was compiled": "{name} derlendikten sonra değişti"
+  "{name} changed since it was compiled": "{name} derlendikten sonra değişti",
+  "Use small font for labels": "Etiketler için küçük yazı tipi kullan",
+  "Focus on Subtree": "Alt Ağaca Odaklan",
+  "Reset Focus": "Odağı Sıfırla",
+  "Focused on {name}": "{name} öğesine odaklanıldı"
 }

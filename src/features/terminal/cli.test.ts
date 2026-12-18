@@ -66,6 +66,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => ({
 }));
 
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 
 beforeEach(() => {
   runtime.loaded = true;
@@ -200,6 +201,27 @@ describe("New Terminal Tab in Editor", () => {
     expect(runtime.startCli.mock.invocationCallOrder[0]).toBeLessThan(editor.openInput.mock.invocationCallOrder[0]!);
     expect(editor.openInput).toHaveBeenCalledExactlyOnceWith(input, { focus: true });
     expect(toolWindows.show).not.toHaveBeenCalled();
+  });
+
+  it("counts a moved tab under its default name, which it shows once the program ends", async () => {
+    tabs.state.tabs = [{ id: "t1", name: "Local", session: "s1" }];
+    const moved = cliInput("vim notes.md", "", "/repo");
+    Object.assign(moved.data as object, { baseName: "Local (2)", generatedName: true });
+    editor.openTabs.mockReturnValueOnce([{ input: moved, title: "vim notes.md" }]);
+
+    await openNewTerminalInEditor();
+
+    expect(runtime.nextTabName).toHaveBeenCalledWith(["Local", "Local (2)"], "Local");
+  });
+
+  it("names it after the host in a remote window", async () => {
+    useRemote.setState({ session: { host: "devbox", os: "linux", root: "/repo", commands: [] } as never });
+    try {
+      await openNewTerminalInEditor();
+    } finally {
+      useRemote.setState({ session: null });
+    }
+    expect(runtime.nextTabName).toHaveBeenCalledWith([], "devbox");
   });
 
   it("uses an explicit directory when passed and does nothing without a project or directory", async () => {

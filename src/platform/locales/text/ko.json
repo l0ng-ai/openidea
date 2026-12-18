@@ -684,6 +684,7 @@
   "Date format": "날짜 형식",
   "Deactivate": "비활성화",
   "Debug": "디버그",
+  "Debug All": "모두 디버그",
   "Debug Configuration": "디버그 구성",
   "Debug Context Configuration": "컨텍스트 구성 디버그",
   "Debug adapter": "디버그 어댑터",
@@ -1049,6 +1050,7 @@
   "Hide All Tool Windows": "모든 도구 창 숨기기",
   "Hide Side Tool Windows": "측면 도구 창 숨기기",
   "Hide Coverage": "커버리지 숨기기",
+  "Hide Fully Covered Files": "완전히 커버된 파일 숨기기",
   "Hide Library Frames": "라이브러리 프레임 숨기기",
   "Hide Replace": "바꾸기 숨기기",
   "Hide debug window on process termination": "프로세스 종료 시 디버그 창 숨기기",
@@ -2339,6 +2341,7 @@
   "The project is not a Git repository.": "프로젝트가 Git 저장소가 아닙니다.",
   "The project path is always shown in the status bar navigation bar.": "프로젝트 경로는 항상 상태 표시줄 내비게이션 바에 표시됩니다.",
   "The report covers no files": "보고서에 포함된 파일이 없습니다",
+  "All files are fully covered": "모든 파일이 완전히 커버되었습니다",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "이 단축키는 이미 다른 액션에 할당되어 있습니다. 다른 할당을 제거하시겠습니까?",
   "The tab on the left": "왼쪽 탭",
   "The tab on the right": "오른쪽 탭",
@@ -6389,5 +6392,9 @@
   "Show Bytecode": "바이트코드 표시",
   "Shows the javap output of the compiled class at the caret": "캐럿 위치의 컴파일된 클래스에 대한 javap 출력을 표시합니다",
   "{name} is not compiled yet": "{name}이(가) 아직 컴파일되지 않았습니다",
-  "{name} changed since it was compiled": "{name}이(가) 컴파일된 후 변경되었습니다"
+  "{name} changed since it was compiled": "{name}이(가) 컴파일된 후 변경되었습니다",
+  "Use small font for labels": "레이블에 작은 글꼴 사용",
+  "Focus on Subtree": "하위 트리에 초점",
+  "Reset Focus": "초점 재설정",
+  "Focused on {name}": "{name}에 초점"
 }

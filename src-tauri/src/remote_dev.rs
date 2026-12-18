@@ -413,6 +413,17 @@ impl Connections {
         true
     }
 
+    /// Whether the server's events on the connection `attempt` made for `window` still go to the
+    /// window: it is the window's connection, or it is still starting and no later connect, nor a
+    /// disconnect or the window's close, has superseded it. The window's label can be reused by
+    /// then, so a superseded attempt's events would land in another project's window.
+    pub(crate) fn serves(&self, window: &str, attempt: u64, connection: Option<&Arc<Connection>>) -> bool {
+        // Lock order: `attempts` -> `windows` (matches `publish`).
+        let attempts = self.attempts.lock();
+        attempts.get(window).copied() == Some(attempt)
+            || connection.is_some_and(|c| self.windows.lock().get(window).is_some_and(|w| Arc::ptr_eq(w, c)))
+    }
+
     /// Tracks an in-flight connect attempt until dropped (whether it publishes or fails).
     pub(crate) fn track_in_flight(&self, window: &str) -> ConnectGuard<'_> {
         *self.in_flight.lock().entry(window.to_owned()).or_insert(0) += 1;
@@ -606,6 +617,7 @@ pub struct RemoteProject {
 struct ClientHandler {
     app: AppHandle,
     window: String,
+    attempt: u64,
     channels: Channels,
     connection: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>>,
     taken_over: Arc<AtomicBool>,
@@ -643,6 +655,12 @@ impl ClientHandler {
         }
     }
 
+    /// Whether the window still takes this connection's events (see [`Connections::serves`]).
+    fn serves(&self) -> bool {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        self.app.state::<AppState>().remote_dev.serves(&self.window, self.attempt, connection.as_ref())
+    }
+
     /// Whether this machine trusts the connection's project. Until it does, the server may not
     /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
     fn trusted(&self) -> bool {
@@ -662,14 +680,14 @@ impl Handler for ClientHandler {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
-                    if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
+                    if self.serves() && ide_host::rpc::client_accepts(&m.event, self.trusted()) {
                         self.deliver(m);
                     }
                 }
                 Err(e) => tracing::warn!("remote event: {e}"),
             },
             // Plugin code of this window's project runs on the server.
-            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
+            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() && self.serves() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
                     Ok(m) => {
                         if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
@@ -688,6 +706,12 @@ impl Handler for ClientHandler {
                 }
                 Err(e) => tracing::warn!("remote channel: {e}"),
             },
+            // The server no longer sends on it: drop the receiver, and with it the window's callback.
+            ide_host::rpc::CHANNEL_END => {
+                if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                    self.channels.lock().remove(&id);
+                }
+            }
             _ => {}
         }
     }
@@ -1145,6 +1169,7 @@ pub async fn remote_connect(
     let handler = Arc::new(ClientHandler {
         app: window.app_handle().clone(),
         window: label.clone(),
+        attempt,
         channels: channels.clone(),
         connection: connection_slot.clone(),
         taken_over: taken_over.clone(),
@@ -2898,6 +2923,50 @@ mod tests {
         assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
+        active.peer.kill();
+        replacement.peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_superseded_attempt_no_longer_serves_the_window() {
+        let connections = Connections::default();
+        // The connect of a tab closed while it was starting the server; the next tab reuses its label.
+        let closed = connections.begin("project-2");
+        assert!(connections.serves("project-2", closed, None));
+        connections.disconnect("project-2");
+        assert!(!connections.serves("project-2", closed, None));
+        let reopened = connections.begin("project-2");
+        assert!(!connections.serves("project-2", closed, None));
+        let stale = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/home/dev/project/sub"));
+        assert!(!connections.publish("project-2", closed, stale.clone()));
+        assert!(!connections.serves("project-2", closed, Some(&stale)));
+        // The newer connect gets its events before and after it publishes.
+        assert!(connections.serves("project-2", reopened, None));
+        let current = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/home/dev/project"));
+        assert!(connections.publish("project-2", reopened, current.clone()));
+        assert!(connections.serves("project-2", reopened, Some(&current)));
+        // Other windows are not affected.
+        assert!(!connections.serves("project-3", reopened, Some(&current)));
+        stale.peer.kill();
+        current.peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_published_connection_serves_the_window_until_replaced_or_dropped() {
+        let connections = Connections::default();
+        let first = connections.begin("main");
+        let active = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app"));
+        assert!(connections.publish("main", first, active.clone()));
+        // A replacement (the P2P switch, Reconnect) is starting: the published connection keeps the window.
+        let second = connections.begin("main");
+        assert!(connections.serves("main", first, Some(&active)));
+        assert!(connections.serves("main", second, None));
+        let replacement = Arc::new(connected(RemoteTarget::Iroh { host: "box".into() }, "/srv/app"));
+        assert!(connections.publish("main", second, replacement.clone()));
+        assert!(!connections.serves("main", first, Some(&active)));
+        assert!(connections.serves("main", second, Some(&replacement)));
+        connections.disconnect("main");
+        assert!(!connections.serves("main", second, Some(&replacement)));
         active.peer.kill();
         replacement.peer.kill();
     }

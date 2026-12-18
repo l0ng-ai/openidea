@@ -587,6 +587,9 @@ async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() 
         path
     });
     let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    for path in [&storefront, &billing] {
+        host.trust.decide(path, true, false).unwrap();
+    }
     let root = base.join("shop");
     let file = root.join(ide_workspace::workspace::FILE);
 
@@ -617,6 +620,37 @@ async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() 
     std::fs::remove_file(&file).unwrap();
     create(&host, &root, "Again", &[], true).await.unwrap();
     assert_eq!(Workspace::load(&root).unwrap().unwrap().name, "Again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_workspace_takes_only_trusted_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let [trusted, undecided, restricted] = ["trusted", "undecided", "restricted"].map(|name| {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
+    host.trust.decide(&trusted, true, false).unwrap();
+    host.trust.decide(&restricted, false, false).unwrap();
+    let root = base.join("workspace");
+
+    for project in [&undecided, &restricted] {
+        // `None`: a client that does not know `replace`.
+        for replace in [Some(false), Some(true), None] {
+            let projects = vec![trusted.clone(), project.clone()];
+            let error = ops::project::workspace_create(&host, root.clone(), "W".into(), projects, replace);
+            assert_eq!(error.await.unwrap_err().message, "Trust the project before attaching it");
+            assert!(!root.exists(), "nothing is written");
+        }
+    }
+    let missing = base.join("missing");
+    let error = create(&host, &root, "W", &[&trusted, &missing], false).await.unwrap_err();
+    assert_eq!(error.message, format!("Project folder does not exist: {}", missing.display()));
+
+    create(&host, &root, "W", &[&trusted], false).await.unwrap();
+    assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, [trusted]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

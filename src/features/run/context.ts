@@ -16,6 +16,8 @@ import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
 import { pytestSelection } from "./testing/pytest";
+import { unittestSelection } from "./testing/pythonUnittest";
+import { rspecSelection } from "./rubyTypes";
 import { frameworkFor } from "./testing";
 import { goTestParts } from "./goArguments";
 import { goBuildType } from "./goTypes";
@@ -377,10 +379,10 @@ export function testConfigFor(
     case "python":
       return derived(base, relPath, pytestSelection(base, [file]));
     case "rspec":
-      return derived(base, relPath, { args: [...base.args, file] });
+      return derived(base, relPath, rspecSelection(base, [file]));
     case "unittest":
       // unittest's dotted name of the module, which also runs a module of a namespace package.
-      return derived(base, relPath, { args: [...base.args, djangoLabel(file)] });
+      return derived(base, relPath, unittestSelection(base, { module: djangoLabel(file) }));
     case "phpunit":
       return derived(base, relPath, { args: phpunitArgs(base.args, { target: file }) });
     case "rake": {

@@ -32,6 +32,7 @@ import {
   registerRunConfigType,
   registerRunningProcessesProvider,
   registerServiceProvider,
+  registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
   onBuildCompleted,
@@ -97,6 +98,7 @@ import {
   cleanupRemovedProject,
   registerRunServiceActions,
   runServiceProvider,
+  runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
@@ -403,7 +405,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
 }
 
 async function debugSelected(arg?: unknown) {
-  if (arg !== "widget" && triggerFocusedServices(["debug"])) return;
+  if (arg !== "widget" && triggerFocusedServices(["debug", "debug-all"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(true);
   const config = selectedConfig();
@@ -770,6 +772,7 @@ export function activate(): () => void {
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
+    registerServiceSelectionItems(runServiceSelection),
     registerDebugSessionExtension("tomcat", tomcatDebugExtension),
     registerRunServiceActions(),
     watchServiceRunningCount(),
@@ -1255,6 +1258,15 @@ export function activate(): () => void {
         enabled: () => testTree.toggleSelectFirstFailed !== null,
         toggled: () => testTree.selectFirstFailed === true,
         run: () => testTree.toggleSelectFirstFailed?.(),
+      },
+      {
+        id: "run.toggleNavigateWithSingleClick",
+        title: "Navigate with Single Click",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => testTree.toggleNavigateOnClick !== null,
+        toggled: () => testTree.navigateOnClick === true,
+        run: () => testTree.toggleNavigateOnClick?.(),
       },
       {
         id: "run.reloadConfigs",

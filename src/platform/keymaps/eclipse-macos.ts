@@ -162,6 +162,8 @@ export const eclipseMacos: Record<string, string[]> = {
   "navigate.navigationBar": ["Alt+Meta+B"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
   "code.cyclicExpandWord": ["Ctrl+."],
   "code.cyclicExpandWordBackward": [],
   "refactor.safeDelete": [],

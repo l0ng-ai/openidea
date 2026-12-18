@@ -1178,3 +1178,78 @@ debugAdapter = "debugpy"
 
     plugins.shutdown();
 }
+
+/// Regression for #10986: a plugin's `run.start` / `run.start-with-options` and host-side
+/// `run_configuration` must resolve dynamic `[[contributes.runConfigurations]]` exports even
+/// before the frontend lists run configurations (including right after plugin reload/restart).
+#[tokio::test(flavor = "multi_thread")]
+async fn start_run_resolves_dynamic_configuration_without_prior_listing() {
+    use ide_host::plugins::{Consent, PluginEvent, PluginHost, WindowRequest};
+    use ide_plugin::{Invocation, Limits};
+
+    let f = Harness::new();
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    std::fs::write(f.root.join("execution-output.marker"), "").unwrap();
+
+    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let recorded = events.clone();
+    let plugins = Arc::new(
+        PluginHost::new(
+            f._tmp.path().join("plugins"),
+            Arc::new(move |client: Option<&str>, event: PluginEvent| {
+                recorded.lock().push((client.map(str::to_owned), event));
+            }),
+            Limits::default(),
+        )
+        .unwrap(),
+    );
+    plugins.set_workspace(Some(Arc::new(f.workspace())));
+    f.host.set_plugin_host(&plugins);
+
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/execution-output");
+    plugins.install_from_dir(&package, &Consent::all()).unwrap();
+    let tool = f.root.with_file_name("execution-tool");
+    std::fs::write(&tool, "").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    plugins.choose_program("test.execution-output", "process:execution-tool", Some(&f.root), Some(&tool)).unwrap();
+
+    let invoke = |cmd: &str, arg: &str| {
+        events.lock().clear();
+        let inv =
+            Invocation { client: Some("main".into()), workspace_root: Some(f.root.clone()), ..Default::default() };
+        let res = plugins.run_command("test.execution-output", cmd, Some(arg), inv);
+        let req = events.lock().iter().find_map(|(client, event)| match event {
+            PluginEvent::WindowRequest { request: WindowRequest::Run { config, .. }, .. } => {
+                assert_eq!(client.as_deref(), Some("main"));
+                Some(config.as_ref().clone())
+            }
+            _ => None,
+        });
+        (res, req)
+    };
+
+    // 1. Fresh install, no prior `ops::run::configs` / `refresh_run_configurations` call.
+    let (res, req) = invoke("start-legacy", "pty-default");
+    assert!(res.is_ok(), "run.start failed before listing: {res:?}");
+    assert_eq!(req.unwrap().id, "plugin:test.execution-output:pty-default");
+
+    // 2. After reload (which clears cached run configurations), `start_run_with_options` still works.
+    plugins.reload("test.execution-output").unwrap();
+    let (res, req) = invoke("start", "pipes-default|default|run");
+    assert!(res.is_ok(), "run.start-with-options failed after reload: {res:?}");
+    assert_eq!(req.unwrap().id, "plugin:test.execution-output:pipes-default");
+
+    // 3. Direct host-side `run_configuration` after reload also refreshes on a cache miss.
+    plugins.reload("test.execution-output").unwrap();
+    let direct = f.workspace().run_configuration("main", "test.execution-output", "pty-default");
+    assert!(direct.is_ok(), "HostWorkspace::run_configuration failed after reload: {direct:?}");
+    assert_eq!(direct.unwrap().id, "plugin:test.execution-output:pty-default");
+
+    // 4. Unknown configuration id still returns NotFound without hanging.
+    let (res, req) = invoke("start-legacy", "no-such-config");
+    assert!(res.unwrap_err().message.contains("no owned run configuration with this id"));
+    assert!(req.is_none());
+
+    plugins.shutdown();
+}

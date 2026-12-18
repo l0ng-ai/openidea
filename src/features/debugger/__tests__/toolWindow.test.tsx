@@ -104,6 +104,7 @@ import { DebugTabs, DebugToolWindow } from "../ui/DebugToolWindow";
 import { hideContextMenu, useContextMenuStore } from "@/ui/Menu";
 import { DebuggerOverlays } from "../ui/Overlays";
 import { useOverlays } from "../ui/popoverStore";
+import { blurDebugView, focusedDebugView } from "../ui/focusedView";
 
 const session: DebugSession = {
   id: 1,
@@ -446,6 +447,7 @@ describe("variables the adapter computes after the stop", () => {
         "Compare Value with Clipboard",
         "Copy Name",
         "|",
+        "Evaluate Expression…",
         "Add to Watches",
         "Add Field Watchpoint",
         "|",
@@ -455,11 +457,15 @@ describe("variables the adapter computes after the stop", () => {
       expect(layout(items)).toEqual([
         "Remove Watch",
         "Remove All Watches",
+        "Move Watch Up",
+        "Move Watch Down",
         "|",
         "Set Value…",
         "Copy Value",
         "Compare Value with Clipboard",
         "Copy Name",
+        "|",
+        "Evaluate Expression…",
         "|",
         "Jump to Source",
       ]);
@@ -470,6 +476,147 @@ describe("variables the adapter computes after the stop", () => {
       await waitFor(() => expect(screen.queryByText("label.upper()")).toBeNull());
       expect(screen.getByText("'hi'")).toBeTruthy();
     } finally {
+      useDebug.setState({ watches: [] });
+    }
+  });
+
+  describe("Move Watch Up / Down", () => {
+    const item = (text: string, label: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const found = useContextMenuStore.getState().menu?.items.find((i) => "label" in i && i.label === label) as
+        | { disabled?: boolean; run: () => void; shortcut?: string }
+        | undefined;
+      act(() => hideContextMenu());
+      return found!;
+    };
+    const watchRows = () =>
+      screen
+        .getAllByRole("treeitem")
+        .map((r) => r.textContent?.match(/^[abc] \+ \d/)?.[0])
+        .filter(Boolean);
+    const watchEvaluations = () => debugEvaluateIn.mock.calls.filter((c) => c[3] === "watch").length;
+
+    it("enables only the moves a watch can make, as IDEA's toolbar does", async () => {
+      useDebug.setState({ watches: ["a + 1", "b + 2", "c + 3"] });
+      try {
+        setup();
+        await screen.findByText("c + 3");
+        expect(item("a + 1", "Move Watch Up").disabled).toBe(true);
+        expect(item("a + 1", "Move Watch Down").disabled).toBe(false);
+        expect(item("b + 2", "Move Watch Up").disabled).toBe(false);
+        expect(item("b + 2", "Move Watch Down").disabled).toBe(false);
+        expect(item("c + 3", "Move Watch Up").disabled).toBe(false);
+        expect(item("c + 3", "Move Watch Down").disabled).toBe(true);
+        // Variables have no watch actions.
+        fireEvent.contextMenu(screen.getByText("label").closest("[role=treeitem]")!);
+        const labels = useContextMenuStore.getState().menu?.items.map((i) => ("label" in i ? i.label : "|"));
+        act(() => hideContextMenu());
+        expect(labels).not.toContain("Move Watch Up");
+      } finally {
+        useDebug.setState({ watches: [] });
+      }
+    });
+
+    it("reorders the rows and the stored list without evaluating the watches again", async () => {
+      useDebug.setState({ watches: ["a + 1", "b + 2", "c + 3"] });
+      try {
+        setup();
+        await screen.findByText("c + 3");
+        await waitFor(() => expect(watchEvaluations()).toBeGreaterThanOrEqual(3));
+        const evaluated = watchEvaluations();
+        act(() => item("c + 3", "Move Watch Up").run());
+        expect(useDebug.getState().watches).toEqual(["a + 1", "c + 3", "b + 2"]);
+        await waitFor(() => expect(watchRows()).toEqual(["a + 1", "c + 3", "b + 2"]));
+        act(() => item("a + 1", "Move Watch Down").run());
+        expect(useDebug.getState().watches).toEqual(["c + 3", "a + 1", "b + 2"]);
+        // A disabled edge move changes nothing.
+        act(() => item("c + 3", "Move Watch Up").run());
+        expect(useDebug.getState().watches).toEqual(["c + 3", "a + 1", "b + 2"]);
+        await act(async () => {});
+        expect(watchEvaluations()).toBe(evaluated);
+      } finally {
+        useDebug.setState({ watches: [] });
+      }
+    });
+
+    it("moves the selected watch from the focused Variables view (Alt+Shift+Up / Down)", async () => {
+      useDebug.setState({ watches: ["a + 1", "b + 2"] });
+      try {
+        setup();
+        const row = (await screen.findByText("b + 2")).closest("[role=treeitem]")! as HTMLElement;
+        fireEvent.mouseDown(row, { button: 0 });
+        fireEvent.focusIn(row);
+        expect(focusedDebugView()?.view).toBe("variables");
+        act(() => focusedDebugView()!.moveWatch!(-1));
+        expect(useDebug.getState().watches).toEqual(["b + 2", "a + 1"]);
+        act(() => focusedDebugView()!.moveWatch!(-1));
+        expect(useDebug.getState().watches).toEqual(["b + 2", "a + 1"]);
+        act(() => focusedDebugView()!.moveWatch!(1));
+        expect(useDebug.getState().watches).toEqual(["a + 1", "b + 2"]);
+        // A selected variable is not a watch: nothing moves.
+        fireEvent.mouseDown(screen.getByText("label").closest("[role=treeitem]")!, { button: 0 });
+        act(() => focusedDebugView()!.moveWatch!(-1));
+        expect(useDebug.getState().watches).toEqual(["a + 1", "b + 2"]);
+        // A watch added after the view took focus moves too.
+        act(() => useDebug.setState({ watches: ["a + 1", "b + 2", "c + 3"] }));
+        fireEvent.mouseDown((await screen.findByText("c + 3")).closest("[role=treeitem]")!, { button: 0 });
+        act(() => focusedDebugView()!.moveWatch!(-1));
+        expect(useDebug.getState().watches).toEqual(["a + 1", "c + 3", "b + 2"]);
+        // Not while its value is being edited (⌥⇧↑ selects text in the field).
+        act(() => focusedDebugView()!.setValue!());
+        expect(await screen.findByRole("textbox", { name: "New value of c + 3" })).toBeTruthy();
+        act(() => focusedDebugView()!.moveWatch!(-1));
+        expect(useDebug.getState().watches).toEqual(["a + 1", "c + 3", "b + 2"]);
+      } finally {
+        useDebug.setState({ watches: [] });
+      }
+    });
+  });
+
+  it("opens Evaluate Expression on the expression of a value or a watch", async () => {
+    useDebug.setState({ watches: ["count + 1"] });
+    const evaluateFrom = (text: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const item = useContextMenuStore
+        .getState()
+        .menu?.items.find((i) => "label" in i && i.label === "Evaluate Expression…");
+      act(() => hideContextMenu());
+      expect(item).toBeTruthy();
+      act(() => void (item as { run: () => void }).run());
+      const expression = useOverlays.getState().evaluate?.expression;
+      useOverlays.setState({ evaluate: null });
+      return expression;
+    };
+    try {
+      setup();
+      await screen.findByText("count + 1");
+      await screen.findByText("'hi'");
+      expect(evaluateFrom("label")).toBe("label");
+      expect(evaluateFrom("count + 1")).toBe("count + 1");
+      // The Evaluate dialog's own result tree: the dialog is already open.
+      useOverlays.setState({ evaluate: { expression: "label" } });
+      fireEvent.contextMenu(screen.getByText("label").closest("[role=treeitem]")!);
+      const labels = (useContextMenuStore.getState().menu?.items ?? []).map((i) => ("label" in i ? i.label : "|"));
+      act(() => hideContextMenu());
+      expect(labels).not.toContain("Evaluate Expression…");
+    } finally {
+      useDebug.setState({ watches: [] });
+      useOverlays.setState({ evaluate: null });
+    }
+  });
+
+  it("seeds ⌥F8 from the row selected after the Variables view took focus", async () => {
+    try {
+      setup();
+      await screen.findByText("'hi'");
+      act(() => screen.getByRole("tree", { name: "Variables" }).focus());
+      expect(focusedDebugView()?.view).toBe("variables");
+      // A row that appears while the tree keeps focus (no new focus event).
+      act(() => useDebug.setState({ watches: ["count + 1"] }));
+      fireEvent.mouseDown(await screen.findByText("count + 1"));
+      expect(focusedDebugView()?.evaluateSeed?.()).toBe("count + 1");
+    } finally {
+      blurDebugView("variables");
       useDebug.setState({ watches: [] });
     }
   });

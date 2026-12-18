@@ -1081,7 +1081,7 @@ fn build_structure_set(
             processor_states: Vec::new(),
             java_home: ctx.jdk.home.clone(),
             jvm_args: crate::jbuild::with_heap_limit(Vec::new(), ctx.javac_heap_mb),
-            encoding: Some("UTF-8"),
+            encoding: Some(ctx.roots.encoding()),
             state_file: state_file.to_path_buf(),
             generated_dir: generated_dir.to_path_buf(),
             force: &force,
@@ -2090,6 +2090,42 @@ mod tests {
             steps,
             ["Clean out/production/shop, out/test/shop", "javac shop (main, 5 files)", "javac shop (tests, 2 files)",]
         );
+    }
+
+    #[test]
+    fn incremental_structure_build_reads_sources_in_the_project_encoding() {
+        let Some(jdk) = test_jdk() else {
+            eprintln!("skipped: needs JAVA_HOME");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("gbk");
+        let cache = tmp.path().join("cache");
+        // "// 中文" in GBK: not valid UTF-8.
+        let mut source = b"package com.a;\n// \xD6\xD0\xCE\xC4\n".to_vec();
+        source.extend_from_slice(b"public class A {}\n");
+        fs::create_dir_all(root.join("src/com/a")).unwrap();
+        fs::write(root.join("src/com/a/A.java"), source).unwrap();
+
+        let ps = ProjectStructureSettings::default();
+        let roots =
+            StructureRoots { sources: vec![root.join("src")], encoding: Some("GBK".into()), ..Default::default() };
+        let service = crate::jbuild::JavaBuildService::default();
+        let level = jdk.major.min(17).to_string();
+        let ctx = StructureBuildContext {
+            root: &root,
+            ps: &ps,
+            roots: &roots,
+            jdk: &jdk,
+            language_level: &level,
+            javac_heap_mb: None,
+            cache: &cache,
+            jar: Path::new(JAVA_BUILD_JAR),
+            service: &service,
+        };
+        let res = structure_build(&ctx, BuildKind::Build, &CancellationToken::new(), &|_| {}).unwrap().unwrap();
+        assert!(res.success, "{:?}", res.messages);
+        assert!(root.join("out/production/gbk/com/a/A.class").is_file());
     }
 
     fn write_jar(path: &Path) {

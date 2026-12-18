@@ -1726,6 +1726,12 @@ export const commands = {
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
+	/**
+	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
+	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
+	 *  The file may not exist yet.
+	 */
+	mavenUserSettingsFile: () => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_user_settings_file")),
 	/**  The user closed the Run tool window tab of an agent command (`run_command`). */
 	mcpAgentRunClosed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_agent_run_closed", { name })),
 	/**
@@ -4401,7 +4407,9 @@ command?: string | null;
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
-attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[] } | 
+attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[]; 
+/**  What the plan works toward, when the agent states it (Codex's plan explanation). */
+explanation?: string | null } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */
@@ -5619,6 +5627,8 @@ export type AgentSettings_Deserialize = {
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth?: boolean,
+	/**  The prompt shows the Optimize Prompt button left of Send. */
+	optimizePromptButton?: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton?: boolean,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
@@ -5722,6 +5732,8 @@ export type AgentSettings_Serialize = {
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth: boolean,
+	/**  The prompt shows the Optimize Prompt button left of Send. */
+	optimizePromptButton: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton: boolean,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
@@ -11096,6 +11108,8 @@ export type EditorTabsSettings = {
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
 	pinnedSeparateRow?: boolean,
+	/**  Tab titles in the small UI font. */
+	smallLabels?: boolean,
 	showFileIcon?: boolean,
 	showExtension?: boolean,
 	showDirectoryForNonUnique?: boolean,

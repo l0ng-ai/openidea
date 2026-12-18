@@ -2088,6 +2088,7 @@
   "Hide All Tool Windows": "Скрыть все окна инструментов",
   "Hide Side Tool Windows": "Скрыть боковые окна инструментов",
   "Hide Coverage": "Скрыть покрытие",
+  "Hide Fully Covered Files": "Скрыть полностью покрытые файлы",
   "Hide Library Frames": "Скрыть фреймы библиотек",
   "Hide Replace": "Скрыть замену",
   "Hide debug window on process termination": "Скрывать окно отладки при завершении процесса",
@@ -3612,6 +3613,7 @@
   "The project is not a Git repository.": "Проект не является репозиторием Git.",
   "The project path is always shown in the status bar navigation bar.": "Путь к проекту всегда отображается на панели навигации в строке состояния.",
   "The report covers no files": "Отчёт не охватывает ни одного файла",
+  "All files are fully covered": "Все файлы полностью покрыты",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "Это сочетание клавиш уже назначено другим действиям. Удалить другие назначения?",
   "The tab on the left": "Вкладка слева",
   "The tab on the right": "Вкладка справа",
@@ -6586,6 +6588,7 @@
   "Restart Kernel": "Перезапустить ядро",
   "Retry Pending Edits": "Повторить отложенные правки",
   "Run All": "Запустить все",
+  "Debug All": "Отладить все",
   "Run Cell": "Запустить ячейку",
   "Select Python interpreter": "Выбрать интерпретатор Python",
   "Static notebook HTML output": "Статический HTML-вывод ноутбука",
@@ -9084,6 +9087,7 @@
   "Show Test Durations": "Показать длительность тестов",
   "Select First Failed Test When Finished": "Выбирать первый непройденный тест по завершении",
   "Track Running Test": "Отслеживать выполняемый тест",
+  "Navigate with Single Click": "Переходить к исходному коду по щелчку",
   "Test Runner Options": "Параметры запуска тестов",
   "Run '{name}' with Fuzzing": "Запустить '{name}' с фаззингом",
   "Reading…": "Чтение…",
@@ -10283,5 +10287,9 @@
   "Interface '{name}' is never used": "Интерфейс '{name}' нигде не используется",
   "Enum '{name}' is never used": "Перечисление '{name}' нигде не используется",
   "Type is never used": "Тип нигде не используется",
-  "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Left out, as code may use them without a reference: public and protected types of class libraries, types with attributes (serialization, reflection, [UsedImplicitly], [PublicAPI]), types a framework finds by itself (controllers, middleware, hosted services, handlers, Unity components, test classes, entry points, classes found by assembly scanning), partial and static types, and names mentioned in string literals, in Razor, XAML, JSON, XML, config or MSBuild files, or in F# or Visual Basic code.": "Сообщает о классах, структурах, интерфейсах и перечислениях C#, на которые в решении нет ссылок вне самого типа; ищется через Find Usages, когда языковой сервер загрузил решение. Не сообщает о типах, которые код может использовать без ссылки: о public и protected типах библиотек классов, о типах с атрибутами (сериализация, рефлексия, [UsedImplicitly], [PublicAPI]), о типах, которые фреймворк находит сам (контроллеры, middleware, hosted services, обработчики, компоненты Unity, тестовые классы, точки входа, классы, найденные сканированием сборок), о partial и static типах и об именах, упомянутых в строковых литералах, в файлах Razor, XAML, JSON, XML, config и MSBuild или в коде на F# и Visual Basic."
+  "Reports C# classes, structs, interfaces and enums that no code in the solution outside the type itself refers to, found with Find Usages once the language server has loaded the solution. Left out, as code may use them without a reference: public and protected types of class libraries, types with attributes (serialization, reflection, [UsedImplicitly], [PublicAPI]), types a framework finds by itself (controllers, middleware, hosted services, handlers, Unity components, test classes, entry points, classes found by assembly scanning), partial and static types, and names mentioned in string literals, in Razor, XAML, JSON, XML, config or MSBuild files, or in F# or Visual Basic code.": "Сообщает о классах, структурах, интерфейсах и перечислениях C#, на которые в решении нет ссылок вне самого типа; ищется через Find Usages, когда языковой сервер загрузил решение. Не сообщает о типах, которые код может использовать без ссылки: о public и protected типах библиотек классов, о типах с атрибутами (сериализация, рефлексия, [UsedImplicitly], [PublicAPI]), о типах, которые фреймворк находит сам (контроллеры, middleware, hosted services, обработчики, компоненты Unity, тестовые классы, точки входа, классы, найденные сканированием сборок), о partial и static типах и об именах, упомянутых в строковых литералах, в файлах Razor, XAML, JSON, XML, config и MSBuild или в коде на F# и Visual Basic.",
+  "Use small font for labels": "Использовать мелкий шрифт для заголовков",
+  "Focus on Subtree": "Сфокусироваться на поддереве",
+  "Reset Focus": "Сбросить фокус",
+  "Focused on {name}": "Фокус: {name}"
 }

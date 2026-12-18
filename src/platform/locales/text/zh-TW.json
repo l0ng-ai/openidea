@@ -1740,6 +1740,7 @@
   "Hide All Tool Windows": "隱藏所有工具視窗",
   "Hide Side Tool Windows": "隱藏側邊工具視窗",
   "Hide Coverage": "隱藏覆蓋率",
+  "Hide Fully Covered Files": "隱藏完全覆蓋的檔案",
   "Hide Library Frames": "隱藏庫幀",
   "Hide Replace": "隱藏取代",
   "Hide debug window on process termination": "處理程序終止時隱藏偵錯視窗",
@@ -3244,6 +3245,7 @@
   "The project is not a Git repository.": "該專案不是 Git 存放庫。",
   "The project path is always shown in the status bar navigation bar.": "專案路徑始終顯示在狀態列導覽列中。",
   "The report covers no files": "報告未覆蓋任何檔案",
+  "All files are fully covered": "所有檔案皆已完全覆蓋",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "此快速鍵已分配給其他操作。要移除其他分配嗎？",
   "The tab on the left": "左側分頁",
   "The tab on the right": "右側分頁",
@@ -6200,6 +6202,7 @@
   "Restart Kernel": "重啟核心",
   "Retry Pending Edits": "重試待提交更改",
   "Run All": "執行全部",
+  "Debug All": "全部偵錯",
   "Run Cell": "執行單元格",
   "Select Python interpreter": "選擇 Python 直譯器",
   "Static notebook HTML output": "筆記本靜態 HTML 輸出",
@@ -8681,6 +8684,7 @@
   "Next Failed Test": "下一個失敗的測試",
   "Select First Failed Test When Finished": "完成後選取第一個失敗的測試",
   "Track Running Test": "追蹤正在執行的測試",
+  "Navigate with Single Click": "單擊時導覽至原始碼",
   "Run '{name}' with Fuzzing": "使用模糊測試執行 '{name}'",
   "Reading…": "正在讀取…",
   "Editing…": "正在編輯…",
@@ -9698,5 +9702,9 @@
   "Show Bytecode": "顯示位元組碼",
   "Shows the javap output of the compiled class at the caret": "顯示游標處已編譯類別的 javap 輸出",
   "{name} is not compiled yet": "{name} 尚未編譯",
-  "{name} changed since it was compiled": "{name} 在編譯後已變更"
+  "{name} changed since it was compiled": "{name} 在編譯後已變更",
+  "Use small font for labels": "標籤使用小字型",
+  "Focus on Subtree": "聚焦子樹",
+  "Reset Focus": "重設聚焦",
+  "Focused on {name}": "已聚焦到 {name}"
 }

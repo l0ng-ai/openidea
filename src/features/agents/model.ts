@@ -326,6 +326,71 @@ export function appendEntryInPlace(entries: AgentEntry[], index: number, from: n
   return true;
 }
 
+function sameAttribution(
+  a: Extract<AgentEntry, { type: "tool" }>["attribution"],
+  b: Extract<AgentEntry, { type: "tool" }>["attribution"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.category === b.category &&
+    a.mcpServer === b.mcpServer &&
+    a.mcpTool === b.mcpTool &&
+    a.skillName === b.skillName &&
+    a.memoryOp === b.memoryOp &&
+    a.memoryEntryId === b.memoryEntryId
+  );
+}
+
+/**
+ * Whether replacing `have` with `next` at the same index leaves conversation structure,
+ * row grouping, turn/reply numbering, thought durations, and composer/header usage counts
+ * unchanged, so it can mutate `entries` in place and notify subscribers by revision.
+ */
+export function canUpdateEntryInPlace(have: AgentEntry, next: AgentEntry): boolean {
+  if (have === next) return true;
+  if (have.type !== next.type) return false;
+  switch (have.type) {
+    case "agent": {
+      const n = next as Extract<AgentEntry, { type: "agent" }>;
+      return Boolean(have.text.trim()) === Boolean(n.text.trim());
+    }
+    case "thought": {
+      const n = next as Extract<AgentEntry, { type: "thought" }>;
+      return have.startedMs === n.startedMs;
+    }
+    case "tool": {
+      const n = next as Extract<AgentEntry, { type: "tool" }>;
+      return (
+        have.id === n.id &&
+        have.kind === n.kind &&
+        have.title === n.title &&
+        have.startedMs === n.startedMs &&
+        (have.status === "failed") === (n.status === "failed") &&
+        have.diffs.length === 0 &&
+        n.diffs.length === 0 &&
+        have.locations.length === n.locations.length &&
+        have.locations.every((loc, i) => loc === n.locations[i]) &&
+        sameAttribution(have.attribution, n.attribution)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * Replaces `entries[index]` in place when `canUpdateEntryInPlace` holds. Returns `true` when
+ * mutated, `false` when callers must publish a new list (append, structural change, or gap).
+ */
+export function updateEntryInPlace(entries: AgentEntry[], index: number, entry: AgentEntry): boolean {
+  if (index < 0 || index >= entries.length) return false;
+  const have = entries[index]!;
+  if (!canUpdateEntryInPlace(have, entry)) return false;
+  entries[index] = entry;
+  return true;
+}
+
 /** "agent/fix-lexer" → "fix-lexer". */
 export const branchLabel = (branch: string | null) => (branch ?? "").replace(/^agent\//, "");
 

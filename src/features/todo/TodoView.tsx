@@ -141,6 +141,12 @@ export const useTodoView = create<ViewState>((set) => ({
 
 let reviewSequence = 0;
 
+/** The current collapsed nodes of review `id`, or of the scope tabs. */
+function currentCollapsed(id: ReviewId | null): Set<string> {
+  const state = useTodoView.getState();
+  return new Set(state.reviewTabs.find((tab) => tab.id === id)?.collapsed ?? state.collapsed);
+}
+
 /** Collapsed file groups of review `id`, or of the scope tabs. */
 function setCollapsed(id: ReviewId | null, collapsed: Set<string>) {
   useTodoView.setState((state) =>
@@ -187,12 +193,13 @@ export function installTodoReviews() {
 }
 
 // View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// preview on, no autoscroll.
+// preview on, no autoscroll, files not grouped by directory.
 const OPTIONS_KEY = "openidea.todo.view.v1";
 
 interface TodoViewOptions {
   preview: boolean;
   autoscroll: boolean;
+  groupByDirectory: boolean;
 }
 
 function loadOptions(): Partial<TodoViewOptions> {
@@ -206,6 +213,7 @@ function loadOptions(): Partial<TodoViewOptions> {
 export const useTodoViewOptions = create<TodoViewOptions>(() => ({
   preview: true,
   autoscroll: false,
+  groupByDirectory: false,
   ...loadOptions(),
 }));
 
@@ -222,6 +230,14 @@ export function useTodoHeaderMenu(): MenuItem[] {
   const o = useTodoViewOptions();
   const review = useTodoView((state) => state.activeReview !== null);
   const items: MenuItem[] = [
+    { kind: "header", label: "Group By" },
+    {
+      id: "groupByDirectory",
+      label: "Directory",
+      checked: o.groupByDirectory,
+      run: () => useTodoViewOptions.setState({ groupByDirectory: !o.groupByDirectory }),
+    },
+    { kind: "separator" },
     {
       id: "preview",
       label: "Show Preview",
@@ -239,7 +255,31 @@ export function useTodoHeaderMenu(): MenuItem[] {
   return items;
 }
 
-type Node = { kind: "file"; key: string; group: TodoGroup } | { kind: "item"; key: string; item: TodoItem };
+type Node =
+  | { kind: "dir"; key: string; label: string; groups: TodoGroup[] }
+  | { kind: "file"; key: string; group: TodoGroup }
+  | { kind: "item"; key: string; item: TodoItem };
+
+/** File groups as roots, or under one node per project-relative directory (Group By › Directory). */
+function todoRoots(groups: readonly TodoGroup[], root: string, byDirectory: boolean): Node[] {
+  if (!byDirectory) return groups.map((group) => ({ kind: "file", key: group.path, group }));
+  const dirs = new Map<string, TodoGroup[]>();
+  for (const group of groups) {
+    const dir = relativeDir(root, group.path);
+    const list = dirs.get(dir);
+    if (list) list.push(group);
+    else dirs.set(dir, [group]);
+  }
+  return [...dirs]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dir, list]) => ({ kind: "dir", key: `dir\u0000${dir}`, label: dir || basename(root) || "/", groups: list }));
+}
+
+/** Keys of the directory and file nodes under `roots`. */
+const expandableKeys = (roots: readonly Node[]) =>
+  roots.flatMap((n) => (n.kind === "dir" ? [n.key, ...n.groups.map((g) => g.path)] : [n.key]));
+
+const itemCount = (n: number) => (n === 1 ? tx`${n} item` : tx`${n} items`);
 
 /** The selected TODO node, shared with the copy actions' selection fallback. */
 export const useTodoLead = create<{ lead: Node | null }>(() => ({ lead: null }));
@@ -257,7 +297,7 @@ export function todoContextMenuItems(
   node: Node | null,
   activate: (item: TodoItem, focus: boolean) => void,
 ): MenuItem[] {
-  if (!node) return [];
+  if (!node || node.kind === "dir") return [];
   const item = node.kind === "item" ? node.item : (node.group.items[0] ?? null);
   if (!item) return [];
   const jump: MenuItem = {
@@ -445,13 +485,14 @@ function ItemText({ item }: { item: TodoItem }) {
 
 function TodoToolbar({ review, groups }: { review: boolean; groups: readonly TodoGroup[] }) {
   const activeReview = useTodoView((s) => s.activeReview);
-  // The scope tabs share one collapsed set: touch only the groups shown here.
+  const root = useProject((s) => s.project?.root ?? "");
+  const byDirectory = useTodoViewOptions((o) => o.groupByDirectory);
+  // The scope tabs share one collapsed set: touch only the nodes shown here.
   const setShownCollapsed = (collapse: boolean) => {
-    const state = useTodoView.getState();
-    const next = new Set(state.reviewTabs.find(({ id }) => id === activeReview)?.collapsed ?? state.collapsed);
-    for (const { path } of groups) {
-      if (collapse) next.add(path);
-      else next.delete(path);
+    const next = currentCollapsed(activeReview);
+    for (const key of expandableKeys(todoRoots(groups, root, byDirectory))) {
+      if (collapse) next.add(key);
+      else next.delete(key);
     }
     setCollapsed(activeReview, next);
   };
@@ -717,8 +758,12 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
   const collapsed = useTodoView((s) => s.reviewTabs.find(({ id }) => id === s.activeReview)?.collapsed ?? s.collapsed);
   const root = useProject((s) => s.project?.root ?? "");
   const showPreview = useTodoViewOptions((o) => o.preview);
+  const byDirectory = useTodoViewOptions((o) => o.groupByDirectory);
   const tree = useRef<TreeHandle>(null);
-  const first = review ? groups[0]?.items[0] : undefined;
+  const roots = useMemo(() => todoRoots(groups, root, byDirectory), [groups, root, byDirectory]);
+  const firstGroup =
+    roots[0]?.kind === "dir" ? roots[0].groups[0] : roots[0]?.kind === "file" ? roots[0].group : undefined;
+  const first = review ? firstGroup?.items[0] : undefined;
   const [lead, setLeadState] = useState<Node | null>(() =>
     first ? { kind: "item", key: itemKey(first), item: first } : null,
   );
@@ -745,18 +790,27 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
     return step;
   });
 
-  const roots = useMemo<Node[]>(() => groups.map((g) => ({ kind: "file", key: g.path, group: g })), [groups]);
-  const expanded = useMemo(
-    () => new Set(roots.filter((r) => !collapsed.has(r.key)).map((r) => r.key)),
-    [roots, collapsed],
-  );
-  const getChildren = useCallback(
-    (node: Node): Node[] | undefined =>
-      node.kind === "file" ? node.group.items.map((item) => ({ kind: "item", key: itemKey(item), item })) : undefined,
-    [],
-  );
+  const expanded = useMemo(() => new Set(expandableKeys(roots).filter((k) => !collapsed.has(k))), [roots, collapsed]);
+  const getChildren = useCallback((node: Node): Node[] | undefined => {
+    if (node.kind === "dir") return node.groups.map((group) => ({ kind: "file", key: group.path, group }));
+    return node.kind === "file"
+      ? node.group.items.map((item) => ({ kind: "item", key: itemKey(item), item }))
+      : undefined;
+  }, []);
 
   const renderNode = (n: Node, state: TreeRowState) => {
+    if (n.kind === "dir")
+      return (
+        <span className={styles.row}>
+          <Icon name={state.expanded ? "folder-open" : "folder"} size={16} className={styles.fileIcon} />
+          <span className={styles.fileLocation}>
+            <span className={clsx(styles.fileName, state.selected && styles.selectedText)} title={n.label}>
+              {n.label}
+            </span>
+          </span>
+          <span className={styles.count}>{itemCount(countItems(n.groups))}</span>
+        </span>
+      );
     if (n.kind === "file") {
       const name = basename(n.group.path);
       const directory = relativeDir(root, n.group.path);
@@ -767,15 +821,13 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
             <span className={clsx(styles.fileName, state.selected && styles.selectedText)} title={name}>
               {name}
             </span>
-            {directory && (
+            {directory && !state.depth && (
               <span className={styles.directory} title={directory}>
                 {directory}
               </span>
             )}
           </span>
-          <span className={styles.count}>
-            {n.group.items.length === 1 ? tx`${n.group.items.length} item` : tx`${n.group.items.length} items`}
-          </span>
+          <span className={styles.count}>{itemCount(n.group.items.length)}</span>
         </span>
       );
     }
@@ -801,19 +853,23 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
           handleRef={tree}
           roots={roots}
           getKey={(node) => node.key}
-          getLabel={(node) => (node.kind === "file" ? basename(node.group.path) : node.item.text)}
+          getLabel={(node) =>
+            node.kind === "dir" ? node.label : node.kind === "file" ? basename(node.group.path) : node.item.text
+          }
           getChildren={getChildren}
-          isExpandable={(node) => node.kind === "file"}
+          isExpandable={(node) => node.kind !== "item"}
           expanded={expanded}
           defaultSelected={first ? [itemKey(first)] : undefined}
           onExpandedChange={(_next, node, isExpanded) => {
-            const updated = new Set(collapsed);
+            // Not the rendered set: revealing an item expands its directory and its file in one go.
+            const updated = currentCollapsed(activeReview);
             if (isExpanded) updated.delete(node.key);
             else updated.add(node.key);
             setCollapsed(activeReview, updated);
           }}
           renderNode={renderNode}
           onActivate={(node) => {
+            if (node.kind === "dir") return;
             const item = node.kind === "item" ? node.item : node.group.items[0];
             if (item) activate(item, true);
           }}
@@ -845,7 +901,7 @@ function TodoResults({ groups, empty, review }: { groups: TodoGroup[]; empty: Re
 }
 
 function TodoPreview({ node, review }: { node: Node | null; review?: TodoReview }) {
-  const item = node?.kind === "item" ? node.item : (node?.group.items[0] ?? null);
+  const item = node?.kind === "item" ? node.item : node?.kind === "file" ? (node.group.items[0] ?? null) : null;
   const highlights = item ? [{ line: item.line, ranges: [[item.col, item.col + item.text.length] as const] }] : [];
   const snapshot: TodoReviewFile | undefined = review?.files.find(({ path }) => path === item?.path);
   const load = useCallback(async () => snapshot?.text ?? "", [snapshot]);

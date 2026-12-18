@@ -48,7 +48,7 @@ export function revealBoundary(text: string, count: number): number {
  */
 export function withoutBrokenTail(text: string): string {
   const last = text.charCodeAt(text.length - 1);
-  if ((last >= 0xd800 && last <= 0xdbff) || last === 0x200d) return text.slice(0, -1);
+  if ((last >= 0xd800 && last <= 0xdbff) || last === 0x200d) return withoutBrokenTail(text.slice(0, -1));
   let flags = 0;
   for (let i = text.length; i >= 2; i -= 2) {
     const cp = text.codePointAt(i - 2)!;

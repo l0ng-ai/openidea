@@ -7,7 +7,7 @@
 import { StateField, type EditorState } from "@codemirror/state";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { Tree } from "@lezer/common";
-import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { getStyleTags, highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import type { SyntaxHighlightKind } from "@/platform/ipc";
 import type { LiteralKind } from "@/platform/search";
 import { setSyntaxHighlights } from "./syntaxHighlight";
@@ -78,7 +78,22 @@ function highlightedLiterals(tree: Tree, from: number, to: number): LiteralRange
     from,
     to,
   );
-  return out;
+  // Escapes (`\n`) are nodes of their own inside the string, often without a highlight tag.
+  const escapes: LiteralRange[] = [];
+  tree.iterate({
+    from,
+    to,
+    enter: (n) => {
+      if (!/Escape/.test(n.name)) return;
+      const parent = n.node.parent;
+      if (parent && getStyleTags(parent)?.tags.some((tag) => tag.set.includes(t.string)))
+        escapes.push({ from: Math.max(from, n.from), to: Math.min(to, n.to), kind: "string" });
+    },
+  });
+  if (!escapes.length) return out;
+  const merged: LiteralRange[] = [];
+  for (const r of [...out, ...escapes].sort((x, y) => x.from - y.from)) push(merged, r.from, r.to, r.kind);
+  return merged;
 }
 
 /** Comments and string literals of `state` (cached per syntax tree). */

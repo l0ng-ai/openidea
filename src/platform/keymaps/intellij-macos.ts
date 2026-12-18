@@ -226,6 +226,7 @@ export const intellijMacos: Record<string, string[]> = {
   "code.fillParagraph": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
+  "code.escapeEntities": [],
   "code.unwrap": ["Meta+Shift+Delete"],
   "code.foldSelection": ["Meta+."],
   "editor.toggleColumnSelection": ["Meta+Shift+8"],
@@ -405,6 +406,8 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.toggleTemporaryBreakpoint": ["Meta+Alt+Shift+F8"],
   "debug.attachToProcess": ["Alt+Shift+F5"],
   "debug.setValue": ["F2"],
+  "debug.moveWatchUp": ["Alt+Shift+Up"],
+  "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToSource": jumpToSource,
   "debug.evaluate": ["Alt+F8"],
   "debug.quickEvaluate": ["Meta+Alt+F8", "Alt+Button1"],
@@ -475,6 +478,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Compare Directories (DirDiffMenu): Enter opens the selected file's diff; the table takes Undo.
   "diff.dirs.synchronizeAll": ["Meta+Enter"],
   "diff.dirs.showDiff": ["Meta+D"],
+  "analysis.duplicates.showDiff": ["Meta+D"],
   // After Show Diff: ⌘D is Compare With… in the project view.
   "project.compareWith": ["Meta+D"],
   "diff.compareFileWithEditor": [],

@@ -92,9 +92,11 @@ function phpReference(namespace: string | null, chain: string[]): string {
   return [name, ...members].join("::");
 }
 
+const PROPERTIES_ESCAPES: Record<string, string> = { t: "\t", n: "\n", r: "\r", f: "\f" };
+
 /**
  * The key of the `.properties` entry on `line` (`task.pool.corePoolSize = 8`), escapes resolved;
- * null on a comment or blank line.
+ * null on a comment or blank line, or a key with a malformed `\uXXXX` (which `java.util.Properties` rejects).
  */
 export function propertiesKey(line: string): string | null {
   const text = line.replace(/^[ \t\f]+/, "");
@@ -105,13 +107,51 @@ export function propertiesKey(line: string): string | null {
     if (c === "\\") {
       const next = text[++i];
       if (next === undefined) break;
-      key += next === "t" ? "\t" : next === "n" ? "\n" : next;
+      if (next === "u") {
+        const hex = text.slice(i + 1, i + 5);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+        key += String.fromCharCode(parseInt(hex, 16));
+        i += 4;
+      } else key += PROPERTIES_ESCAPES[next] ?? next;
       continue;
     }
     if (c === "=" || c === ":" || c === " " || c === "\t" || c === "\f") break;
     key += c;
   }
   return key || null;
+}
+
+/** An odd run of trailing backslashes continues the entry on the next line. */
+function continues(line: string): boolean {
+  let n = 0;
+  while (n < line.length && line[line.length - 1 - n] === "\\") n++;
+  return n % 2 === 1;
+}
+
+/**
+ * The key of the `.properties` entry covering 1-based line `at` of `doc`, which starts on an earlier
+ * line when that one ends in a continuation backslash (as `java.util.Properties` reads the file).
+ */
+export function propertiesKeyAt(
+  doc: { readonly lines: number; line(n: number): { text: string } },
+  at: number,
+): string | null {
+  // Whether a line is a comment depends on whether it continues an entry, so read from the top.
+  let logical: string | null = null;
+  for (let n = 1; n <= doc.lines; n++) {
+    let text = doc.line(n).text;
+    if (logical === null && /^[ \t\f]*[#!]/.test(text)) {
+      if (n >= at) return null;
+      continue;
+    }
+    if (logical !== null) text = text.replace(/^[ \t\f]+/, "");
+    const more = n < doc.lines && continues(text);
+    logical = (logical ?? "") + (more ? text.slice(0, -1) : text);
+    if (more) continue;
+    if (n >= at) return propertiesKey(logical);
+    logical = null;
+  }
+  return null;
 }
 
 export function qualifiedReference(r: ReferenceInput): string {

@@ -12,12 +12,15 @@ const NEEDS_SECRET = /^SSH (password|key passphrase) required|passphrase require
 export function SshFolderDialog({
   title = "Select Folder on Target",
   sshConfig,
+  saveSecret = false,
   initial,
   onClose,
   onChoose,
 }: {
   title?: string;
   sshConfig: string;
+  /** Whether a password or passphrase entered here is also saved. */
+  saveSecret?: boolean;
   initial: string;
   onClose: () => void;
   onChoose: (path: string) => void;
@@ -70,7 +73,7 @@ export function SshFolderDialog({
     }
   };
   const sendSecret = async () => {
-    await commands.sshSetSecret(sshConfig, secret, false);
+    await commands.sshSetSecret(sshConfig, secret, saveSecret);
     setSecret("");
     retry();
   };

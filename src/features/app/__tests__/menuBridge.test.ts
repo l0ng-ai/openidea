@@ -6,7 +6,7 @@ import * as ipc from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
 import { useFullscreen } from "@/workbench/zenMode";
-import { registerStatusItem, registerToolWindow } from "@/workbench/contributions";
+import { registerMenuSlotItem, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { _reloadLayouts, saveLayout } from "@/workbench/toolwindows/layouts";
@@ -27,6 +27,22 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 describe("menu state from the frontend", () => {
+  it("preserves the plugin's Tools submenu order and uses the localized actions", () => {
+    const slot = "pluginTools/plugin.notes.menu";
+    const offs = ["Write", "Find"].flatMap((title) => {
+      const action = `plugin.notes.${title.toLowerCase()}`;
+      return [
+        registerAction({ id: action, title, run: () => {} }),
+        registerMenuSlotItem(slot, { action, label: action }),
+      ];
+    });
+    try {
+      expect(dynamicMenuItems()[slot]?.map((i) => i.label)).toEqual(["Write", "Find"]);
+    } finally {
+      offs.forEach((off) => off());
+    }
+  });
+
   it("does not configure the native window menu on a phone paired with the desktop", async () => {
     vi.useFakeTimers();
     vi.spyOn(ipc, "isTauri").mockReturnValue(true);

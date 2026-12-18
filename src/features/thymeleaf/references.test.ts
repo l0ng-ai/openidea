@@ -80,6 +80,7 @@ describe("project layout", () => {
       "labels",
     ]);
     expect(messageBasenames("spring:\n  messages:\n    basename: i18n/messages\n")).toEqual(["i18n/messages"]);
+    expect(messageBasenames("spring:\r\n  messages:\r\n    basename: i18n/messages\r\n")).toEqual(["i18n/messages"]);
     expect(inBundle("messages_zh_CN.properties", "i18n/messages")).toBe(true);
     expect(inBundle("messages.properties", "messages")).toBe(true);
     expect(inBundle("messagesx.properties", "messages")).toBe(false);
@@ -188,11 +189,19 @@ describe("unresolvedThymeleafReferences", () => {
     const refs = `${text}<div th:insert="~{fragments/nav :: menux}"></div>`;
     expect(await check(refs, undefined, nested)).toEqual(["menux"]);
     expect(await check(text, { properties: "spring.thymeleaf.prefix=classpath:/views/\n", yaml: [] })).toEqual([]);
+    expect(await check(text, { properties: "spring.thymeleaf.prefix\r\n", yaml: [] })).toEqual([]);
     expect(
       await check(text, { properties: "", yaml: ["spring:\n  thymeleaf:\n    cache: false\n    suffix: .xhtml\n"] }),
     ).toEqual([]);
     expect(await check(text, { properties: "", yaml: ["spring.thymeleaf:\n  prefix: classpath:/views/\n"] })).toEqual(
       [],
     );
+  });
+
+  it("handles many unclosed inline tokens and HTML comments in linear time", async () => {
+    const text = `<div th:replace="~{missing}"></div><script>${"[[x".repeat(4000)}${"[(y".repeat(4000)}</script>${"<!-- open ".repeat(4000)}`;
+    const start = performance.now();
+    expect(await check(text)).toEqual(["missing"]);
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

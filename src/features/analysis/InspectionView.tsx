@@ -212,10 +212,26 @@ async function showFixes(p: InspectionProblem) {
 export function InspectionHeaderActions() {
   const running = useInspection((s) => s.running);
   const last = useInspection((s) => s.last);
+  const empty = useInspection((s) => s.files.size === 0);
+  const setAllExpanded = (open: boolean) => useInspection.setState({ expandAll: open, toggled: new Map() });
   return (
     <>
       <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" />
       <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" />
+      <IconButton
+        icon="expand-all"
+        title="Expand All"
+        size="small"
+        disabled={empty}
+        onClick={() => setAllExpanded(true)}
+      />
+      <IconButton
+        icon="collapse-all"
+        title="Collapse All"
+        size="small"
+        disabled={empty}
+        onClick={() => setAllExpanded(false)}
+      />
       <IconButton
         icon="rerun"
         title="Rerun Inspection"
@@ -231,11 +247,10 @@ export function InspectionHeaderActions() {
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function InspectionView() {
-  const { files, running, total, done, summary, scopeLabel, error, excluded } = useInspection();
+  const { files, running, total, done, summary, scopeLabel, error, excluded, toggled, expandAll } = useInspection();
   const bySeverity = useInspectionOptions((o) => o.groupBySeverity);
   const root = useProject((s) => s.project?.root ?? "");
   const roots = useMemo(() => buildInspectionNodes(groupInspection(files.values()), bySeverity), [files, bySeverity]);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [lead, setLead] = useState<Node | null>(null);
   const tree = useRef<TreeHandle>(null);
   // Groups start expanded; files too unless there are many problems.
@@ -246,13 +261,13 @@ export function InspectionView() {
     const visit = (nodes: Node[], depth: number) => {
       for (const n of nodes) {
         if (n.kind === "problem") continue;
-        if (!collapsed.has(n.key) && depth < depthOpen) out.add(n.key);
+        if (toggled.get(n.key) ?? expandAll ?? depth < depthOpen) out.add(n.key);
         visit(n.children, depth + 1);
       }
     };
     visit(roots, 0);
     return out;
-  }, [roots, collapsed, bySeverity]);
+  }, [roots, toggled, expandAll, bySeverity]);
 
   const getChildren = useCallback((n: Node) => (n.kind === "problem" ? undefined : n.children), []);
   const isExcluded = (n: Node) => nodeProblems(n).every((p) => excluded.has(problemId(p)));
@@ -369,12 +384,13 @@ export function InspectionView() {
               isExpandable={(n) => n.kind !== "problem"}
               isOccurrence={(n) => n.kind === "problem" && !excluded.has(problemId(n.p))}
               expanded={expanded}
-              onExpandedChange={(_next, node, isOpen) =>
-                setCollapsed((prev) => {
-                  const s = new Set(prev);
-                  if (isOpen) s.delete(node.key);
-                  else s.add(node.key);
-                  return s;
+              onExpandedChange={(next) =>
+                useInspection.setState((s) => {
+                  // Record what changed; collapsing a group also collapses the groups below it.
+                  const updated = new Map(s.toggled);
+                  for (const key of expanded) if (!next.has(key)) updated.set(key, false);
+                  for (const key of next) if (!expanded.has(key)) updated.set(key, true);
+                  return { toggled: updated };
                 })
               }
               renderNode={renderNode}

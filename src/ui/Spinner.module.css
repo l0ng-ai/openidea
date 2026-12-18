@@ -3,8 +3,9 @@
   color: var(--fg-muted);
   animation: spin 0.9s linear infinite;
 }
+/* Stepped by spokesTicker.ts: an infinite animation here makes WebKitGTK redraw every frame. */
 .spokes {
-  animation: spin 1s steps(8, end) infinite;
+  animation: none;
 }
 @keyframes spin {
   to {
@@ -15,8 +16,5 @@
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation-duration: 2.4s;
-  }
-  .spokes {
-    animation: none;
   }
 }

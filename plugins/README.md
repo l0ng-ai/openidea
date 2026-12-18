@@ -200,6 +200,20 @@ command = "arthas.watch"
 submenu = "Arthas"
 ```
 
+To expand a Tools command into a submenu, list its children in display order.
+All commands must belong to the same plugin. Hosts without `toolsSubmenus`
+support still run the parent command, which can open a command picker.
+
+```toml
+[[contributes.menus]]
+menu = "tools"
+command = "notes"
+
+[[contributes.toolsSubmenus]]
+command = "notes"
+commands = ["new-note", "find-note"]
+```
+
 Declared contributions are live as soon as the plugin is enabled — commands
 show in Find Action, menus and the status bar, shortcuts work, themes and icon
 themes can be applied, settings pages are there — **before** any plugin code
@@ -485,6 +499,29 @@ Use the [change-review provider](#read-only-change-reviews) to display a native
 file tree, diff preview and read-only snapshots. For inline discussions, see
 [reviewable diffs](#reviewable-diffs).
 
+- **Native input-method actions (`ide.commands`).** A plugin with the `ide.commands`
+  capability can call these **hidden stable actions** through
+  `host::execute_command(id, arg)` to switch the local operating system's input language
+  (Windows only):
+
+  | Action id                     | `arg`               | Effect                                              |
+  | ----------------------------- | ------------------- | --------------------------------------------------- |
+  | `inputMethod.switchToEnglish` | `EN=<hkl>,CN=<hkl>` | Switch to an English layout.                        |
+  | `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
+  | `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
+
+  `EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
+  An omitted value is discovered from the installed layouts; `CN` can be omitted when
+  no Chinese layout is installed. The switch is performed in the desktop process on
+  the UI thread, including from a remote project window, because the OS input state
+  is local to that desktop. These actions have no default shortcut and are hidden
+  from Find Action. On macOS/Linux the underlying commands return `unavailable`;
+  a plugin should treat that as "switching not supported here" and keep any
+  reminder or status display it already shows.
+
+  An IDE action that is registered but currently disabled returns `Error::Failed`
+  (`Action unavailable: <id>`) to the plugin; an unknown action id stays not-found.
+
 - **Project Structure from a plugin (`project.structure`).** A build-tool plugin (Bazel,
   Buck, Pants) gives the IDE the project model it knows with
   `Project::set_structure(&ProjectStructure)` (`project-structure.set`): source, test and
@@ -499,24 +536,6 @@ file tree, diff preview and read-only snapshots. For inline discussions, see
   plugin removes it. A folder outside the project, a duplicate library, an unknown scope, a
   dependency on a library the contribution doesn't define, or a JDK `Project::sdks(Some("jdk"))` doesn't list is `Error::Invalid`. High risk; trusted
   projects only.
-  A plugin with the `ide.commands` capability can call these **hidden stable actions**
-  through `host::execute_command(id, arg)` to switch the local operating system's
-  input language (Windows only):
-
-| Action id                     | `arg`               | Effect                                              |
-| ----------------------------- | ------------------- | --------------------------------------------------- |
-| `inputMethod.switchToEnglish` | `EN=<hkl>,CN=<hkl>` | Switch to an English layout.                        |
-| `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
-| `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
-
-`EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
-An omitted value is discovered from the installed layouts; `CN` can be omitted when
-no Chinese layout is installed. The switch is performed in the desktop process on
-the UI thread, including from a remote project window, because the OS input state
-is local to that desktop. These actions have no default shortcut and are hidden
-from Find Action. On macOS/Linux the underlying commands return `unavailable`;
-a plugin should treat that as "switching not supported here" and keep any
-reminder or status display it already shows.
 
 ### API 1.23
 
@@ -2806,8 +2825,8 @@ Each mount gets its own resource, even in two windows on the same project.
 Return `none` from `open` to use the ordinary view provider for that mount.
 
 Return groups before their children. Keep grouping and expansion on the
-resource. The host renders the tree, handles selection and requests a preview
-only for the selected file while the preview is visible. Echo both target
+resource. The host renders the tree, handles selection and calls `read-preview`
+only for the selected file while the inline preview is visible. Echo both target
 keys. The row key tracks selection. The comparison key identifies the exact
 pair of immutable snapshots, so keep it stable across regrouping and change
 it when either side changes.
@@ -2824,6 +2843,19 @@ literal sides. A missing side represents an addition or deletion. The IDE
 opens the read-only Diff in the originating window. For Locate, reveal the
 exact comparison and its ancestors or return `not-found`. The host drops
 the resource on unmount or project close.
+
+By default, **Preview Diff** starts on and selecting a file previews it
+inside the tool window. Set `reviewInEditor = true` alongside `review = true`
+to start with **Preview Diff** off and preview selections in a reusable,
+read-only Diff tab in the same window, even when ordinary preview tabs are
+disabled. Turn **Preview Diff** on to return to inline previews.
+
+In editor preview mode, a single click or keyboard navigation can send
+`activate` after `select` so the plugin can open the Diff. Opening a context
+menu does not activate the file. If the same comparison is already open for
+this review, the host reuses it without another `activate`. Double-click or
+Enter keeps the tab open. Keep `activate` safe to repeat while browsing.
+For example, use a separate action to mark a file as reviewed.
 
 Toolbar labels and status text use the plugin's translation catalog. File
 names and comparison keys stay unchanged. The focused review exposes Preview

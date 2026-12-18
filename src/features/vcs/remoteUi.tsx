@@ -406,16 +406,20 @@ function RefreshedPushDialog({
   }, [refreshed, project, onClose]);
   const isMulti = () =>
     repositories ? repositories.length > 1 : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
+  // The single or multi size, from the repositories known before the refresh.
+  const [multi] = useState(isMulti);
+  const [initialSize] = useState(() => loadPushDialogSize(multi));
   if (!ready)
     return (
       <Dialog
         open
         title="Push Commits"
         onClose={onClose}
-        width={isMulti() ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH}
         minWidth={PUSH_DIALOG_MIN_WIDTH}
-        minHeight={340}
-        maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+        minHeight={PUSH_DIALOG_MIN_HEIGHT}
+        resizable="both"
+        initialSize={initialSize}
+        onResized={(size) => savePushDialogSize(multi, size)}
         className={styles.pushDialog}
         buttons={[
           { label: "Push", role: "default", disabled: true },
@@ -482,12 +486,42 @@ interface PushNode {
   children?: PushNode[];
 }
 
-const PUSH_DIALOG_MAX_HEIGHT = 720;
 const PUSH_DIALOG_WIDTH = 800;
 /** Each repository row names the repository, its branch, the remote and the target branch. */
 const MULTI_PUSH_DIALOG_WIDTH = 1000;
+const PUSH_DIALOG_HEIGHT = 500;
 const PUSH_DIALOG_MIN_WIDTH = 420;
+const PUSH_DIALOG_MIN_HEIGHT = 340;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
+
+const pushDialogSizeKey = (multi: boolean) =>
+  multi ? "openidea.vcs.multiPushDialogSize" : "openidea.vcs.pushDialogSize";
+
+/**
+ * Like IDEA's Push dialog, one size from the loading spinner to the loaded commits: the last one
+ * it was resized to, else the default. Single and multi-repository dialogs remember theirs apart.
+ */
+function loadPushDialogSize(multi: boolean): { w: number; h: number } {
+  try {
+    const v = JSON.parse(localStorage.getItem(pushDialogSizeKey(multi)) ?? "null") as {
+      w?: unknown;
+      h?: unknown;
+    } | null;
+    if (typeof v?.w === "number" && typeof v.h === "number" && v.w > 0 && v.h > 0)
+      return { w: Math.max(PUSH_DIALOG_MIN_WIDTH, v.w), h: Math.max(PUSH_DIALOG_MIN_HEIGHT, v.h) };
+  } catch {
+    // Unreadable: the default size.
+  }
+  return { w: multi ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH, h: PUSH_DIALOG_HEIGHT };
+}
+
+function savePushDialogSize(multi: boolean, size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(pushDialogSizeKey(multi), JSON.stringify({ w: Math.round(size.w), h: Math.round(size.h) }));
+  } catch {
+    // Private mode etc.: the size just isn't remembered.
+  }
+}
 
 function PushCommitSubject({ commit }: { commit: Commit }) {
   const metadata = [commit.shortId, commit.author, formatTime(commit.timeMs)].filter(Boolean).join(" · ");
@@ -558,6 +592,7 @@ function MultiPushDialog({
   onClose,
 }: MultiPushDialogProps) {
   const rowHeight = useRowHeight(22);
+  const [initialSize] = useState(() => loadPushDialogSize(true));
   const allRoots = useVcs((s) => s.roots);
   const kinds = useVcs((s) => s.kinds);
   const roots = useMemo(
@@ -849,12 +884,12 @@ function MultiPushDialog({
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
       primaryEnter
-      width={MULTI_PUSH_DIALOG_WIDTH}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
-      minHeight={340}
-      maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+      minHeight={PUSH_DIALOG_MIN_HEIGHT}
       className={styles.pushDialog}
       resizable="both"
+      initialSize={initialSize}
+      onResized={(size) => savePushDialogSize(true, size)}
       footerStart={
         <div className={styles.pushOptions}>
           <Checkbox
@@ -1154,6 +1189,7 @@ function PushDialog({
   onClose: () => void;
 }) {
   const rowHeight = useRowHeight(22);
+  const [initialSize] = useState(() => loadPushDialogSize(false));
   const [project] = useState(() => useProject.getState().project);
   const [repo] = useState(() => pushTarget.repo ?? currentRepo());
   const [root] = useState(() => repo ?? currentRepoRoot());
@@ -1396,12 +1432,12 @@ function PushDialog({
       }
       onClose={onClose}
       primaryEnter
-      width={commits?.length ? PUSH_DIALOG_WIDTH : 620}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
-      minHeight={340}
-      maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+      minHeight={PUSH_DIALOG_MIN_HEIGHT}
       className={styles.pushDialog}
       resizable="both"
+      initialSize={initialSize}
+      onResized={(size) => savePushDialogSize(false, size)}
       footerStart={
         <div className={styles.pushOptions}>
           <span

@@ -638,6 +638,7 @@
   "Date format": "Format daty",
   "Deactivate": "Dezaktywuj",
   "Debug": "Debuguj",
+  "Debug All": "Debuguj wszystko",
   "Debug Configuration": "Konfiguracja debugowania",
   "Debug Context Configuration": "Konfiguracja kontekstu debugowania",
   "Debug adapter": "Adapter debugowania",
@@ -1004,6 +1005,7 @@
   "Hide All Tool Windows": "Ukryj wszystkie okna narzędziowe",
   "Hide Side Tool Windows": "Ukryj boczne okna narzędziowe",
   "Hide Coverage": "Ukryj pokrycie kodu",
+  "Hide Fully Covered Files": "Ukryj w pełni pokryte pliki",
   "Hide Library Frames": "Ukryj ramki biblioteczne",
   "Hide Replace": "Ukryj zastępowanie",
   "Hide debug window on process termination": "Ukryj okno debugowania po zakończeniu procesu",
@@ -2267,6 +2269,7 @@
   "The project is not a Git repository.": "Projekt nie jest repozytorium Git.",
   "The project path is always shown in the status bar navigation bar.": "Ścieżka projektu jest zawsze wyświetlana na pasku nawigacyjnym paska stanu.",
   "The report covers no files": "Raport nie obejmuje żadnych plików",
+  "All files are fully covered": "Wszystkie pliki są w pełni pokryte",
   "The shortcut is already assigned to other actions. Do you want to remove other assignments?": "Skrót jest już przypisany do innych akcji. Czy chcesz usunąć pozostałe przypisania?",
   "The tab on the left": "Karta po lewej stronie",
   "The tab on the right": "Karta po prawej stronie",
@@ -6088,5 +6091,9 @@
   "Show Bytecode": "Pokaż kod bajtowy",
   "Shows the javap output of the compiled class at the caret": "Pokazuje wynik javap dla skompilowanej klasy przy kursorze",
   "{name} is not compiled yet": "{name} nie jest jeszcze skompilowana",
-  "{name} changed since it was compiled": "{name} zmieniła się od kompilacji"
+  "{name} changed since it was compiled": "{name} zmieniła się od kompilacji",
+  "Use small font for labels": "Użyj małej czcionki dla etykiet",
+  "Focus on Subtree": "Skup się na poddrzewie",
+  "Reset Focus": "Resetuj skupienie",
+  "Focused on {name}": "Skupiono na {name}"
 }

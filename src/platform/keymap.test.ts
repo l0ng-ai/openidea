@@ -2,12 +2,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   dispatchForwardedKey,
+  defaultPreset,
   bindingsFor,
   effectiveBindings,
   FORWARDABLE_ACTIONS,
   formatBinding,
   installKeyboardDispatcher,
   isAltGrTyping,
+  isFindStroke,
   isValidBinding,
   letterOf,
   limitKeyActions,
@@ -1090,5 +1092,18 @@ describe("keymap", () => {
       };
       expect(isAltGrTyping(e)).toBe(false);
     });
+  });
+});
+
+describe("isFindStroke", () => {
+  afterEach(() => useKeymap.setState({ preset: defaultPreset(), overrides: {} }));
+
+  it("uses Find, or the Find/Replace binding when the keymap leaves Find unbound", () => {
+    useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+    expect(isFindStroke("Ctrl+F")).toBe(true);
+    expect(isFindStroke("Ctrl+R")).toBe(false);
+    useKeymap.setState({ preset: "eclipse-windows", overrides: {} });
+    expect(isFindStroke("Ctrl+F")).toBe(true);
+    expect(isFindStroke("Ctrl+R")).toBe(false);
   });
 });

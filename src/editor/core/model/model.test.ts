@@ -23,6 +23,7 @@ import {
   unsplitAll,
   type TabsState,
 } from "./tabs";
+import { movedPath } from "@/platform/fileOps";
 import { NavigationHistory } from "./navHistory";
 import { emptyStack, extendSelection, shrinkSelection } from "./selectionStack";
 import { humpLeft, humpRight, wordEndRight, wordStartLeft } from "./camelHumps";
@@ -322,6 +323,21 @@ describe("navigation history", () => {
     h.removePath("/p/gone.ts");
     expect(h.entries).toHaveLength(1);
     expect(h.current).toMatchObject({ input: agent, paneId: "p1" });
+  });
+
+  it("movePaths keeps text places at the new path and leaves tab inputs alone", () => {
+    const h = new NavigationHistory();
+    const diff = { kind: "diff", key: "diff:/p/d/a.ts", path: "/p/d/a.ts" };
+    h.update({ path: "/p/d/a.ts", line: 4, col: 1 }, true);
+    h.update({ path: "/p/dx/b.ts", line: 0, col: 0 }, true);
+    h.update({ path: "/p/d/a.ts", line: 0, col: 0, input: diff }, true);
+    h.movePaths((path) => movedPath(path, [{ from: "/p/d", to: "/p/e" }]));
+    expect(h.entries.map((e) => [e.path, e.line, e.input?.key])).toEqual([
+      ["/p/e/a.ts", 4, undefined],
+      ["/p/dx/b.ts", 0, undefined],
+      ["/p/d/a.ts", 0, "diff:/p/d/a.ts"],
+    ]);
+    expect(h.index).toBe(2);
   });
 });
 

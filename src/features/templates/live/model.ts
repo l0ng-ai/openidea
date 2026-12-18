@@ -176,31 +176,71 @@ export const kebabCase = (s: string) =>
     .map((w) => w.toLowerCase())
     .join("-");
 
-/** `SimpleDateFormat`-style subset: yyyy yy MM M dd d HH H mm ss EEE MMM. */
+/**
+ * `SimpleDateFormat` patterns, as IDEA's `date()` / `time()` take them: a run of one letter is one
+ * field, its length the minimum number of digits (or, for `M` and `E`, short or long text), `'…'`
+ * is literal text and `''` a quote. Letters without a field here (week fields, zone name) stay as written.
+ */
 export function formatDate(d: Date, format?: string): string {
-  if (!format) {
-    const p = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  }
   const pad = (n: number, w = 2) => String(n).padStart(w, "0");
-  const map: Record<string, () => string> = {
-    yyyy: () => String(d.getFullYear()),
-    yy: () => pad(d.getFullYear() % 100),
-    MMMM: () => d.toLocaleString("en", { month: "long" }),
-    MMM: () => d.toLocaleString("en", { month: "short" }),
-    MM: () => pad(d.getMonth() + 1),
-    M: () => String(d.getMonth() + 1),
-    dd: () => pad(d.getDate()),
-    d: () => String(d.getDate()),
-    HH: () => pad(d.getHours()),
-    H: () => String(d.getHours()),
-    mm: () => pad(d.getMinutes()),
-    ss: () => pad(d.getSeconds()),
-    EEEE: () => d.toLocaleString("en", { weekday: "long" }),
-    EEE: () => d.toLocaleString("en", { weekday: "short" }),
+  if (!format) return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hours = d.getHours();
+  const offset = (iso: number) => {
+    const minutes = -d.getTimezoneOffset();
+    if (iso && !minutes) return "Z";
+    const sign = minutes < 0 ? "-" : "+";
+    const hh = pad(Math.floor(Math.abs(minutes) / 60));
+    const mm = pad(Math.abs(minutes) % 60);
+    return iso === 1 ? sign + hh : sign + hh + (iso === 3 ? ":" : "") + mm;
   };
-  return format.replace(/yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|mm|ss|EEEE|EEE|'[^']*'/g, (t) =>
-    t.startsWith("'") ? t.slice(1, -1) : (map[t]?.() ?? t),
+  const field = (letter: string, n: number): string | null => {
+    switch (letter) {
+      case "y":
+        return n === 2 ? pad(d.getFullYear() % 100) : pad(d.getFullYear(), n);
+      case "G":
+        return d.getFullYear() > 0 ? "AD" : "BC";
+      case "M":
+      case "L":
+        if (n >= 3) return d.toLocaleString("en", { month: n === 3 ? "short" : "long" });
+        return pad(d.getMonth() + 1, n);
+      case "d":
+        return pad(d.getDate(), n);
+      case "D":
+        return pad(
+          (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 1)) / 86_400_000 + 1,
+          n,
+        );
+      case "E":
+        return d.toLocaleString("en", { weekday: n >= 4 ? "long" : "short" });
+      case "u":
+        return pad(d.getDay() || 7, n);
+      case "a":
+        return hours < 12 ? "AM" : "PM";
+      case "H":
+        return pad(hours, n);
+      case "k":
+        return pad(hours || 24, n);
+      case "K":
+        return pad(hours % 12, n);
+      case "h":
+        return pad(hours % 12 || 12, n);
+      case "m":
+        return pad(d.getMinutes(), n);
+      case "s":
+        return pad(d.getSeconds(), n);
+      case "S":
+        return pad(d.getMilliseconds(), n);
+      case "Z":
+        return offset(0);
+      case "X":
+        return offset(Math.min(n, 3));
+      default:
+        return null;
+    }
+  };
+  // An unclosed quote runs to the end of the pattern.
+  return format.replace(/''|'((?:[^']|'')*)'?|([A-Za-z])\2*/g, (t, quoted?: string, letter?: string) =>
+    letter ? (field(letter, t.length) ?? t) : quoted === undefined ? "'" : quoted.replaceAll("''", "'"),
   );
 }
 

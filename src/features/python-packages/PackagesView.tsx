@@ -365,6 +365,24 @@ export function PackagesView() {
               const r = rows[i];
               setSelected(r && r.kind !== "section" ? normalize(r.name) : null);
             }}
+            onContextMenu={(r, _i, e) => {
+              // PyCharm's package context menu: the row's install, upgrade and uninstall actions.
+              if (r.kind === "section" || container) return;
+              e.preventDefault();
+              setSelected(normalize(r.name));
+              const busy = !python || !!job || loading;
+              showContextMenu(
+                e,
+                r.kind === "installed"
+                  ? [
+                      ...(r.latest
+                        ? [{ label: tx`Upgrade to ${r.latest}`, disabled: busy, run: () => run("upgrade", r.name) }]
+                        : []),
+                      { label: tx("Uninstall"), disabled: busy, run: () => run("uninstall", r.name) },
+                    ]
+                  : [{ label: tx("Install"), disabled: busy, run: () => run("install", r.name) }],
+              );
+            }}
             aria-label={tx("Python packages")}
             className={styles.list}
             empty={
