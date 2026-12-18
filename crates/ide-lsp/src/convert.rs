@@ -1356,16 +1356,21 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
         _ => Severity::Error,
     };
     let tags = d.tags.unwrap_or_default();
+    let source = d.source.unwrap_or_else(|| server_name.to_owned());
+    let code = d.code.map(|c| match c {
+        lsp::NumberOrString::Number(n) => n.to_string(),
+        lsp::NumberOrString::String(s) => s,
+    });
+    // svelte-language-server reports an unused selector without the tag; IDEA greys it as unused code.
+    let unused_selector =
+        source == "svelte" && matches!(code.as_deref(), Some("css_unused_selector" | "css-unused-selector"));
     Diagnostic {
         range: conv.range(path, d.range),
         severity,
         message: d.message,
-        source: Some(d.source.unwrap_or_else(|| server_name.to_owned())),
-        code: d.code.map(|c| match c {
-            lsp::NumberOrString::Number(n) => n.to_string(),
-            lsp::NumberOrString::String(s) => s,
-        }),
-        unnecessary: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
+        source: Some(source),
+        code,
+        unnecessary: unused_selector || tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
         deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
         server: Some(server_name.to_owned()),
     }
@@ -1987,6 +1992,23 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some("42"));
         assert_eq!(d.source.as_deref(), Some("srv"));
         assert!(d.unnecessary && d.deprecated);
+    }
+
+    #[test]
+    fn svelte_unused_selector_is_unnecessary() {
+        let conv = Conv::utf16();
+        let svelte = |code: &str| {
+            let d: lsp::Diagnostic = serde_json::from_value(json!({
+                "range": {"start": {"line":5,"character":2}, "end": {"line":5,"character":15}},
+                "severity": 2, "code": code, "source": "svelte", "message": "Unused CSS selector \".unused-class\""
+            }))
+            .unwrap();
+            diagnostic(&conv, Path::new("/a.svelte"), d, "svelte-language-server")
+        };
+        // Svelte 5 and Svelte 4 codes; the server sends no `Unnecessary` tag for them.
+        assert!(svelte("css_unused_selector").unnecessary);
+        assert!(svelte("css-unused-selector").unnecessary);
+        assert!(!svelte("a11y_missing_attribute").unnecessary);
     }
 
     #[test]
